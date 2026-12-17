@@ -171,8 +171,12 @@ impl MockValidator {
     }
 
     #[cfg(not(feature = "scripting"))]
-    async fn validate_script_file(&self, path: &Path) -> ValidationResult {
-        ValidationResult {
+    #[allow(clippy::unused_self)]
+    fn validate_script_file(
+        &self,
+        path: &Path,
+    ) -> impl std::future::Future<Output = ValidationResult> {
+        std::future::ready(ValidationResult {
             file_path: Some(path.to_path_buf()),
             errors: vec![ValidationError {
                 mock_id: None,
@@ -187,7 +191,7 @@ impl MockValidator {
             }],
             warnings: vec![],
             handler_count: None,
-        }
+        })
     }
 
     /// Validate a configuration with optional config directory

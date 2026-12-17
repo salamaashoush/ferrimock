@@ -19,6 +19,16 @@ pub fn ensure_crypto_provider() {
     });
 }
 
+/// Return the process-wide rustls crypto provider, installing AWS-LC if none
+/// has been set yet.
+pub fn crypto_provider() -> Arc<rustls::crypto::CryptoProvider> {
+    ensure_crypto_provider();
+    rustls::crypto::CryptoProvider::get_default().map_or_else(
+        || Arc::new(rustls::crypto::aws_lc_rs::default_provider()),
+        Arc::clone,
+    )
+}
+
 /// Offered in preference order. A browser that can do HTTP/2 will take it,
 /// and one that cannot falls back without a round trip.
 const ALPN: [&[u8]; 2] = [b"h2", b"http/1.1"];
@@ -47,7 +57,9 @@ pub fn server_config(config: &TlsConfig) -> crate::Result<Arc<rustls::ServerConf
         TlsConfig::Files { cert, key } => from_files(cert, key)?,
     };
 
-    let mut server_config = rustls::ServerConfig::builder()
+    let mut server_config = rustls::ServerConfig::builder_with_provider(crypto_provider())
+        .with_safe_default_protocol_versions()
+        .map_err(|e| crate::mp_err!("invalid default TLS protocol versions: {e}"))?
         .with_no_client_auth()
         .with_single_cert(chain, key)
         .map_err(|e| crate::mp_err!("certificate and key do not go together: {e}"))?;

@@ -81,8 +81,8 @@ proxy = [
 schema = ["dep:schemars"]
 
 # JS/TS-scripted mock handlers on the ferrijs QuickJS runtime, with its
-# rolldown bundler front-end (TS transpile, node_modules resolution) and
-# bytecode disk cache
+# oxc + oxc_resolver bundler front-end (TS transpile, node_modules resolution)
+# and bytecode disk cache
 scripting = [
   "engine",
   "dep:ferrijs",

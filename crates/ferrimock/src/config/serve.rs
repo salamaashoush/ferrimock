@@ -183,6 +183,7 @@ fn expand_rest(
 }
 
 #[cfg(not(feature = "spec"))]
+#[allow(clippy::needless_pass_by_value)]
 fn expand_graphql(
     mock: MockDefinition,
     _serve: &ServeConfig,

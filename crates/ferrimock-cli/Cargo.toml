@@ -42,7 +42,7 @@ base64 = { workspace = true }
 chrono = { workspace = true }
 har = { workspace = true }
 lean_string = { workspace = true }
-toml = "1.1"
+toml = "1.2"
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 

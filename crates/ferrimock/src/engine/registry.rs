@@ -919,19 +919,19 @@ impl MockRegistry {
     }
 
     #[cfg(not(feature = "spec"))]
-    #[allow(clippy::unused_async)]
-    async fn apply_collection_world(
+    #[allow(clippy::unused_self)]
+    fn apply_collection_world(
         &self,
         collection: &crate::config::MockCollectionConfig,
         path: &std::path::Path,
-    ) -> crate::Result<()> {
+    ) -> impl std::future::Future<Output = crate::Result<()>> {
         if collection.world.is_some() {
             tracing::warn!(
                 file = %path.display(),
                 "`world:` ignored; build with the `spec` feature to load schemas"
             );
         }
-        Ok(())
+        std::future::ready(Ok(()))
     }
 
     /// Register a parsed collection's mocks, expanding any `serve:` against

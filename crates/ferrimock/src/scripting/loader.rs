@@ -1,12 +1,11 @@
 //! The `ferrimock` native module and mock-file evaluation.
 //!
-//! Files are bundled by rolldown (TS transpiled, `node_modules` and
-//! relative imports inlined) before they reach the realm, so the module
-//! table only has to serve `ferrimock` -- the one import kept external so
+//! Files are compiled by `ferrijs-bundle` (`oxc` + `oxc_resolver`, TS
+//! transpiled, `node_modules` and relative imports resolved into a staged
+//! module graph) before they reach the realm, so the module table only has to
+//! serve `ferrimock` -- the one import kept external so
 //! `import { http, HttpResponse } from 'ferrimock'` stays portable with
 //! the Node package.
-
-use std::sync::Arc;
 
 use ferrijs::{NativeModule, RunOptions, ScriptError};
 use ferrijs_bundle::CompiledModule;
@@ -87,17 +86,14 @@ pub async fn evaluate_mock_module(
     engine: &ScriptEngine,
     bundle: &CompiledModule,
 ) -> Result<Vec<ScriptMockSpec>> {
-    let bytecode = Arc::clone(&bundle.bytecode);
-    let mapper = bundle.mapper();
-    let label = bundle.module_name.clone();
+    let module = bundle.clone();
     let run = engine
         .runtime()
         .run(
             RunOptions::default(),
             Box::new(move |ctx| {
                 Box::pin(async move {
-                    ferrijs::source_map::register_bundle(&ctx, mapper);
-                    ferrijs::eval_bytecode(&ctx, &bytecode, &label).await?;
+                    module.evaluate(&ctx).await?;
                     with_slots(&ctx, HandlerSlots::drain_specs)
                         .map_err(|e| ScriptError::internal(e.to_string()))
                 })

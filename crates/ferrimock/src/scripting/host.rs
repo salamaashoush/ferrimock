@@ -56,7 +56,7 @@ impl ScriptHost {
     /// loads).
     pub async fn load_file(&self, path: &Path, root: Option<&Path>) -> Result<Vec<MockDefinition>> {
         // dunce: Windows canonicalize returns \\?\-verbatim paths, which
-        // rolldown cannot resolve as entry modules.
+        // module resolvers can fail to normalize as entry modules.
         let canonical = dunce::canonicalize(path)
             .map_err(|e| FerrimockError::Script(format!("{}: {e}", path.display())))?;
         let root = match root {
@@ -71,7 +71,7 @@ impl ScriptHost {
 
         let config = self.config.read().clone();
         let engine = Arc::new(ScriptEngine::new(config).await?);
-        // An unchanged source tree skips both rolldown and the QuickJS
+        // An unchanged source tree skips both oxc transpilation and the QuickJS
         // compile through the bytecode disk cache.
         let module_name = canonical.to_string_lossy().into_owned();
         let bundle = engine

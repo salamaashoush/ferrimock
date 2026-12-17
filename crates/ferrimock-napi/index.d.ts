@@ -117,14 +117,14 @@ export declare class FerrimockServer {
    * @param dirPath - Path to a directory containing mock definition files.
    * @returns Number of mocks loaded.
    */
-  loadMocks(dirPath: string): Promise<number>
+  loadMocks(dirPath: string | Buffer | URL): Promise<number>
   /**
    * Load mocks from a single file (YAML, JSON, or HAR).
    *
    * @param filePath - Path to a .yaml, .yml, .json, or .har file.
    * @returns Number of mocks loaded.
    */
-  loadMockFile(filePath: string): Promise<number>
+  loadMockFile(filePath: string | Buffer | URL): Promise<number>
   /**
    * Add a single mock from a JSON configuration object.
    *
@@ -404,7 +404,7 @@ export interface MockMatchCount {
 }
 
 /** Parse a ferrimock config file (YAML or JSON). Detects format from extension. */
-export declare function parseConfigFile(filePath: string): any
+export declare function parseConfigFile(filePath: string | Buffer | URL): any
 
 /** Parse a ferrimock config from a string with explicit format ("yaml", "json"). */
 export declare function parseConfigString(content: string, format: string): any

@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::config::UpstreamConfig;
-use super::tls::ensure_crypto_provider;
+use super::tls::crypto_provider;
 
 /// A pooled HTTP client for upstream requests.
 #[derive(Clone)]
@@ -31,7 +31,7 @@ impl UpstreamClient {
     /// Fails when the platform certificate store cannot be read, which only
     /// matters for HTTPS upstreams.
     pub fn new(config: &UpstreamConfig) -> crate::Result<Self> {
-        ensure_crypto_provider();
+        let provider = crypto_provider();
 
         let mut http = HttpConnector::new();
         // The proxy hands the connector an absolute URI whose scheme may be
@@ -50,10 +50,10 @@ impl UpstreamClient {
 
         let builder = hyper_rustls::HttpsConnectorBuilder::new();
         let with_tls = if config.accept_invalid_certs {
-            builder.with_tls_config(accept_any_certificate())
+            builder.with_tls_config(accept_any_certificate(provider)?)
         } else {
             builder
-                .with_native_roots()
+                .with_provider_and_native_roots(provider)
                 .map_err(|e| crate::mp_err!("cannot read the platform certificate store: {e}"))?
         };
 
@@ -157,7 +157,9 @@ impl UpstreamError {
 /// Only reachable through `accept_invalid_certs`, which is off by default and
 /// exists for the one case that cannot be solved another way: a dev backend
 /// behind a certificate no store will ever trust.
-fn accept_any_certificate() -> rustls::ClientConfig {
+fn accept_any_certificate(
+    provider: Arc<rustls::crypto::CryptoProvider>,
+) -> crate::Result<rustls::ClientConfig> {
     #[derive(Debug)]
     struct AcceptAnyServerCert(Arc<rustls::crypto::CryptoProvider>);
 
@@ -206,19 +208,17 @@ fn accept_any_certificate() -> rustls::ClientConfig {
         }
     }
 
-    ensure_crypto_provider();
-    let provider = rustls::crypto::CryptoProvider::get_default().map_or_else(
-        || Arc::new(rustls::crypto::aws_lc_rs::default_provider()),
-        Arc::clone,
-    );
-
     // ALPN is deliberately left empty. `HttpsConnectorBuilder` fills it from
     // whichever of `enable_all_versions` / `enable_http1` the caller picks,
     // and asserts that nobody set it first.
-    rustls::ClientConfig::builder()
-        .dangerous()
-        .with_custom_certificate_verifier(Arc::new(AcceptAnyServerCert(provider)))
-        .with_no_client_auth()
+    Ok(
+        rustls::ClientConfig::builder_with_provider(Arc::clone(&provider))
+            .with_safe_default_protocol_versions()
+            .map_err(|e| crate::mp_err!("invalid default TLS protocol versions: {e}"))?
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(AcceptAnyServerCert(provider)))
+            .with_no_client_auth(),
+    )
 }
 
 #[cfg(test)]
@@ -257,6 +257,11 @@ mod tests {
         // `HttpsConnectorBuilder::with_tls_config` panics on a config that
         // already names protocols, so this emptiness is a requirement rather
         // than an oversight.
-        assert!(accept_any_certificate().alpn_protocols.is_empty());
+        assert!(
+            accept_any_certificate(crypto_provider())
+                .unwrap()
+                .alpn_protocols
+                .is_empty()
+        );
     }
 }

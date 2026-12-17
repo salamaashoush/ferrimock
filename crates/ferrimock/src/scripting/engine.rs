@@ -55,7 +55,7 @@ impl ScriptEngineConfig {
             memory: self.memory_limit,
             stack: self.max_stack_size,
             gc_threshold: self.gc_threshold,
-            timeout: self.handler_timeout,
+            timeout: Some(self.handler_timeout),
             ..Limits::default()
         }
     }
@@ -195,13 +195,8 @@ impl From<ScriptError> for FerrimockError {
 /// [`From<ScriptError>`] for a failure raised while `bundle` ran, with
 /// the primary position (a syntax error's line, a thrown error's
 /// innermost frame) translated back to the original `.ts`/`.js` file.
-pub(super) fn remap_error(mut e: ScriptError, bundle: &CompiledModule) -> FerrimockError {
-    if let Some(line) = e.line
-        && let Some((src, sl, sc)) = bundle.remap(line, e.column.unwrap_or(1))
-    {
-        e.message = format!("{} (at {src}:{sl}:{sc})", e.message);
-    }
-    e.into()
+pub(super) fn remap_error(e: ScriptError, bundle: &CompiledModule) -> FerrimockError {
+    bundle.remap_error(e).into()
 }
 
 pub(super) fn poisoned_error() -> FerrimockError {

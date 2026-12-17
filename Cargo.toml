@@ -13,7 +13,7 @@ version = "0.11.0"
 authors = ["Salama Ashoush <salamaashoush@gmail.com>"]
 edition = "2024"
 # Verified floor for the stable feature set. `scripting` (ferrijs plus
-# rolldown's oxc tree) builds on current stable but is not verified at
+# its oxc bundler tree) builds on current stable but is not verified at
 # the floor.
 rust-version = "1.99"
 license = "MIT OR Apache-2.0"
@@ -131,14 +131,14 @@ tokio = { version = "1.54", features = ["full"] }
 
 # Web framework
 axum = { version = "0.8", features = ["ws"] }
-axum-server = { version = "0.8", features = ["tls-rustls"] }
+axum-server = { version = "0.9", features = ["tls-rustls"] }
 tower-http = { version = "0.7", features = ["cors", "trace", "timeout"] }
 tokio-tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"] }
 
 # Proxy. axum serves the connection; these are the pieces it has no opinion
 # about -- an upstream client, TLS material, and a body combinator for the
 # recording tee.
-hyper = { version = "1.12", features = ["http1", "http2", "client"] }
+hyper = { version = "1.13", features = ["http1", "http2", "client"] }
 hyper-util = { version = "0.1", features = ["client", "client-legacy", "http1", "http2", "tokio"] }
 http-body = "1"
 http-body-util = "0.1"
@@ -183,12 +183,12 @@ dashmap = "6.2"
 flate2 = "1.1"
 globset = "0.4"
 har = "0.9"
-json-patch = "4.2"
+json-patch = "6.0"
 lean_string = { version = "0.8", features = ["serde"] }
 lru = "0.19"
 nohash-hasher = "0.2"
-notify = "8.2"
-parking_lot = "0.12"
+notify = "9.0"
+parking_lot = "0.13"
 regex = "1.13"
 regex-syntax = "0.8"
 rustc-hash = "2.1"
@@ -220,11 +220,11 @@ imageproc = { version = "0.27.0", default-features = false, features = ["rayon",
 # default-features pull lopdf's datetime integrations (time/jiff/chrono
 # interop, currently broken against newer `time`); fake_pdf only writes
 # documents and needs none of them.
-lopdf = { version = "0.46", default-features = false }
+lopdf = { version = "0.48", default-features = false }
 # No "compression" feature: it pulls include-flate -> proc-macro-error2,
 # which trips a future-incompat lint (E0365) with no fixed release. The
 # only embedded asset is one font; the size trade is acceptable.
-rust-embed = { version = "8.13" }
+rust-embed = { version = "8.14" }
 
 # GraphQL execution (spec feature): dynamic schema built at runtime from a
 # parsed spec, plus the SDL parser (arrives transitively, pinned for clarity).
@@ -239,18 +239,18 @@ tera-contrib = { version = "0.3", features = ["json", "date", "rand"] }
 
 # QuickJS scripting (scripting feature): the ferrijs runtime owns the VM,
 # its event loop, the resource limits, the standard globals and the
-# rolldown bundler; ferrimock adds only its MSW-shaped host bindings.
+# oxc + oxc_resolver bundler; ferrimock adds only its MSW-shaped host bindings.
 # `fetch` is compiled in for the multipart codec and the stream bridge;
 # the runtime itself is built `without_fetch`.
-ferrijs = { version = "0.8.0", default-features = false, features = ["fetch"] }
-ferrijs-bundle = "0.8.0"
-ferrijs-fetch = "0.8.0"
-ferrijs-serde = "0.8.0"
-ferrijs-std = "0.8.0"
+ferrijs = { version = "0.12.1", default-features = false, features = ["fetch"] }
+ferrijs-bundle = "0.12.1"
+ferrijs-fetch = "0.12.1"
+ferrijs-serde = "0.12.1"
+ferrijs-std = "0.12.1"
 # The same feature set ferrijs enables, so the workspace links one rquickjs.
 # `full-async` does NOT imply `parallel`; without it AsyncRuntime is !Send/!Sync
 # and HandlerFn closures (Send + Sync) cannot reach the VM.
-rquickjs = { version = "0.14", features = [
+rquickjs = { version = "0.15", features = [
   "full-async",
   "parallel",
   "macro",
@@ -260,14 +260,14 @@ rquickjs = { version = "0.14", features = [
   "either",
   "bytes",
 ] }
-# canonicalize without Windows \\?\ verbatim prefixes (rolldown cannot
-# resolve them as entry paths)
+# canonicalize without Windows \\?\ verbatim prefixes (module resolvers can
+# fail to normalize them as entry paths)
 dunce = "1"
 
 # Testing
 criterion = { version = "0.8", features = ["html_reports", "async_tokio"] }
 tempfile = "3.27"
-serial_test = "3.5"
+serial_test = "4.0"
 proptest = "1.12"
 
 # HTTP

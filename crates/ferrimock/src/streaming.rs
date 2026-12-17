@@ -168,6 +168,7 @@ pub type WsDispatchFn = Arc<
 
 /// Events flowing from the upstream passthrough connection into the
 /// per-connection host loop.
+#[cfg_attr(not(feature = "server"), allow(dead_code))]
 enum UpstreamEvent {
     Open,
     Frame(WsFrame),
@@ -227,6 +228,7 @@ async fn dial_ws_upstream(
 }
 
 #[cfg(not(feature = "server"))]
+#[allow(clippy::unused_async)]
 async fn dial_ws_upstream(
     url: String,
     evt_tx: mpsc::UnboundedSender<UpstreamEvent>,
@@ -554,6 +556,7 @@ pub async fn run_sse_upstream(
 }
 
 #[cfg(not(feature = "server"))]
+#[allow(clippy::unused_async)]
 pub async fn run_sse_upstream(
     url: String,
     _last_event_id: Option<String>,

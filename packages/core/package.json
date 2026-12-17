@@ -31,7 +31,7 @@
   },
   "dependencies": {
     "@ferrimock/node": "0.5.0",
-    "@mswjs/interceptors": "^0.41.9",
+    "@mswjs/interceptors": "^0.44.0",
     "jiti": "^2.6.1"
   },
   "license": "MIT",
@@ -39,8 +39,8 @@
     "node": ">= 20.0.0"
   },
   "devDependencies": {
-    "@faker-js/faker": "^10.4.0",
-    "msw": "^2.13.2"
+    "@faker-js/faker": "^10.6.0",
+    "msw": "^2.15.0"
   },
   "repository": {
     "type": "git",

@@ -1,10 +1,10 @@
 //! Decoding a GraphQL request body into an [`async_graphql::Request`].
 //!
-//! Never `serde_json::from_slice::<Request>`. `serde_json/arbitrary_precision`
-//! is force-enabled workspace-wide by rolldown (the `scripting` feature), and
-//! under it a *non-integral* JSON number reaches `ConstValue` as a one-key map
-//! holding a decimal string (`{"$serde_json::private::Number": "1.5"}`) rather
-//! than a number — at any depth, inside lists and input objects too. Integers
+//! Never `serde_json::from_slice::<Request>` directly when a downstream
+//! workspace might enable `serde_json/arbitrary_precision`: under it a
+//! *non-integral* JSON number reaches `ConstValue` as a one-key map holding a
+//! decimal string (`{"$serde_json::private::Number": "1.5"}`) rather than a
+//! number — at any depth, inside lists and input objects too. Integers
 //! survive, which is what makes this worth guarding: the failure only shows up
 //! once a schema has a `Float` variable, as an argument-validation error that
 //! points at the schema instead of at the encoding.
@@ -97,22 +97,24 @@ fn to_gql_value(value: &JsonValue) -> crate::Result<GqlValue> {
 mod tests {
     use super::*;
 
-    /// The guard exists for floats specifically, and `arbitrary_precision` is
-    /// forced on by exactly one thing: the bundler behind `scripting`. If this
-    /// ever starts failing because the naive decode produces a number, the
-    /// workaround can go.
+    /// With `ferrijs-bundle` on `oxc` (no longer pulling `rolldown_common`),
+    /// `scripting` no longer forces `serde_json/arbitrary_precision` on.
+    /// `parse_request` still converts numbers explicitly so downstream
+    /// workspaces that enable `arbitrary_precision` remain safe.
     #[cfg(feature = "scripting")]
     #[test]
-    fn a_naive_decode_still_leaks_arbitrary_precision_floats() {
+    fn scripting_does_not_force_arbitrary_precision_floats() {
         let raw = br#"{"query":"{x}","variables":{"v":1.5}}"#;
         let naive: Request = serde_json::from_slice(raw).expect("naive decode succeeds");
         let GqlValue::Object(map) = naive.variables.into_value() else {
             panic!("variables should decode to an object")
         };
-        assert!(
-            matches!(map.get("v"), Some(GqlValue::Object(_))),
-            "a float should still leak as a private-Number map; if it no longer \
-             does, delete this module and decode directly"
+        assert_eq!(
+            map.get("v"),
+            Some(&GqlValue::Number(
+                async_graphql::Number::from_f64(1.5).unwrap()
+            )),
+            "ferrijs-bundle on oxc should not force serde_json/arbitrary_precision"
         );
     }
 
