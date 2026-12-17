@@ -580,6 +580,7 @@ async fn test_validate_config_directly() {
             scope: None,
             vars: None,
             match_config: Some(MatchConfig {
+                host: None,
                 method: Some("GET".to_string()),
                 methods: vec![],
                 url: Some("/test".to_string()),
@@ -1306,6 +1307,7 @@ async fn test_validate_config_directly_with_errors() {
             scope: None,
             vars: None,
             match_config: Some(MatchConfig {
+                host: None,
                 method: Some("INVALID METHOD".to_string()), // Space makes it invalid
                 methods: vec![],
                 url: Some("/test".to_string()),
@@ -1369,6 +1371,7 @@ async fn test_validate_config_with_warnings() {
                 scope: None,
                 vars: None,
                 match_config: Some(MatchConfig {
+                    host: None,
                     method: Some("GET".to_string()),
                     methods: vec![],
                     url: Some("/test".to_string()),
@@ -1407,6 +1410,7 @@ async fn test_validate_config_with_warnings() {
                 scope: None,
                 vars: None,
                 match_config: Some(MatchConfig {
+                    host: None,
                     method: Some("POST".to_string()),
                     methods: vec![],
                     url: Some("/test".to_string()),

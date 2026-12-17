@@ -24,6 +24,7 @@ fn test_mock_priority_ordering() {
         request_transforms: None,
 
         request: RequestMatcher {
+            host: None,
             methods: smallvec![],
             url_patterns: smallvec![UrlPattern::prefix("/api/")],
             header_matchers: smallvec![],
@@ -49,6 +50,7 @@ fn test_mock_priority_ordering() {
         request_transforms: None,
 
         request: RequestMatcher {
+            host: None,
             methods: smallvec![],
             url_patterns: smallvec![UrlPattern::prefix("/api/")],
             header_matchers: smallvec![],

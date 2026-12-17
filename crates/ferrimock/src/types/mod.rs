@@ -326,6 +326,262 @@ pub struct MockDefinition {
     pub streaming: Option<StreamingResponse>,
 }
 
+/// Normalize a hostname / authority for canonical comparison:
+/// - trims surrounding whitespace
+/// - lowercases ASCII characters
+/// - strips a trailing FQDN dot (`api.example.com.` -> `api.example.com`)
+/// - elides default HTTP/HTTPS ports (`:80`, `:443`) while preserving
+///   non-default ports (`localhost:3000`, `[::1]:8080`).
+#[must_use]
+pub fn normalize_host(raw: &str) -> std::borrow::Cow<'_, str> {
+    let trimmed = raw.trim();
+    // Strip default ports `:80` or `:443` when not inside an IPv6 bracketed literal
+    let without_default_port = if let Some(stripped) = trimmed.strip_suffix(":443") {
+        stripped
+    } else if let Some(stripped) = trimmed.strip_suffix(":80") {
+        stripped
+    } else {
+        trimmed
+    };
+    let without_dot = without_default_port
+        .strip_suffix('.')
+        .unwrap_or(without_default_port);
+
+    if without_dot.bytes().all(|b| !b.is_ascii_uppercase()) {
+        std::borrow::Cow::Borrowed(without_dot)
+    } else {
+        std::borrow::Cow::Owned(without_dot.to_ascii_lowercase())
+    }
+}
+
+/// First-class hostname / authority matcher on [`RequestMatcher`].
+///
+/// Keeping host matching separate from arbitrary [`HeaderMatcher`]s lets the
+/// routing snapshot partition exact matches by `(normalized_host, path)` in
+/// O(1) without tripping the conditional-matcher slow path on every
+/// absolute-URL mock.
+#[derive(Debug, Clone)]
+pub enum HostMatcher {
+    /// Exact normalized host match (e.g. `api.stripe.com`, `localhost:3000`).
+    Exact(LeanString),
+    /// Subdomain wildcard match (e.g. `*.stripe.com` matches `api.stripe.com`
+    /// and `v2.api.stripe.com`, stored as normalized suffix `.stripe.com`).
+    Wildcard { suffix: LeanString },
+    /// Regular expression matched against the normalized host.
+    Regex(Regex),
+}
+
+impl HostMatcher {
+    /// Create an exact host matcher (normalizes case, trailing dot, default ports).
+    #[must_use]
+    pub fn exact(host: &str) -> Self {
+        Self::Exact(LeanString::from(normalize_host(host).as_ref()))
+    }
+
+    /// Create a wildcard subdomain matcher from `*.example.com` or `.example.com`
+    /// or `example.com`.
+    #[must_use]
+    pub fn wildcard(domain: &str) -> Self {
+        let stripped = domain
+            .trim()
+            .strip_prefix("*.")
+            .or_else(|| domain.trim().strip_prefix('.'))
+            .unwrap_or(domain.trim());
+        let normalized = normalize_host(stripped);
+        let mut suffix = String::with_capacity(normalized.len() + 1);
+        suffix.push('.');
+        suffix.push_str(&normalized);
+        Self::Wildcard {
+            suffix: LeanString::from(suffix),
+        }
+    }
+
+    /// Create a regex host matcher.
+    pub fn regex(pattern: &str) -> Result<Self, regex::Error> {
+        Ok(Self::Regex(Regex::new(pattern)?))
+    }
+
+    /// Parse a config string into a [`HostMatcher`]:
+    /// - `~<regex>` or `regex:<regex>` -> [`HostMatcher::Regex`]
+    /// - `*.example.com` -> [`HostMatcher::Wildcard`]
+    /// - anything else -> [`HostMatcher::Exact`]
+    pub fn parse(pattern: &str) -> Result<Self, regex::Error> {
+        let trimmed = pattern.trim();
+        if let Some(re) = trimmed
+            .strip_prefix('~')
+            .or_else(|| trimmed.strip_prefix("regex:"))
+        {
+            Self::regex(re)
+        } else if trimmed.starts_with("*.") {
+            Ok(Self::wildcard(trimmed))
+        } else {
+            Ok(Self::exact(trimmed))
+        }
+    }
+
+    /// Return the normalized exact host if this is an [`HostMatcher::Exact`].
+    #[must_use]
+    pub fn exact_host(&self) -> Option<&str> {
+        match self {
+            Self::Exact(h) => Some(h.as_str()),
+            Self::Wildcard { .. } | Self::Regex(_) => None,
+        }
+    }
+
+    /// Match against a raw host string (normalizes first).
+    #[must_use]
+    pub fn matches(&self, host: &str) -> bool {
+        let normalized = normalize_host(host);
+        self.matches_normalized(&normalized)
+    }
+
+    /// Match against an already-normalized host string (zero allocation).
+    #[must_use]
+    #[inline]
+    pub fn matches_normalized(&self, normalized_host: &str) -> bool {
+        match self {
+            Self::Exact(expected) => normalized_host == expected.as_str(),
+            Self::Wildcard { suffix } => {
+                normalized_host.len() > suffix.len() && normalized_host.ends_with(suffix.as_str())
+            }
+            Self::Regex(re) => re.is_match(normalized_host),
+        }
+    }
+}
+
+/// Which hosts the currently loaded mocks could ever match.
+///
+/// Embedders such as browsers (CDP `Fetch.enable`) and selective-MITM egress
+/// proxies query [`crate::engine::MockRegistry::intercept_scope`] to avoid
+/// intercepting or TLS-terminating traffic for unrelated hosts.
+#[derive(Debug, Clone)]
+pub enum HostScope {
+    /// No enabled mocks exist — nothing needs interception.
+    Empty,
+    /// Every enabled mock pins a host matcher — only matching hosts need
+    /// interception.
+    Hosts(Vec<HostMatcher>),
+    /// At least one enabled mock is host-agnostic (matches any host).
+    AllHosts,
+}
+
+impl HostScope {
+    /// Returns true if a request to `host` could match at least one mock.
+    #[must_use]
+    pub fn matches_host(&self, host: &str) -> bool {
+        match self {
+            Self::Empty => false,
+            Self::AllHosts => true,
+            Self::Hosts(matchers) => {
+                let normalized = normalize_host(host);
+                matchers.iter().any(|m| m.matches_normalized(&normalized))
+            }
+        }
+    }
+}
+
+/// Zero-copy borrowed HTTP request view for matching.
+///
+/// Prefer [`MockRequest::from_url`] for browser/proxy embedders that receive
+/// a full URL (`https://api.example.com/v1/users?page=2`), avoiding String
+/// allocations and keeping `host` explicit alongside `headers`.
+#[derive(Debug, Clone, Copy)]
+pub struct MockRequest<'a> {
+    pub method: &'a Method,
+    /// Optional explicit host/authority (falls back to `Host` header if `None`).
+    pub host: Option<&'a str>,
+    pub path: &'a str,
+    pub query: Option<&'a str>,
+    pub headers: &'a HeaderMap,
+    pub body: Option<&'a [u8]>,
+    /// Optional scheme (`http`, `https`, `ws`, `wss`).
+    pub scheme: Option<&'a str>,
+}
+
+impl<'a> MockRequest<'a> {
+    /// Build a [`MockRequest`] from explicit components.
+    #[must_use]
+    pub fn new(
+        method: &'a Method,
+        path: &'a str,
+        query: Option<&'a str>,
+        headers: &'a HeaderMap,
+        body: Option<&'a [u8]>,
+    ) -> Self {
+        Self {
+            method,
+            host: None,
+            path,
+            query,
+            headers,
+            body,
+            scheme: None,
+        }
+    }
+
+    /// Zero-allocation constructor from a full URL or relative request target.
+    #[must_use]
+    pub fn from_url(
+        method: &'a Method,
+        url: &'a str,
+        headers: &'a HeaderMap,
+        body: Option<&'a [u8]>,
+    ) -> Self {
+        let without_fragment = url.split('#').next().unwrap_or(url);
+        let (before_query, query) = match without_fragment.split_once('?') {
+            Some((b, q)) => (b, (!q.is_empty()).then_some(q)),
+            None => (without_fragment, None),
+        };
+
+        let (scheme, host, path) = if let Some((s, rest)) = before_query.split_once("://") {
+            match rest.find('/') {
+                Some(idx) => {
+                    let (h, p) = rest.split_at(idx);
+                    (Some(s), Some(h), p)
+                }
+                None => (Some(s), Some(rest), "/"),
+            }
+        } else {
+            (None, None, before_query)
+        };
+
+        Self {
+            method,
+            host,
+            path,
+            query,
+            headers,
+            body,
+            scheme,
+        }
+    }
+
+    /// Attach an explicit host override.
+    #[must_use]
+    pub fn with_host(mut self, host: &'a str) -> Self {
+        self.host = Some(host);
+        self
+    }
+
+    /// Attach an explicit scheme (`http`, `https`, `ws`, `wss`).
+    #[must_use]
+    pub fn with_scheme(mut self, scheme: &'a str) -> Self {
+        self.scheme = Some(scheme);
+        self
+    }
+
+    /// Effective host: explicit `host` field, falling back to the `Host` header.
+    #[must_use]
+    #[inline]
+    pub fn effective_host(&self) -> Option<&'a str> {
+        self.host.or_else(|| {
+            self.headers
+                .get(http::header::HOST)
+                .and_then(|v| v.to_str().ok())
+        })
+    }
+}
+
 /// Request matching criteria.
 ///
 /// Uses `SmallVec` with per-field inline capacities tuned to real usage data:
@@ -338,6 +594,8 @@ pub struct MockDefinition {
 pub struct RequestMatcher {
     /// HTTP methods to match (empty = match all)
     pub methods: SmallVec<[Method; 2]>,
+    /// Optional first-class host / authority matcher (multi-origin routing)
+    pub host: Option<HostMatcher>,
     /// URL patterns to match (almost always exactly 1)
     pub url_patterns: SmallVec<[UrlPattern; 1]>,
     /// Header matchers
@@ -1146,8 +1404,17 @@ impl DynamicResponse {
     /// is not a valid header is dropped with a warning rather than failing the
     /// whole response.
     pub fn append_headers(&self, mut builder: http::response::Builder) -> http::response::Builder {
+        if let Some(map) = builder.headers_mut() {
+            self.append_to_header_map(map);
+        }
+        builder
+    }
+
+    /// Append dynamic response headers directly into an existing [`HeaderMap`],
+    /// splitting newline-joined `set-cookie` values into separate headers.
+    pub fn append_to_header_map(&self, map: &mut HeaderMap) {
         let Some(headers) = &self.headers else {
-            return builder;
+            return;
         };
         for (key, value) in headers {
             let Ok(name) = HeaderName::from_bytes(key.as_bytes()) else {
@@ -1164,14 +1431,15 @@ impl DynamicResponse {
             };
             for value in values {
                 match HeaderValue::from_str(value) {
-                    Ok(value) => builder = builder.header(name.clone(), value),
+                    Ok(value) => {
+                        map.append(name.clone(), value);
+                    }
                     Err(_) => {
                         tracing::warn!(header = %key, "dropping a response header with an invalid value");
                     }
                 }
             }
         }
-        builder
     }
 
     /// Parse a JSON value into a DynamicResponse
@@ -1813,6 +2081,7 @@ mod tests {
             source_file: None,
             request_transforms: None,
             request: RequestMatcher {
+                host: None,
                 methods: SmallVec::from_vec(vec![Method::GET]),
                 url_patterns: SmallVec::from_vec(vec![UrlPattern::exact("/test")]),
                 header_matchers: SmallVec::new(),

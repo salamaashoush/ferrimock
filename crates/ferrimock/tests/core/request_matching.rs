@@ -26,6 +26,7 @@ fn test_end_to_end_mock_matching() {
         request_transforms: None,
 
         request: RequestMatcher {
+            host: None,
             methods: smallvec![Method::GET],
             url_patterns: smallvec![UrlPattern::exact("/api/2.0/users/me")],
             header_matchers: smallvec![],
@@ -71,6 +72,7 @@ fn test_mock_with_regex_pattern() {
         request_transforms: None,
 
         request: RequestMatcher {
+            host: None,
             methods: smallvec![Method::GET],
             url_patterns: smallvec![UrlPattern::regex(r"^/api/2\.0/files/\d+$").unwrap()],
             header_matchers: smallvec![],
@@ -135,6 +137,7 @@ fn test_mock_with_header_matching() {
         request_transforms: None,
 
         request: RequestMatcher {
+            host: None,
             methods: smallvec![Method::GET],
             url_patterns: smallvec![UrlPattern::exact("/api/2.0/protected")],
             header_matchers: smallvec![HeaderMatcher::present(HeaderName::from_static(
@@ -252,6 +255,7 @@ fn test_mock_with_body_matcher() {
         request_transforms: None,
 
         request: RequestMatcher {
+            host: None,
             methods: smallvec![Method::POST],
             url_patterns: smallvec![UrlPattern::exact("/api/2.0/data")],
             header_matchers: smallvec![],
@@ -312,6 +316,7 @@ fn test_mock_with_conditions() {
         request_transforms: None,
 
         request: RequestMatcher {
+            host: None,
             methods: smallvec![Method::GET],
             url_patterns: smallvec![UrlPattern::exact("/api/2.0/search")],
             header_matchers: smallvec![],
@@ -372,6 +377,7 @@ fn test_glob_pattern_matching() {
         request_transforms: None,
 
         request: RequestMatcher {
+            host: None,
             methods: smallvec![Method::GET],
             url_patterns: smallvec![UrlPattern::glob("/api/*/files/*").unwrap()],
             header_matchers: smallvec![],
@@ -436,6 +442,7 @@ fn test_complex_conditional_matching() {
         request_transforms: None,
 
         request: RequestMatcher {
+            host: None,
             methods: smallvec![Method::POST],
             url_patterns: smallvec![UrlPattern::exact("/api/2.0/admin/action")],
             header_matchers: smallvec![HeaderMatcher::present(HeaderName::from_static(
@@ -517,6 +524,7 @@ fn test_complex_priority_matching() {
         request_transforms: None,
 
         request: RequestMatcher {
+            host: None,
             methods: smallvec![Method::GET],
             url_patterns: smallvec![UrlPattern::prefix("/api/")],
             header_matchers: smallvec![],
@@ -542,6 +550,7 @@ fn test_complex_priority_matching() {
         request_transforms: None,
 
         request: RequestMatcher {
+            host: None,
             methods: smallvec![Method::GET],
             url_patterns: smallvec![UrlPattern::prefix("/api/")],
             header_matchers: smallvec![],
@@ -567,6 +576,7 @@ fn test_complex_priority_matching() {
         request_transforms: None,
 
         request: RequestMatcher {
+            host: None,
             methods: smallvec![Method::GET],
             url_patterns: smallvec![UrlPattern::prefix("/api/")],
             header_matchers: smallvec![],

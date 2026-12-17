@@ -299,16 +299,18 @@ pub async fn handle_request(
 ) -> axum::response::Response {
     use axum::extract::FromRequestParts;
 
-    let method = req.method().clone();
-    let uri = req.uri().clone();
-    let headers = req.headers().clone();
-
-    if is_ws_upgrade(&method, &headers) {
+    if is_ws_upgrade(req.method(), req.headers()) {
         // Upgrade requests carry no body; match first, extract second
         // (WebSocketUpgrade is FromRequestParts, so a matched request
         // can still be reassembled if extraction fails).
         let ws_match = matcher
-            .find_match(&method, uri.path(), uri.query(), &headers, None)
+            .find_match(
+                req.method(),
+                req.uri().path(),
+                req.uri().query(),
+                req.headers(),
+                None,
+            )
             .filter(|m| {
                 m.mock
                     .streaming
@@ -324,9 +326,9 @@ pub async fn handle_request(
                 return crate::server::ws::upgrade_response(
                     upgrade,
                     mock_match,
-                    &method,
-                    &uri,
-                    &headers,
+                    &parts.method,
+                    &parts.uri,
+                    &parts.headers,
                     &matcher.streaming_connections(),
                 );
             }
@@ -346,13 +348,9 @@ async fn buffered_respond(
     matcher: &MockMatcher,
     req: axum::extract::Request,
 ) -> axum::response::Response {
-    let method = req.method().clone();
-    let uri = req.uri().clone();
-    let headers = req.headers().clone();
+    let (parts, body) = req.into_parts();
 
-    let body_bytes = axum::body::to_bytes(req.into_body(), 10 * 1024 * 1024)
-        .await
-        .ok();
+    let body_bytes = axum::body::to_bytes(body, 10 * 1024 * 1024).await.ok();
     let body_ref = body_bytes
         .as_ref()
         .filter(|b| !b.is_empty())
@@ -360,10 +358,10 @@ async fn buffered_respond(
 
     respond(
         matcher,
-        &method,
-        uri.path(),
-        uri.query(),
-        &headers,
+        &parts.method,
+        parts.uri.path(),
+        parts.uri.query(),
+        &parts.headers,
         body_ref,
     )
     .await
@@ -474,10 +472,11 @@ pub async fn respond(
     // and re-matches, so the next candidate (or the 404) gets the request
     // (MSW semantics). Bounded by the number of registered mocks.
     let mut exclude: Vec<String> = Vec::new();
+    let req = crate::types::MockRequest::new(method, path, query, headers, body);
 
     loop {
-        let Some(mock_match) =
-            matcher.find_match_excluding(method, path, query, headers, body, &exclude)
+        let Some((mock_match, compiled_headers)) =
+            matcher.find_match_request_with_headers(&req, &exclude)
         else {
             return unmatched(matcher, method, path, query, headers, body, false);
         };
@@ -565,20 +564,12 @@ pub async fn respond(
                     return network_error_response(mock_def.id.as_str());
                 }
                 let status = resp.status.unwrap_or(mock_def.response.status);
-                let mut response = http::Response::builder().status(status);
-                for (key, value) in &mock_def.response.headers {
-                    response = response.header(key.as_str(), value.as_str());
-                }
-                resp.append_headers(response)
-                    .header("X-Mock-Id", mock_def.id.as_str())
-                    .body(Body::from(resp.body))
-                    .unwrap_or_else(|_| {
-                        (
-                            http::StatusCode::INTERNAL_SERVER_ERROR,
-                            "Response build error",
-                        )
-                            .into_response()
-                    })
+                let mut out_headers = compiled_headers;
+                resp.append_to_header_map(&mut out_headers);
+                let mut out = http::Response::new(Body::from(resp.body));
+                *out.status_mut() = status;
+                *out.headers_mut() = out_headers;
+                out
             }
             Err(e) => {
                 let body = serde_json::json!({

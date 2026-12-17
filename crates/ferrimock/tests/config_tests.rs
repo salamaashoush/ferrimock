@@ -300,6 +300,7 @@ async fn test_into_mock_definitions_with_dir() {
             scope: None,
             vars: None,
             match_config: Some(MatchConfig {
+                host: None,
                 method: Some("GET".to_string()),
                 methods: vec![],
                 url: Some("/test".to_string()),
@@ -397,6 +398,7 @@ async fn test_mock_config_missing_return() {
         scope: None,
         vars: None,
         match_config: Some(MatchConfig {
+            host: None,
             method: Some("GET".to_string()),
             methods: vec![],
             url: Some("/test".to_string()),
@@ -1662,6 +1664,7 @@ fn test_request_config_invalid_header_name() {
     );
 
     let config = RequestConfig {
+        host: None,
         methods: vec![],
         url_patterns: vec![],
         headers,
@@ -1687,6 +1690,7 @@ fn test_request_config_query_matchers() {
     query.insert("limit".to_string(), "10".to_string());
 
     let config = RequestConfig {
+        host: None,
         methods: vec![],
         url_patterns: vec![],
         headers: FxHashMap::default(),
@@ -1837,6 +1841,7 @@ async fn test_body_file_with_config_dir() {
         scope: None,
         vars: None,
         match_config: Some(MatchConfig {
+            host: None,
             method: Some("GET".to_string()),
             methods: vec![],
             url: Some("/test".to_string()),
@@ -1884,6 +1889,7 @@ async fn test_body_file_not_found_fallback() {
         scope: None,
         vars: None,
         match_config: Some(MatchConfig {
+            host: None,
             method: Some("GET".to_string()),
             methods: vec![],
             url: Some("/test".to_string()),

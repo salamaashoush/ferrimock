@@ -30,6 +30,7 @@ fn create_mock(id: &str, method: &str, url: &str, status: u16, body: &str) -> Mo
         once: false,
         scope: None,
         match_config: Some(MatchConfig {
+            host: None,
             method: None,
             methods: vec![method.to_string()],
             url: Some(format!("exact:{url}")),

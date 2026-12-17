@@ -34,6 +34,7 @@ axum = { workspace = true }
 
 # Utilities
 bytes = { workspace = true }
+parking_lot = { workspace = true }
 urlencoding = { workspace = true }
 rustc-hash = { workspace = true }
 regex = { workspace = true }

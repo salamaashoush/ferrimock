@@ -243,6 +243,8 @@ fn is_sensitive_query_param(name: &str) -> bool {
 
 /// A recorded request line reduced to what a mock matches on.
 struct UrlMatch {
+    /// Optional host captured in `HostScoped` / `FullOrigin` modes.
+    host: Option<String>,
     /// Everything before the query string.
     base: String,
     /// The query to match as part of the URL, as recorded.
@@ -294,6 +296,7 @@ fn pin_query(query: &str) -> Option<FxHashMap<String, String>> {
 /// Two recordings with the same key are indistinguishable to the matcher: no
 /// request can select one over the other.
 pub(crate) type MatchKey = (
+    Option<String>,
     Vec<String>,
     Vec<String>,
     Option<String>,
@@ -326,7 +329,14 @@ pub(crate) fn match_key(mock: &MockConfig) -> Option<MatchKey> {
         .map(|(name, value)| (name.clone(), value.to_string()))
         .collect();
     body.sort_unstable();
-    Some((m.methods.clone(), m.urls.clone(), graphql, pinned, body))
+    Some((
+        m.host.clone(),
+        m.methods.clone(),
+        m.urls.clone(),
+        graphql,
+        pinned,
+        body,
+    ))
 }
 
 /// Whether two recordings of the same request were answered the same way.
@@ -435,6 +445,18 @@ fn should_use_file_body(body: &str, content_type: Option<&str>, threshold: usize
     false
 }
 
+/// How recorded HAR URLs are converted into mock matchers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UrlMatchingMode {
+    /// Match relative path only (origin-agnostic; default when `normalize_urls` is true).
+    PathOnly,
+    /// Match relative path + normalized host (`match.host`, eliding default `:80`/`:443`).
+    /// Ideal for multi-origin browser/proxy replay without collapsing two hosts onto one path.
+    HostScoped,
+    /// Match relative path + full authority (`host[:port]` preserved verbatim).
+    FullOrigin,
+}
+
 /// Options for loading HAR files
 #[derive(Clone)]
 pub struct HarLoadOptions {
@@ -444,8 +466,12 @@ pub struct HarLoadOptions {
     pub exclude_redirects: bool,
     /// Strip browser-specific headers
     pub strip_browser_headers: bool,
-    /// Convert absolute URLs to relative paths (default: true)
+    /// Convert absolute URLs to relative paths (default: true).
+    /// Superseded when [`Self::url_matching`] is `Some(...)`.
     pub normalize_urls: bool,
+    /// Explicit multi-origin URL matching strategy. When `None`, falls back to
+    /// `normalize_urls` for backward compatibility.
+    pub url_matching: Option<UrlMatchingMode>,
     /// Domain filter: only include entries from allowed domains.
     /// When None, all domains are included.
     pub domain_filter: Option<Arc<dyn DomainFilter>>,
@@ -486,6 +512,7 @@ impl Default for HarLoadOptions {
             exclude_redirects: true,
             strip_browser_headers: true,
             normalize_urls: true,
+            url_matching: None,
             domain_filter: None,
             exclude_static_assets: true,
             strip_sensitive_headers: true,
@@ -507,6 +534,7 @@ impl std::fmt::Debug for HarLoadOptions {
             .field("exclude_redirects", &self.exclude_redirects)
             .field("strip_browser_headers", &self.strip_browser_headers)
             .field("normalize_urls", &self.normalize_urls)
+            .field("url_matching", &self.url_matching)
             .field("domain_filter", &self.domain_filter.is_some())
             .field("exclude_static_assets", &self.exclude_static_assets)
             .field("strip_sensitive_headers", &self.strip_sensitive_headers)
@@ -554,12 +582,19 @@ impl HarLoader {
     /// Load HAR file and convert to mock definitions
     pub async fn load_from_file(&self, path: impl AsRef<Path>) -> Result<Vec<MockConfig>> {
         let content = tokio::fs::read_to_string(path.as_ref()).await?;
-        let har = parse_har(&content)?;
+        self.load_from_str(&content).await
+    }
 
+    /// Parse HAR JSON from an in-memory string and convert to mock definitions
+    /// without touching the filesystem.
+    pub async fn load_from_str(&self, content: &str) -> Result<Vec<MockConfig>> {
+        let har = parse_har(content)?;
         let mut mocks = self.convert_har_to_mocks(har).await?;
         // Chrome's `_webSocketMessages` extension is not in the har
-        // crate's schema — recover it from the raw JSON.
-        mocks.extend(self.convert_websocket_entries(&content)?);
+        // crate's schema — recover it from the raw JSON only when present.
+        if content.contains("_webSocketMessages") {
+            mocks.extend(self.convert_websocket_entries(content)?);
+        }
         Ok(mocks)
     }
 
@@ -681,7 +716,7 @@ impl HarLoader {
     ///
     /// Returns None if the domain is filtered out.
     fn url_match(&self, raw_url: &str) -> Option<UrlMatch> {
-        let (base, raw_query) = if let Ok(parsed) = Url::parse(raw_url)
+        let (matched_host, base, raw_query) = if let Ok(parsed) = Url::parse(raw_url)
             && let Some(host) = parsed.host_str()
         {
             if let Some(ref filter) = self.options.domain_filter
@@ -689,23 +724,49 @@ impl HarLoader {
             {
                 return None;
             }
-            if self.options.normalize_urls {
-                // `Url::path` and `Url::query` both hand back the string as it
-                // was written, which is what keeps the pattern comparable with
-                // the request line a server later receives.
-                (
+            let authority = match parsed.port() {
+                Some(port) => format!("{host}:{port}"),
+                None => host.to_string(),
+            };
+            match self.options.url_matching {
+                Some(UrlMatchingMode::PathOnly) => (
+                    None,
                     parsed.path().to_string(),
                     parsed.query().map(str::to_string),
-                )
-            } else {
-                split_request_line(raw_url)
+                ),
+                Some(UrlMatchingMode::HostScoped) => (
+                    Some(crate::types::normalize_host(&authority).into_owned()),
+                    parsed.path().to_string(),
+                    parsed.query().map(str::to_string),
+                ),
+                Some(UrlMatchingMode::FullOrigin) => (
+                    Some(authority.to_ascii_lowercase()),
+                    parsed.path().to_string(),
+                    parsed.query().map(str::to_string),
+                ),
+                None if self.options.normalize_urls => {
+                    // `Url::path` and `Url::query` both hand back the string as it
+                    // was written, which is what keeps the pattern comparable with
+                    // the request line a server later receives.
+                    (
+                        None,
+                        parsed.path().to_string(),
+                        parsed.query().map(str::to_string),
+                    )
+                }
+                None => {
+                    let (b, q) = split_request_line(raw_url);
+                    (None, b, q)
+                }
             }
         } else {
-            split_request_line(raw_url)
+            let (b, q) = split_request_line(raw_url);
+            (None, b, q)
         };
 
         let Some(raw_query) = raw_query else {
             return Some(UrlMatch {
+                host: matched_host,
                 base,
                 query: None,
                 pinned: FxHashMap::default(),
@@ -717,6 +778,7 @@ impl HarLoader {
         // itself and matching it whole is exact.
         if kept == raw_query {
             return Some(UrlMatch {
+                host: matched_host,
                 base,
                 query: (!raw_query.is_empty()).then_some(raw_query),
                 pinned: FxHashMap::default(),
@@ -730,6 +792,7 @@ impl HarLoader {
         // what the recording actually established and ignores the credential.
         match pin_query(&kept) {
             Some(pinned) => Some(UrlMatch {
+                host: matched_host,
                 base,
                 query: None,
                 pinned,
@@ -738,6 +801,7 @@ impl HarLoader {
             // meaning, so the redacted request line stays — narrower than the
             // recording, never wider.
             None => Some(UrlMatch {
+                host: matched_host,
                 base,
                 query: (!kept.is_empty()).then(|| kept.into_owned()),
                 pinned: FxHashMap::default(),
@@ -786,6 +850,7 @@ impl HarLoader {
         let Some(url_match) = self.url_match(&entry.request.url) else {
             return Ok(None);
         };
+        let matched_host = url_match.host.clone();
         let pinned_query = url_match.pinned.clone();
         // An exact pattern that names no query still matches a request that
         // carries one, so a recording of the bare endpoint would answer every
@@ -845,6 +910,7 @@ impl HarLoader {
                 methods: vec![entry.request.method.clone()],
                 url: None,
                 urls: vec![url_pattern],
+                host: matched_host,
                 headers: FxHashMap::default(),
                 query: pinned_query,
                 body: FxHashMap::default(),
@@ -939,6 +1005,7 @@ impl HarLoader {
                     methods: vec!["GET".to_string()],
                     url: None,
                     urls: vec![format!("exact:{normalized_url}")],
+                    host: None,
                     headers: FxHashMap::default(),
                     query: FxHashMap::default(),
                     body: FxHashMap::default(),

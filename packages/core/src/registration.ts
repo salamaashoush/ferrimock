@@ -94,6 +94,44 @@ async function responseToEngine(
   };
 }
 
+function stashResponseFast(response: Response): HandlerResponse {
+  if (response.type === "error") {
+    return { status: 0, headers: { [NETWORK_ERROR_HEADER]: "1" } };
+  }
+  // Interceptor lane: deliver the original Response directly from the stash,
+  // so we only marshal Set-Cookie (for the virtual cookie jar) + the stash ID.
+  const headers: Record<string, string> = {
+    [STREAM_ID_HEADER]: stashResponse(response),
+  };
+  const setCookies = response.headers.getSetCookie?.();
+  if (setCookies && setCookies.length > 0) {
+    headers["set-cookie"] = setCookies.join("\n");
+  }
+  return {
+    status: response.status,
+    statusText: response.statusText || undefined,
+    headers,
+  };
+}
+
+function normalizeResultSync(
+  result: unknown
+): HandlerResponse | null | Promise<HandlerResponse | null> {
+  if (result === undefined || result === null) {
+    return null; // fall-through
+  }
+  if (isPassthrough(result)) {
+    return { headers: { [PASSTHROUGH_HEADER]: "1" } };
+  }
+  if (result instanceof Response) {
+    if (isInterceptorActive()) {
+      return stashResponseFast(result);
+    }
+    return responseToEngine(result, false);
+  }
+  return result as HandlerResponse;
+}
+
 /** @internal Shared with the sse() factory, which builds its own
  * Response instead of going through wrapResolver. */
 export async function normalizeResult(
@@ -107,6 +145,9 @@ export async function normalizeResult(
     return { headers: { [PASSTHROUGH_HEADER]: "1" } };
   }
   if (result instanceof Response) {
+    if (!forceBuffer && isInterceptorActive()) {
+      return stashResponseFast(result);
+    }
     return responseToEngine(result, forceBuffer);
   }
   return result as HandlerResponse;
@@ -137,7 +178,21 @@ function wrapResolver(resolver: Resolver): Resolver {
       return step.done ? lastValue : null;
     };
   }
-  return async (info: unknown) => normalizeResult(await resolver(info));
+  // Keep synchronous resolvers synchronous so NAPI invokes them directly on
+  // the JS thread without creating a Promise per request.
+  return (info: unknown) => {
+    const result = resolver(info);
+    if (
+      result !== null &&
+      result !== undefined &&
+      typeof (result as PromiseLike<unknown>).then === "function"
+    ) {
+      return (result as Promise<unknown>).then((resolved) =>
+        normalizeResult(resolved, false)
+      );
+    }
+    return normalizeResultSync(result);
+  };
 }
 
 function wrapNamespace<T extends object>(ns: T): T {

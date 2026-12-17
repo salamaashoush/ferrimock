@@ -23,7 +23,11 @@ import {
   STREAM_ID_HEADER,
 } from "./msw-compat.js";
 import { setInterceptorActive, takeResponse } from "./stream-stash.js";
-import { mergeStoredCookies, storeResponseCookies } from "./cookie-store.js";
+import {
+  hasStoredCookies,
+  mergeStoredCookies,
+  storeResponseCookies,
+} from "./cookie-store.js";
 import { LifecycleEvents } from "./events.js";
 
 interface MatchedResult {
@@ -57,6 +61,49 @@ type MatchOutcome =
   | { kind: "match"; response: MatchedResult }
   | { kind: "passthrough" }
   | { kind: "unhandled" };
+
+/** Fast zero-URL-allocation parser for standard http(s) URL strings. */
+function splitHttpUrlFast(
+  url: string
+): { host: string; path: string; query: string | undefined } | null {
+  let start: number;
+  if (url.startsWith("https://")) {
+    start = 8;
+  } else if (url.startsWith("http://")) {
+    start = 7;
+  } else {
+    return null;
+  }
+  // Bail out to full URL parser for auth, backslashes, or dot-segments.
+  if (url.includes("@", start) || url.includes("\\", start) || url.includes("/..", start)) {
+    return null;
+  }
+  const hashIdx = url.indexOf("#", start);
+  const end = hashIdx === -1 ? url.length : hashIdx;
+  const qIdx = url.indexOf("?", start);
+  const pathEnd = qIdx !== -1 && qIdx < end ? qIdx : end;
+  const slashIdx = url.indexOf("/", start);
+  let host: string;
+  let path: string;
+  if (slashIdx === -1 || slashIdx >= pathEnd) {
+    host = url.slice(start, pathEnd).toLowerCase();
+    path = "/";
+  } else {
+    host = url.slice(start, slashIdx).toLowerCase();
+    path = url.slice(slashIdx, pathEnd);
+  }
+  const query =
+    qIdx !== -1 && qIdx + 1 < end ? url.slice(qIdx + 1, end) : undefined;
+  return { host, path, query };
+}
+
+function isThenable(v: unknown): v is PromiseLike<unknown> {
+  return (
+    v !== null &&
+    v !== undefined &&
+    typeof (v as PromiseLike<unknown>).then === "function"
+  );
+}
 
 /**
  * Build a Response from an engine match: applies statusText and splits
@@ -285,10 +332,74 @@ export class FerrimockInterceptor {
     const stashed = takeResponse(match.headers[STREAM_ID_HEADER]);
     if (stashed) {
       delete match.headers[STREAM_ID_HEADER];
+      // Hydrate headers from the stashed Response (skipped on the fetch fast path).
+      stashed.headers.forEach((value, key) => {
+        if (key !== "set-cookie" && match.headers[key] === undefined) {
+          match.headers[key] = value;
+        }
+      });
       match.body = new Uint8Array(await stashed.arrayBuffer());
       match.statusText ??= stashed.statusText || undefined;
     }
     return match;
+  }
+
+  private finalizeMatch(
+    match: MatchedResult | null,
+    cookieHost?: string
+  ): MatchOutcome {
+    if (!match) {
+      return { kind: "unhandled" };
+    }
+    this.usedMockIds.add(match.mockId);
+    if (match.headers[PASSTHROUGH_HEADER] === "1") {
+      return { kind: "passthrough" };
+    }
+    if (cookieHost) {
+      const setCookie = match.headers["set-cookie"];
+      if (setCookie) {
+        storeResponseCookies(cookieHost, setCookie.split("\n"));
+      }
+    }
+    return { kind: "match", response: match };
+  }
+
+  /**
+   * Sync-first variant of `resolveRequest`: returns a `MatchOutcome` directly
+   * (zero Promise / Tokio hop) when the match and handler complete synchronously.
+   * @internal
+   */
+  resolveRequestFast(
+    method: string,
+    path: string,
+    query?: string,
+    headers?: Record<string, string>,
+    body?: string | Uint8Array,
+    requestId?: string,
+    host?: string
+  ): MatchOutcome | Promise<MatchOutcome> {
+    const cookieHost = host ?? headers?.host;
+    if (cookieHost && hasStoredCookies()) {
+      const cookie = mergeStoredCookies(cookieHost, headers?.cookie);
+      if (cookie !== undefined && cookie !== headers?.cookie) {
+        headers = { ...(headers ?? { host: cookieHost }), cookie };
+      }
+    }
+
+    const raw = (this.server as any).matchRequestFast(
+      method,
+      path,
+      query ?? null,
+      headers ?? null,
+      body ?? null,
+      requestId ?? null,
+      cookieHost ?? null
+    ) as MatchedResult | Promise<MatchedResult | null> | null;
+
+    if (isThenable(raw)) {
+      return Promise.resolve(raw).then((m) => this.finalizeMatch(m, cookieHost));
+    }
+    return this.finalizeMatch(raw, cookieHost);
   }
 
   /**
@@ -305,46 +416,16 @@ export class FerrimockInterceptor {
     requestId?: string,
     host?: string
   ): Promise<MatchOutcome> {
-    // Virtual cookie jar (MSW parity): stored cookies ride along on the
-    // Cookie header so resolvers see them in `cookies`.
-    const cookieHost = host ?? headers?.host;
-    if (cookieHost) {
-      const cookie = mergeStoredCookies(cookieHost, headers?.cookie);
-      if (cookie !== undefined && cookie !== headers?.cookie) {
-        headers = { ...(headers ?? { host: cookieHost }), cookie };
-      }
-    }
-
-    // No fall-through loop here: the native resolver walks the whole candidate
-    // chain on the JS thread and returns the first real response, or null when
-    // every candidate fell through. Looping on this side cost a full
-    // `matchRequest` round trip per level — measured at ~28us against the
-    // ~90ns the repeated matching itself takes.
-    {
-      const match = await this.server.matchRequest(
-        method,
-        path,
-        query ?? null,
-        headers ?? null,
-        body ?? null,
-        requestId ?? null,
-        null
-      );
-      if (!match) {
-        return { kind: "unhandled" };
-      }
-      this.usedMockIds.add(match.mockId);
-      if (match.headers[PASSTHROUGH_HEADER] === "1") {
-        return { kind: "passthrough" };
-      }
-      if (cookieHost) {
-        const setCookie = match.headers["set-cookie"];
-        if (setCookie) {
-          storeResponseCookies(cookieHost, setCookie.split("\n"));
-        }
-      }
-      return { kind: "match", response: match };
-    }
+    const res = this.resolveRequestFast(
+      method,
+      path,
+      query,
+      headers,
+      body,
+      requestId,
+      host
+    );
+    return isThenable(res) ? await res : res;
   }
 
   // ===== Patch fetch + XHR =====
@@ -372,29 +453,116 @@ export class FerrimockInterceptor {
       input: RequestInfo | URL,
       init?: RequestInit
     ): Promise<Response> {
-      const request = new Request(input, init);
       const requestId = nextRequestId();
 
+      let currentRequest: Request | null = null;
+      let startHop = 0;
+
+      // Ultra-fast path for plain `fetch("https://...")` with no lifecycle
+      // listeners and no custom init: avoids constructing `new Request(...)`,
+      // `new URL(...)`, or `AbortSignal` listeners on synchronous hits.
+      if (
+        typeof input === "string" &&
+        init === undefined &&
+        !self.events.hasListeners &&
+        self.cachedMockCount > 0
+      ) {
+        const parsed = splitHttpUrlFast(input);
+        if (parsed) {
+          const headers = self.cachedNeedsHeaders
+            ? { host: parsed.host }
+            : undefined;
+          try {
+            const fastRes = self.resolveRequestFast(
+              "GET",
+              parsed.path,
+              parsed.query,
+              headers,
+              undefined,
+              requestId,
+              parsed.host
+            );
+            const outcome = isThenable(fastRes) ? await fastRes : fastRes;
+            if (outcome.kind === "match") {
+              const match = outcome.response;
+              if (match.headers[NETWORK_ERROR_HEADER] === "1") {
+                throw new TypeError("Failed to fetch");
+              }
+              const response = toResponse(match);
+              const location = REDIRECT_STATUSES.has(match.status)
+                ? response.headers.get("location")
+                : null;
+              if (!location) {
+                return response;
+              }
+              // Follow redirect from hop 1 without double-matching hop 0.
+              const nextUrl = new URL(location, input).toString();
+              currentRequest = new Request(nextUrl, { method: "GET" });
+              startHop = 1;
+            } else if (outcome.kind === "passthrough") {
+              return originalFetch(input);
+            } else {
+              // Unhandled: build Request only when needed by strategy.
+              const req = new Request(input);
+              self.handleUnhandled(req);
+              return originalFetch(req);
+            }
+          } catch (error) {
+            if (
+              error instanceof TypeError &&
+              error.message === "Failed to fetch"
+            ) {
+              throw error;
+            }
+            if (
+              error instanceof Error &&
+              error.message.startsWith("[ferrimock] Unhandled ")
+            ) {
+              throw error;
+            }
+            const err = error as Error;
+            return new Response(
+              JSON.stringify({
+                name: err.name ?? "Error",
+                message: err.message ?? String(error),
+                stack: err.stack,
+              }),
+              {
+                status: 500,
+                statusText: "Unhandled Exception",
+                headers: { "content-type": "application/json" },
+              }
+            );
+          }
+        }
+      }
+
+      const request = currentRequest ?? new Request(input, init);
+      const userSignal =
+        init?.signal ?? (input instanceof Request ? input.signal : undefined);
+
       // Bypass: requests marked with bypass header skip interception
-      if (request.headers.has(BYPASS_HEADER)) {
+      if (startHop === 0 && request.headers.has(BYPASS_HEADER)) {
         request.headers.delete(BYPASS_HEADER);
         return originalFetch(request);
       }
 
-      self.events.emit("request:start", { request, requestId });
+      if (startHop === 0) {
+        self.events.emit("request:start", { request, requestId });
 
-      // Honor an already-aborted signal before doing any work.
-      if (request.signal?.aborted) {
-        self.events.emit("request:end", { request, requestId });
-        throw new DOMException("The operation was aborted.", "AbortError");
+        // Honor an already-aborted signal before doing any work.
+        if (request.signal?.aborted) {
+          self.events.emit("request:end", { request, requestId });
+          throw new DOMException("The operation was aborted.", "AbortError");
+        }
       }
 
       const redirectMode = request.redirect ?? "follow";
-      let currentRequest = request;
+      currentRequest = request;
 
       // Redirect-following loop: a mocked 3xx with `redirect: 'follow'` (the
       // default) re-enters matching against the Location target.
-      for (let hop = 0; ; hop++) {
+      for (let hop = startHop; ; hop++) {
         // Skip all match work when nothing is registered — the request is
         // guaranteed unhandled. Reads cached state (no per-request NAPI getter).
         let outcome: MatchOutcome = { kind: "unhandled" };
@@ -429,23 +597,27 @@ export class FerrimockInterceptor {
             });
           }
 
-          const matchPromise = self.resolveRequest(
-            method,
-            path,
-            query,
-            headers,
-            body,
-            requestId,
-            url.host
-          );
-          // Reject as soon as the caller aborts, even mid-flight (delayed mocks).
           try {
-            outcome = currentRequest.signal
-              ? await Promise.race([
-                  matchPromise,
-                  abortRejection(currentRequest.signal),
-                ])
-              : await matchPromise;
+            const fastRes = self.resolveRequestFast(
+              method,
+              path,
+              query,
+              headers,
+              body,
+              requestId,
+              url.host
+            );
+            if (isThenable(fastRes)) {
+              // Reject as soon as the caller aborts, even mid-flight (delayed mocks).
+              outcome = userSignal
+                ? await Promise.race([
+                    fastRes,
+                    abortRejection(userSignal),
+                  ])
+                : await fastRes;
+            } else {
+              outcome = fastRes;
+            }
           } catch (error) {
             if (error instanceof DOMException && error.name === "AbortError") {
               self.events.emit("request:end", { request, requestId });
@@ -820,6 +992,41 @@ export class FerrimockInterceptor {
       cleanup();
       return result;
     };
+  }
+
+  /** Requests a mock has served since the last reset. */
+  matchCount(id: string): number {
+    return this.server.matchCount(id);
+  }
+
+  /** Match counts for every mock that served at least one request. */
+  matchCounts(): Array<{ mockId: string; count: number }> {
+    return this.server.matchCounts();
+  }
+
+  /** Reset every match count — call between tests. */
+  resetMatchCounts(): void {
+    this.server.resetMatchCounts();
+  }
+
+  /** Coverage report across all registered mocks. */
+  coverage(): unknown {
+    return (this.server as any).coverage();
+  }
+
+  /** Unmatched requests recorded so far. */
+  unmatched(): unknown {
+    return (this.server as any).unmatched();
+  }
+
+  /** Clear recorded unmatched requests. */
+  resetUnmatched(): void {
+    (this.server as any).resetUnmatched();
+  }
+
+  /** Assert that `id` served `expected` requests. Throws on mismatch. */
+  verify(id: string, expected: number): number {
+    return (this.server as any).verify(id, expected);
   }
 
   // ===== Unhandled request handling =====

@@ -100,21 +100,15 @@ fn build_handler_mock(
         None => SmallVec::new(), // empty = match all methods
     };
 
-    let header_matchers = match host {
-        Some(host) => SmallVec::from_elem(
-            crate::types::HeaderMatcher::exact(::http::header::HOST, host),
-            1,
-        ),
-        None => SmallVec::new(),
-    };
+    let host_matcher = host.map(crate::types::HostMatcher::exact);
 
     MockDefinition {
         id: next_handler_id(id_prefix),
         priority: 100, // High default priority for handler mocks
         request: RequestMatcher {
             methods,
+            host: host_matcher,
             url_patterns: url_pattern,
-            header_matchers,
             ..RequestMatcher::default()
         },
         response: ResponseGenerator::new(

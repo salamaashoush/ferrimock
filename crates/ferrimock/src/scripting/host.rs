@@ -318,9 +318,9 @@ fn build_mock(
 }
 
 /// Scope a `graphql.link` mock to its endpoint: exact path pattern plus a
-/// Host-header matcher for absolute URLs.
+/// first-class host matcher for absolute URLs.
 fn apply_graphql_endpoint(mock: &mut MockDefinition, endpoint: &str) {
-    use crate::types::{HeaderMatcher, UrlPattern};
+    use crate::types::{HostMatcher, UrlPattern};
 
     let (host, path) = match UrlPattern::split_absolute_url(endpoint) {
         Some((host, path)) => (Some(host), path),
@@ -328,8 +328,7 @@ fn apply_graphql_endpoint(mock: &mut MockDefinition, endpoint: &str) {
     };
     mock.request.url_patterns = smallvec::SmallVec::from_elem(UrlPattern::exact(path), 1);
     if let Some(host) = host {
-        mock.request.header_matchers =
-            smallvec::SmallVec::from_elem(HeaderMatcher::exact(http::header::HOST, host), 1);
+        mock.request.host = Some(HostMatcher::exact(host));
     }
 }
 

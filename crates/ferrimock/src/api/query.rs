@@ -166,6 +166,7 @@ mod tests {
             source_file: None,
             request_transforms: None,
             request: RequestMatcher {
+                host: None,
                 methods: smallvec![Method::GET],
                 url_patterns: smallvec![],
                 header_matchers: smallvec![],

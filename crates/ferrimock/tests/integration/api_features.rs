@@ -22,6 +22,7 @@ fn create_test_mock(id: &str, path: &str) -> MockDefinition {
         request_transforms: None,
 
         request: RequestMatcher {
+            host: None,
             methods: smallvec![Method::GET],
             url_patterns: smallvec![UrlPattern::exact(path)],
             header_matchers: smallvec![],
@@ -92,6 +93,7 @@ fn test_call_tracking_with_different_methods() {
         request_transforms: None,
 
         request: RequestMatcher {
+            host: None,
             methods: smallvec![Method::GET, Method::POST, Method::PUT],
             url_patterns: smallvec![UrlPattern::exact("/api/resource")],
             header_matchers: smallvec![],

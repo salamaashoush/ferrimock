@@ -36,6 +36,7 @@ fn create_test_mock(
         request_transforms: None,
 
         request: RequestMatcher {
+            host: None,
             methods,
             url_patterns,
             header_matchers,

@@ -32,6 +32,13 @@ export interface SetupServerApi {
   resetHandlers(...nextHandlers: AnyHandler[]): void;
   restoreHandlers(): void;
   listHandlers(): ListedHandler[];
+  matchCount(id: string): number;
+  matchCounts(): Array<{ mockId: string; count: number }>;
+  resetMatchCounts(): void;
+  coverage(): unknown;
+  unmatched(): unknown;
+  resetUnmatched(): void;
+  verify(id: string, expected: number): number;
   boundary<Args extends unknown[], R>(
     callback: (...args: Args) => R
   ): (...args: Args) => R;
@@ -72,6 +79,27 @@ export function setupServer(...handlers: AnyHandler[]): SetupServerApi {
     },
     listHandlers() {
       return interceptor.listHandlers();
+    },
+    matchCount(id: string) {
+      return interceptor.matchCount(id);
+    },
+    matchCounts() {
+      return interceptor.matchCounts();
+    },
+    resetMatchCounts() {
+      interceptor.resetMatchCounts();
+    },
+    coverage() {
+      return interceptor.coverage();
+    },
+    unmatched() {
+      return interceptor.unmatched();
+    },
+    resetUnmatched() {
+      interceptor.resetUnmatched();
+    },
+    verify(id: string, expected: number) {
+      return interceptor.verify(id, expected);
     },
     boundary(callback) {
       return interceptor.boundary(callback);

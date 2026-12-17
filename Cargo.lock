@@ -771,7 +771,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "itoa",
- "matchit",
+ "matchit 0.8.4",
  "memchr",
  "mime",
  "percent-encoding",
@@ -3873,6 +3873,7 @@ version = "0.11.0"
 dependencies = [
  "ab_glyph",
  "anyhow",
+ "arc-swap",
  "async-graphql",
  "async-graphql-parser",
  "axum",
@@ -3905,6 +3906,7 @@ dependencies = [
  "lean_string",
  "lopdf",
  "lru",
+ "matchit 0.9.2",
  "nohash-hasher",
  "notify",
  "parking_lot 0.13.0",
@@ -3996,6 +3998,7 @@ dependencies = [
  "napi",
  "napi-build",
  "napi-derive",
+ "parking_lot 0.13.0",
  "regex",
  "rustc-hash 2.1.5",
  "serde_json",
@@ -5924,6 +5927,12 @@ name = "matchit"
 version = "0.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "47e1ffaa40ddd1f3ed91f717a33c8c0ee23fff369e3aa8772b9605cc1d22f4c3"
+
+[[package]]
+name = "matchit"
+version = "0.9.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8863b587001c1b9a8a4e36008cebc6b3612cb1226fe2de94858e06092687b608"
 
 [[package]]
 name = "matrixmultiply"

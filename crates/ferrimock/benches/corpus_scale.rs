@@ -56,6 +56,7 @@ fn mock(id: usize, url: &str, once: bool, pinned: Option<(&str, &str)>) -> MockD
         source_file: None,
         request_transforms: None,
         request: RequestMatcher {
+            host: None,
             methods: smallvec![Method::GET],
             url_patterns: smallvec![UrlPattern::exact(url)],
             header_matchers: smallvec![],

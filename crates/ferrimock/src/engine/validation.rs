@@ -1813,6 +1813,7 @@ mod tests {
             vars: None,
             streaming: None,
             request: RequestMatcher {
+                host: None,
                 methods: smallvec![Method::POST],
                 url_patterns: smallvec![UrlPattern::exact("/api/users")],
                 header_matchers: smallvec![],
@@ -1844,6 +1845,7 @@ mod tests {
             vars: None,
             streaming: None,
             request: RequestMatcher {
+                host: None,
                 methods: smallvec![Method::GET],
                 url_patterns: smallvec![
                     UrlPattern::regex("^/api/users/(?P<id>[^/]+)$").expect("valid regex")
@@ -1952,6 +1954,7 @@ mod tests {
             vars: None,
             streaming: None,
             request: RequestMatcher {
+                host: None,
                 methods: smallvec![Method::GET],
                 url_patterns: smallvec![UrlPattern::exact("/api/users")],
                 header_matchers: smallvec![],
@@ -1983,6 +1986,7 @@ mod tests {
             vars: None,
             streaming: None,
             request: RequestMatcher {
+                host: None,
                 methods: smallvec![Method::GET],
                 url_patterns: smallvec![UrlPattern::exact("/api/users")],
                 header_matchers: smallvec![],
@@ -2031,6 +2035,7 @@ mod tests {
             vars: None,
             streaming: None,
             request: RequestMatcher {
+                host: None,
                 methods: smallvec![Method::GET],
                 url_patterns: smallvec![UrlPattern::exact("/api/data")],
                 header_matchers: smallvec![HeaderMatcher::exact(
@@ -2065,6 +2070,7 @@ mod tests {
             vars: None,
             streaming: None,
             request: RequestMatcher {
+                host: None,
                 methods: smallvec![Method::GET],
                 url_patterns: smallvec![UrlPattern::exact("/api/data")],
                 header_matchers: smallvec![HeaderMatcher::exact(

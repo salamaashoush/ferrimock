@@ -32,6 +32,7 @@ fn mock(
         scope: None,
         request_transforms: None,
         request: RequestMatcher {
+            host: None,
             methods: smallvec![method],
             url_patterns: smallvec![url],
             header_matchers,

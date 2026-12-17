@@ -16,29 +16,49 @@ type EventListener<T> = (data: T) => void;
 
 export class LifecycleEvents {
   private listeners = new Map<string, Set<EventListener<any>>>();
+  private listenerCount = 0;
+
+  /** O(1) check whether any lifecycle listener is currently attached. */
+  get hasListeners(): boolean {
+    return this.listenerCount > 0;
+  }
 
   on<K extends keyof LifecycleEventMap>(
     event: K,
     listener: EventListener<LifecycleEventMap[K]>
   ): void {
-    if (!this.listeners.has(event)) {
-      this.listeners.set(event, new Set());
+    let set = this.listeners.get(event);
+    if (!set) {
+      set = new Set();
+      this.listeners.set(event, set);
     }
-    this.listeners.get(event)!.add(listener);
+    const before = set.size;
+    set.add(listener);
+    if (set.size > before) {
+      this.listenerCount++;
+    }
   }
 
   removeListener<K extends keyof LifecycleEventMap>(
     event: K,
     listener: EventListener<LifecycleEventMap[K]>
   ): void {
-    this.listeners.get(event)?.delete(listener);
+    const set = this.listeners.get(event);
+    if (set && set.delete(listener)) {
+      this.listenerCount--;
+    }
   }
 
   removeAllListeners(event?: keyof LifecycleEventMap): void {
     if (event) {
-      this.listeners.delete(event);
+      const set = this.listeners.get(event);
+      if (set) {
+        this.listenerCount -= set.size;
+        this.listeners.delete(event);
+      }
     } else {
       this.listeners.clear();
+      this.listenerCount = 0;
     }
   }
 

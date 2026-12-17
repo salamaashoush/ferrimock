@@ -133,6 +133,7 @@ thiserror = { workspace = true }
 tracing = { workspace = true }
 
 # Utilities
+arc-swap = { workspace = true }
 bytes = { workspace = true }
 jiff = { workspace = true }
 dashmap = { workspace = true }
@@ -142,6 +143,7 @@ har = { workspace = true }
 json-patch = { workspace = true }
 lean_string = { workspace = true }
 lru = { workspace = true }
+matchit = { workspace = true }
 nohash-hasher = { workspace = true }
 parking_lot = { workspace = true }
 regex = { workspace = true }

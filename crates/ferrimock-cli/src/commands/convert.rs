@@ -84,6 +84,7 @@ pub async fn convert_har(opts: ConvertHarOptions) -> anyhow::Result<()> {
         exclude_redirects: opts.exclude_redirects,
         strip_browser_headers: opts.strip_browser_headers,
         normalize_urls: opts.normalize_urls,
+        url_matching: None,
         domain_filter,
         exclude_static_assets: opts.exclude_static_assets,
         strip_sensitive_headers: opts.strip_sensitive_headers,

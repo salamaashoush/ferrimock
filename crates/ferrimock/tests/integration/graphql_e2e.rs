@@ -54,6 +54,7 @@ fn test_e2e_basic_query_matching() {
         request_transforms: None,
 
         request: RequestMatcher {
+            host: None,
             methods: smallvec![Method::POST],
             url_patterns: smallvec![UrlPattern::exact("/graphql")],
             header_matchers: smallvec![],
@@ -130,6 +131,7 @@ fn test_e2e_mutation_with_variables() {
         request_transforms: None,
 
         request: RequestMatcher {
+            host: None,
             methods: smallvec![Method::POST],
             url_patterns: smallvec![UrlPattern::exact("/graphql")],
             header_matchers: smallvec![],
@@ -215,6 +217,7 @@ fn test_e2e_introspection_query() {
         request_transforms: None,
 
         request: RequestMatcher {
+            host: None,
             methods: smallvec![Method::POST],
             url_patterns: smallvec![UrlPattern::exact("/graphql")],
             header_matchers: smallvec![],
@@ -284,6 +287,7 @@ fn test_e2e_priority_based_error_handling() {
         request_transforms: None,
 
         request: RequestMatcher {
+            host: None,
             methods: smallvec![Method::POST],
             url_patterns: smallvec![UrlPattern::exact("/graphql")],
             header_matchers: smallvec![],
@@ -332,6 +336,7 @@ fn test_e2e_priority_based_error_handling() {
         request_transforms: None,
 
         request: RequestMatcher {
+            host: None,
             methods: smallvec![Method::POST],
             url_patterns: smallvec![UrlPattern::exact("/graphql")],
             header_matchers: smallvec![],
@@ -427,6 +432,7 @@ fn test_e2e_subscription_matching() {
         request_transforms: None,
 
         request: RequestMatcher {
+            host: None,
             methods: smallvec![Method::POST],
             url_patterns: smallvec![UrlPattern::exact("/graphql")],
             header_matchers: smallvec![],
@@ -502,6 +508,7 @@ fn test_e2e_apollo_client_headers() {
         request_transforms: None,
 
         request: RequestMatcher {
+            host: None,
             methods: smallvec![Method::POST],
             url_patterns: smallvec![UrlPattern::exact("/graphql")],
             header_matchers: smallvec![ferrimock::engine::HeaderMatcher::present(
@@ -565,6 +572,7 @@ fn test_e2e_variable_based_routing() {
         request_transforms: None,
 
         request: RequestMatcher {
+            host: None,
             methods: smallvec![Method::POST],
             url_patterns: smallvec![UrlPattern::exact("/graphql")],
             header_matchers: smallvec![],
@@ -613,6 +621,7 @@ fn test_e2e_variable_based_routing() {
         request_transforms: None,
 
         request: RequestMatcher {
+            host: None,
             methods: smallvec![Method::POST],
             url_patterns: smallvec![UrlPattern::exact("/graphql")],
             header_matchers: smallvec![],
@@ -660,6 +669,7 @@ fn test_e2e_variable_based_routing() {
         request_transforms: None,
 
         request: RequestMatcher {
+            host: None,
             methods: smallvec![Method::POST],
             url_patterns: smallvec![UrlPattern::exact("/graphql")],
             header_matchers: smallvec![],

@@ -176,6 +176,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 # Utilities
+arc-swap = "1.9"
 bytes = "1.12"
 jiff = { version = "1", features = ["serde"] }
 dashmap = "6.2"
@@ -185,6 +186,7 @@ har = "0.9"
 json-patch = "6.0"
 lean_string = { version = "0.8", features = ["serde"] }
 lru = "0.19"
+matchit = "0.9"
 nohash-hasher = "0.2"
 notify = "9.0"
 parking_lot = "0.13"

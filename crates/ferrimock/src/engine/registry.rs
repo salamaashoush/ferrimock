@@ -4,28 +4,20 @@
 //! shared by refcount clone, and the elements are already `Arc`. Allow rc_buffer.
 #![allow(clippy::rc_buffer)]
 
+use super::routing::{RoutingSnapshot, exact_path_hash, method_bucket_index};
 use super::scope::{ScopeInfo, ScopeManager};
 use crate::core::PersistenceStore;
 use crate::engine::types::LeanString;
 use crate::engine::types::MockDefinition;
 use crate::recorder::RecordedInteraction;
+use arc_swap::ArcSwap;
 use dashmap::DashMap;
-use nohash_hasher::BuildNoHashHasher;
 use parking_lot::{Mutex, RwLock};
-use rustc_hash::{FxHashMap, FxHasher};
+use rustc_hash::FxHashMap;
 use serde::Serialize;
-#[allow(clippy::disallowed_types)]
-use std::collections::HashMap;
 use std::collections::VecDeque;
-use std::hash::{Hash, Hasher};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-
-/// Type alias for the exact match index: hash(method, path) -> highest-priority mock.
-/// Uses pre-computed u64 hash keys with nohash-hasher (zero-cost hashing for pre-hashed keys).
-/// std HashMap is required here because FxHashMap doesn't support custom hashers.
-#[allow(clippy::disallowed_types)]
-type ExactMatchIndex = HashMap<u64, Arc<MockDefinition>, BuildNoHashHasher<u64>>;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 /// Suffixes marking an OpenAPI document written in an ordinary data format.
 ///
@@ -40,16 +32,6 @@ fn is_openapi_document(path: &std::path::Path) -> bool {
         .and_then(|name| name.to_str())
         .map(str::to_ascii_lowercase)
         .is_some_and(|name| OPENAPI_SUFFIXES.iter().any(|suffix| name.ends_with(suffix)))
-}
-
-/// Compute a hash key for (method, path) pairs without allocating.
-#[inline]
-fn exact_match_key(method: &str, path: &str) -> u64 {
-    let mut hasher = FxHasher::default();
-    method.hash(&mut hasher);
-    0u8.hash(&mut hasher);
-    path.hash(&mut hasher);
-    hasher.finish()
 }
 
 /// Options for [`MockRegistry::load_from_directory_with`].
@@ -113,65 +95,14 @@ impl MockCall {
     }
 }
 
-/// Cached sorted list of enabled mocks
-/// Uses a version counter to track invalidation
-struct SortedMocksCache {
-    /// Cached sorted mocks (highest priority first), shared via Arc so readers
-    /// clone only a refcount, never the Vec.
-    mocks: RwLock<Arc<Vec<Arc<MockDefinition>>>>,
-    /// Version counter for cache invalidation
-    version: AtomicU64,
-    /// Version of the mocks DashMap when cache was last built
-    cached_version: AtomicU64,
-}
-
-impl SortedMocksCache {
-    fn new() -> Self {
-        Self {
-            mocks: RwLock::new(Arc::new(Vec::new())),
-            version: AtomicU64::new(0),
-            // u64::MAX never equals the initial version (0) → forces first build,
-            // so a legitimately empty result is still cached correctly afterwards.
-            cached_version: AtomicU64::new(u64::MAX),
-        }
-    }
-
-    /// Increment version to invalidate cache
-    #[inline]
-    fn invalidate(&self) {
-        self.version.fetch_add(1, Ordering::Release);
-    }
-
-    /// Get cached mocks if still valid, otherwise None. Clones only the outer Arc.
-    fn get_if_valid(&self) -> Option<Arc<Vec<Arc<MockDefinition>>>> {
-        let current_version = self.version.load(Ordering::Acquire);
-        let cached_version = self.cached_version.load(Ordering::Acquire);
-
-        if current_version == cached_version {
-            return Some(Arc::clone(&self.mocks.read()));
-        }
-        None
-    }
-
-    /// Update the cache with new sorted mocks
-    fn update(&self, mocks: Arc<Vec<Arc<MockDefinition>>>) {
-        let current_version = self.version.load(Ordering::Acquire);
-        {
-            let mut guard = self.mocks.write();
-            *guard = mocks;
-        }
-        self.cached_version
-            .store(current_version, Ordering::Release);
-    }
-}
-
 /// Registry for managing mock definitions and recordings
-/// - mocks: `Vec<MockDefinition>` (we use DashMap for concurrency)
-/// - recordings: DashMap<String, RecordedInteraction>
-/// - scopes: ScopeManager for test isolation
-/// - enabled: AtomicBool
-/// - call_tracking: DashMap for tracking mock calls (per-mock opt-in)
-/// - persistence_store: PersistenceStore for cross-request state
+/// - mocks: `DashMap<LeanString, Arc<MockDefinition>>`
+/// - routing_snapshot: wait-free `ArcSwap<RoutingSnapshot>` compiled on demand
+/// - recordings: `DashMap<String, RecordedInteraction>`
+/// - scopes: `ScopeManager` for test isolation
+/// - enabled: `AtomicBool`
+/// - call_tracking: `DashMap` for tracking mock calls (per-mock opt-in, gated by `tracked_mock_count`)
+/// - persistence_store: `PersistenceStore` for cross-request state
 #[derive(Clone)]
 pub struct MockRegistry {
     /// Mock definitions stored by ID (Arc'd for efficient cloning)
@@ -188,11 +119,13 @@ pub struct MockRegistry {
     enabled: Arc<AtomicBool>,
     /// Call tracking per mock ID (enabled per-mock to prevent memory leaks)
     call_tracking: Arc<DashMap<LeanString, VecDeque<MockCall>>>,
-    /// Monotonic match count per mock ID. Always on: one relaxed increment per
-    /// match, and one `u64` per mock that has ever matched. Unlike
-    /// [`MockRegistry::get_call_count`] this is a true total, so assertions
-    /// stay correct past the call-tracking window.
-    match_counts: Arc<DashMap<LeanString, AtomicU64>>,
+    /// Fast-path count of mocks with call tracking enabled. When 0, hot-path
+    /// matching skips the `call_tracking` DashMap lookup completely.
+    tracked_mock_count: Arc<AtomicUsize>,
+    /// Monotonic match count per mock ID. Always on: shared with
+    /// [`RoutingSnapshot`] so hot-path increments are a single `Relaxed` atomic
+    /// op without touching `DashMap`.
+    match_counts: Arc<DashMap<LeanString, Arc<AtomicU64>>>,
     /// Requests that matched no mock, folded by request line. Only populated
     /// when the matcher is tracking misses.
     unmatched: Arc<DashMap<String, UnmatchedRequest>>,
@@ -206,38 +139,15 @@ pub struct MockRegistry {
     max_tracked_calls: usize,
     /// Persistence store for stateful mock scenarios
     persistence_store: Arc<PersistenceStore>,
-    /// Cached sorted list of enabled mocks (invalidated on mock changes)
-    sorted_mocks_cache: Arc<SortedMocksCache>,
-    /// Fast-path index: exact (method, path) -> highest-priority mock ID
-    /// Only populated for mocks with exact URL patterns and no conditional matchers.
-    /// Keyed by (method_str, exact_path) for O(1) lookup.
-    exact_match_index: Arc<RwLock<ExactMatchIndex>>,
-    /// Bumped by every mock mutation. The index is current only while the
-    /// epoch it was built from is still the live one — a counter the rebuild
-    /// reads *before* the mocks, so a mutation landing mid-rebuild is not
-    /// mistaken for one the rebuild already saw.
-    exact_index_epoch: Arc<AtomicU64>,
-    /// The epoch the current index was built from.
-    exact_index_built_epoch: Arc<AtomicU64>,
-    /// Single-flight guard: ensures only one thread rebuilds the exact index at
-    /// a time, preventing a thundering-herd rebuild when the index goes stale
-    /// under concurrent load (e.g. after a `once` mock is consumed).
-    index_rebuild_lock: Arc<Mutex<()>>,
-    /// Whether any enabled mock has conditional matchers (header/body/query/graphql).
-    /// When false, the LRU cache can be used more aggressively.
-    has_conditional_mocks: Arc<AtomicBool>,
-    /// Whether any enabled mock matches on the request body (body or graphql matcher).
-    /// Lets callers (e.g. the fetch interceptor) skip reading the request body when
-    /// no mock could ever use it.
-    has_body_dependent_mocks: Arc<AtomicBool>,
-    /// Whether any enabled mock needs request headers (header matchers, handler
-    /// mocks, or header-referencing templates). Lets the interceptor skip
-    /// marshalling headers when no mock could ever use them.
-    has_header_dependent_mocks: Arc<AtomicBool>,
-    /// Whether any enabled mock carries an `UrlPattern::HrefRegex`
-    /// (`ws.link(RegExp)`). When false, the matcher skips the per-candidate
-    /// Host-header href reconstruction fallback entirely.
-    has_href_regex_mocks: Arc<AtomicBool>,
+    /// Wait-free compiled routing snapshot (exact tables, radix routers, dynamic list,
+    /// pre-compiled response headers, host scope, and capability flags).
+    routing_snapshot: Arc<ArcSwap<RoutingSnapshot>>,
+    /// Bumped by every mock mutation. The snapshot is current while its `epoch`
+    /// equals `snapshot_epoch`.
+    snapshot_epoch: Arc<AtomicU64>,
+    /// Single-flight guard: ensures only one thread rebuilds the routing
+    /// snapshot at a time when it goes stale under concurrent load.
+    snapshot_rebuild_lock: Arc<Mutex<()>>,
     /// Global variables from MockConfig.vars, cascaded into all loaded collections
     global_vars: Arc<RwLock<Option<serde_json::Map<String, serde_json::Value>>>>,
     /// Typed, relational state: the entities a schema populates and every
@@ -464,6 +374,7 @@ impl MockRegistry {
             scope_manager: Arc::new(ScopeManager::new()),
             enabled: Arc::new(AtomicBool::new(true)),
             call_tracking: Arc::new(DashMap::new()),
+            tracked_mock_count: Arc::new(AtomicUsize::new(0)),
             match_counts: Arc::new(DashMap::new()),
             unmatched: Arc::new(DashMap::new()),
             unmatched_total: Arc::new(AtomicU64::new(0)),
@@ -471,19 +382,9 @@ impl MockRegistry {
             max_unmatched: DEFAULT_MAX_UNMATCHED,
             max_tracked_calls: 100, // Default: track up to 100 calls per mock
             persistence_store,
-            sorted_mocks_cache: Arc::new(SortedMocksCache::new()),
-            exact_match_index: {
-                #[allow(clippy::disallowed_types)]
-                let idx = HashMap::with_hasher(BuildNoHashHasher::default());
-                Arc::new(RwLock::new(idx))
-            },
-            exact_index_epoch: Arc::new(AtomicU64::new(1)),
-            exact_index_built_epoch: Arc::new(AtomicU64::new(0)),
-            index_rebuild_lock: Arc::new(Mutex::new(())),
-            has_conditional_mocks: Arc::new(AtomicBool::new(false)),
-            has_body_dependent_mocks: Arc::new(AtomicBool::new(false)),
-            has_header_dependent_mocks: Arc::new(AtomicBool::new(false)),
-            has_href_regex_mocks: Arc::new(AtomicBool::new(false)),
+            routing_snapshot: Arc::new(ArcSwap::from_pointee(RoutingSnapshot::unbuilt())),
+            snapshot_epoch: Arc::new(AtomicU64::new(1)),
+            snapshot_rebuild_lock: Arc::new(Mutex::new(())),
             global_vars: Arc::new(RwLock::new(None)),
             world,
             streaming_conns: Arc::new(crate::streaming::StreamingConnections::default()),
@@ -1014,6 +915,65 @@ impl MockRegistry {
         self.enabled.store(false, Ordering::Relaxed);
     }
 
+    /// Load mocks from an in-memory YAML collection string without touching disk.
+    pub async fn load_yaml_str(&self, yaml: &str) -> crate::Result<usize> {
+        let collection = crate::config::MockCollectionConfig::from_yaml(yaml)?;
+        if !collection.enabled {
+            return Ok(0);
+        }
+        let global_vars = self.global_vars.read().clone();
+        let defs = collection
+            .into_mock_definitions_in(None, global_vars.as_ref(), Some(&self.world))
+            .await?;
+        for def in &defs {
+            Self::validate_mock_templates(def)?;
+        }
+        let count = defs.len();
+        for def in defs {
+            self.add_mock(def);
+        }
+        Ok(count)
+    }
+
+    /// Load mocks from an in-memory JSON collection string without touching disk.
+    pub async fn load_json_str(&self, json: &str) -> crate::Result<usize> {
+        let collection = crate::config::MockCollectionConfig::from_json(json)?;
+        if !collection.enabled {
+            return Ok(0);
+        }
+        let global_vars = self.global_vars.read().clone();
+        let defs = collection
+            .into_mock_definitions_in(None, global_vars.as_ref(), Some(&self.world))
+            .await?;
+        for def in &defs {
+            Self::validate_mock_templates(def)?;
+        }
+        let count = defs.len();
+        for def in defs {
+            self.add_mock(def);
+        }
+        Ok(count)
+    }
+
+    /// Load mocks from an in-memory HAR JSON string without touching disk.
+    pub async fn load_har_str(
+        &self,
+        har: &str,
+        options: crate::config::HarLoadOptions,
+    ) -> crate::Result<usize> {
+        let loader = crate::config::HarLoader::with_options(options);
+        let configs = loader.load_from_str(har).await?;
+        let count = configs.len();
+        for config in configs {
+            let def = config
+                .into_mock_definition()
+                .await
+                .map_err(|e| crate::mp_err!("Failed to convert HAR entry to mock: {e}"))?;
+            self.add_mock(def);
+        }
+        Ok(count)
+    }
+
     /// Add a mock definition to the registry
     pub fn add_mock(&self, mock: MockDefinition) {
         // Registration order is the tiebreak among equal-priority mocks
@@ -1022,8 +982,7 @@ impl MockRegistry {
         let seq = self.insertion_counter.fetch_add(1, Ordering::Relaxed);
         self.insertion_seq.insert(mock.id.clone(), seq);
         self.mocks.insert(mock.id.clone(), Arc::new(mock));
-        self.sorted_mocks_cache.invalidate();
-        self.invalidate_exact_index();
+        self.invalidate_snapshot();
     }
 
     /// Remove a mock definition by ID.
@@ -1036,8 +995,7 @@ impl MockRegistry {
         let result = self.mocks.remove(id).map(|(_, v)| v);
         if result.is_some() {
             self.insertion_seq.remove(id);
-            self.sorted_mocks_cache.invalidate();
-            self.invalidate_exact_index();
+            self.invalidate_snapshot();
             self.streaming_conns.close_mock(id);
         }
         result
@@ -1081,13 +1039,40 @@ impl MockRegistry {
     /// Hot-path variant: returns the shared `Arc<Vec<..>>` directly, so callers
     /// on the request path clone only a refcount instead of the whole Vec.
     pub fn get_enabled_mocks_arc(&self) -> Arc<Vec<Arc<MockDefinition>>> {
-        // Try to return cached result
-        if let Some(cached) = self.sorted_mocks_cache.get_if_valid() {
-            return cached;
+        let snap = self.snapshot();
+        Arc::clone(&snap.all_sorted_defs)
+    }
+
+    /// Bump the snapshot epoch so the next read rebuilds the routing snapshot.
+    #[inline]
+    fn invalidate_snapshot(&self) {
+        self.snapshot_epoch.fetch_add(1, Ordering::Release);
+    }
+
+    /// Return the current wait-free routing snapshot, rebuilding lazily on
+    /// epoch change under a single-flight lock.
+    #[inline]
+    pub(crate) fn snapshot(&self) -> arc_swap::Guard<Arc<RoutingSnapshot>> {
+        let live_epoch = self.snapshot_epoch.load(Ordering::Acquire);
+        let guard = self.routing_snapshot.load();
+        if guard.epoch == live_epoch {
+            return guard;
+        }
+        drop(guard);
+        self.rebuild_snapshot();
+        self.routing_snapshot.load()
+    }
+
+    /// Single-flight snapshot rebuild.
+    #[cold]
+    fn rebuild_snapshot(&self) {
+        let _rebuild_guard = self.snapshot_rebuild_lock.lock();
+        let epoch = self.snapshot_epoch.load(Ordering::Acquire);
+        if self.routing_snapshot.load().epoch == epoch {
+            return;
         }
 
-        // Cache miss - rebuild sorted list
-        let mut mocks: Vec<_> = self
+        let mut mocks: Vec<Arc<MockDefinition>> = self
             .mocks
             .iter()
             .map(|r| Arc::clone(r.value()))
@@ -1096,220 +1081,156 @@ impl MockRegistry {
 
         // Sort by priority (highest first), then registration order
         // (first registered wins ties — MSW handler-order semantics).
-        mocks.sort_by_key(|m| {
-            let seq = self
+        mocks.sort_by(|a, b| {
+            let seq_a = self
                 .insertion_seq
-                .get(&m.id)
+                .get(&a.id)
                 .map_or(u64::MAX, |entry| *entry.value());
-            (std::cmp::Reverse(m.priority), seq)
+            let seq_b = self
+                .insertion_seq
+                .get(&b.id)
+                .map_or(u64::MAX, |entry| *entry.value());
+            b.priority
+                .cmp(&a.priority)
+                .then_with(|| seq_a.cmp(&seq_b))
+                .then_with(|| a.id.cmp(&b.id))
         });
 
-        let arc = Arc::new(mocks);
-        self.sorted_mocks_cache.update(Arc::clone(&arc));
-        arc
+        let snapshot = RoutingSnapshot::build(epoch, mocks, |id| {
+            if let Some(existing) = self.match_counts.get(id) {
+                Arc::clone(existing.value())
+            } else {
+                let counter = Arc::new(AtomicU64::new(0));
+                Arc::clone(
+                    self.match_counts
+                        .entry(id.clone())
+                        .or_insert(counter)
+                        .value(),
+                )
+            }
+        });
+        self.routing_snapshot.store(Arc::new(snapshot));
     }
 
-    /// Invalidate the exact match index (called when mocks change)
-    fn invalidate_exact_index(&self) {
-        self.exact_index_epoch.fetch_add(1, Ordering::Release);
-    }
-
-    /// Returns true when the exact index is current (no rebuild needed).
-    ///
-    /// Comparing the index against the *sorted cache's* version cannot work:
-    /// invalidation bumps both, so once the sorted cache is refreshed the two
-    /// agree again and a stale index reads as current — which let a retired
-    /// `once` mock keep matching from the index.
-    #[inline]
-    fn exact_index_is_current(&self) -> bool {
-        self.exact_index_built_epoch.load(Ordering::Acquire)
-            == self.exact_index_epoch.load(Ordering::Acquire)
-    }
-
-    /// Rebuild the exact match index if needed.
-    ///
-    /// Single-flighted: when stale under concurrent load, only one thread
-    /// rebuilds (others block on `index_rebuild_lock` then see the fresh index
-    /// via the double-checked guard), instead of every request rebuilding and
-    /// contending on the index write lock.
-    fn ensure_exact_index(&self) {
-        // Fast, lock-free check on the common (already-current) path.
-        if self.exact_index_is_current() {
-            return;
-        }
-
-        // Stale: serialize rebuilds. The first thread rebuilds; the rest re-check
-        // under the guard and return early once the index is fresh.
-        let _rebuild_guard = self.index_rebuild_lock.lock();
-        if self.exact_index_is_current() {
-            return;
-        }
-
-        // Read the epoch BEFORE the mocks: a mutation landing between here and
-        // the store below advances it, so the index is not marked current for
-        // an epoch it never saw.
-        let epoch = self.exact_index_epoch.load(Ordering::Acquire);
-
-        // Rebuild: get all enabled mocks sorted by priority
-        let enabled = self.get_enabled_mocks_arc();
-
-        #[allow(clippy::disallowed_types)]
-        let mut index: ExactMatchIndex = HashMap::with_hasher(BuildNoHashHasher::default());
-        let mut has_conditional = false;
-        let mut has_body_dependent = false;
-        let mut has_header_dependent = false;
-        let mut has_href_regex = false;
-
-        for mock in enabled.iter() {
-            // Two different questions, kept apart. *Conditional* is about
-            // matching: whether a mock can be picked by (method, path) alone.
-            // *Dependent* is about response generation: whether the caller has
-            // to marshal headers/body before matching at all. Handler mocks
-            // answer the second, never the first — their matching predicate is
-            // whatever matchers they carry, and folding handler-ness into
-            // `is_conditional` disabled the O(1) exact index registry-wide for
-            // every other mock in the process.
-            let matches_on_body =
-                mock.request.body_matcher.is_some() || mock.request.graphql_matcher.is_some();
-
-            // A handler reads whatever it declared; a foreign one is opaque and
-            // declares everything. Static and template bodies are left out on
-            // purpose — that is the pre-existing rule, and widening it here
-            // would make every inline mock force body marshalling.
-            let handler_reads_body = match &mock.response.body {
-                crate::types::BodySource::Handler { needs, .. } => needs.body,
-                crate::types::BodySource::ForeignHandler(_) => true,
-                _ => false,
-            };
-
-            if matches_on_body || handler_reads_body {
-                has_body_dependent = true;
-            }
-
-            if !mock.request.header_matchers.is_empty() || mock.response.context_uses_headers {
-                has_header_dependent = true;
-            }
-
-            let is_conditional = !mock.request.header_matchers.is_empty()
-                || matches_on_body
-                || !mock.request.query_matchers.is_empty();
-
-            if is_conditional {
-                has_conditional = true;
-            }
-
-            if mock
-                .request
-                .url_patterns
-                .iter()
-                .any(|p| matches!(p, crate::types::UrlPattern::HrefRegex(_)))
-            {
-                has_href_regex = true;
-            }
-
-            // Only index mocks with exactly one Exact URL pattern and no conditionals
-            if !is_conditional
-                && mock.request.url_patterns.len() == 1
-                && mock.request_transforms.is_none()
-                && let Some(crate::types::UrlPattern::Exact(path)) =
-                    mock.request.url_patterns.first()
-            {
-                if mock.request.methods.is_empty() {
-                    for method in &["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"] {
-                        let key = exact_match_key(method, path);
-                        index.entry(key).or_insert_with(|| Arc::clone(mock));
-                    }
-                } else {
-                    for method in &mock.request.methods {
-                        let key = exact_match_key(method.as_str(), path);
-                        index.entry(key).or_insert_with(|| Arc::clone(mock));
-                    }
-                }
-            }
-        }
-
-        self.has_conditional_mocks
-            .store(has_conditional, Ordering::Release);
-        self.has_body_dependent_mocks
-            .store(has_body_dependent, Ordering::Release);
-        self.has_header_dependent_mocks
-            .store(has_header_dependent, Ordering::Release);
-        self.has_href_regex_mocks
-            .store(has_href_regex, Ordering::Release);
-        *self.exact_match_index.write() = index;
-        self.exact_index_built_epoch.store(epoch, Ordering::Release);
-    }
-
-    /// Try to find an exact match via the index. O(1) lookup, zero allocation.
-    /// Returns None if no indexed mock matches.
+    /// Try to find an exact host-agnostic match via the routing snapshot.
+    /// O(1) wait-free lookup, zero allocation.
     pub fn try_exact_match(
         &self,
         method: &http::Method,
         path: &str,
     ) -> Option<Arc<MockDefinition>> {
-        self.ensure_exact_index();
-        let idx = self.exact_match_index.read();
-        let key = exact_match_key(method.as_str(), path);
-        idx.get(&key).map(Arc::clone)
+        let snap = self.snapshot();
+        let slot = method_bucket_index(method);
+        let bucket = snap.buckets.get(slot)?;
+        let hash = exact_path_hash("", path);
+        let indices = bucket.exact_path.get(&hash)?;
+        for &idx in indices {
+            if let Some(entry) = snap.all_sorted.get(idx as usize)
+                && entry.mock.request.host.is_none()
+                && !entry.is_conditional
+                && entry.mock.request_transforms.is_none()
+                && (slot < 7
+                    || entry.mock.request.methods.is_empty()
+                    || entry.mock.request.methods.contains(method))
+                && entry
+                    .mock
+                    .request
+                    .url_patterns
+                    .iter()
+                    .any(|p| matches!(p, crate::types::UrlPattern::Exact(s) if s == path))
+            {
+                return Some(Arc::clone(&entry.mock));
+            }
+        }
+        None
     }
 
-    /// Combined fast-path lookup: ensures the index once, returns an exact match
-    /// only when no conditional mocks exist (so the simple O(1) path is safe).
-    /// Folds `has_conditional_mocks()` + `try_exact_match()` into a single
-    /// `ensure_exact_index()` call, halving the index checks on the hot path.
+    /// Combined fast-path lookup: returns an exact host-agnostic match when no
+    /// conditional mocks exist.
     pub fn try_exact_match_simple(
         &self,
         method: &http::Method,
         path: &str,
     ) -> Option<Arc<MockDefinition>> {
-        self.ensure_exact_index();
-        if self.has_conditional_mocks.load(Ordering::Acquire) {
+        let snap = self.snapshot();
+        if snap.has_conditional_mocks {
             return None;
         }
-        let idx = self.exact_match_index.read();
-        let key = exact_match_key(method.as_str(), path);
-        idx.get(&key).map(Arc::clone)
+        let slot = method_bucket_index(method);
+        let bucket = snap.buckets.get(slot)?;
+        let hash = exact_path_hash("", path);
+        let indices = bucket.exact_path.get(&hash)?;
+        for &idx in indices {
+            if let Some(entry) = snap.all_sorted.get(idx as usize)
+                && entry.mock.request.host.is_none()
+                && !entry.is_conditional
+                && entry.mock.request_transforms.is_none()
+                && (slot < 7
+                    || entry.mock.request.methods.is_empty()
+                    || entry.mock.request.methods.contains(method))
+                && entry
+                    .mock
+                    .request
+                    .url_patterns
+                    .iter()
+                    .any(|p| matches!(p, crate::types::UrlPattern::Exact(s) if s == path))
+            {
+                return Some(Arc::clone(&entry.mock));
+            }
+        }
+        None
     }
 
     /// Check if any enabled mock has conditional matchers (headers, body, query, graphql).
-    /// When false, cache lookups can be used more aggressively.
     pub fn has_conditional_mocks(&self) -> bool {
-        self.ensure_exact_index();
-        self.has_conditional_mocks.load(Ordering::Acquire)
+        self.snapshot().has_conditional_mocks
     }
 
-    /// Whether any enabled mock matches on the request body (body or graphql matcher).
-    /// Callers can skip reading the request body entirely when this is false.
+    /// Whether any enabled mock matches on or reads the request body.
     pub fn needs_request_body(&self) -> bool {
-        self.ensure_exact_index();
-        self.has_body_dependent_mocks.load(Ordering::Acquire)
+        self.snapshot().has_body_dependent_mocks
     }
 
-    /// Whether any enabled mock needs request headers (header matchers, handler
-    /// mocks, or header-referencing templates). Callers can skip marshalling
-    /// headers entirely when this is false.
+    /// Whether any enabled mock reads or matches request headers.
     pub fn needs_request_headers(&self) -> bool {
-        self.ensure_exact_index();
-        self.has_header_dependent_mocks.load(Ordering::Acquire)
+        self.snapshot().has_header_dependent_mocks
+    }
+
+    /// Whether any enabled mock pins a host matcher.
+    pub fn has_host_dependent_mocks(&self) -> bool {
+        self.snapshot().has_host_dependent_mocks
     }
 
     /// Whether any enabled mock has an `UrlPattern::HrefRegex` pattern.
-    /// When false, URL matching never attempts the Host-header href
-    /// reconstruction fallback.
     pub fn has_href_regex_mocks(&self) -> bool {
-        self.ensure_exact_index();
-        self.has_href_regex_mocks.load(Ordering::Acquire)
+        self.snapshot().has_href_regex_mocks
+    }
+
+    /// Aggregate host scope of all currently enabled mocks.
+    ///
+    /// Embedders (browsers, selective-MITM proxies) use this to avoid
+    /// intercepting or TLS-terminating traffic for unrelated hosts.
+    pub fn intercept_scope(&self) -> crate::types::HostScope {
+        self.snapshot().host_scope.clone()
+    }
+
+    /// Wait-free check whether a request to `host` could match any enabled mock.
+    #[inline]
+    pub fn should_intercept_host(&self, host: &str) -> bool {
+        self.snapshot().host_scope.matches_host(host)
+    }
+
+    /// Wait-free check whether any mock currently has call tracking enabled.
+    #[inline]
+    pub fn has_any_call_tracking(&self) -> bool {
+        self.tracked_mock_count.load(Ordering::Relaxed) > 0
     }
 
     /// Clear all mocks from the registry (closing live WS/SSE connections)
     pub fn clear(&self) {
         self.mocks.clear();
         self.insertion_seq.clear();
-        self.sorted_mocks_cache.invalidate();
-        self.invalidate_exact_index();
-        #[allow(clippy::disallowed_types)]
-        let empty = HashMap::with_hasher(BuildNoHashHasher::default());
-        *self.exact_match_index.write() = empty;
+        self.invalidate_snapshot();
         self.streaming_conns.close_all();
     }
 
@@ -1329,8 +1250,7 @@ impl MockRegistry {
             return Err(crate::mp_err!("Mock with ID '{}' not found", mock.id));
         }
         self.mocks.insert(mock.id.clone(), Arc::new(mock));
-        self.sorted_mocks_cache.invalidate();
-        self.invalidate_exact_index();
+        self.invalidate_snapshot();
         Ok(())
     }
 
@@ -1343,8 +1263,7 @@ impl MockRegistry {
             let mut mock = (*arc_mock).clone();
             mock.enabled = true;
             self.mocks.insert(id.into(), Arc::new(mock));
-            self.sorted_mocks_cache.invalidate();
-            self.invalidate_exact_index();
+            self.invalidate_snapshot();
             Ok(())
         } else {
             Err(crate::mp_err!("Mock with ID '{id}' not found"))
@@ -1359,8 +1278,7 @@ impl MockRegistry {
             let mut mock = (*arc_mock).clone();
             mock.enabled = false;
             self.mocks.insert(id.into(), Arc::new(mock));
-            self.sorted_mocks_cache.invalidate();
-            self.invalidate_exact_index();
+            self.invalidate_snapshot();
             Ok(())
         } else {
             Err(crate::mp_err!("Mock with ID '{id}' not found"))
@@ -1461,10 +1379,12 @@ impl MockRegistry {
         let count = mock_ids.len();
         for id in mock_ids {
             self.mocks.remove(&id);
+            self.insertion_seq.remove(&id);
+            self.streaming_conns.close_mock(&id);
         }
 
         if count > 0 {
-            self.sorted_mocks_cache.invalidate();
+            self.invalidate_snapshot();
         }
 
         count
@@ -1496,18 +1416,24 @@ impl MockRegistry {
     pub fn enable_call_tracking(&self, mock_id: &str, max_calls: Option<usize>) {
         let max = max_calls.unwrap_or(self.max_tracked_calls);
         // Insert empty deque to enable tracking for this mock
-        self.call_tracking
+        let prev = self
+            .call_tracking
             .insert(mock_id.into(), VecDeque::with_capacity(max));
+        if prev.is_none() {
+            self.tracked_mock_count.fetch_add(1, Ordering::Relaxed);
+        }
     }
 
     /// Disable call tracking for a specific mock
     pub fn disable_call_tracking(&self, mock_id: &str) {
-        self.call_tracking.remove(mock_id);
+        if self.call_tracking.remove(mock_id).is_some() {
+            self.tracked_mock_count.fetch_sub(1, Ordering::Relaxed);
+        }
     }
 
     /// Check if call tracking is enabled for a mock
     pub fn is_call_tracking_enabled(&self, mock_id: &str) -> bool {
-        self.call_tracking.contains_key(mock_id)
+        self.has_any_call_tracking() && self.call_tracking.contains_key(mock_id)
     }
 
     /// Record a call to a mock (only if tracking is enabled for this mock)
@@ -1543,18 +1469,6 @@ impl MockRegistry {
 
     // ===== Match Counting (always on) =====
 
-    /// Record that a mock served a request.
-    pub(crate) fn record_match(&self, mock_id: &str) {
-        if let Some(counter) = self.match_counts.get(mock_id) {
-            counter.fetch_add(1, Ordering::Relaxed);
-            return;
-        }
-        self.match_counts
-            .entry(mock_id.into())
-            .or_insert_with(|| AtomicU64::new(0))
-            .fetch_add(1, Ordering::Relaxed);
-    }
-
     /// Total times a mock has served a request since the last reset.
     pub fn match_count(&self, mock_id: &str) -> u64 {
         self.match_counts
@@ -1567,11 +1481,9 @@ impl MockRegistry {
         let mut counts: Vec<(String, u64)> = self
             .match_counts
             .iter()
-            .map(|entry| {
-                (
-                    entry.key().to_string(),
-                    entry.value().load(Ordering::Relaxed),
-                )
+            .filter_map(|entry| {
+                let count = entry.value().load(Ordering::Relaxed);
+                (count > 0).then(|| (entry.key().to_string(), count))
             })
             .collect();
         counts.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
@@ -1587,8 +1499,13 @@ impl MockRegistry {
     }
 
     /// Reset every match count — call between tests.
+    ///
+    /// Zeroes shared counters in-place so live [`RoutingSnapshot`] entries stay
+    /// synchronized without requiring a snapshot rebuild.
     pub fn reset_match_counts(&self) {
-        self.match_counts.clear();
+        for entry in self.match_counts.iter() {
+            entry.value().store(0, Ordering::Relaxed);
+        }
     }
 
     /// Assert how many times a mock served a request.
@@ -1746,6 +1663,7 @@ impl MockRegistry {
     /// Clear all call tracking data (disable tracking for all mocks)
     pub fn clear_all_call_tracking(&self) {
         self.call_tracking.clear();
+        self.tracked_mock_count.store(0, Ordering::Relaxed);
     }
 
     /// Get all mock IDs that have call tracking enabled
@@ -1951,6 +1869,103 @@ impl Default for MockRegistry {
     }
 }
 
+/// Pre-parsed, reusable bundle of mock definitions parsed once in memory and
+/// cheaply loaded into multiple [`MockRegistry`] instances (e.g. parallel
+/// browser contexts or eval workers).
+#[derive(Debug, Clone, Default)]
+pub struct MockPack {
+    definitions: Vec<MockDefinition>,
+}
+
+impl MockPack {
+    /// Wrap pre-built [`MockDefinition`]s into a reusable pack.
+    #[must_use]
+    pub fn new(definitions: Vec<MockDefinition>) -> Self {
+        Self { definitions }
+    }
+
+    /// Parse a YAML mock collection in memory into a reusable [`MockPack`].
+    pub async fn from_yaml(yaml: &str) -> crate::Result<Self> {
+        let collection = crate::config::MockCollectionConfig::from_yaml(yaml)?;
+        if !collection.enabled {
+            return Ok(Self::default());
+        }
+        let defs = collection
+            .into_mock_definitions_in(None, None, None)
+            .await?;
+        for def in &defs {
+            MockRegistry::validate_mock_templates(def)?;
+        }
+        Ok(Self { definitions: defs })
+    }
+
+    /// Parse a JSON mock collection in memory into a reusable [`MockPack`].
+    pub async fn from_json(json: &str) -> crate::Result<Self> {
+        let collection = crate::config::MockCollectionConfig::from_json(json)?;
+        if !collection.enabled {
+            return Ok(Self::default());
+        }
+        let defs = collection
+            .into_mock_definitions_in(None, None, None)
+            .await?;
+        for def in &defs {
+            MockRegistry::validate_mock_templates(def)?;
+        }
+        Ok(Self { definitions: defs })
+    }
+
+    /// Parse a HAR archive in memory into a reusable [`MockPack`].
+    pub async fn from_har(
+        har: &str,
+        options: crate::config::HarLoadOptions,
+    ) -> crate::Result<Self> {
+        let loader = crate::config::HarLoader::with_options(options);
+        let configs = loader.load_from_str(har).await?;
+        let mut definitions = Vec::with_capacity(configs.len());
+        for config in configs {
+            definitions.push(
+                config
+                    .into_mock_definition()
+                    .await
+                    .map_err(|e| crate::mp_err!("Failed to convert HAR entry to mock: {e}"))?,
+            );
+        }
+        Ok(Self { definitions })
+    }
+
+    /// Number of mocks in the pack.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.definitions.len()
+    }
+
+    /// Whether the pack contains no mocks.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.definitions.is_empty()
+    }
+
+    /// Borrow the underlying mock definitions.
+    #[must_use]
+    pub fn definitions(&self) -> &[MockDefinition] {
+        &self.definitions
+    }
+
+    /// Load all definitions from this pack into `registry`.
+    pub fn load_into(&self, registry: &MockRegistry) -> usize {
+        for def in &self.definitions {
+            registry.add_mock(def.clone());
+        }
+        self.definitions.len()
+    }
+
+    /// Build a fresh [`MockRegistry`] pre-populated with this pack.
+    #[must_use]
+    pub fn into_registry(self) -> MockRegistry {
+        MockRegistry::with_mocks(self.definitions)
+    }
+}
+
 #[cfg(test)]
 #[allow(
     clippy::unwrap_used,
@@ -1974,6 +1989,7 @@ mod tests {
             source_file: None,
             request_transforms: None,
             request: RequestMatcher {
+                host: None,
                 methods: smallvec![Method::GET],
                 url_patterns: smallvec![],
                 header_matchers: smallvec![],
@@ -2002,6 +2018,7 @@ mod tests {
             source_file: None,
             request_transforms: None,
             request: RequestMatcher {
+                host: None,
                 methods: smallvec![Method::GET],
                 url_patterns: smallvec![],
                 header_matchers: smallvec![],

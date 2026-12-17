@@ -175,6 +175,16 @@ export declare class FerrimockServer {
   matchCounts(): Array<MockMatchCount>
   /** Reset every match count — call between tests. */
   resetMatchCounts(): void
+  /** Coverage report across all registered mocks (served vs unused). */
+  coverage(): any
+  /** Unmatched requests recorded so far (requires `trackUnmatched` enabled). */
+  unmatched(): any
+  /** Clear recorded unmatched requests. */
+  resetUnmatched(): void
+  /** Toggle recording of unmatched requests. */
+  setTrackUnmatched(enabled: boolean): void
+  /** Assert that `id` served `expected` requests (exact count). Throws on mismatch. */
+  verify(id: string, expected: number): number
   /**
    * Every WebSocket mock matching a connection handshake, in
    * precedence order — the interceptor lane dispatches an intercepted
@@ -197,6 +207,19 @@ export declare class FerrimockServer {
   get isRunning(): boolean
   /** Get the port the server is listening on. */
   get port(): number | null
+  /**
+   * Sync-first request matching on the JS thread.
+   *
+   * Executes wait-free Rust matching (`ArcSwap<RoutingSnapshot>`) and either
+   * declarative synchronous response generation or direct `FunctionRef` JS
+   * handler invocation **without hopping to Tokio or creating a Promise** on
+   * the common synchronous path.
+   *
+   * Automatically returns a `Promise<MatchedResponse | null>` when a JS
+   * handler returns a Promise or a matched declarative mock needs async I/O
+   * (`delay`, `BodySource::File`, or async handler).
+   */
+  matchRequestFast(method: string, path: string, query?: string | undefined | null, headers?: Record<string, string> | undefined | null, body?: string | Uint8Array | undefined | null, requestId?: string | undefined | null, host?: string | undefined | null): MatchedResponse | Promise<MatchedResponse | null> | null
   /**
    * Match a request against the mock registry and generate the response.
    *
@@ -858,11 +881,14 @@ export declare namespace services {
   /**
    * Start a standalone mock server using the service layer.
    *
-   * Returns the URL and port. The server runs until the process exits.
-   * For more control (stop/restart), use the FerrimockServer class instead.
+   * Returns the URL and port. The handle is retained until `stopAllServers()` is
+   * called or the process exits so `ServeHandle::drop` can flush persisted state.
+   * For per-server control, use the `FerrimockServer` class instead.
    */
   export function serve(input: services.JsServeInput): Promise<services.JsServeResult>
   export function show(mockId: string, mocksDir?: string | undefined | null): Promise<any | null>
+  /** Stop and drop all servers started via `services.serve()`. */
+  export function stopAllServers(): number
   export function testMatch(input: services.JsTestMatchInput): Promise<any>
   export function validate(input: services.JsValidateInput): Promise<services.JsValidateOutput>
   export function validateContent(input: services.JsValidateContentInput): Promise<services.JsValidateOutput>

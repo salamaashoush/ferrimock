@@ -1161,6 +1161,7 @@ async fn test_export_single_mock_to_har() {
         request_transforms: None,
 
         request: RequestMatcher {
+            host: None,
             methods: smallvec![Method::GET],
             url_patterns: smallvec![UrlPattern::exact("https://api.example.com/users/123")],
             header_matchers: smallvec![],
@@ -1206,6 +1207,7 @@ async fn test_export_multiple_mocks_to_har() {
             request_transforms: None,
 
             request: RequestMatcher {
+                host: None,
                 methods: smallvec![Method::GET],
                 url_patterns: smallvec![UrlPattern::exact("https://api.example.com/users")],
                 header_matchers: smallvec![],
@@ -1226,6 +1228,7 @@ async fn test_export_multiple_mocks_to_har() {
             scope: Some("test-scope".into()),
             request_transforms: None,
             request: RequestMatcher {
+                host: None,
                 methods: smallvec![Method::POST],
                 url_patterns: smallvec![UrlPattern::prefix("https://api.example.com/files")],
                 header_matchers: smallvec![],
@@ -1266,6 +1269,7 @@ async fn test_export_mock_with_delay() {
         request_transforms: None,
 
         request: RequestMatcher {
+            host: None,
             methods: smallvec![Method::GET],
             url_patterns: smallvec![UrlPattern::exact("https://api.example.com/slow")],
             header_matchers: smallvec![],
@@ -1302,6 +1306,7 @@ async fn test_export_mock_with_headers() {
         request_transforms: None,
 
         request: RequestMatcher {
+            host: None,
             methods: smallvec![Method::GET],
             url_patterns: smallvec![UrlPattern::exact("https://api.example.com/test")],
             header_matchers: smallvec![],
@@ -1349,6 +1354,7 @@ async fn test_export_mock_with_regex_pattern() {
         request_transforms: None,
 
         request: RequestMatcher {
+            host: None,
             methods: smallvec![Method::GET],
             url_patterns: smallvec![UrlPattern::regex(r"^/api/users/\d+$").unwrap()],
             header_matchers: smallvec![],
@@ -1385,6 +1391,7 @@ async fn test_export_mock_with_prefix_pattern() {
         request_transforms: None,
 
         request: RequestMatcher {
+            host: None,
             methods: smallvec![Method::GET],
             url_patterns: smallvec![UrlPattern::prefix("https://api.example.com/v2/")],
             header_matchers: smallvec![],
@@ -1420,6 +1427,7 @@ async fn test_export_mock_with_file_body() {
         request_transforms: None,
 
         request: RequestMatcher {
+            host: None,
             methods: smallvec![Method::GET],
             url_patterns: smallvec![UrlPattern::exact("https://api.example.com/data")],
             header_matchers: smallvec![],
@@ -1456,6 +1464,7 @@ async fn test_export_mock_with_template_body() {
         request_transforms: None,
 
         request: RequestMatcher {
+            host: None,
             methods: smallvec![Method::GET],
             url_patterns: smallvec![UrlPattern::exact("https://api.example.com/test")],
             header_matchers: smallvec![],
@@ -1492,6 +1501,7 @@ async fn test_export_mock_with_no_methods() {
         request_transforms: None,
 
         request: RequestMatcher {
+            host: None,
             methods: smallvec![], // No methods specified
             url_patterns: smallvec![UrlPattern::exact("https://api.example.com/test")],
             header_matchers: smallvec![],
@@ -1527,6 +1537,7 @@ async fn test_export_mock_with_multiple_methods() {
         request_transforms: None,
 
         request: RequestMatcher {
+            host: None,
             methods: smallvec![Method::GET, Method::POST],
             url_patterns: smallvec![UrlPattern::exact("https://api.example.com/test")],
             header_matchers: smallvec![],
@@ -1574,6 +1585,7 @@ async fn test_export_mock_includes_metadata() {
         scope: Some("test".into()),
         request_transforms: None,
         request: RequestMatcher {
+            host: None,
             methods: smallvec![Method::GET],
             url_patterns: smallvec![UrlPattern::exact("https://api.example.com/test")],
             header_matchers: smallvec![],

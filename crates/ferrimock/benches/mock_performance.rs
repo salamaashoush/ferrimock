@@ -31,6 +31,7 @@ fn create_simple_mock(id: &str, path: &str) -> MockDefinition {
         source_file: None,
         request_transforms: None,
         request: RequestMatcher {
+            host: None,
             methods: smallvec![Method::GET],
             url_patterns: smallvec![UrlPattern::exact(path)],
             header_matchers: smallvec![],
@@ -54,6 +55,7 @@ fn create_regex_mock(id: &str, pattern: &str) -> MockDefinition {
         source_file: None,
         request_transforms: None,
         request: RequestMatcher {
+            host: None,
             methods: smallvec![Method::GET, Method::POST],
             url_patterns: smallvec![UrlPattern::regex(pattern).unwrap()],
             header_matchers: smallvec![],
@@ -79,6 +81,7 @@ fn create_complex_mock(id: &str) -> MockDefinition {
         source_file: None,
         request_transforms: None,
         request: RequestMatcher {
+            host: None,
             methods: smallvec![Method::POST],
             url_patterns: smallvec![UrlPattern::regex(r"^/api/v\d+/users/\d+$").unwrap()],
             header_matchers: smallvec![
@@ -105,6 +108,7 @@ fn create_file_mock(id: &str, file_path: PathBuf) -> MockDefinition {
         source_file: None,
         request_transforms: None,
         request: RequestMatcher {
+            host: None,
             methods: smallvec![Method::GET],
             url_patterns: smallvec![UrlPattern::exact("/api/file")],
             header_matchers: smallvec![],
@@ -128,6 +132,7 @@ fn create_template_mock(id: &str) -> MockDefinition {
         source_file: None,
         request_transforms: None,
         request: RequestMatcher {
+            host: None,
             methods: smallvec![Method::GET],
             url_patterns: smallvec![UrlPattern::exact("/api/template")],
             header_matchers: smallvec![],
@@ -359,6 +364,7 @@ fn bench_miss_at_scale(c: &mut Criterion) {
                 source_file: None,
                 request_transforms: None,
                 request: RequestMatcher {
+                    host: None,
                     methods: smallvec![method],
                     url_patterns: smallvec![
                         UrlPattern::regex(&format!(r"^/api/endpoint{i}(/.*)?$")).unwrap()

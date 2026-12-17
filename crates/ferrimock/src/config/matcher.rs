@@ -2,7 +2,7 @@
 
 use super::patterns::{is_valid_http_method, parse_url_pattern};
 use crate::types::{
-    BodyMatcher, HeaderMatcher, QueryMatcher, RequestMatcher, SmallVec, UrlPattern,
+    BodyMatcher, HeaderMatcher, HostMatcher, QueryMatcher, RequestMatcher, SmallVec, UrlPattern,
 };
 use http::Method;
 use http::header::HeaderName;
@@ -28,6 +28,9 @@ pub struct MatchConfig {
 
     /// Multiple URL patterns
     pub urls: Vec<String>,
+
+    /// Optional host / authority matcher (e.g., "api.stripe.com", "*.stripe.com", "~^api\\.")
+    pub host: Option<String>,
 
     /// Header matching conditions
     pub headers: FxHashMap<String, HeaderMatchConfig>,
@@ -64,6 +67,7 @@ impl schemars::JsonSchema for MatchConfig {
                 "methods": { "type": "array", "items": { "type": "string" }, "description": "Multiple HTTP methods" },
                 "url": { "type": "string", "description": "Single URL pattern" },
                 "urls": { "type": "array", "items": { "type": "string" }, "description": "Multiple URL patterns" },
+                "host": { "type": "string", "description": "Host / authority matcher (exact, *.wildcard, or ~regex)" },
                 "headers": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Header matching conditions" },
                 "query": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Query parameter matching" },
                 "body": { "type": "object", "description": "Body matcher (key prefix: $ for JSONPath, ~ for regex, @ for contains)" },
@@ -107,6 +111,9 @@ impl serde::Serialize for MatchConfig {
         if !self.urls.is_empty() {
             map.serialize_entry("urls", &self.urls)?;
         }
+        if let Some(h) = &self.host {
+            map.serialize_entry("host", h)?;
+        }
         if !self.headers.is_empty() {
             map.serialize_entry("headers", &self.headers)?;
         }
@@ -149,6 +156,8 @@ impl<'de> serde::Deserialize<'de> for MatchConfig {
                 url: Option<String>,
                 #[serde(default)]
                 urls: Vec<String>,
+                #[serde(default)]
+                host: Option<String>,
                 #[serde(default)]
                 headers: FxHashMap<String, HeaderMatchConfig>,
                 #[serde(default)]
@@ -205,6 +214,7 @@ impl<'de> serde::Deserialize<'de> for MatchConfig {
                 mut methods,
                 url,
                 mut urls,
+                host,
                 headers,
                 query,
                 body,
@@ -233,6 +243,7 @@ impl<'de> serde::Deserialize<'de> for MatchConfig {
                     methods,
                     url,
                     urls,
+                    host,
                     headers,
                     query,
                     body,
@@ -266,6 +277,7 @@ impl MatchConfig {
         RequestConfig {
             methods,
             url_patterns,
+            host: self.host,
             headers: self.headers,
             query: self.query,
             body_matcher,
@@ -284,6 +296,10 @@ pub struct RequestConfig {
     /// URL patterns to match
     #[serde(default)]
     pub url_patterns: Vec<String>,
+
+    /// Optional host / authority matcher
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
 
     /// Header matching conditions
     #[serde(default)]
@@ -334,7 +350,7 @@ impl RequestConfig {
         }
 
         // Parse header matchers
-        let mut header_matchers: SmallVec<[HeaderMatcher; 2]> = self
+        let header_matchers: SmallVec<[HeaderMatcher; 2]> = self
             .headers
             .into_iter()
             .map(|(name, config)| {
@@ -344,17 +360,25 @@ impl RequestConfig {
             })
             .collect::<Result<_, crate::FerrimockError>>()?;
 
-        // Several absolute URLs on one mock would need one Host matcher per
-        // pattern, but matchers are ANDed — so only an unambiguous single host
-        // can be turned into one, and a mock listing two hosts keeps matching
-        // on path alone rather than silently matching neither.
-        if let [host] = hosts.as_slice()
+        // First-class host matcher: explicit `host` field wins, otherwise a
+        // single unambiguous host extracted from an absolute URL pattern.
+        // Keeping host separate from `header_matchers` lets the routing
+        // snapshot resolve `(host, path)` in O(1) without tripping the
+        // conditional-matcher slow path.
+        let host = if let Some(raw_host) = self.host {
+            Some(
+                HostMatcher::parse(&raw_host)
+                    .map_err(|e| crate::mp_err!("Invalid host pattern '{raw_host}': {e}"))?,
+            )
+        } else if let [single_host] = hosts.as_slice()
             && !header_matchers
                 .iter()
                 .any(|m| m.name == ::http::header::HOST)
         {
-            header_matchers.push(HeaderMatcher::exact(::http::header::HOST, host.as_str()));
-        }
+            Some(HostMatcher::exact(single_host))
+        } else {
+            None
+        };
 
         // Parse query parameter matchers from the query map with inline syntax support
         let query_matchers: crate::Result<SmallVec<[QueryMatcher; 2]>> = self
@@ -389,6 +413,7 @@ impl RequestConfig {
 
         Ok(RequestMatcher {
             methods,
+            host,
             url_patterns,
             header_matchers,
             query_matchers,
@@ -818,6 +843,7 @@ headers:
         let config = RequestConfig {
             methods: vec![],
             url_patterns: vec![],
+            host: None,
             headers: FxHashMap::default(),
             body_matcher: Some(BodyMatcherConfig::Inline(body_map)),
             query: FxHashMap::default(),
@@ -847,6 +873,7 @@ headers:
         let config = RequestConfig {
             methods: vec![],
             url_patterns: vec![],
+            host: None,
             headers: FxHashMap::default(),
             body_matcher: Some(BodyMatcherConfig::Inline(body_map)),
             query: FxHashMap::default(),
@@ -876,6 +903,7 @@ headers:
         let config = RequestConfig {
             methods: vec![],
             url_patterns: vec![],
+            host: None,
             headers: FxHashMap::default(),
             body_matcher: Some(BodyMatcherConfig::Inline(body_map)),
             query: FxHashMap::default(),

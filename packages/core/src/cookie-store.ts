@@ -56,6 +56,10 @@ export function mergeStoredCookies(
   return [...merged].map(([k, v]) => `${k}=${v}`).join("; ");
 }
 
+export function hasStoredCookies(): boolean {
+  return store.size > 0;
+}
+
 export function clearCookieStore(): void {
   store.clear();
 }

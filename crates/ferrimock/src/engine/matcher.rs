@@ -1,17 +1,17 @@
 //! Mock matching engine for finding the appropriate mock for a request
 
 use super::registry::MockRegistry;
+use super::routing::{
+    CompiledMock, exact_line_hash, exact_path_hash, matches_host, method_bucket_index,
+    normalize_opt_host, verify_exact_candidate,
+};
 use crate::engine::types::LeanString;
 use crate::engine::types::{
-    MockDefinition, PatchOperation, RequestPatch, ResponseGeneratorExt, UpstreamOptions,
+    MockDefinition, MockRequest, PatchOperation, RequestPatch, ResponseGeneratorExt,
+    UpstreamOptions,
 };
 use http::{HeaderMap, Method, StatusCode};
-use lru::LruCache;
-use nohash_hasher::BuildNoHashHasher;
-use parking_lot::Mutex;
-use rustc_hash::{FxHashMap, FxHasher};
-use std::hash::{Hash, Hasher};
-use std::num::NonZeroUsize;
+use rustc_hash::FxHashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -66,6 +66,23 @@ pub enum MockAction {
     },
 }
 
+/// Outcome of [`MockMatcher::try_match_request_sync`].
+///
+/// Lets synchronous embedders (browser route interceptors, NAPI sync fast path,
+/// in-process egress proxies) avoid spawning a Tokio task for declarative
+/// inline/template/patch/network-error mocks while cleanly handing off async
+/// mocks (delays, file bodies, async handlers, streaming) to the async path.
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug)]
+pub enum SyncMatchResult {
+    /// No mock matched the request.
+    NoMatch,
+    /// Matched and resolved completely without awaiting.
+    Action(MockAction),
+    /// Matched a mock that requires async resolution (delay, file I/O, handler, or streaming).
+    NeedsAsync(MockMatch),
+}
+
 /// What one matched mock did with a request.
 #[allow(
     clippy::large_enum_variant,
@@ -97,25 +114,14 @@ fn exact_matches_line(pattern: &crate::types::UrlPattern, path: &str, query: &st
     }
 }
 
-/// Calculate cache hash directly from method and path bytes.
-/// Avoids String allocation by hashing the borrowed data directly.
-#[inline]
-fn cache_hash(method: &Method, path: &str) -> u64 {
-    let mut hasher = FxHasher::default();
-    method.as_str().hash(&mut hasher);
-    0u8.hash(&mut hasher);
-    path.hash(&mut hasher);
-    hasher.finish()
-}
-
-/// Mock matcher for finding matching mocks based on request criteria
+/// Mock matcher for finding matching mocks based on request criteria.
+///
+/// Backed by the registry's wait-free `ArcSwap<RoutingSnapshot>` (method-partitioned
+/// exact hash tables + `matchit` radix routers + early-terminating dynamic fallback),
+/// requiring zero locks on the request hot path.
 #[derive(Clone)]
 pub struct MockMatcher {
     registry: MockRegistry,
-    /// LRU cache for matched mocks (method+path -> mock_id)
-    /// Cache stores mock IDs rather than full MockDefinitions to save memory.
-    /// Uses nohash-hasher since keys are pre-hashed u64 values.
-    cache: Arc<Mutex<LruCache<u64, LeanString, BuildNoHashHasher<u64>>>>,
     /// Whether unmatched requests should carry a near-miss explanation.
     /// Off by default: it costs a full registry walk per miss, which an
     /// embedder that forwards misses upstream would pay on every request.
@@ -130,23 +136,18 @@ pub struct MockMatcher {
 
 impl MockMatcher {
     /// Create a new mock matcher with the given registry
-    /// Cache size defaults to 1000 entries
     pub fn new(registry: MockRegistry) -> Self {
-        Self::with_cache_size(registry, 1000)
-    }
-
-    /// Create a new mock matcher with a specific cache size
-    pub fn with_cache_size(registry: MockRegistry, cache_size: usize) -> Self {
-        let cache = LruCache::with_hasher(
-            NonZeroUsize::new(cache_size).unwrap_or(NonZeroUsize::MIN),
-            BuildNoHashHasher::default(),
-        );
         Self {
             registry,
-            cache: Arc::new(Mutex::new(cache)),
             explain_unmatched: Arc::new(AtomicBool::new(false)),
             track_unmatched: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    /// Create a new mock matcher (retained for API compatibility; routing is
+    /// now wait-free via the registry's compiled snapshot without an LRU mutex).
+    pub fn with_cache_size(registry: MockRegistry, _cache_size: usize) -> Self {
+        Self::new(registry)
     }
 
     /// Attach a near-miss explanation to unmatched requests.
@@ -178,10 +179,9 @@ impl MockMatcher {
         self.track_unmatched.load(Ordering::Relaxed)
     }
 
-    /// Clear the cache (useful when mocks are added/removed/modified)
-    pub fn clear_cache(&self) {
-        self.cache.lock().clear();
-    }
+    /// Clear any matcher cache (no-op: routing uses the registry's wait-free snapshot).
+    #[allow(clippy::unused_self)]
+    pub fn clear_cache(&self) {}
 
     /// The registry's live streaming-connection tracker (WS/SSE drivers
     /// register connections; registry removal paths tear them down).
@@ -190,12 +190,6 @@ impl MockMatcher {
     }
 
     /// Find a matching mock for the given request
-    ///
-    /// This implements the full matching flow:
-    /// 1. Try the exact-match index for O(1) lookup (simple mocks, no conditionals)
-    /// 2. Check LRU cache (method+path -> mock_id)
-    /// 3. Fall back to linear scan through all mocks
-    /// 4. Cache the result for future lookups
     pub fn find_match(
         &self,
         method: &Method,
@@ -204,16 +198,15 @@ impl MockMatcher {
         headers: &HeaderMap,
         body: Option<&[u8]>,
     ) -> Option<MockMatch> {
-        self.find_match_excluding(method, path, query, headers, body, &[])
+        let req = MockRequest::new(method, path, query, headers, body);
+        self.find_match_request(&req, &[])
     }
 
     /// [`Self::find_match`] with a set of mock IDs to skip.
     ///
     /// Used for MSW-style fall-through: when a handler returns
     /// `undefined`, the caller retries matching with that mock excluded so
-    /// the next candidate (or the network) gets the request. A non-empty
-    /// exclusion list bypasses the exact-index and LRU fast paths — they
-    /// cannot represent "best match except these".
+    /// the next candidate (or the network) gets the request.
     pub fn find_match_excluding(
         &self,
         method: &Method,
@@ -223,156 +216,311 @@ impl MockMatcher {
         body: Option<&[u8]>,
         exclude: &[String],
     ) -> Option<MockMatch> {
-        // Return None if the mock system is disabled
+        let req = MockRequest::new(method, path, query, headers, body);
+        self.find_match_request(&req, exclude)
+    }
+
+    /// Find a matching mock for a borrowed [`MockRequest`], optionally skipping
+    /// mock IDs in `exclude`.
+    ///
+    /// Executes wait-free against the registry's compiled [`RoutingSnapshot`]:
+    /// Tier 1 exact `(host, path)` / `(host, path, query)` hash tables, Tier 2
+    /// `matchit` radix routers, and Tier 3 early-terminating dynamic fallback.
+    pub fn find_match_request(
+        &self,
+        req: &MockRequest<'_>,
+        exclude: &[String],
+    ) -> Option<MockMatch> {
+        self.find_match_request_with_headers(req, exclude)
+            .map(|(m, _)| m)
+    }
+
+    /// Internal hot-path match returning the matched mock plus its pre-compiled
+    /// static response headers (including `X-Mock-Id`).
+    pub(crate) fn find_match_request_with_headers(
+        &self,
+        req: &MockRequest<'_>,
+        exclude: &[String],
+    ) -> Option<(MockMatch, HeaderMap)> {
         if !self.registry.is_enabled() {
             return None;
         }
 
-        let use_fast_paths = exclude.is_empty();
-
-        // FAST PATH 1: Exact-match index for simple requests (no query/body/conditional mocks)
-        // This is O(1) and avoids all lock contention on the LRU cache.
-        if use_fast_paths
-            && query.is_none()
-            && body.is_none()
-            && let Some(mock) = self.registry.try_exact_match_simple(method, path)
-            && mock.enabled
-        {
-            self.record_call_if_needed(&mock, method, path, query, headers, body);
-            self.handle_once(&mock);
-            let captures = self.extract_url_captures(&mock, path);
-            return Some(MockMatch { mock, captures });
+        let snap = self.registry.snapshot();
+        if snap.all_sorted.is_empty() {
+            self.record_unmatched_if_needed(req.method, req.path, req.query);
+            return None;
         }
 
-        // Cache eligibility: we can cache results for requests without query/body.
-        // The mock-level cacheability check ensures we only cache mocks without
-        // header/body/query matchers, so it's safe to cache even when headers are present.
-        let can_use_cache = use_fast_paths && query.is_none() && body.is_none();
-
-        if can_use_cache {
-            let hash = cache_hash(method, path);
-
-            // Try to get from cache (parking_lot::Mutex - no poisoning, faster)
-            {
-                let mut cache = self.cache.lock();
-                if let Some(mock_id) = cache.get(&hash) {
-                    // Cache hit! Retrieve the mock by ID and verify it's still cacheable
-                    if let Some(mock) = self.registry.get_mock(mock_id.as_str()) {
-                        // A `once` mock retires when it matches, so it is never
-                        // a stable cache entry; serving it from here would skip
-                        // that and answer with it forever.
-                        let is_cacheable = mock.enabled
-                            && !mock.once
-                            && mock.request.query_matchers.is_empty()
-                            && mock.request.header_matchers.is_empty()
-                            && mock.request.body_matcher.is_none()
-                            && !mock.response.body.is_handler();
-
-                        if is_cacheable {
-                            self.record_call_if_needed(&mock, method, path, query, headers, body);
-                            let captures = self.extract_url_captures(&mock, path);
-                            return Some(MockMatch { mock, captures });
-                        }
-                        // Mock is no longer cacheable (was modified), invalidate
-                        cache.pop(&hash);
-                    } else {
-                        cache.pop(&hash);
-                    }
-                }
-            } // Mutex dropped here
-        }
-
-        // SLOW PATH: Linear scan through all enabled mocks.
-        // Arc clone (refcount only) — no per-request Vec clone.
-        let all_mocks = self.registry.get_enabled_mocks_arc();
-
-        // The href reconstruction fallback in matches_url costs a Host
-        // lookup per candidate; skip it when no HrefRegex mock exists.
-        let try_href = self.registry.has_href_regex_mocks();
-
-        // Pre-parse query params once for all matchers (optimization)
-        let parsed_query = if query.is_some()
-            && all_mocks
-                .iter()
-                .any(|m| !m.request.query_matchers.is_empty())
-        {
-            Some(crate::types::QueryMatcher::parse_query(query))
-        } else {
-            None
+        let slot = method_bucket_index(req.method);
+        let Some(bucket) = snap.buckets.get(slot) else {
+            self.record_unmatched_if_needed(req.method, req.path, req.query);
+            return None;
         };
 
-        // Pre-parse the request body as JSON once, shared across graphql/json-body
-        // matchers for every candidate (was parsed per-matcher, per-candidate).
-        let parsed_body_json = if body.is_some()
-            && all_mocks.iter().any(|m| {
-                m.request.graphql_matcher.is_some()
-                    || matches!(
-                        m.request.body_matcher,
-                        Some(
-                            crate::types::BodyMatcher::JsonPath { .. }
-                                | crate::types::BodyMatcher::JsonEquals(_)
-                        )
-                    )
-            }) {
-            body.and_then(|b| serde_json::from_slice::<serde_json::Value>(b).ok())
-        } else {
-            None
-        };
+        let norm_host_cow = normalize_opt_host(req.effective_host());
+        let norm_host = norm_host_cow.as_deref();
 
-        // Find the first mock that matches all criteria (cheapest checks
-        // first). Track whether any higher-precedence conditional mock
-        // matched on method+URL but lost on its conditions — caching the
-        // winner would then serve it to future requests whose headers/
-        // query/body WOULD satisfy the conditional competitor.
-        let mut conditional_competitor = false;
-        let matched_mock = all_mocks
-            .iter()
-            .find(|&mock| {
-                let candidate = (exclude.is_empty()
-                    || !exclude.iter().any(|id| id == mock.id.as_str()))
-                    && self.matches_method(mock, method)
-                    && self.matches_url(mock, path, query, try_href.then_some(headers), None);
-                if !candidate {
+        // Lazy query & JSON body parses: only run when a candidate actually needs them.
+        let mut parsed_query: Option<FxHashMap<String, String>> = None;
+        let mut parsed_body_json: Option<Option<serde_json::Value>> = None;
+
+        let mut best_idx: u32 = u32::MAX;
+        let mut best_captures: Option<FxHashMap<String, String>> = None;
+        let mut best_from_radix = false;
+
+        // Evaluate conditional matchers for one candidate entry.
+        let mut check_conditions = |entry: &CompiledMock| -> bool {
+            if !exclude.is_empty() && exclude.iter().any(|id| id == entry.mock.id.as_str()) {
+                return false;
+            }
+            if slot == 7 && !self.matches_method(&entry.mock, req.method) {
+                return false;
+            }
+            if !entry.is_conditional {
+                return true;
+            }
+            if !self.matches_headers(&entry.mock, req.headers) {
+                return false;
+            }
+            if !entry.mock.request.query_matchers.is_empty() {
+                let pq = parsed_query
+                    .get_or_insert_with(|| crate::types::QueryMatcher::parse_query(req.query));
+                if !self.matches_query(&entry.mock, req.query, Some(pq)) {
                     return false;
                 }
-                let conditional = !mock.request.header_matchers.is_empty()
-                    || !mock.request.query_matchers.is_empty()
-                    || mock.request.body_matcher.is_some()
-                    || mock.request.graphql_matcher.is_some();
-                let matched = self.matches_headers(mock, headers)
-                    && self.matches_query(mock, query, parsed_query.as_ref())
-                    && self.matches_graphql(mock, body, parsed_body_json.as_ref())
-                    && self.matches_body(mock, body, parsed_body_json.as_ref());
-                if conditional && !matched {
-                    conditional_competitor = true;
+            }
+            let needs_json = entry.mock.request.graphql_matcher.is_some()
+                || matches!(
+                    entry.mock.request.body_matcher,
+                    Some(
+                        crate::types::BodyMatcher::JsonPath { .. }
+                            | crate::types::BodyMatcher::JsonEquals(_)
+                    )
+                );
+            let json_ref = if needs_json {
+                parsed_body_json
+                    .get_or_insert_with(|| {
+                        req.body
+                            .and_then(|b| serde_json::from_slice::<serde_json::Value>(b).ok())
+                    })
+                    .as_ref()
+            } else {
+                None
+            };
+            self.matches_graphql(&entry.mock, req.body, json_ref)
+                && self.matches_body(&entry.mock, req.body, json_ref)
+        };
+
+        // ---- Tier 1: O(1) exact_line (path?query) and exact_path ----
+        if let Some(q) = req.query
+            && !bucket.exact_line.is_empty()
+        {
+            if let Some(h) = norm_host
+                && let Some(indices) = bucket.exact_line.get(&exact_line_hash(h, req.path, q))
+            {
+                for &idx in indices {
+                    if idx >= best_idx {
+                        break;
+                    }
+                    if let Some(entry) = snap.all_sorted.get(idx as usize)
+                        && verify_exact_candidate(&entry.mock, norm_host, req.path, req.query)
+                        && check_conditions(entry)
+                    {
+                        best_idx = idx;
+                        break;
+                    }
                 }
-                matched
-            })
-            .map(Arc::clone);
+            }
+            if let Some(indices) = bucket.exact_line.get(&exact_line_hash("", req.path, q)) {
+                for &idx in indices {
+                    if idx >= best_idx {
+                        break;
+                    }
+                    if let Some(entry) = snap.all_sorted.get(idx as usize)
+                        && verify_exact_candidate(&entry.mock, norm_host, req.path, req.query)
+                        && check_conditions(entry)
+                    {
+                        best_idx = idx;
+                        break;
+                    }
+                }
+            }
+        }
 
-        if let Some(mock) = matched_mock {
-            self.record_call_if_needed(&mock, method, path, query, headers, body);
-            self.handle_once(&mock);
-            let captures = self.extract_url_captures(&mock, path);
+        if !bucket.exact_path.is_empty() {
+            if let Some(h) = norm_host
+                && let Some(indices) = bucket.exact_path.get(&exact_path_hash(h, req.path))
+            {
+                for &idx in indices {
+                    if idx >= best_idx {
+                        break;
+                    }
+                    if let Some(entry) = snap.all_sorted.get(idx as usize)
+                        && verify_exact_candidate(&entry.mock, norm_host, req.path, req.query)
+                        && check_conditions(entry)
+                    {
+                        best_idx = idx;
+                        break;
+                    }
+                }
+            }
+            if let Some(indices) = bucket.exact_path.get(&exact_path_hash("", req.path)) {
+                for &idx in indices {
+                    if idx >= best_idx {
+                        break;
+                    }
+                    if let Some(entry) = snap.all_sorted.get(idx as usize)
+                        && verify_exact_candidate(&entry.mock, norm_host, req.path, req.query)
+                        && check_conditions(entry)
+                    {
+                        best_idx = idx;
+                        break;
+                    }
+                }
+            }
+        }
 
-            // Cache the result if eligible
-            if can_use_cache {
-                let is_cacheable = !mock.once
-                    && mock.request.query_matchers.is_empty()
-                    && mock.request.header_matchers.is_empty()
-                    && mock.request.body_matcher.is_none()
-                    && !conditional_competitor;
-
-                if is_cacheable {
-                    let hash = cache_hash(method, path);
-                    self.cache.lock().put(hash, mock.id.clone());
+        // ---- Tier 2: O(path_len) matchit radix routers ----
+        if bucket.min_radix_precedence < best_idx {
+            if let Some(h) = norm_host
+                && let Some(router) = bucket.radix_by_host.get(h)
+                && let Ok(matched) = router.at(req.path)
+            {
+                for &idx in matched.value {
+                    if idx >= best_idx {
+                        break;
+                    }
+                    if let Some(entry) = snap.all_sorted.get(idx as usize)
+                        && check_conditions(entry)
+                    {
+                        best_idx = idx;
+                        let mut caps = FxHashMap::default();
+                        for (k, v) in matched.params.iter() {
+                            caps.insert(k.to_string(), v.to_string());
+                        }
+                        best_captures = Some(caps);
+                        best_from_radix = true;
+                        break;
+                    }
                 }
             }
 
-            Some(MockMatch { mock, captures })
-        } else {
-            self.record_unmatched_if_needed(method, path, query);
-            None
+            if let Some(ref router) = bucket.radix_any_host
+                && bucket.min_radix_precedence < best_idx
+                && let Ok(matched) = router.at(req.path)
+            {
+                for &idx in matched.value {
+                    if idx >= best_idx {
+                        break;
+                    }
+                    if let Some(entry) = snap.all_sorted.get(idx as usize)
+                        && check_conditions(entry)
+                    {
+                        best_idx = idx;
+                        let mut caps = FxHashMap::default();
+                        for (k, v) in matched.params.iter() {
+                            caps.insert(k.to_string(), v.to_string());
+                        }
+                        best_captures = Some(caps);
+                        best_from_radix = true;
+                        break;
+                    }
+                }
+            }
+        }
+
+        // ---- Tier 3: Early-terminating dynamic fallback ----
+        if bucket.min_dynamic_precedence < best_idx {
+            let try_href = snap.has_href_regex_mocks;
+            for &idx in &bucket.dynamic {
+                if idx >= best_idx {
+                    break;
+                }
+                let Some(entry) = snap.all_sorted.get(idx as usize) else {
+                    continue;
+                };
+                if !matches_host(&entry.mock, norm_host) {
+                    continue;
+                }
+                if !self.matches_url(
+                    &entry.mock,
+                    req.path,
+                    req.query,
+                    try_href.then_some(req.headers),
+                    req.scheme,
+                ) {
+                    continue;
+                }
+                if check_conditions(entry) {
+                    best_idx = idx;
+                    best_captures = None;
+                    best_from_radix = false;
+                    break;
+                }
+            }
+        }
+
+        if let Some(entry) = snap.all_sorted.get(best_idx as usize) {
+            // Inline relaxed increment: zero DashMap lookup on the hot path.
+            entry.match_count.fetch_add(1, Ordering::Relaxed);
+            if self.registry.has_any_call_tracking() {
+                self.record_tracked_call_only(
+                    &entry.mock,
+                    req.method,
+                    req.path,
+                    req.query,
+                    req.headers,
+                    req.body,
+                );
+            }
+            self.handle_once(&entry.mock);
+            let captures = if best_from_radix {
+                best_captures.unwrap_or_default()
+            } else {
+                self.extract_url_captures(&entry.mock, req.path)
+            };
+            let compiled_headers = entry.compiled_headers.clone();
+            let mock = Arc::clone(&entry.mock);
+            return Some((MockMatch { mock, captures }, compiled_headers));
+        }
+
+        self.record_unmatched_if_needed(req.method, req.path, req.query);
+        None
+    }
+
+    /// Record a full `MockCall` only (match count already incremented inline).
+    #[cold]
+    fn record_tracked_call_only(
+        &self,
+        mock: &Arc<MockDefinition>,
+        method: &Method,
+        path: &str,
+        query: Option<&str>,
+        headers: &HeaderMap,
+        body: Option<&[u8]>,
+    ) {
+        if self.registry.is_call_tracking_enabled(mock.id.as_str()) {
+            const MAX_TRACKED_HEADERS: usize = 10;
+            let headers_map: FxHashMap<String, String> = headers
+                .iter()
+                .take(MAX_TRACKED_HEADERS)
+                .filter_map(|(k, v)| {
+                    v.to_str()
+                        .ok()
+                        .map(|v_str| (k.as_str().to_string(), v_str.to_string()))
+                })
+                .collect();
+
+            let call = super::registry::MockCall::new(
+                method.to_string(),
+                path.to_string(),
+                query.map(std::string::ToString::to_string),
+                headers_map,
+                body,
+            );
+
+            self.registry.record_call(mock.id.as_str(), call);
         }
     }
 
@@ -396,45 +544,6 @@ impl MockMatcher {
     /// match time — fall-through paths re-enable the mock afterwards.
     pub fn reenable_mock(&self, id: &str) {
         let _ = self.registry.enable_mock(id);
-    }
-
-    /// Count the match, and record the full call when tracking is enabled.
-    /// Extracted to avoid duplicating tracking code across fast/slow paths.
-    #[inline]
-    fn record_call_if_needed(
-        &self,
-        mock: &Arc<MockDefinition>,
-        method: &Method,
-        path: &str,
-        query: Option<&str>,
-        headers: &HeaderMap,
-        body: Option<&[u8]>,
-    ) {
-        // Always counted: one relaxed increment, so `verify()` needs no setup.
-        self.registry.record_match(mock.id.as_str());
-
-        if self.registry.is_call_tracking_enabled(mock.id.as_str()) {
-            const MAX_TRACKED_HEADERS: usize = 10;
-            let headers_map: FxHashMap<String, String> = headers
-                .iter()
-                .take(MAX_TRACKED_HEADERS)
-                .filter_map(|(k, v)| {
-                    v.to_str()
-                        .ok()
-                        .map(|v_str| (k.as_str().to_string(), v_str.to_string()))
-                })
-                .collect();
-
-            let call = super::registry::MockCall::new(
-                method.to_string(),
-                path.to_string(),
-                query.map(std::string::ToString::to_string),
-                headers_map,
-                body,
-            );
-
-            self.registry.record_call(mock.id.as_str(), call);
-        }
     }
 
     /// Extract URL captures from the mock's URL patterns
@@ -585,21 +694,29 @@ impl MockMatcher {
         if !self.registry.is_enabled() {
             return Vec::new();
         }
-        let try_href = self.registry.has_href_regex_mocks();
-        self.registry
-            .get_enabled_mocks_arc()
+        let snap = self.registry.snapshot();
+        let try_href = snap.has_href_regex_mocks;
+        let norm_host_cow = normalize_opt_host(
+            headers
+                .get(http::header::HOST)
+                .and_then(|v| v.to_str().ok()),
+        );
+        let norm_host = norm_host_cow.as_deref();
+        snap.all_sorted
             .iter()
-            .filter(|mock| {
+            .filter(|entry| {
+                let mock = &entry.mock;
                 mock.streaming
                     .as_ref()
                     .is_some_and(crate::types::StreamingResponse::is_ws)
                     && self.matches_method(mock, &Method::GET)
+                    && matches_host(mock, norm_host)
                     && self.matches_url(mock, path, query, try_href.then_some(headers), scheme)
                     && self.matches_headers(mock, headers)
             })
-            .map(|mock| MockMatch {
-                mock: Arc::clone(mock),
-                captures: self.extract_url_captures(mock, path),
+            .map(|entry| MockMatch {
+                mock: Arc::clone(&entry.mock),
+                captures: self.extract_url_captures(&entry.mock, path),
             })
             .collect()
     }
@@ -891,27 +1008,90 @@ impl MockMatcher {
     /// so the embedder forwards it.
     ///
     /// Automatically adds X-Mock-Id header
-    pub async fn try_match_parts(
-        &self,
-        method: &Method,
-        path: &str,
-        query: Option<&str>,
-        headers: &HeaderMap,
-        body: Option<&[u8]>,
-    ) -> Option<MockAction> {
-        // Return None if the mock system is disabled
+    /// Synchronous match-and-resolve fast path for embedders (browser route
+    /// handlers, NAPI sync bridge, in-process proxies).
+    ///
+    /// Resolves inline, cached-file, template, network-error, and patch-upstream
+    /// mocks completely without touching a Tokio runtime. Returns
+    /// [`SyncMatchResult::NeedsAsync`] if the matched mock requires async I/O,
+    /// sleep delay, an async handler, or streaming.
+    pub fn try_match_request_sync(&self, req: &MockRequest<'_>) -> SyncMatchResult {
+        let Some((mock_match, compiled_headers)) = self.find_match_request_with_headers(req, &[])
+        else {
+            return SyncMatchResult::NoMatch;
+        };
+
+        let mock_def = &mock_match.mock;
+        if mock_def.streaming.is_some() {
+            return SyncMatchResult::NeedsAsync(mock_match);
+        }
+
+        // PatchUpstream is completely synchronous to construct.
+        let has_request_transforms = mock_def.request_transforms.is_some();
+        let has_response_patches = matches!(
+            &mock_def.response.mode,
+            crate::types::ResponseMode::Patch { .. }
+        );
+        if has_request_transforms || has_response_patches {
+            return SyncMatchResult::Action(Self::build_patch_action(
+                mock_def,
+                mock_match.captures,
+            ));
+        }
+
+        if !mock_def.response.can_generate_sync() {
+            return SyncMatchResult::NeedsAsync(mock_match);
+        }
+
+        match mock_def.response.generate_dynamic_sync(
+            req.method.as_str(),
+            req.path,
+            req.query,
+            req.headers,
+            req.body,
+            mock_match.captures,
+            mock_def.vars.as_ref(),
+        ) {
+            Ok(dynamic_response) => {
+                if dynamic_response.is_passthrough() {
+                    return SyncMatchResult::NoMatch;
+                }
+                if dynamic_response.is_network_error() {
+                    return SyncMatchResult::Action(MockAction::NetworkError {
+                        mock_id: mock_def.id.clone(),
+                    });
+                }
+                let final_response =
+                    Self::assemble_response(mock_def, compiled_headers, dynamic_response);
+                SyncMatchResult::Action(MockAction::FullMock(final_response))
+            }
+            Err(e) => SyncMatchResult::Action(MockAction::FullMock(Self::build_error_response(
+                mock_def, &e,
+            ))),
+        }
+    }
+
+    /// Match a borrowed [`MockRequest`] and resolve its [`MockAction`] asynchronously.
+    pub async fn try_match_request(&self, req: &MockRequest<'_>) -> Option<MockAction> {
         if !self.registry.is_enabled() {
             return None;
         }
 
-        // Bounded by the number of registered mocks: each pass excludes one.
         let mut exclude: Vec<String> = Vec::new();
         loop {
-            let mock_match =
-                self.find_match_excluding(method, path, query, headers, body, &exclude)?;
+            let (mock_match, compiled_headers) =
+                self.find_match_request_with_headers(req, &exclude)?;
             let mock = Arc::clone(&mock_match.mock);
             match self
-                .resolve_match(mock_match, method, path, query, headers, body)
+                .resolve_match(
+                    mock_match,
+                    compiled_headers,
+                    req.method,
+                    req.path,
+                    req.query,
+                    req.headers,
+                    req.body,
+                )
                 .await?
             {
                 Resolution::Answer(action) => return Some(action),
@@ -926,20 +1106,101 @@ impl MockMatcher {
         }
     }
 
+    pub async fn try_match_parts(
+        &self,
+        method: &Method,
+        path: &str,
+        query: Option<&str>,
+        headers: &HeaderMap,
+        body: Option<&[u8]>,
+    ) -> Option<MockAction> {
+        let req = MockRequest::new(method, path, query, headers, body);
+        self.try_match_request(&req).await
+    }
+
+    fn build_patch_action(
+        mock_def: &MockDefinition,
+        captures: FxHashMap<String, String>,
+    ) -> MockAction {
+        let response_patches = match &mock_def.response.mode {
+            crate::types::ResponseMode::Patch { operations } => operations.clone(),
+            _ => vec![],
+        };
+
+        let (request_patches, pre_delay, upstream_options, rewrite_path) =
+            if let Some(rt) = &mock_def.request_transforms {
+                (
+                    rt.patches.clone(),
+                    rt.pre_delay,
+                    rt.upstream_options.clone(),
+                    rt.rewrite_path.clone(),
+                )
+            } else {
+                (vec![], None, UpstreamOptions::default(), None)
+            };
+
+        let post_delay = mock_def.response.delay;
+
+        MockAction::PatchUpstream {
+            response_patches,
+            request_patches,
+            pre_delay,
+            post_delay,
+            status_override: None,
+            upstream_options,
+            rewrite_path,
+            mock_id: mock_def.id.clone(),
+            captures,
+            vars: mock_def.vars.clone(),
+        }
+    }
+
+    fn build_error_response(
+        mock_def: &MockDefinition,
+        e: &crate::FerrimockError,
+    ) -> http::Response<bytes::Bytes> {
+        tracing::error!("Mock '{}' failed to generate response: {}", mock_def.id, e);
+
+        let error_body = serde_json::json!({
+            "error": "Mock Response Generation Failed",
+            "mock_id": mock_def.id,
+            "details": format!("{e}")
+        });
+
+        http::Response::builder()
+            .status(StatusCode::INTERNAL_SERVER_ERROR)
+            .header("Content-Type", "application/json")
+            .header("X-Mock-Id", mock_def.id.as_str())
+            .header("X-Mock-Error", "true")
+            .body(bytes::Bytes::from(error_body.to_string()))
+            .unwrap_or_else(|_| http::Response::new(bytes::Bytes::new()))
+    }
+
+    fn assemble_response(
+        mock_def: &MockDefinition,
+        mut compiled_headers: HeaderMap,
+        dynamic_response: crate::types::DynamicResponse,
+    ) -> http::Response<bytes::Bytes> {
+        let final_status = dynamic_response.status.unwrap_or(mock_def.response.status);
+        dynamic_response.append_to_header_map(&mut compiled_headers);
+        let mut resp = http::Response::new(dynamic_response.body);
+        *resp.status_mut() = final_status;
+        *resp.headers_mut() = compiled_headers;
+        resp
+    }
+
     /// What one matched mock does with the request.
+    #[allow(clippy::too_many_arguments)]
     async fn resolve_match(
         &self,
         mock_match: MockMatch,
+        compiled_headers: HeaderMap,
         method: &Method,
         path: &str,
         query: Option<&str>,
         headers: &HeaderMap,
         body: Option<&[u8]>,
     ) -> Option<Resolution> {
-        use bytes::Bytes;
-        use http::Response;
-        use http::header::HeaderValue;
-
         let mock_def = &mock_match.mock;
         let captures = mock_match.captures;
 
@@ -951,40 +1212,9 @@ impl MockMatcher {
         );
 
         if has_request_transforms || has_response_patches {
-            let response_patches = match &mock_def.response.mode {
-                crate::types::ResponseMode::Patch { operations } => operations.clone(),
-                _ => vec![],
-            };
-
-            let (request_patches, pre_delay, upstream_options, rewrite_path) =
-                if let Some(rt) = &mock_def.request_transforms {
-                    // TODO: Template rendering for rewrite_path and header/query values
-                    // will be added later. For now, pass through as-is.
-                    (
-                        rt.patches.clone(),
-                        rt.pre_delay,
-                        rt.upstream_options.clone(),
-                        rt.rewrite_path.clone(),
-                    )
-                } else {
-                    (vec![], None, UpstreamOptions::default(), None)
-                };
-
-            // post_delay comes from response.delay in PatchUpstream mode
-            let post_delay = mock_def.response.delay;
-
-            return Some(Resolution::Answer(MockAction::PatchUpstream {
-                response_patches,
-                request_patches,
-                pre_delay,
-                post_delay,
-                status_override: None, // TODO: will be set from config in future
-                upstream_options,
-                rewrite_path,
-                mock_id: mock_def.id.clone(),
-                captures,
-                vars: mock_def.vars.clone(),
-            }));
+            return Some(Resolution::Answer(Self::build_patch_action(
+                mock_def, captures,
+            )));
         }
 
         // For non-patch mocks, generate a full response
@@ -996,7 +1226,6 @@ impl MockMatcher {
             crate::types::BodySource::Template { .. }
         ) || response_generator.body.is_handler()
         {
-            // For templates and handlers, use generate_dynamic which returns DynamicResponse
             response_generator
                 .generate_dynamic(
                     method.as_str(),
@@ -1009,7 +1238,6 @@ impl MockMatcher {
                 )
                 .await
         } else {
-            // For static content, wrap in DynamicResponse with no overrides
             response_generator
                 .generate()
                 .await
@@ -1020,32 +1248,9 @@ impl MockMatcher {
         let dynamic_response = match dynamic_result {
             Ok(resp) => resp,
             Err(e) => {
-                // Template rendering error - return 500 with error message
-                let error_message =
-                    format!("Mock '{}' failed to generate response: {}", mock_def.id, e);
-                tracing::error!("{}", error_message);
-
-                let error_body = serde_json::json!({
-                  "error": "Mock Response Generation Failed",
-                  "mock_id": mock_def.id,
-                  "details": format!("{}", e)
-                });
-
-                let error_response = match Response::builder()
-                    .status(StatusCode::INTERNAL_SERVER_ERROR)
-                    .header("Content-Type", "application/json")
-                    .header("X-Mock-Id", mock_def.id.as_str())
-                    .header("X-Mock-Error", "true")
-                    .body(Bytes::from(error_body.to_string()))
-                {
-                    Ok(resp) => resp,
-                    Err(build_err) => {
-                        tracing::error!("Failed to build error response: {build_err}");
-                        return None;
-                    }
-                };
-
-                return Some(Resolution::Answer(MockAction::FullMock(error_response)));
+                return Some(Resolution::Answer(MockAction::FullMock(
+                    Self::build_error_response(mock_def, &e),
+                )));
             }
         };
 
@@ -1061,25 +1266,7 @@ impl MockMatcher {
             }));
         }
 
-        // Use dynamic status if provided, otherwise use mock definition's status
-        let final_status = dynamic_response.status.unwrap_or(response_generator.status);
-
-        // Build final response with dynamic status
-        let mut response = Response::builder().status(final_status);
-
-        // Add mock definition headers first (as defaults)
-        for (key, value) in &response_generator.headers {
-            if let Ok(header_value) = HeaderValue::from_str(value) {
-                response = response.header(key.as_str(), header_value);
-            }
-        }
-
-        response = dynamic_response.append_headers(response);
-
-        // Always add X-Mock-Id header so the proxy can log it if needed
-        response = response.header("X-Mock-Id", mock_def.id.as_str());
-
-        let final_response = response.body(dynamic_response.body).ok()?;
+        let final_response = Self::assemble_response(mock_def, compiled_headers, dynamic_response);
         Some(Resolution::Answer(MockAction::FullMock(final_response)))
     }
 
@@ -1180,6 +1367,7 @@ mod tests {
             request_transforms: None,
             request: RequestMatcher {
                 methods: methods.into(),
+                host: None,
                 url_patterns: url_patterns.into(),
                 header_matchers: header_matchers.into(),
                 query_matchers: smallvec![],

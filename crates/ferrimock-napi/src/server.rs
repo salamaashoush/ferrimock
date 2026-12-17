@@ -6,13 +6,14 @@ use crate::request_context::{HandlerKind, ResolverArg};
 use crate::types::HandlerResponse;
 use ferrimock::engine::types::ResponseGeneratorExt;
 use ferrimock::engine::{MockMatcher, MockRegistry};
-use ferrimock::types::{BodySource, DynamicResponse, RequestContext};
+use ferrimock::types::{BodySource, DynamicResponse, MockRequest, RequestContext};
 use napi::bindgen_prelude::*;
 use napi_derive::napi;
+use parking_lot::{Mutex, RwLock};
 use rustc_hash::FxHashMap;
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 /// Scope tag for handlers registered via `use()` so `resetRuntimeHandlers`
 /// removes only them (MSW's resetHandlers keeps initial handlers).
@@ -48,13 +49,13 @@ pub struct FerrimockServer {
     /// Its LRU cache warms across requests; cleared on any mock mutation.
     matcher: MockMatcher,
     /// FunctionRef map for interceptor fast path: mock_id -> handler FunctionRef.
-    /// Used by match_request to call JS handlers directly without TSFN overhead.
-    handler_refs: Arc<std::sync::RwLock<HashMap<String, Arc<HandlerFnRef>>>>,
+    /// Used by match_request / match_request_fast to call JS handlers directly without TSFN overhead.
+    handler_refs: Arc<RwLock<HashMap<String, Arc<HandlerFnRef>>>>,
     /// The predicate as the user wrote it, per mock id — the engine only
     /// keeps compiled patterns, but `listHandlers()` surfaces MSW's
     /// display form ("GET /users/:id", "query GetUser (origin: *)").
-    handler_patterns: Arc<std::sync::RwLock<HashMap<String, String>>>,
-    shutdown_tx: Arc<std::sync::Mutex<Option<tokio::sync::oneshot::Sender<()>>>>,
+    handler_patterns: Arc<RwLock<HashMap<String, String>>>,
+    shutdown_tx: Arc<Mutex<Option<tokio::sync::oneshot::Sender<()>>>>,
     port: Arc<std::sync::atomic::AtomicU16>,
 }
 
@@ -68,9 +69,9 @@ impl FerrimockServer {
         Self {
             registry,
             matcher,
-            handler_refs: Arc::new(std::sync::RwLock::new(HashMap::new())),
-            handler_patterns: Arc::new(std::sync::RwLock::new(HashMap::new())),
-            shutdown_tx: Arc::new(std::sync::Mutex::new(None)),
+            handler_refs: Arc::new(RwLock::new(HashMap::new())),
+            handler_patterns: Arc::new(RwLock::new(HashMap::new())),
+            shutdown_tx: Arc::new(Mutex::new(None)),
             port: Arc::new(std::sync::atomic::AtomicU16::new(0)),
         }
     }
@@ -93,11 +94,10 @@ impl FerrimockServer {
             if let Some(pattern) = pattern {
                 self.handler_patterns
                     .write()
-                    .unwrap()
                     .insert(mock_id.clone(), pattern);
             }
             if let Some(fn_ref) = fn_ref {
-                self.handler_refs.write().unwrap().insert(mock_id, fn_ref);
+                self.handler_refs.write().insert(mock_id, fn_ref);
             }
         }
         self.matcher.clear_cache();
@@ -125,11 +125,10 @@ impl FerrimockServer {
             if let Some(pattern) = pattern {
                 self.handler_patterns
                     .write()
-                    .unwrap()
                     .insert(mock_id.clone(), pattern);
             }
             if let Some(fn_ref) = fn_ref {
-                self.handler_refs.write().unwrap().insert(mock_id, fn_ref);
+                self.handler_refs.write().insert(mock_id, fn_ref);
             }
         }
         self.matcher.clear_cache();
@@ -166,7 +165,7 @@ impl FerrimockServer {
             .collect();
         for id in &runtime_ids {
             self.registry.remove_mock(id);
-            self.handler_refs.write().unwrap().remove(id);
+            self.handler_refs.write().remove(id);
         }
         self.matcher.clear_cache();
         self.restore_handlers()
@@ -188,7 +187,7 @@ impl FerrimockServer {
 
         for id in &handler_ids {
             self.registry.remove_mock(id);
-            self.handler_refs.write().unwrap().remove(id);
+            self.handler_refs.write().remove(id);
         }
         self.matcher.clear_cache();
         Ok(())
@@ -318,7 +317,7 @@ impl FerrimockServer {
     /// (MSW's WebSocketHandler tag).
     #[napi]
     pub fn list_handlers(&self) -> Vec<HandlerInfo> {
-        let patterns = self.handler_patterns.read().unwrap();
+        let patterns = self.handler_patterns.read();
         self.registry
             .get_all_mocks_in_registration_order()
             .iter()
@@ -389,6 +388,45 @@ impl FerrimockServer {
         self.registry.reset_match_counts();
     }
 
+    /// Coverage report across all registered mocks (served vs unused).
+    #[napi]
+    pub fn coverage(&self) -> Result<serde_json::Value> {
+        serde_json::to_value(self.registry.coverage())
+            .map_err(|e| Error::from_reason(format!("Failed to serialize coverage: {e}")))
+    }
+
+    /// Unmatched requests recorded so far (requires `trackUnmatched` enabled).
+    #[napi]
+    pub fn unmatched(&self) -> Result<serde_json::Value> {
+        serde_json::to_value(self.registry.unmatched_requests())
+            .map_err(|e| Error::from_reason(format!("Failed to serialize unmatched report: {e}")))
+    }
+
+    /// Clear recorded unmatched requests.
+    #[napi]
+    pub fn reset_unmatched(&self) {
+        self.registry.reset_unmatched();
+    }
+
+    /// Toggle recording of unmatched requests.
+    #[napi]
+    pub fn set_track_unmatched(&self, enabled: bool) {
+        self.matcher.set_track_unmatched(enabled);
+    }
+
+    /// Assert that `id` served `expected` requests (exact count). Throws on mismatch.
+    #[napi]
+    pub fn verify(&self, id: String, expected: u32) -> Result<u32> {
+        let actual = self
+            .registry
+            .verify(
+                &id,
+                ferrimock::engine::Expected::Exactly(u64::from(expected)),
+            )
+            .map_err(|e| Error::from_reason(e.to_string()))?;
+        Ok(u32::try_from(actual).unwrap_or(u32::MAX))
+    }
+
     /// Every WebSocket mock matching a connection handshake, in
     /// precedence order — the interceptor lane dispatches an intercepted
     /// connection to ALL matching `ws` handlers (MSW semantics). No side
@@ -441,10 +479,7 @@ impl FerrimockServer {
     #[napi]
     pub async fn listen(&self, port: Option<u32>) -> Result<String> {
         {
-            let guard = self
-                .shutdown_tx
-                .lock()
-                .map_err(|e| Error::from_reason(e.to_string()))?;
+            let guard = self.shutdown_tx.lock();
             if guard.is_some() {
                 return Err(Error::from_reason("Server is already running"));
             }
@@ -480,21 +515,14 @@ impl FerrimockServer {
                 .ok();
         });
 
-        *self
-            .shutdown_tx
-            .lock()
-            .map_err(|e| Error::from_reason(e.to_string()))? = Some(shutdown_tx);
+        *self.shutdown_tx.lock() = Some(shutdown_tx);
         Ok(format!("http://127.0.0.1:{actual_port}"))
     }
 
     /// Stop the mock server.
     #[napi]
     pub async fn close(&self) -> Result<()> {
-        let tx = self
-            .shutdown_tx
-            .lock()
-            .map_err(|e| Error::from_reason(e.to_string()))?
-            .take();
+        let tx = self.shutdown_tx.lock().take();
         if let Some(tx) = tx {
             let _ = tx.send(());
         }
@@ -505,7 +533,7 @@ impl FerrimockServer {
     /// Check if the server is running.
     #[napi(getter)]
     pub fn is_running(&self) -> bool {
-        self.shutdown_tx.lock().is_ok_and(|g| g.is_some())
+        self.shutdown_tx.lock().is_some()
     }
 
     /// Get the port the server is listening on.
@@ -513,6 +541,249 @@ impl FerrimockServer {
     pub fn port(&self) -> Option<u32> {
         let p = self.port.load(std::sync::atomic::Ordering::Relaxed);
         if p == 0 { None } else { Some(u32::from(p)) }
+    }
+
+    /// Sync-first request matching on the JS thread.
+    ///
+    /// Executes wait-free Rust matching (`ArcSwap<RoutingSnapshot>`) and either
+    /// declarative synchronous response generation or direct `FunctionRef` JS
+    /// handler invocation **without hopping to Tokio or creating a Promise** on
+    /// the common synchronous path.
+    ///
+    /// Automatically returns a `Promise<MatchedResponse | null>` when a JS
+    /// handler returns a Promise or a matched declarative mock needs async I/O
+    /// (`delay`, `BodySource::File`, or async handler).
+    #[napi(ts_return_type = "MatchedResponse | Promise<MatchedResponse | null> | null")]
+    #[allow(clippy::too_many_arguments)]
+    pub fn match_request_fast<'env>(
+        &self,
+        env: &'env Env,
+        method: String,
+        path: String,
+        query: Option<String>,
+        headers: Option<HashMap<String, String>>,
+        body: Option<Either<String, Uint8Array>>,
+        request_id: Option<String>,
+        host: Option<String>,
+    ) -> Result<Unknown<'env>> {
+        let http_method = parse_http_method_fast(&method)?;
+        let owned_headers = headers.as_ref().map(build_header_map);
+        let header_map: &http::HeaderMap = match &owned_headers {
+            Some(h) => h,
+            None => empty_header_map(),
+        };
+        let body_bytes: Option<&[u8]> = body.as_ref().map(|b| match b {
+            Either::A(s) => s.as_bytes(),
+            Either::B(arr) => arr.as_ref(),
+        });
+
+        let mut exclude: Vec<String> = Vec::new();
+        let mut req = MockRequest::new(
+            &http_method,
+            &path,
+            query.as_deref(),
+            header_map,
+            body_bytes,
+        );
+        if let Some(ref h) = host {
+            req = req.with_host(h.as_str());
+        }
+
+        loop {
+            let Some(mock_match) = self.matcher.find_match_request(&req, &exclude) else {
+                #[allow(unsafe_code)]
+                let raw =
+                    unsafe { ToNapiValue::to_napi_value(env.raw(), None::<MatchedResponse>)? };
+                #[allow(unsafe_code)]
+                return unsafe { Unknown::from_napi_value(env.raw(), raw) };
+            };
+
+            let mock_def = &mock_match.mock;
+            let captures = mock_match.captures;
+
+            if matches!(&mock_def.response.body, BodySource::ForeignHandler(_)) {
+                let mut context = RequestContext::from_request_for_handler(
+                    http_method.as_str(),
+                    &path,
+                    query.as_deref(),
+                    header_map,
+                    body_bytes,
+                );
+                context.captures = captures;
+                let mock_id = mock_def.id.to_string();
+                let default_status = mock_def.response.status;
+                let def_headers = mock_def.response.headers.clone();
+                let kind = if mock_def.request.graphql_matcher.is_some() {
+                    HandlerKind::GraphQL
+                } else {
+                    HandlerKind::Http
+                };
+                let once = mock_def.once;
+
+                let raw_result = {
+                    let refs = self.handler_refs.read();
+                    let fn_ref = refs.get(&mock_id).ok_or_else(|| {
+                        Error::from_reason(format!("No FunctionRef for handler: {mock_id}"))
+                    })?;
+                    let func = fn_ref.borrow_back(env)?;
+                    let arg = ResolverArg::new(kind, context, request_id.clone());
+                    let raw: Unknown = func.call(arg)?;
+                    raw
+                };
+
+                let mut is_promise = false;
+                #[allow(unsafe_code)]
+                unsafe {
+                    napi::sys::napi_is_promise(env.raw(), raw_result.raw(), &mut is_promise);
+                }
+
+                if is_promise {
+                    #[allow(unsafe_code)]
+                    let promise_raw: PromiseRaw<'_, Option<HandlerResponse>> =
+                        unsafe { FromNapiValue::from_napi_value(env.raw(), raw_result.raw())? };
+
+                    let matcher = self.matcher.clone();
+                    let handler_refs = Arc::clone(&self.handler_refs);
+                    let next_method = http_method.clone();
+                    let next_path = path.clone();
+                    let next_query = query.clone();
+                    let next_headers = header_map.clone();
+                    let next_body = body_bytes.map(<[u8]>::to_vec);
+                    let next_request_id = request_id.clone();
+                    let next_host = host.clone();
+                    let mut next_exclude = exclude;
+                    next_exclude.push(mock_id.clone());
+
+                    let chained = promise_raw.then(move |ctx| match ctx.value {
+                        Some(js_resp) => {
+                            let matched = build_matched_response(
+                                &mock_id,
+                                default_status,
+                                &def_headers,
+                                js_resp.into(),
+                            );
+                            MaybePromise::resolved(&ctx.env, Some(matched))
+                        }
+                        None => {
+                            if once {
+                                matcher.reenable_mock(&mock_id);
+                            }
+                            continue_async_fallthrough(
+                                &ctx.env,
+                                &matcher,
+                                &handler_refs,
+                                next_method,
+                                next_path,
+                                next_query,
+                                next_headers,
+                                next_body,
+                                next_request_id,
+                                next_host,
+                                next_exclude,
+                            )
+                        }
+                    })?;
+
+                    #[allow(unsafe_code)]
+                    return unsafe { Unknown::from_napi_value(env.raw(), chained.raw()) };
+                }
+
+                // Sync JS handler: zero Promise overhead, zero 2nd O(N) scan!
+                #[allow(unsafe_code)]
+                let resp: Option<HandlerResponse> =
+                    unsafe { FromNapiValue::from_napi_value(env.raw(), raw_result.raw())? };
+
+                match resp {
+                    Some(js_resp) => {
+                        let matched = build_matched_response(
+                            &mock_id,
+                            default_status,
+                            &def_headers,
+                            js_resp.into(),
+                        );
+                        #[allow(unsafe_code)]
+                        let raw = unsafe { ToNapiValue::to_napi_value(env.raw(), Some(matched))? };
+                        #[allow(unsafe_code)]
+                        return unsafe { Unknown::from_napi_value(env.raw(), raw) };
+                    }
+                    None => {
+                        if once {
+                            self.matcher.reenable_mock(&mock_id);
+                        }
+                        exclude.push(mock_id);
+                        continue;
+                    }
+                }
+            }
+
+            // Declarative sync fast path (Inline / FileCached / Template without delay)
+            if mock_def.response.can_generate_sync() {
+                let dynamic = mock_def
+                    .response
+                    .generate_dynamic_sync(
+                        http_method.as_str(),
+                        &path,
+                        query.as_deref(),
+                        header_map,
+                        body_bytes,
+                        captures,
+                        mock_def.vars.as_ref(),
+                    )
+                    .map_err(|e| Error::from_reason(format!("Response generation failed: {e}")))?;
+
+                let matched = build_matched_response(
+                    &mock_def.id,
+                    mock_def.response.status,
+                    &mock_def.response.headers,
+                    dynamic,
+                );
+                #[allow(unsafe_code)]
+                let raw = unsafe { ToNapiValue::to_napi_value(env.raw(), Some(matched))? };
+                #[allow(unsafe_code)]
+                return unsafe { Unknown::from_napi_value(env.raw(), raw) };
+            }
+
+            // Async declarative mock (delay, File body, or async Rust handler):
+            // spawn ONLY this single response generation on Tokio.
+            let mock_arc = Arc::clone(mock_def);
+            let method_str = http_method.as_str().to_string();
+            let path_owned = path;
+            let query_owned = query;
+            let headers_owned = header_map.clone();
+            let body_owned = body_bytes.map(<[u8]>::to_vec);
+
+            let promise = env.spawn_future_with_callback(
+                async move {
+                    let dynamic = mock_arc
+                        .response
+                        .generate_dynamic(
+                            &method_str,
+                            &path_owned,
+                            query_owned.as_deref(),
+                            &headers_owned,
+                            body_owned.as_deref(),
+                            captures,
+                            mock_arc.vars.as_ref(),
+                        )
+                        .await
+                        .map_err(|e| {
+                            Error::from_reason(format!("Response generation failed: {e}"))
+                        })?;
+                    Ok((mock_arc, dynamic))
+                },
+                move |_env, (mock_arc, dynamic)| -> Result<Option<MatchedResponse>> {
+                    Ok(Some(build_matched_response(
+                        &mock_arc.id,
+                        mock_arc.response.status,
+                        &mock_arc.response.headers,
+                        dynamic,
+                    )))
+                },
+            )?;
+
+            #[allow(unsafe_code)]
+            return unsafe { Unknown::from_napi_value(env.raw(), promise.raw()) };
+        }
     }
 
     /// Match a request against the mock registry and generate the response.
@@ -700,7 +971,7 @@ fn run_chain(
     env: &Env,
     mut candidates: Vec<Candidate>,
     start: usize,
-    handler_refs: &Arc<std::sync::RwLock<HashMap<String, Arc<HandlerFnRef>>>>,
+    handler_refs: &Arc<RwLock<HashMap<String, Arc<HandlerFnRef>>>>,
     matcher: &MockMatcher,
     request_id: Option<&str>,
 ) -> Result<MaybePromise> {
@@ -726,9 +997,7 @@ fn run_chain(
         } = handler;
 
         let raw_result = {
-            let refs = handler_refs
-                .read()
-                .map_err(|e| Error::from_reason(e.to_string()))?;
+            let refs = handler_refs.read();
             let fn_ref = refs.get(&mock_id).ok_or_else(|| {
                 Error::from_reason(format!("No FunctionRef for handler: {mock_id}"))
             })?;
@@ -938,6 +1207,231 @@ enum Candidate {
     Consumed,
 }
 
+/// Fast HTTP method parser avoiding `FromStr` for the 7 standard methods.
+#[inline]
+fn parse_http_method_fast(method: &str) -> Result<http::Method> {
+    match method {
+        "GET" => Ok(http::Method::GET),
+        "POST" => Ok(http::Method::POST),
+        "PUT" => Ok(http::Method::PUT),
+        "DELETE" => Ok(http::Method::DELETE),
+        "PATCH" => Ok(http::Method::PATCH),
+        "HEAD" => Ok(http::Method::HEAD),
+        "OPTIONS" => Ok(http::Method::OPTIONS),
+        _ => method
+            .parse()
+            .map_err(|e| Error::from_reason(format!("Invalid method: {e}"))),
+    }
+}
+
+/// Shared empty `HeaderMap` so requests without headers allocate nothing.
+#[inline]
+fn empty_header_map() -> &'static http::HeaderMap {
+    static EMPTY: OnceLock<http::HeaderMap> = OnceLock::new();
+    EMPTY.get_or_init(http::HeaderMap::new)
+}
+
+fn build_header_map(headers: &HashMap<String, String>) -> http::HeaderMap {
+    let mut map = http::HeaderMap::with_capacity(headers.len());
+    for (name, value) in headers {
+        if let (Ok(n), Ok(v)) = (
+            http::header::HeaderName::try_from(name.as_str()),
+            http::header::HeaderValue::try_from(value.as_str()),
+        ) {
+            map.insert(n, v);
+        }
+    }
+    map
+}
+
+/// Continue matching after an async JS handler fell through (`undefined`/`null`).
+#[allow(clippy::too_many_arguments)]
+fn continue_async_fallthrough(
+    env: &Env,
+    matcher: &MockMatcher,
+    handler_refs: &Arc<RwLock<HashMap<String, Arc<HandlerFnRef>>>>,
+    http_method: http::Method,
+    path: String,
+    query: Option<String>,
+    header_map: http::HeaderMap,
+    body: Option<Vec<u8>>,
+    request_id: Option<String>,
+    host: Option<String>,
+    mut exclude: Vec<String>,
+) -> Result<MaybePromise> {
+    loop {
+        let mut req = MockRequest::new(
+            &http_method,
+            &path,
+            query.as_deref(),
+            &header_map,
+            body.as_deref(),
+        );
+        if let Some(ref h) = host {
+            req = req.with_host(h.as_str());
+        }
+
+        let Some(mock_match) = matcher.find_match_request(&req, &exclude) else {
+            return MaybePromise::resolved(env, None);
+        };
+
+        let mock_def = &mock_match.mock;
+        let captures = mock_match.captures;
+
+        if matches!(&mock_def.response.body, BodySource::ForeignHandler(_)) {
+            let mut context = RequestContext::from_request_for_handler(
+                http_method.as_str(),
+                &path,
+                query.as_deref(),
+                &header_map,
+                body.as_deref(),
+            );
+            context.captures = captures;
+            let mock_id = mock_def.id.to_string();
+            let default_status = mock_def.response.status;
+            let def_headers = mock_def.response.headers.clone();
+            let kind = if mock_def.request.graphql_matcher.is_some() {
+                HandlerKind::GraphQL
+            } else {
+                HandlerKind::Http
+            };
+            let once = mock_def.once;
+
+            let raw_result = {
+                let refs = handler_refs.read();
+                let fn_ref = refs.get(&mock_id).ok_or_else(|| {
+                    Error::from_reason(format!("No FunctionRef for handler: {mock_id}"))
+                })?;
+                let func = fn_ref.borrow_back(env)?;
+                let arg = ResolverArg::new(kind, context, request_id.clone());
+                let raw: Unknown = func.call(arg)?;
+                raw
+            };
+
+            let mut is_promise = false;
+            #[allow(unsafe_code)]
+            unsafe {
+                napi::sys::napi_is_promise(env.raw(), raw_result.raw(), &mut is_promise);
+            }
+
+            if is_promise {
+                #[allow(unsafe_code)]
+                let promise_raw: PromiseRaw<'_, Option<HandlerResponse>> =
+                    unsafe { FromNapiValue::from_napi_value(env.raw(), raw_result.raw())? };
+
+                let next_matcher = matcher.clone();
+                let next_refs = Arc::clone(handler_refs);
+                exclude.push(mock_id.clone());
+                let chained = promise_raw.then(move |ctx| match ctx.value {
+                    Some(js_resp) => {
+                        let matched = build_matched_response(
+                            &mock_id,
+                            default_status,
+                            &def_headers,
+                            js_resp.into(),
+                        );
+                        MaybePromise::resolved(&ctx.env, Some(matched))
+                    }
+                    None => {
+                        if once {
+                            next_matcher.reenable_mock(&mock_id);
+                        }
+                        continue_async_fallthrough(
+                            &ctx.env,
+                            &next_matcher,
+                            &next_refs,
+                            http_method,
+                            path,
+                            query,
+                            header_map,
+                            body,
+                            request_id,
+                            host,
+                            exclude,
+                        )
+                    }
+                })?;
+                return Ok(MaybePromise(chained.value().value));
+            }
+
+            #[allow(unsafe_code)]
+            let resp: Option<HandlerResponse> =
+                unsafe { FromNapiValue::from_napi_value(env.raw(), raw_result.raw())? };
+
+            match resp {
+                Some(js_resp) => {
+                    let matched = build_matched_response(
+                        &mock_id,
+                        default_status,
+                        &def_headers,
+                        js_resp.into(),
+                    );
+                    return MaybePromise::resolved(env, Some(matched));
+                }
+                None => {
+                    if once {
+                        matcher.reenable_mock(&mock_id);
+                    }
+                    exclude.push(mock_id);
+                    continue;
+                }
+            }
+        }
+
+        if mock_def.response.can_generate_sync() {
+            let dynamic = mock_def
+                .response
+                .generate_dynamic_sync(
+                    http_method.as_str(),
+                    &path,
+                    query.as_deref(),
+                    &header_map,
+                    body.as_deref(),
+                    captures,
+                    mock_def.vars.as_ref(),
+                )
+                .map_err(|e| Error::from_reason(format!("Response generation failed: {e}")))?;
+            let matched = build_matched_response(
+                &mock_def.id,
+                mock_def.response.status,
+                &mock_def.response.headers,
+                dynamic,
+            );
+            return MaybePromise::resolved(env, Some(matched));
+        }
+
+        let mock_arc = Arc::clone(mock_def);
+        let method_str = http_method.as_str().to_string();
+        let promise = env.spawn_future_with_callback(
+            async move {
+                let dynamic = mock_arc
+                    .response
+                    .generate_dynamic(
+                        &method_str,
+                        &path,
+                        query.as_deref(),
+                        &header_map,
+                        body.as_deref(),
+                        captures,
+                        mock_arc.vars.as_ref(),
+                    )
+                    .await
+                    .map_err(|e| Error::from_reason(format!("Response generation failed: {e}")))?;
+                Ok((mock_arc, dynamic))
+            },
+            move |_env, (mock_arc, dynamic)| -> Result<Option<MatchedResponse>> {
+                Ok(Some(build_matched_response(
+                    &mock_arc.id,
+                    mock_arc.response.status,
+                    &mock_arc.response.headers,
+                    dynamic,
+                )))
+            },
+        )?;
+        return Ok(MaybePromise(promise.raw()));
+    }
+}
+
 /// Build a MatchedResponse from a DynamicResponse + mock metadata.
 fn build_matched_response(
     mock_id: &str,
@@ -953,8 +1447,11 @@ fn build_matched_response(
     if let Some(dyn_headers) = dynamic.headers {
         headers.extend(dyn_headers);
     }
-    // Raw bytes — no UTF-8 round-trip, binary-safe.
-    let body = Uint8Array::from(dynamic.body.to_vec());
+    let body = if dynamic.body.is_empty() {
+        Uint8Array::new(Vec::new())
+    } else {
+        Uint8Array::with_data_copied(dynamic.body.as_ref())
+    };
     MatchedResponse {
         status: u32::from(status),
         status_text: dynamic.status_text,

@@ -24,6 +24,7 @@ fn mock(id: &str, path: &str, source_file: Option<&str>) -> MockDefinition {
         scope: None,
         request_transforms: None,
         request: RequestMatcher {
+            host: None,
             methods: smallvec![Method::GET],
             url_patterns: smallvec![UrlPattern::Exact(path.into())],
             header_matchers: smallvec![],

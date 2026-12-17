@@ -68,6 +68,67 @@ pub struct ResponsePatcher {
     operations: Vec<PatchOperation>,
 }
 
+/// Embedder helper for executing [`crate::engine::MockAction::PatchUpstream`].
+///
+/// Transforms an outbound request before forwarding upstream and patches the
+/// returned upstream response cleanly without duplicating patch plumbing.
+#[derive(Debug, Clone)]
+pub struct PatchPlan {
+    pub response_patches: Vec<PatchOperation>,
+    pub request_patches: Vec<crate::types::RequestPatch>,
+    pub pre_delay: Option<std::time::Duration>,
+    pub post_delay: Option<std::time::Duration>,
+    pub status_override: Option<http::StatusCode>,
+    pub upstream_options: crate::types::UpstreamOptions,
+    pub rewrite_path: Option<String>,
+    pub mock_id: crate::types::LeanString,
+    pub captures: rustc_hash::FxHashMap<String, String>,
+    pub vars: Option<serde_json::Map<String, serde_json::Value>>,
+}
+
+impl PatchPlan {
+    /// Apply request patches (headers, query, body) before sending upstream.
+    pub fn prepare_request(
+        &self,
+        headers: &mut http::HeaderMap,
+        query: Option<&str>,
+        body: Option<Bytes>,
+    ) -> Result<(Option<String>, Option<Bytes>), crate::FerrimockError> {
+        let patcher = super::request_patcher::RequestPatcher::new(self.request_patches.clone());
+        let (new_headers, new_body, new_query) =
+            patcher.apply(std::mem::take(headers), body, query)?;
+        *headers = new_headers;
+        Ok((new_query, new_body))
+    }
+
+    /// Apply response patches, optional status override, and `X-Mock-Id` header
+    /// to an upstream HTTP response.
+    pub fn apply_response(
+        &self,
+        mut upstream_response: Response<Bytes>,
+        request_context: Option<crate::types::RequestContext>,
+    ) -> Result<Response<Bytes>, crate::FerrimockError> {
+        if let Some(status) = self.status_override {
+            *upstream_response.status_mut() = status;
+        }
+        let mut ctx = request_context;
+        if let Some(ref mut c) = ctx {
+            if c.captures.is_empty() && !self.captures.is_empty() {
+                c.captures.clone_from(&self.captures);
+            }
+            if c.vars.is_none() && self.vars.is_some() {
+                c.vars.clone_from(&self.vars);
+            }
+        }
+        super::matcher::MockMatcher::apply_patches(
+            self.response_patches.clone(),
+            self.mock_id.as_str(),
+            upstream_response,
+            ctx,
+        )
+    }
+}
+
 impl ResponsePatcher {
     /// Create a new response patcher with the given operations
     pub fn new(operations: Vec<PatchOperation>) -> Self {

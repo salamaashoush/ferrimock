@@ -25,6 +25,8 @@ const MAX_EXCERPT: usize = 120;
 pub enum Criterion {
     /// HTTP method.
     Method,
+    /// Host / authority matcher.
+    Host,
     /// URL pattern.
     Url,
     /// One header matcher, by header name.
@@ -41,6 +43,7 @@ impl fmt::Display for Criterion {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Method => f.write_str("method"),
+            Self::Host => f.write_str("host"),
             Self::Url => f.write_str("url"),
             Self::Header(name) => write!(f, "header {name}"),
             Self::Query(name) => write!(f, "query {name}"),
@@ -385,6 +388,24 @@ impl MockMatcher {
             },
             actual: method.to_string(),
         });
+
+        if let Some(host_matcher) = &mock.request.host {
+            let actual_host = headers
+                .get(http::header::HOST)
+                .and_then(|v| v.to_str().ok());
+            let passed = actual_host.is_some_and(|h| host_matcher.matches(h));
+            let expected = match host_matcher {
+                crate::types::HostMatcher::Exact(h) => quote(h.as_str()),
+                crate::types::HostMatcher::Wildcard { suffix } => format!("*{suffix}"),
+                crate::types::HostMatcher::Regex(re) => format!("~/{}/", re.as_str()),
+            };
+            outcomes.push(CriterionOutcome {
+                criterion: Criterion::Host,
+                passed,
+                expected,
+                actual: actual_host.map_or_else(|| "(absent)".to_string(), quote),
+            });
+        }
 
         outcomes.push(CriterionOutcome {
             criterion: Criterion::Url,
