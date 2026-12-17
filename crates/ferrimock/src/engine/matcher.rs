@@ -291,13 +291,12 @@ impl MockMatcher {
                 }
             }
             let needs_json = entry.mock.request.graphql_matcher.is_some()
-                || matches!(
-                    entry.mock.request.body_matcher,
-                    Some(
-                        crate::types::BodyMatcher::JsonPath { .. }
-                            | crate::types::BodyMatcher::JsonEquals(_)
-                    )
-                );
+                || entry
+                    .mock
+                    .request
+                    .body_matcher
+                    .as_ref()
+                    .is_some_and(crate::types::BodyMatcher::needs_json);
             let json_ref = if needs_json {
                 parsed_body_json
                     .get_or_insert_with(|| {

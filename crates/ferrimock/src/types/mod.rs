@@ -1052,6 +1052,71 @@ pub enum BodyMatcher {
     },
     /// Exact JSON match
     JsonEquals(serde_json::Value),
+    /// Logical AND of multiple body predicates (every sub-matcher must match).
+    All(Vec<BodyMatcher>),
+}
+
+/// Deterministic seeded delay distribution for realistic latency & chaos modeling.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum DelayDistribution {
+    /// Fixed deterministic delay.
+    Fixed(Duration),
+    /// Uniform random delay in `[min_ms, max_ms]`.
+    Uniform { min_ms: u64, max_ms: u64 },
+    /// Log-normal delay with `median_ms` and log-space standard deviation `sigma`,
+    /// clamped to `max_ms` if provided.
+    LogNormal {
+        median_ms: f64,
+        sigma: f64,
+        max_ms: Option<u64>,
+    },
+}
+
+impl DelayDistribution {
+    /// Sample a duration using ferrimock's deterministic seeded RNG stream.
+    #[cfg(feature = "fake-data")]
+    #[must_use]
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    pub fn sample(&self) -> Duration {
+        use rand::RngExt;
+        match *self {
+            Self::Fixed(d) => d,
+            Self::Uniform { min_ms, max_ms } => {
+                if max_ms <= min_ms {
+                    return Duration::from_millis(min_ms);
+                }
+                let ms = crate::fake_data::rng::rng().random_range(min_ms..=max_ms);
+                Duration::from_millis(ms)
+            }
+            Self::LogNormal {
+                median_ms,
+                sigma,
+                max_ms,
+            } => {
+                let mut r = crate::fake_data::rng::rng();
+                // Box-Muller transform for standard normal Z ~ N(0, 1)
+                let u1: f64 = r.random_range(f64::EPSILON..1.0);
+                let u2: f64 = r.random_range(0.0..std::f64::consts::TAU);
+                let z = (-2.0 * u1.ln()).sqrt() * u2.cos();
+                let raw = (median_ms.max(0.0) * (sigma * z).exp()).max(0.0);
+                let ms = raw.round() as u64;
+                let clamped = max_ms.map_or(ms, |cap| ms.min(cap));
+                Duration::from_millis(clamped)
+            }
+        }
+    }
+}
+
+/// Declarative transport / payload fault injection kinds for resilience & chaos testing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FaultKind {
+    /// Tear down the connection before sending a response head.
+    ConnectionReset,
+    /// Return status with an empty body regardless of configured body.
+    EmptyResponse,
+    /// Truncate the rendered response body to at most `max_bytes`.
+    TruncatedBody { max_bytes: usize },
 }
 
 impl BodyMatcher {
@@ -1076,6 +1141,21 @@ impl BodyMatcher {
     /// Create a JSON equals matcher
     pub fn json_equals(value: serde_json::Value) -> Self {
         BodyMatcher::JsonEquals(value)
+    }
+
+    /// Create a logical-AND composite body matcher.
+    pub fn all(matchers: Vec<BodyMatcher>) -> Self {
+        BodyMatcher::All(matchers)
+    }
+
+    /// Returns true if this matcher (or any nested sub-matcher) requires a parsed JSON body.
+    #[must_use]
+    pub fn needs_json(&self) -> bool {
+        match self {
+            BodyMatcher::JsonPath { .. } | BodyMatcher::JsonEquals(_) => true,
+            BodyMatcher::Contains(_) | BodyMatcher::Regex(_) => false,
+            BodyMatcher::All(items) => items.iter().any(Self::needs_json),
+        }
     }
 
     /// Check if the matcher matches the given body.
@@ -1105,6 +1185,7 @@ impl BodyMatcher {
             BodyMatcher::JsonEquals(expected) => {
                 Self::with_json(body, parsed_json, |json| json == expected)
             }
+            BodyMatcher::All(matchers) => matchers.iter().all(|m| m.matches(body, parsed_json)),
         }
     }
 

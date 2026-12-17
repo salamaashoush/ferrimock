@@ -252,10 +252,11 @@ impl RoutingSnapshot {
 
             let mock_has_query = !mock.request.query_matchers.is_empty();
             let mock_has_json_body = mock.request.graphql_matcher.is_some()
-                || matches!(
-                    mock.request.body_matcher,
-                    Some(BodyMatcher::JsonPath { .. } | BodyMatcher::JsonEquals(_))
-                );
+                || mock
+                    .request
+                    .body_matcher
+                    .as_ref()
+                    .is_some_and(BodyMatcher::needs_json);
 
             let compiled_headers = compile_static_headers(&mock);
             let match_count = counter_for(&mock.id);

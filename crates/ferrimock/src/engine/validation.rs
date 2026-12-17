@@ -1024,7 +1024,7 @@ impl MockValidator {
     }
 
     /// Check if two mocks may have overlapping patterns
-    fn mocks_may_overlap(mock1: &MockDefinition, mock2: &MockDefinition) -> bool {
+    pub(crate) fn mocks_may_overlap(mock1: &MockDefinition, mock2: &MockDefinition) -> bool {
         // If they have different scopes, they can't overlap
         if mock1.scope != mock2.scope {
             return false;

@@ -87,7 +87,13 @@ impl ConsoleSink for ScriptConsole {
 
 /// The host surface of a mock realm: the `ferrimock` native module and
 /// the MSW-shaped globals.
-struct FerrimockExtension;
+///
+/// Embedders running their own [`ferrijs::Runtime`] (e.g. a browser test script
+/// runner) can register `FerrimockExtension` directly via
+/// `RuntimeBuilder::extension(FerrimockExtension)` so mock handlers execute
+/// inside the same QuickJS VM without spawning a second runtime.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct FerrimockExtension;
 
 impl Extension for FerrimockExtension {
     fn name(&self) -> &'static str {

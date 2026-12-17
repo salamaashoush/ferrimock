@@ -50,7 +50,9 @@ impl HotReloadManager {
         // knows how to re-read one and re-mount the mocks serving it, and
         // without the extension here that path was only ever reachable at
         // startup — editing a `.graphql` left the old world being served.
-        let mut extensions = vec!["json", "yaml", "yml", "har", "graphql", "gql", "graphqls"];
+        let mut extensions = vec![
+            "json", "yaml", "yml", "har", "tera", "graphql", "gql", "graphqls",
+        ];
         if cfg!(feature = "scripting") {
             extensions.extend_from_slice(&["js", "mjs", "ts", "mts"]);
         }
@@ -83,12 +85,32 @@ impl HotReloadManager {
     pub fn spawn(mut self) -> JoinHandle<()> {
         tokio::spawn(async move {
             debug!("Hot reload manager started");
+            let mut flush_deadline: Option<tokio::time::Instant> = None;
             loop {
-                if let Some(event) = self.watcher.next_event().await {
-                    debug!("Hot reload: file event {:?}", event);
-                    self.debouncer.add_event(event).await;
-                    if let Some(batch) = self.debouncer.flush().await {
-                        Box::pin(self.handle_batch(batch)).await;
+                let sleep_fut = async {
+                    match flush_deadline {
+                        Some(deadline) => tokio::time::sleep_until(deadline).await,
+                        None => std::future::pending().await,
+                    }
+                };
+                tokio::select! {
+                    maybe_event = self.watcher.next_event() => {
+                        match maybe_event {
+                            Some(event) => {
+                                debug!("Hot reload: file event {:?}", event);
+                                self.debouncer.add_event(event).await;
+                                flush_deadline = Some(
+                                    tokio::time::Instant::now() + self.debouncer.debounce_duration(),
+                                );
+                            }
+                            None => break,
+                        }
+                    }
+                    () = sleep_fut => {
+                        flush_deadline = None;
+                        if let Some(batch) = self.debouncer.flush().await {
+                            Box::pin(self.handle_batch(batch)).await;
+                        }
                     }
                 }
             }

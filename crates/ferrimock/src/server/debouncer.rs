@@ -33,6 +33,12 @@ impl EventDebouncer {
         }
     }
 
+    /// Configured debounce window duration.
+    #[must_use]
+    pub const fn debounce_duration(&self) -> Duration {
+        self.debounce_duration
+    }
+
     /// Add an event to the debouncer
     pub async fn add_event(&self, event: FileEvent) {
         let mut pending = self.pending_events.lock().await;

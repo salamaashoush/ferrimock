@@ -20,13 +20,14 @@ fn build_ctx(
     path: &str,
     query: Option<&str>,
     headers: &http::HeaderMap,
+    body: Option<&[u8]>,
     captures: rustc_hash::FxHashMap<String, String>,
 ) -> RequestContext {
     let uri = match query {
         Some(q) => format!("{path}?{q}"),
         None => path.to_string(),
     };
-    let mut ctx = RequestContext::from_request(method.as_str(), &uri, query, headers, None);
+    let mut ctx = RequestContext::from_request(method.as_str(), &uri, query, headers, body);
     ctx.captures = captures;
     ctx.vars.clone_from(&mock.vars);
     ctx
@@ -83,7 +84,7 @@ struct Playback {
 }
 
 /// Declarative SSE playback response.
-#[allow(clippy::implicit_hasher)]
+#[allow(clippy::implicit_hasher, clippy::too_many_arguments)]
 pub fn declarative_response(
     mock: &MockDefinition,
     script: Arc<SseScript>,
@@ -91,10 +92,11 @@ pub fn declarative_response(
     path: &str,
     query: Option<&str>,
     headers: &http::HeaderMap,
+    body: Option<&[u8]>,
     captures: rustc_hash::FxHashMap<String, String>,
     tracker: &Arc<StreamingConnections>,
 ) -> Response {
-    let ctx = build_ctx(mock, method, path, query, headers, captures);
+    let ctx = build_ctx(mock, method, path, query, headers, body, captures);
     let close_after = script.close_after;
     let keep_alive = script.keep_alive;
     let (guard, kill) = tracker.register(mock.id.as_str());
@@ -283,7 +285,7 @@ fn encode_frame(msg: &crate::types::SseMessage) -> bytes::Bytes {
 
 /// Handler-driven SSE response: spawn the handler with a sink whose
 /// receiver feeds the body stream.
-#[allow(clippy::implicit_hasher)]
+#[allow(clippy::implicit_hasher, clippy::too_many_arguments)]
 pub fn handler_response(
     mock: &MockDefinition,
     handler: SseHandlerFn,
@@ -291,10 +293,11 @@ pub fn handler_response(
     path: &str,
     query: Option<&str>,
     headers: &http::HeaderMap,
+    body: Option<&[u8]>,
     captures: rustc_hash::FxHashMap<String, String>,
     tracker: &Arc<StreamingConnections>,
 ) -> Response {
-    let ctx = build_ctx(mock, method, path, query, headers, captures);
+    let ctx = build_ctx(mock, method, path, query, headers, body, captures);
     let (tx, rx) = mpsc::unbounded_channel::<SseSinkMsg>();
     let (guard, kill) = tracker.register(mock.id.as_str());
 

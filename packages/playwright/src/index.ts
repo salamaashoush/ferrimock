@@ -21,9 +21,23 @@
 
 import { FerrimockInterceptor } from "ferrimock";
 
+const NETWORK_ERROR_HEADER = "x-ferrimock-network-error";
+
 let playwrightWsCounter = 0;
 
 // ===== Route helpers =====
+
+async function fulfillOrAbort(route: any, match: any): Promise<void> {
+  if (match.headers?.[NETWORK_ERROR_HEADER] === "1") {
+    await route.abort("failed");
+    return;
+  }
+  await route.fulfill({
+    status: match.status,
+    headers: match.headers,
+    body: Buffer.from(match.body),
+  });
+}
 
 /**
  * Wire ferrimock into a Playwright Page via page.route().
@@ -36,11 +50,7 @@ export async function routePage(
   await page.route("**/*", async (route: any) => {
     const match = await matchPlaywrightRoute(route, interceptor);
     if (match) {
-      await route.fulfill({
-        status: match.status,
-        headers: match.headers,
-        body: Buffer.from(match.body),
-      });
+      await fulfillOrAbort(route, match);
     } else {
       await route.continue();
     }
@@ -58,15 +68,24 @@ export async function routeContext(
   await context.route("**/*", async (route: any) => {
     const match = await matchPlaywrightRoute(route, interceptor);
     if (match) {
-      await route.fulfill({
-        status: match.status,
-        headers: match.headers,
-        body: Buffer.from(match.body),
-      });
+      await fulfillOrAbort(route, match);
     } else {
       await route.continue();
     }
   });
+}
+
+/**
+ * Wire ferrimock's `ws.link` handlers into a Playwright BrowserContext via
+ * context.routeWebSocket() (supported in Playwright >= 1.48).
+ */
+export async function routeWebSocketContext(
+  context: any,
+  interceptor: FerrimockInterceptor
+): Promise<void> {
+  if (typeof context.routeWebSocket === "function") {
+    await routeWebSocketPage(context, interceptor);
+  }
 }
 
 /**
@@ -218,7 +237,10 @@ async function matchPlaywrightRoute(route: any, interceptor: FerrimockIntercepto
   const allHeaders = await request.allHeaders();
   const headers: Record<string, string> = {};
   for (const [k, v] of Object.entries(allHeaders)) {
-    headers[k] = String(v);
+    headers[k.toLowerCase()] = String(v);
+  }
+  if (!headers.host) {
+    headers.host = url.host;
   }
 
   let body: Uint8Array | undefined;
@@ -296,6 +318,7 @@ export function ferrimockFixtures(options: FerrimockFixtureOptions = {}) {
       ) => {
         if (scope === "context") {
           await routeContext(context, mocks);
+          await routeWebSocketContext(context, mocks);
         }
         await use(context);
       },

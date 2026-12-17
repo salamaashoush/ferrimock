@@ -485,93 +485,72 @@ impl BodyMatcherConfig {
     pub fn into_body_matcher(self) -> crate::Result<BodyMatcher> {
         match self {
             BodyMatcherConfig::Inline(map) => {
-                // Parse inline syntax from the map
-                // We expect exactly one entry for inline syntax
-                if map.len() != 1 {
-                    return Err(crate::mp_err!(
-                        "Body matcher requires exactly one key-value pair"
-                    ));
-                }
-
-                let Some((key, value)) = map.iter().next() else {
+                if map.is_empty() {
                     return Err(crate::mp_err!("Body matcher map is empty"));
-                };
-
-                // Check for legacy syntax (backward compatibility)
-                if key == "contains" {
-                    // Legacy syntax: contains = ["text1", "text2"] or contains = "text"
-                    if let Some(arr) = value.as_array() {
-                        // Array of strings - create an AND matcher for all of them
-                        let text_list: Result<Vec<String>, _> = arr
-                            .iter()
-                            .map(|v| {
-                                v.as_str()
-                                    .ok_or_else(|| {
-                                        "contains array must contain strings".to_string()
-                                    })
-                                    .map(std::string::ToString::to_string)
-                            })
-                            .collect();
-                        let text_list = text_list?;
-
-                        if text_list.is_empty() {
-                            return Err(crate::mp_err!("contains array cannot be empty"));
-                        }
-
-                        // For multiple contains, we need to check all of them
-                        // Create a combined matcher using the first one and verify others in matching
-                        // For now, just use the first one as a simple contains check
-                        // (Full AND logic would require changes to BodyMatcher type)
-                        return Ok(BodyMatcher::contains(text_list.first().ok_or_else(
-                            || crate::mp_err!("contains array cannot be empty"),
-                        )?));
-                    } else if let Some(text) = value.as_str() {
-                        // Single string
-                        return Ok(BodyMatcher::contains(text));
-                    }
-                    return Err(crate::mp_err!(
-                        "contains value must be a string or array of strings"
-                    ));
-                } else if key == "regex" {
-                    // Legacy syntax: regex = "pattern"
-                    if let Some(pattern) = value.as_str() {
-                        return BodyMatcher::regex(pattern)
-                            .map_err(|e| crate::mp_err!("Invalid regex pattern: {e}"));
-                    }
-                    return Err(crate::mp_err!("regex value must be a string"));
-                } else if key == "json_path" {
-                    // Legacy syntax: json_path = { "$.path" = "value" }
-                    if let Some(obj) = value.as_object() {
-                        // Should have exactly one entry
-                        if obj.len() != 1 {
-                            return Err("json_path object must have exactly one key-value pair"
-                                .to_string()
-                                .into());
-                        }
-                        let Some((path, expected_value)) = obj.iter().next() else {
-                            return Err(crate::mp_err!("json_path object is empty"));
-                        };
-                        return Ok(BodyMatcher::json_path(path.clone(), expected_value.clone()));
-                    }
-                    return Err(crate::mp_err!("json_path value must be an object"));
                 }
 
-                // Auto-detect based on key prefix
-                if let Some(regex_pattern) = key.strip_prefix('~') {
-                    // ~pattern = regex match
-                    BodyMatcher::regex(regex_pattern)
-                        .map_err(|e| crate::mp_err!("Invalid regex pattern: {e}"))
-                } else if let Some(contains_text) = key.strip_prefix('@') {
-                    // @text = contains match
-                    Ok(BodyMatcher::contains(contains_text))
-                } else if key.starts_with('$') {
-                    // $ prefix = JSONPath match
-                    Ok(BodyMatcher::json_path(key.clone(), value.clone()))
+                let mut matchers: Vec<BodyMatcher> = Vec::with_capacity(map.len());
+                for (key, value) in &map {
+                    if key == "contains" {
+                        if let Some(arr) = value.as_array() {
+                            if arr.is_empty() {
+                                return Err(crate::mp_err!("contains array cannot be empty"));
+                            }
+                            for item in arr {
+                                let text = item.as_str().ok_or_else(|| {
+                                    crate::mp_err!("contains array must contain strings")
+                                })?;
+                                matchers.push(BodyMatcher::contains(text));
+                            }
+                        } else if let Some(text) = value.as_str() {
+                            matchers.push(BodyMatcher::contains(text));
+                        } else {
+                            return Err(crate::mp_err!(
+                                "contains value must be a string or array of strings"
+                            ));
+                        }
+                    } else if key == "regex" {
+                        let pattern = value
+                            .as_str()
+                            .ok_or_else(|| crate::mp_err!("regex value must be a string"))?;
+                        matchers.push(
+                            BodyMatcher::regex(pattern)
+                                .map_err(|e| crate::mp_err!("Invalid regex pattern: {e}"))?,
+                        );
+                    } else if key == "json_path" {
+                        let obj = value
+                            .as_object()
+                            .ok_or_else(|| crate::mp_err!("json_path value must be an object"))?;
+                        if obj.is_empty() {
+                            return Err(crate::mp_err!("json_path object is empty"));
+                        }
+                        for (path, expected_value) in obj {
+                            matchers
+                                .push(BodyMatcher::json_path(path.clone(), expected_value.clone()));
+                        }
+                    } else if let Some(regex_pattern) = key.strip_prefix('~') {
+                        matchers.push(
+                            BodyMatcher::regex(regex_pattern)
+                                .map_err(|e| crate::mp_err!("Invalid regex pattern: {e}"))?,
+                        );
+                    } else if let Some(contains_text) = key.strip_prefix('@') {
+                        matchers.push(BodyMatcher::contains(contains_text));
+                    } else if key.starts_with('$') {
+                        matchers.push(BodyMatcher::json_path(key.clone(), value.clone()));
+                    } else {
+                        return Err(crate::mp_err!(
+                            "Body matcher key '{key}' must start with $, ~, or @ for JSONPath, regex, or contains matching"
+                        ));
+                    }
+                }
+
+                if matchers.len() == 1 {
+                    matchers
+                        .into_iter()
+                        .next()
+                        .ok_or_else(|| crate::mp_err!("Body matcher map is empty"))
                 } else {
-                    // No prefix: error - must use explicit prefix
-                    Err(crate::mp_err!(
-                        "Body matcher key '{key}' must start with $, ~, or @ for JSONPath, regex, or contains matching"
-                    ))
+                    Ok(BodyMatcher::all(matchers))
                 }
             }
         }

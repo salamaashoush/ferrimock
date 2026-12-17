@@ -18,5 +18,5 @@ mod host;
 mod loader;
 mod slots;
 
-pub use engine::{ScriptEngine, ScriptEngineConfig};
+pub use engine::{FerrimockExtension, ScriptEngine, ScriptEngineConfig};
 pub use host::ScriptHost;

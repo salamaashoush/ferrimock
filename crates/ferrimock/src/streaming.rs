@@ -566,3 +566,252 @@ pub async fn run_sse_upstream(
         "sse upstream passthrough to {url} requires the `server` feature"
     )));
 }
+
+// ---------------------------------------------------------------------------
+// 2026 AI / LLM / MCP SSE Streaming Presets
+// ---------------------------------------------------------------------------
+
+/// Declarative SSE script builders for 2026 AI/LLM and MCP streaming protocols.
+///
+/// Produces standard [`crate::types::SseScript`] instances that plug directly
+/// into `MockDefinition.streaming = Some(StreamingResponse::Sse(Arc::new(script)))`,
+/// supporting TTFT (time-to-first-token), per-token cadence, and POST request
+/// body templating (`{{ body_json.model }}`).
+pub mod presets {
+    use crate::types::{SseData, SseEvent, SseRepeat, SseScript};
+    use std::time::Duration;
+
+    /// Build an OpenAI Chat Completions (`POST /v1/chat/completions`) SSE stream
+    /// emitting token chunks (`chat.completion.chunk`) followed by `[DONE]`.
+    #[must_use]
+    pub fn openai_chat_sse(
+        model: &str,
+        tokens: &[&str],
+        ttft_ms: u64,
+        inter_token_ms: u64,
+    ) -> SseScript {
+        let mut events = Vec::with_capacity(tokens.len() + 2);
+        let id = "chatcmpl-ferrimock";
+
+        for (i, token) in tokens.iter().enumerate() {
+            let delay = if i == 0 {
+                (ttft_ms > 0).then(|| Duration::from_millis(ttft_ms))
+            } else {
+                (inter_token_ms > 0).then(|| Duration::from_millis(inter_token_ms))
+            };
+            let delta = if i == 0 {
+                serde_json::json!({ "role": "assistant", "content": token })
+            } else {
+                serde_json::json!({ "content": token })
+            };
+            let payload = serde_json::json!({
+                "id": id,
+                "object": "chat.completion.chunk",
+                "created": 1_700_000_000,
+                "model": model,
+                "choices": [{
+                    "index": 0,
+                    "delta": delta,
+                    "finish_reason": serde_json::Value::Null
+                }]
+            });
+            events.push(SseEvent {
+                event: None,
+                id: None,
+                retry: None,
+                delay,
+                data: SseData::Static(payload.to_string()),
+            });
+        }
+
+        // Final finish_reason chunk
+        let stop_payload = serde_json::json!({
+            "id": id,
+            "object": "chat.completion.chunk",
+            "created": 1_700_000_000,
+            "model": model,
+            "choices": [{
+                "index": 0,
+                "delta": {},
+                "finish_reason": "stop"
+            }]
+        });
+        events.push(SseEvent {
+            event: None,
+            id: None,
+            retry: None,
+            delay: (inter_token_ms > 0).then(|| Duration::from_millis(inter_token_ms)),
+            data: SseData::Static(stop_payload.to_string()),
+        });
+        events.push(SseEvent {
+            event: None,
+            id: None,
+            retry: None,
+            delay: None,
+            data: SseData::Static("[DONE]".to_string()),
+        });
+
+        SseScript {
+            events,
+            repeat: SseRepeat::Count(1),
+            close_after: true,
+            retry: None,
+            keep_alive: None,
+            upstream: None,
+        }
+    }
+
+    /// Build an Anthropic Messages (`POST /v1/messages`) SSE stream.
+    ///
+    /// Follows the Anthropic event lifecycle: `message_start` ->
+    /// `content_block_start` -> `content_block_delta`* -> `content_block_stop`
+    /// -> `message_delta` -> `message_stop`.
+    #[must_use]
+    pub fn anthropic_messages_sse(
+        model: &str,
+        tokens: &[&str],
+        ttft_ms: u64,
+        inter_token_ms: u64,
+    ) -> SseScript {
+        let mut events = Vec::with_capacity(tokens.len() + 5);
+
+        events.push(SseEvent {
+            event: Some("message_start".to_string()),
+            id: None,
+            retry: None,
+            delay: (ttft_ms > 0).then(|| Duration::from_millis(ttft_ms)),
+            data: SseData::Static(
+                serde_json::json!({
+                    "type": "message_start",
+                    "message": {
+                        "id": "msg_ferrimock",
+                        "type": "message",
+                        "role": "assistant",
+                        "model": model,
+                        "content": [],
+                        "stop_reason": serde_json::Value::Null,
+                        "usage": { "input_tokens": 10, "output_tokens": 0 }
+                    }
+                })
+                .to_string(),
+            ),
+        });
+
+        events.push(SseEvent {
+            event: Some("content_block_start".to_string()),
+            id: None,
+            retry: None,
+            delay: None,
+            data: SseData::Static(
+                serde_json::json!({
+                    "type": "content_block_start",
+                    "index": 0,
+                    "content_block": { "type": "text", "text": "" }
+                })
+                .to_string(),
+            ),
+        });
+
+        for token in tokens {
+            events.push(SseEvent {
+                event: Some("content_block_delta".to_string()),
+                id: None,
+                retry: None,
+                delay: (inter_token_ms > 0).then(|| Duration::from_millis(inter_token_ms)),
+                data: SseData::Static(
+                    serde_json::json!({
+                        "type": "content_block_delta",
+                        "index": 0,
+                        "delta": { "type": "text_delta", "text": token }
+                    })
+                    .to_string(),
+                ),
+            });
+        }
+
+        events.push(SseEvent {
+            event: Some("content_block_stop".to_string()),
+            id: None,
+            retry: None,
+            delay: None,
+            data: SseData::Static(
+                serde_json::json!({ "type": "content_block_stop", "index": 0 }).to_string(),
+            ),
+        });
+
+        events.push(SseEvent {
+            event: Some("message_delta".to_string()),
+            id: None,
+            retry: None,
+            delay: None,
+            data: SseData::Static(
+                serde_json::json!({
+                    "type": "message_delta",
+                    "delta": { "stop_reason": "end_turn" },
+                    "usage": { "output_tokens": tokens.len() }
+                })
+                .to_string(),
+            ),
+        });
+
+        events.push(SseEvent {
+            event: Some("message_stop".to_string()),
+            id: None,
+            retry: None,
+            delay: None,
+            data: SseData::Static(serde_json::json!({ "type": "message_stop" }).to_string()),
+        });
+
+        SseScript {
+            events,
+            repeat: SseRepeat::Count(1),
+            close_after: true,
+            retry: None,
+            keep_alive: None,
+            upstream: None,
+        }
+    }
+
+    /// Build an MCP Streamable HTTP (`POST /mcp`) JSON-RPC 2.0 SSE stream with
+    /// optional progress notifications followed by the final `result` message.
+    #[must_use]
+    pub fn mcp_streamable_sse(
+        request_id: &serde_json::Value,
+        notifications: &[serde_json::Value],
+        result: &serde_json::Value,
+        interval_ms: u64,
+    ) -> SseScript {
+        let mut events = Vec::with_capacity(notifications.len() + 1);
+        for (i, notif) in notifications.iter().enumerate() {
+            events.push(SseEvent {
+                event: Some("message".to_string()),
+                id: Some(format!("evt-{i}")),
+                retry: None,
+                delay: (interval_ms > 0).then(|| Duration::from_millis(interval_ms)),
+                data: SseData::Static(notif.to_string()),
+            });
+        }
+
+        let response = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": request_id,
+            "result": result,
+        });
+        events.push(SseEvent {
+            event: Some("message".to_string()),
+            id: Some(format!("evt-{}", notifications.len())),
+            retry: None,
+            delay: (interval_ms > 0).then(|| Duration::from_millis(interval_ms)),
+            data: SseData::Static(response.to_string()),
+        });
+
+        SseScript {
+            events,
+            repeat: SseRepeat::Count(1),
+            close_after: true,
+            retry: None,
+            keep_alive: None,
+            upstream: None,
+        }
+    }
+}

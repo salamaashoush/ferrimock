@@ -7,6 +7,7 @@
 //! - YAML/JSON configuration support
 
 pub mod diagnostics;
+pub mod formal;
 pub mod har_export;
 pub mod matcher;
 pub mod patcher;
@@ -21,6 +22,10 @@ pub mod validation;
 
 // Export only engine-specific types
 pub use diagnostics::{Criterion, CriterionOutcome, MatchAttempt, MatchReport};
+pub use formal::{
+    FormalViolation, HttpVerificationReport, MachineCheckOptions, MachineVerificationReport,
+    TransitionStep, ViolationSeverity, verify_machine, verify_registry_http_invariants,
+};
 pub use har_export::export_mocks_to_har;
 pub use matcher::{MockAction, MockMatch, MockMatcher, SyncMatchResult};
 pub use patcher::{PatchPlan, ResponsePatcher};

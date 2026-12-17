@@ -501,6 +501,7 @@ pub async fn respond(
                         path,
                         query,
                         headers,
+                        body,
                         mock_match.captures,
                         &matcher.streaming_connections(),
                     )
@@ -513,6 +514,7 @@ pub async fn respond(
                         path,
                         query,
                         headers,
+                        body,
                         mock_match.captures,
                         &matcher.streaming_connections(),
                     )
