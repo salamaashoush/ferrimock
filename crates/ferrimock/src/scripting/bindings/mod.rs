@@ -49,11 +49,33 @@ where
 }
 
 pub fn install_all(ctx: &Ctx<'_>) -> rquickjs::Result<()> {
-    Class::<request::RequestInfo>::define(&ctx.globals())?;
-    Class::<request::Request>::define(&ctx.globals())?;
-    Class::<request::Headers>::define(&ctx.globals())?;
-    Class::<request::GraphQLRequestInfo>::define(&ctx.globals())?;
+    let globals = ctx.globals();
+    // Preserve host-provided Fetch API Request/Headers constructors when
+    // FerrimockExtension is mounted inside an embedder runtime (e.g.
+    // ferridriver-script with ferrijs-fetch). `Class::define` still registers
+    // the internal rquickjs class prototypes needed by handler dispatch.
+    let existing_request = globals
+        .get::<_, Value<'_>>("Request")
+        .ok()
+        .filter(|v| !v.is_undefined());
+    let existing_headers = globals
+        .get::<_, Value<'_>>("Headers")
+        .ok()
+        .filter(|v| !v.is_undefined());
+
+    Class::<request::RequestInfo>::define(&globals)?;
+    Class::<request::Request>::define(&globals)?;
+    Class::<request::Headers>::define(&globals)?;
+    Class::<request::GraphQLRequestInfo>::define(&globals)?;
     set_entries_iterator::<request::Headers>(ctx)?;
+
+    if let Some(prev) = existing_request {
+        globals.set("Request", prev)?;
+    }
+    if let Some(prev) = existing_headers {
+        globals.set("Headers", prev)?;
+    }
+
     response::install(ctx)?;
     register::install(ctx)?;
     sse::install(ctx)?;
