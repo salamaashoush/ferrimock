@@ -16,7 +16,7 @@ use regex::Regex;
 use serde_json::Value;
 use tokio::sync::mpsc;
 
-use super::RequestContext;
+use super::{DynamicResponse, RequestContext};
 
 /// How a matched mock drives a long-lived connection.
 #[derive(Clone)]
@@ -25,6 +25,9 @@ pub enum StreamingResponse {
     Sse(Arc<SseScript>),
     /// Handler-driven SSE (QuickJS `sse()` or programmatic).
     SseHandler(SseHandlerFn),
+    /// Protocol-aware dynamic handler choosing per-request between a buffered
+    /// HTTP response and a live SSE stream (AI/LLM protocols, MCP Streamable HTTP).
+    DynamicStream(DynamicStreamFn),
     /// Declarative WebSocket rules.
     Ws(Arc<WsScript>),
     /// Handler-driven WebSocket (QuickJS `ws.link()` or programmatic).
@@ -36,6 +39,7 @@ impl fmt::Debug for StreamingResponse {
         match self {
             Self::Sse(script) => f.debug_tuple("Sse").field(script).finish(),
             Self::SseHandler(_) => f.write_str("SseHandler(<handler>)"),
+            Self::DynamicStream(_) => f.write_str("DynamicStream(<handler>)"),
             Self::Ws(script) => f.debug_tuple("Ws").field(script).finish(),
             Self::WsHandler(_) => f.write_str("WsHandler(<handler>)"),
         }
@@ -46,7 +50,7 @@ impl StreamingResponse {
     /// Mock kind label used by list/summary tooling.
     pub fn kind(&self) -> &'static str {
         match self {
-            Self::Sse(_) | Self::SseHandler(_) => "sse",
+            Self::Sse(_) | Self::SseHandler(_) | Self::DynamicStream(_) => "sse",
             Self::Ws(_) | Self::WsHandler(_) => "ws",
         }
     }
@@ -56,7 +60,14 @@ impl StreamingResponse {
     }
 
     pub fn is_sse(&self) -> bool {
-        matches!(self, Self::Sse(_) | Self::SseHandler(_))
+        matches!(
+            self,
+            Self::Sse(_) | Self::SseHandler(_) | Self::DynamicStream(_)
+        )
+    }
+
+    pub fn is_dynamic_stream(&self) -> bool {
+        matches!(self, Self::DynamicStream(_))
     }
 }
 
@@ -132,6 +143,32 @@ pub type SseHandlerFn = Arc<
             mpsc::UnboundedSender<SseSinkMsg>,
         ) -> Pin<Box<dyn Future<Output = Result<(), crate::FerrimockError>> + Send>>
         + Send
+        + Sync,
+>;
+
+/// Per-request outcome returned by a [`DynamicStreamFn`].
+///
+/// Protocol mocks (OpenAI, Anthropic, Gemini, MCP Streamable HTTP) decide at
+/// request time whether to answer with a buffered HTTP response (JSON, 429,
+/// 202 Accepted, 401/404/406) or open a live SSE stream (`text/event-stream`).
+pub enum DynamicStreamOutcome {
+    /// Complete buffered HTTP response.
+    Buffered(DynamicResponse),
+    /// Live SSE stream with explicit HTTP status, extra headers, and message receiver.
+    Sse {
+        status: http::StatusCode,
+        headers: rustc_hash::FxHashMap<String, String>,
+        rx: mpsc::UnboundedReceiver<SseSinkMsg>,
+    },
+}
+
+/// Async handler producing either a buffered HTTP response or a live SSE stream.
+pub type DynamicStreamFn = Arc<
+    dyn Fn(
+            RequestContext,
+        ) -> Pin<
+            Box<dyn Future<Output = Result<DynamicStreamOutcome, crate::FerrimockError>> + Send>,
+        > + Send
         + Sync,
 >;
 

@@ -60,6 +60,8 @@ fn create_mock(id: &str, method: &str, url: &str, status: u16, body: &str) -> Mo
         when: None,
         states: None,
         fire: None,
+        ai: None,
+        mcp: None,
     }
 }
 

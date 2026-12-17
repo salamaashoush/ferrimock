@@ -279,6 +279,8 @@ mod tests {
                 when: None,
                 states: None,
                 fire: None,
+                ai: None,
+                mcp: None,
             },
             Some(body.to_string()),
         )

@@ -15,6 +15,7 @@ pub mod emit;
 pub mod fit;
 pub mod infer;
 pub mod source;
+pub mod validate;
 
 pub use source::{
     OPENAPI_SUFFIXES, SCHEMA_EXTENSIONS, SchemaFormat, is_graphql_file, is_openapi_file,

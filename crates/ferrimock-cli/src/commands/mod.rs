@@ -3,6 +3,7 @@
 pub(crate) mod consolidate;
 pub(crate) mod convert;
 pub(crate) mod create;
+pub mod diff;
 mod dispatch;
 pub(crate) mod export;
 pub mod fake;
@@ -19,6 +20,8 @@ pub(crate) mod validate;
 pub(crate) mod wizard;
 pub mod world;
 
+// Re-export the diff command type
+pub use diff::DiffCommand;
 // Re-export the mock command entry point
 pub use dispatch::execute;
 // Re-export the fake command types and entry point

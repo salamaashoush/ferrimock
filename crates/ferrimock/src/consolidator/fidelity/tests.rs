@@ -80,6 +80,8 @@ fn recorded_collection(interactions: &[RecordedInteraction]) -> MockCollectionCo
                 when: None,
                 states: None,
                 fire: None,
+                ai: None,
+                mcp: None,
             }
         })
         .collect();

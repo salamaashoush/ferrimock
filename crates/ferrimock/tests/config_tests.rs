@@ -329,6 +329,8 @@ async fn test_into_mock_definitions_with_dir() {
             when: None,
             states: None,
             fire: None,
+            ai: None,
+            mcp: None,
         }],
         world: None,
         machines: None,
@@ -375,6 +377,8 @@ async fn test_mock_config_missing_match() {
         when: None,
         states: None,
         fire: None,
+        ai: None,
+        mcp: None,
     };
 
     let result = config.into_mock_definition().await;
@@ -419,6 +423,8 @@ async fn test_mock_config_missing_return() {
         when: None,
         states: None,
         fire: None,
+        ai: None,
+        mcp: None,
     };
 
     // No response_config means it defaults to empty response (no longer an error)
@@ -1870,6 +1876,8 @@ async fn test_body_file_with_config_dir() {
         when: None,
         states: None,
         fire: None,
+        ai: None,
+        mcp: None,
     };
 
     let result = config
@@ -1918,6 +1926,8 @@ async fn test_body_file_not_found_fallback() {
         when: None,
         states: None,
         fire: None,
+        ai: None,
+        mcp: None,
     };
 
     // Should succeed but file will be loaded on-demand

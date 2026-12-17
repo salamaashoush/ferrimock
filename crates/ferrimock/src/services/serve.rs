@@ -544,6 +544,21 @@ pub async fn respond(
                         &matcher.streaming_connections(),
                     )
                 }
+                crate::types::StreamingResponse::DynamicStream(handler) => {
+                    crate::server::sse::dynamic_stream_response(
+                        mock_def,
+                        std::sync::Arc::clone(handler),
+                        compiled_headers,
+                        method,
+                        path,
+                        query,
+                        headers,
+                        body,
+                        mock_match.captures,
+                        &matcher.streaming_connections(),
+                    )
+                    .await
+                }
                 // WS mock hit by a non-upgrade request: the handshake is
                 // required — the upgrade path lives in handle_request.
                 crate::types::StreamingResponse::Ws(_)

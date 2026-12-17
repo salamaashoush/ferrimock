@@ -6,6 +6,7 @@
 //! `File`, `Blob`, `ReadableStream`, `console`, the timers) are the
 //! runtime's own; nothing here duplicates them.
 
+mod ai;
 mod delay;
 mod fake;
 mod register;
@@ -83,5 +84,6 @@ pub fn install_all(ctx: &Ctx<'_>) -> rquickjs::Result<()> {
     fake::install(ctx)?;
     world::install(ctx)?;
     delay::install(ctx)?;
+    ai::install(ctx)?;
     Ok(())
 }

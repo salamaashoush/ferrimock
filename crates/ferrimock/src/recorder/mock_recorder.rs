@@ -710,6 +710,8 @@ impl MockRecorder {
                 when: None,
                 states: None,
                 fire: None,
+                ai: None,
+                mcp: None,
             };
 
             // Determine if this is the first entry being written to the file.
@@ -980,6 +982,8 @@ impl MockRecorder {
                 when: None,
                 states: None,
                 fire: None,
+                ai: None,
+                mcp: None,
             };
 
             mocks.push(mock_config);

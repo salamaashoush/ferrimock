@@ -971,6 +971,8 @@ impl HarLoader {
             when: None,
             states: None,
             fire: None,
+            ai: None,
+            mcp: None,
         }))
     }
 
@@ -1052,6 +1054,8 @@ impl HarLoader {
                 when: None,
                 states: None,
                 fire: None,
+                ai: None,
+                mcp: None,
             });
         }
         Ok(mocks)

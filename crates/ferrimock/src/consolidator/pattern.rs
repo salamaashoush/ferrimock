@@ -911,6 +911,8 @@ mod tests {
             when: None,
             states: None,
             fire: None,
+            ai: None,
+            mcp: None,
         }
     }
 
@@ -941,6 +943,8 @@ mod tests {
             when: None,
             states: None,
             fire: None,
+            ai: None,
+            mcp: None,
         }
     }
 

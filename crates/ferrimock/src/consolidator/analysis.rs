@@ -1490,6 +1490,8 @@ mod tests {
                 when: None,
                 states: None,
                 fire: None,
+                ai: None,
+                mcp: None,
             },
             MockConfig {
                 id: "test-2".into(),
@@ -1526,6 +1528,8 @@ mod tests {
                 when: None,
                 states: None,
                 fire: None,
+                ai: None,
+                mcp: None,
             },
         ];
 
@@ -1717,6 +1721,8 @@ mod tests {
                 when: None,
                 states: None,
                 fire: None,
+                ai: None,
+                mcp: None,
             },
             MockConfig {
                 id: "test-2".into(),
@@ -1760,6 +1766,8 @@ mod tests {
                 when: None,
                 states: None,
                 fire: None,
+                ai: None,
+                mcp: None,
             },
         ];
 
@@ -1826,6 +1834,8 @@ mod tests {
             when: None,
             states: None,
             fire: None,
+            ai: None,
+            mcp: None,
         }];
 
         let responses: Vec<serde_json::Value> = mocks
@@ -1890,6 +1900,8 @@ mod tests {
                 when: None,
                 states: None,
                 fire: None,
+                ai: None,
+                mcp: None,
             },
             MockConfig {
                 id: "get-user-2".into(),
@@ -1927,6 +1939,8 @@ mod tests {
                 when: None,
                 states: None,
                 fire: None,
+                ai: None,
+                mcp: None,
             },
         ];
 
@@ -1980,6 +1994,8 @@ mod tests {
                 when: None,
                 states: None,
                 fire: None,
+                ai: None,
+                mcp: None,
             },
             MockConfig {
                 id: "get-user-2".into(),
@@ -2017,6 +2033,8 @@ mod tests {
                 when: None,
                 states: None,
                 fire: None,
+                ai: None,
+                mcp: None,
             },
         ];
 
@@ -2074,6 +2092,8 @@ mod tests {
                 when: None,
                 states: None,
                 fire: None,
+                ai: None,
+                mcp: None,
             },
             MockConfig {
                 id: "get-user-2".into(),
@@ -2112,6 +2132,8 @@ mod tests {
                 when: None,
                 states: None,
                 fire: None,
+                ai: None,
+                mcp: None,
             },
         ];
 
@@ -2157,6 +2179,8 @@ mod tests {
             when: None,
             states: None,
             fire: None,
+            ai: None,
+            mcp: None,
         }];
 
         let analysis = ResponseAnalyzer::analyze_graphql_variables(&mocks);
@@ -2196,6 +2220,8 @@ mod tests {
             when: None,
             states: None,
             fire: None,
+            ai: None,
+            mcp: None,
         }];
 
         let analysis = ResponseAnalyzer::analyze_graphql_variables(&mocks);

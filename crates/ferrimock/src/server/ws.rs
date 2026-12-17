@@ -86,7 +86,9 @@ async fn run(
         StreamingResponse::Ws(script) => run_declarative(socket, &script, &ctx, kill).await,
         StreamingResponse::WsHandler(handler) => run_handler(socket, handler, ctx, kill).await,
         // handle_request only routes WS kinds here.
-        StreamingResponse::Sse(_) | StreamingResponse::SseHandler(_) => {}
+        StreamingResponse::Sse(_)
+        | StreamingResponse::SseHandler(_)
+        | StreamingResponse::DynamicStream(_) => {}
     }
 }
 

@@ -21,6 +21,10 @@ use crate::core::world::store::Record;
 use crate::core::world::store::values::{self, ValueSeed, generate};
 use crate::core::{EntityQuery, World};
 use crate::spec::bind::plan::RootPlan;
+use crate::spec::validate::{
+    CONTRACT_WARNINGS_HEADER, ContractValidator, ContractViolationRecord, ValidationDirection,
+    format_warnings_header, record_violation,
+};
 use crate::types::{DynamicResponse, RequestContext};
 
 /// The window a list answers with when the request asked for none.
@@ -194,6 +198,10 @@ pub struct BoundOperation {
     /// saw the answer, sends the same request again, and a service without
     /// this makes a second resource.
     pub(super) replayed: dashmap::DashMap<String, (u16, Bytes)>,
+    /// Shared OpenAPI contract validator when `behaviour.validate != Off`.
+    pub(super) validator: Option<Arc<ContractValidator>>,
+    /// Index of this operation inside `validator.table().operations`.
+    pub(super) operation_index: usize,
 }
 
 impl BoundOperation {
@@ -207,18 +215,117 @@ impl BoundOperation {
         matches!(self.plan, RootPlan::Viewer { .. })
             || self.behaviour.conditional
             || self.behaviour.idempotency
+            || !self.behaviour.validate.is_off()
     }
 
     /// Answer one request.
     pub fn answer(&self, ctx: &RequestContext) -> DynamicResponse {
-        if let Some(held) = self.already_answered(ctx) {
-            return held;
+        let mode = self.behaviour.validate;
+        let mut warn_messages: Vec<String> = Vec::new();
+        let req_path = if ctx.path.is_empty() {
+            self.path.as_str()
+        } else {
+            ctx.path.as_str()
+        };
+
+        if mode.validates_request()
+            && let Some(validator) = &self.validator
+            && let Some(operation) = validator.table().operations.get(self.operation_index)
+        {
+            let errors = validator.validate_request(operation, ctx);
+            if !errors.is_empty() {
+                let record = ContractViolationRecord::new(
+                    self.id.as_str(),
+                    self.method.as_str(),
+                    req_path,
+                    ValidationDirection::Request,
+                    StatusCode::BAD_REQUEST.as_u16(),
+                    errors,
+                );
+                if mode.is_warn() {
+                    warn_messages.extend(record.summary_lines());
+                }
+                let reject = mode.rejects_request();
+                let problem = reject.then(|| {
+                    super::protocol::contract_problem_response(
+                        StatusCode::BAD_REQUEST,
+                        self.id.as_str(),
+                        ValidationDirection::Request,
+                        &record.errors,
+                    )
+                });
+                record_violation(&self.world, record);
+                if let Some(response) = problem {
+                    return response;
+                }
+            }
         }
-        if let Some(refused) = self.stale_precondition(ctx) {
-            return refused;
+
+        let mut answered = if let Some(held) = self.already_answered(ctx) {
+            held
+        } else if let Some(refused) = self.stale_precondition(ctx) {
+            refused
+        } else {
+            let answered = self.tagged(self.answer_plan(ctx), ctx);
+            self.remember(ctx, &answered);
+            answered
+        };
+
+        if mode.validates_response()
+            && let Some(validator) = &self.validator
+            && let Some(operation) = validator.table().operations.get(self.operation_index)
+        {
+            let status = answered.status.unwrap_or(self.status);
+            let response_ct = answered
+                .headers
+                .as_ref()
+                .and_then(|headers| {
+                    headers
+                        .iter()
+                        .find(|(k, _)| k.eq_ignore_ascii_case("content-type"))
+                        .map(|(_, v)| v.as_str())
+                })
+                .or(Some(self.content_type.as_str()));
+            let errors =
+                validator.validate_response(operation, status, response_ct, &answered.body);
+            if !errors.is_empty() {
+                let record = ContractViolationRecord::new(
+                    self.id.as_str(),
+                    self.method.as_str(),
+                    req_path,
+                    ValidationDirection::Response,
+                    status.as_u16(),
+                    errors,
+                );
+                if mode.is_warn() {
+                    warn_messages.extend(record.summary_lines());
+                }
+                let reject = mode.rejects_response();
+                let problem = reject.then(|| {
+                    super::protocol::contract_problem_response(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        self.id.as_str(),
+                        ValidationDirection::Response,
+                        &record.errors,
+                    )
+                });
+                record_violation(&self.world, record);
+                if let Some(response) = problem {
+                    return response;
+                }
+            }
         }
-        let answered = self.tagged(self.answer_plan(ctx), ctx);
-        self.remember(ctx, &answered);
+
+        if !warn_messages.is_empty() {
+            answered
+                .headers
+                .get_or_insert_with(Default::default)
+                .insert(
+                    CONTRACT_WARNINGS_HEADER.to_string(),
+                    format_warnings_header(&warn_messages),
+                );
+        }
+
         answered
     }
 

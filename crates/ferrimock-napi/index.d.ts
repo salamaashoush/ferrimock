@@ -186,6 +186,31 @@ export declare class FerrimockServer {
   /** Assert that `id` served `expected` requests (exact count). Throws on mismatch. */
   verify(id: string, expected: number): number
   /**
+   * Assert that `id` satisfied an expectation (`exactly`, `atLeast`, `atMost`, or `never`).
+   * Throws on mismatch.
+   */
+  verifyExpectation(id: string, expectation: JsVerifyExpectation): number
+  /** Enable per-request call tracking for a specific mock ID. */
+  enableCallTracking(id: string, maxCalls?: number | undefined | null): void
+  /** Disable per-request call tracking for a specific mock ID. */
+  disableCallTracking(id: string): void
+  /** Return recorded calls for a specific mock ID (empty if not tracked or uncalled). */
+  getCalls(id: string): Array<JsMockCall>
+  /**
+   * Clear recorded calls for a specific mock ID, or for all tracked mocks if omitted.
+   * Keeps call tracking enabled on tracked mocks.
+   */
+  clearCalls(id?: string | undefined | null): void
+  /**
+   * Explain why a request matched — or failed to match — every registered mock.
+   * Read-only: does not consume `once` mocks, increment match counts, or record calls.
+   */
+  explain(method: string, path: string, query?: string | undefined | null, headers?: Record<string, string> | undefined | null, body?: string | Uint8Array | undefined | null): any
+  /** Suggest safe widenings for existing mocks that would cover recorded unmatched requests. */
+  suggestions(): any
+  /** Host scope of currently enabled mocks (`"empty"`, `"all"`, or `"hosts"`). */
+  interceptScope(): JsInterceptScope
+  /**
    * Every WebSocket mock matching a connection handshake, in
    * precedence order — the interceptor lane dispatches an intercepted
    * connection to ALL matching `ws` handlers (MSW semantics). No side
@@ -220,6 +245,21 @@ export declare class FerrimockServer {
    * (`delay`, `BodySource::File`, or async handler).
    */
   matchRequestFast(method: string, path: string, query?: string | undefined | null, headers?: Record<string, string> | undefined | null, body?: string | Uint8Array | undefined | null, requestId?: string | undefined | null, host?: string | undefined | null): MatchedResponse | Promise<MatchedResponse | null> | null
+  /**
+   * Match a request and return a discriminated action (`"full"`, `"network_error"`,
+   * or `"patch_upstream"`) for adapters that can execute upstream fetches and
+   * apply response patches (e.g. `@ferrimock/playwright`).
+   *
+   * Returns synchronously for declarative sync/patch/network-error mocks and
+   * synchronous JS handlers, or a `Promise<JsMatchedAction | null>` for async
+   * handlers and async declarative mocks (delay / file body).
+   */
+  matchRequestAction(method: string, path: string, query?: string | undefined | null, headers?: Record<string, string> | undefined | null, body?: string | Uint8Array | undefined | null, requestId?: string | undefined | null, host?: string | undefined | null): JsMatchedAction | Promise<JsMatchedAction | null> | null
+  /**
+   * Consume a pending patch handle created by `matchRequestAction()` and apply
+   * the response patches in Rust via `MockMatcher::apply_patches`.
+   */
+  applyUpstreamPatch(patchHandleId: string, status: number, headers: Record<string, string>, body: Uint8Array): MatchedResponse
   /**
    * Match a request against the mock registry and generate the response.
    *
@@ -394,6 +434,61 @@ export interface HandlerResponseInit {
   statusText?: string
   /** Response headers */
   headers?: Record<string, string>
+}
+
+/** Host scope of enabled mocks returned by `interceptScope()`. */
+export interface JsInterceptScope {
+  /** One of `"empty"`, `"all"`, or `"hosts"`. */
+  mode: string
+  /** Host patterns when `mode === "hosts"`, empty otherwise. */
+  hosts: Array<string>
+}
+
+/**
+ * Action returned by `matchRequestAction()` for browser/proxy adapters
+ * (e.g. `@ferrimock/playwright`) that can execute upstream fetches and
+ * apply response patches.
+ */
+export interface JsMatchedAction {
+  /** `"full"`, `"network_error"`, or `"patch_upstream"`. */
+  kind: string
+  /** Matched mock ID. */
+  mockId: string
+  status?: number
+  statusText?: string
+  headers?: Record<string, string>
+  body?: Uint8Array
+  preDelayMs?: number
+  postDelayMs?: number
+  statusOverride?: number
+  forwardTo?: string
+  rewritePath?: string
+  timeoutMs?: number
+  patchedRequestHeaders?: Record<string, string>
+  patchedRequestQuery?: string
+  patchedRequestBody?: Uint8Array
+  patchHandleId?: string
+}
+
+/** One recorded call to a mock returned by `getCalls(id)`. */
+export interface JsMockCall {
+  timestamp: string
+  method: string
+  path: string
+  query?: string
+  headers: Record<string, string>
+  bodyHash?: string
+}
+
+/**
+ * Expectation object for `verifyExpectation(id, expectation)`.
+ * Specify exactly one of `exactly`, `atLeast`, `atMost`, or `never: true`.
+ */
+export interface JsVerifyExpectation {
+  exactly?: number
+  atLeast?: number
+  atMost?: number
+  never?: boolean
 }
 
 /**

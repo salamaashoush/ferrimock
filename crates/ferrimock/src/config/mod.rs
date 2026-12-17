@@ -13,6 +13,7 @@
 //! - `har`: HAR file loading and conversion to mock configurations
 //! - `json_yaml`: Emitting a `serde_json::Value` as YAML
 
+pub mod ai;
 pub mod har;
 pub mod request_body_match;
 
@@ -29,6 +30,7 @@ pub mod streaming;
 pub mod template_formatter;
 
 // Re-export commonly used types
+pub use ai::*;
 pub use har::{DomainFilter, HarLoadOptions, HarLoader, HeaderFilter, UrlMatchingMode, parse_har};
 pub use matcher::{
     BodyMatcherConfig, GraphQLMatchConfig, HeaderMatchConfig, MatchConfig, RequestConfig,

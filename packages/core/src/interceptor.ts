@@ -30,13 +30,158 @@ import {
 } from "./cookie-store.js";
 import { LifecycleEvents } from "./events.js";
 
-interface MatchedResult {
+export interface MatchedResult {
   status: number;
   statusText?: string;
   headers: Record<string, string>;
   body: Uint8Array;
   mockId: string;
 }
+
+/** One mock's entry in a {@link CoverageReport}. */
+export interface MockCoverage {
+  mockId: string;
+  count: number;
+  priority: number;
+  enabled: boolean;
+  sourceFile?: string;
+}
+
+/** Coverage report across all registered mocks. */
+export interface CoverageReport {
+  served: MockCoverage[];
+  unused: MockCoverage[];
+  totalMatches: number;
+  unreachedStates: string[];
+  untakenEdges: string[];
+}
+
+/** One distinct unmatched request line recorded by the engine. */
+export interface UnmatchedRequest {
+  method: string;
+  path: string;
+  query?: string;
+  count: number;
+  firstSeen: string;
+  lastSeen: string;
+}
+
+/** Unmatched requests report recorded by the engine. */
+export interface UnmatchedReport {
+  requests: UnmatchedRequest[];
+  total: number;
+  dropped: number;
+}
+
+/** One recorded call to a mock when call tracking is enabled. */
+export interface MockCallInfo {
+  timestamp: string;
+  method: string;
+  path: string;
+  query?: string;
+  headers: Record<string, string>;
+  bodyHash?: string;
+}
+
+/** Single criterion verdict inside an {@link ExplainAttempt}. */
+export interface ExplainCriterionOutcome {
+  criterion: string;
+  passed: boolean;
+  expected: string;
+  actual: string;
+}
+
+/** One mock evaluated during {@link FerrimockInterceptor.explain}. */
+export interface ExplainAttempt {
+  mockId: string;
+  priority: number;
+  enabled: boolean;
+  matched: boolean;
+  outcomes: ExplainCriterionOutcome[];
+  captures: Record<string, string>;
+  sharedPathSegments: number;
+}
+
+/** Diagnostic report explaining why a request matched or missed every mock. */
+export interface ExplainReport {
+  request: string;
+  summary: string;
+  matchedMockId: string | null;
+  attempts: ExplainAttempt[];
+  nearMisses: ExplainAttempt[];
+}
+
+/** Input to {@link FerrimockInterceptor.explain}. */
+export interface ExplainRequest {
+  method: string;
+  /** Request path (e.g. `"/api/users"`) or full URL. */
+  path?: string;
+  /** Full URL (alternative to `path` + `query`; also populates `host` header). */
+  url?: string;
+  query?: string;
+  headers?: Record<string, string>;
+  body?: string | Uint8Array;
+}
+
+/** Call-count expectation for `verify(id, expected)`. */
+export interface VerifyExpectation {
+  exactly?: number;
+  atLeast?: number;
+  atMost?: number;
+  never?: boolean;
+}
+
+/** Kind of widening suggested by {@link FerrimockInterceptor.suggestions}. */
+export type SuggestionKind =
+  | "parameterizeUrl"
+  | "relaxQuery"
+  | "dropRecordedQuery";
+
+/** One widening suggestion for an existing mock based on unmatched requests. */
+export interface Suggestion {
+  mockId: string;
+  sourceFile?: string;
+  kind: SuggestionKind;
+  current: string;
+  proposed: string;
+  covers: string[];
+  requestCount: number;
+}
+
+/** Host scope of currently enabled mocks. */
+export interface InterceptScope {
+  mode: "empty" | "all" | "hosts";
+  hosts: string[];
+}
+
+/** Discriminated action returned by {@link FerrimockInterceptor.matchRequestAction}. */
+export type MatchedAction =
+  | {
+      kind: "full";
+      mockId: string;
+      status: number;
+      statusText?: string;
+      headers: Record<string, string>;
+      body: Uint8Array;
+    }
+  | {
+      kind: "network_error";
+      mockId: string;
+    }
+  | {
+      kind: "patch_upstream";
+      mockId: string;
+      preDelayMs?: number;
+      postDelayMs?: number;
+      statusOverride?: number;
+      forwardTo?: string;
+      rewritePath?: string;
+      timeoutMs?: number;
+      patchedRequestHeaders?: Record<string, string>;
+      patchedRequestQuery?: string;
+      patchedRequestBody?: Uint8Array;
+      patchHandleId: string;
+    };
 
 /** One entry of `listHandlers()`: ferrimock's registry fields plus MSW's
  * `RequestHandler` surface (`info.header`, `isUsed`). */
@@ -365,6 +510,111 @@ export class FerrimockInterceptor {
   }
 
   /**
+   * Match a request and return a discriminated action (`"full"`,
+   * `"network_error"`, or `"patch_upstream"`) for adapters that can execute
+   * upstream fetches and apply response patches (e.g. `@ferrimock/playwright`).
+   */
+  async matchRequestAction(
+    method: string,
+    path: string,
+    query?: string,
+    headers?: Record<string, string>,
+    body?: string | Uint8Array,
+    requestId?: string,
+    host?: string
+  ): Promise<MatchedAction | null> {
+    const cookieHost = host ?? headers?.host;
+    if (cookieHost && hasStoredCookies()) {
+      const cookie = mergeStoredCookies(cookieHost, headers?.cookie);
+      if (cookie !== undefined && cookie !== headers?.cookie) {
+        headers = { ...(headers ?? { host: cookieHost }), cookie };
+      }
+    }
+
+    const rawOrPromise = this.server.matchRequestAction(
+      method,
+      path,
+      query ?? null,
+      headers ?? null,
+      body ?? null,
+      requestId ?? null,
+      cookieHost ?? null
+    );
+    const raw = isThenable(rawOrPromise) ? await rawOrPromise : rawOrPromise;
+    if (!raw) {
+      return null;
+    }
+
+    this.usedMockIds.add(raw.mockId);
+
+    if (raw.kind === "network_error") {
+      return { kind: "network_error", mockId: raw.mockId };
+    }
+
+    if (raw.kind === "patch_upstream") {
+      return {
+        kind: "patch_upstream",
+        mockId: raw.mockId,
+        preDelayMs: raw.preDelayMs,
+        postDelayMs: raw.postDelayMs,
+        statusOverride: raw.statusOverride,
+        forwardTo: raw.forwardTo,
+        rewritePath: raw.rewritePath,
+        timeoutMs: raw.timeoutMs,
+        patchedRequestHeaders: raw.patchedRequestHeaders,
+        patchedRequestQuery: raw.patchedRequestQuery,
+        patchedRequestBody: raw.patchedRequestBody,
+        patchHandleId: raw.patchHandleId ?? "",
+      };
+    }
+
+    const rawHeaders = raw.headers ?? {};
+    if (rawHeaders[PASSTHROUGH_HEADER] === "1") {
+      return null;
+    }
+    if (rawHeaders[NETWORK_ERROR_HEADER] === "1") {
+      return { kind: "network_error", mockId: raw.mockId };
+    }
+
+    const buffered = await this.bufferMatch({
+      status: raw.status ?? 200,
+      statusText: raw.statusText,
+      headers: rawHeaders,
+      body: raw.body ?? new Uint8Array(),
+      mockId: raw.mockId,
+    });
+
+    if (cookieHost) {
+      const setCookie = buffered.headers["set-cookie"];
+      if (setCookie) {
+        storeResponseCookies(cookieHost, setCookie.split("\n"));
+      }
+    }
+
+    return {
+      kind: "full",
+      mockId: buffered.mockId,
+      status: buffered.status,
+      statusText: buffered.statusText,
+      headers: buffered.headers,
+      body: buffered.body,
+    };
+  }
+
+  /**
+   * Consume a pending patch handle returned by `matchRequestAction()` and apply
+   * response patches in Rust via `MockMatcher::apply_patches`.
+   */
+  applyUpstreamPatch(
+    patchHandleId: string,
+    status: number,
+    headers: Record<string, string>,
+    body: Uint8Array
+  ): MatchedResult {
+    return this.server.applyUpstreamPatch(patchHandleId, status, headers, body);
+  }
+
+  /**
    * Sync-first variant of `resolveRequest`: returns a `MatchOutcome` directly
    * (zero Promise / Tokio hop) when the match and handler complete synchronously.
    * @internal
@@ -386,7 +636,7 @@ export class FerrimockInterceptor {
       }
     }
 
-    const raw = (this.server as any).matchRequestFast(
+    const raw = this.server.matchRequestFast(
       method,
       path,
       query ?? null,
@@ -394,7 +644,7 @@ export class FerrimockInterceptor {
       body ?? null,
       requestId ?? null,
       cookieHost ?? null
-    ) as MatchedResult | Promise<MatchedResult | null> | null;
+    );
 
     if (isThenable(raw)) {
       return Promise.resolve(raw).then((m) => this.finalizeMatch(m, cookieHost));
@@ -1010,23 +1260,102 @@ export class FerrimockInterceptor {
   }
 
   /** Coverage report across all registered mocks. */
-  coverage(): unknown {
-    return (this.server as any).coverage();
+  coverage(): CoverageReport {
+    return this.server.coverage() as CoverageReport;
   }
 
   /** Unmatched requests recorded so far. */
-  unmatched(): unknown {
-    return (this.server as any).unmatched();
+  unmatched(): UnmatchedReport {
+    return this.server.unmatched() as UnmatchedReport;
+  }
+
+  /** Toggle recording of unmatched requests. */
+  setTrackUnmatched(enabled: boolean): void {
+    this.server.setTrackUnmatched(enabled);
   }
 
   /** Clear recorded unmatched requests. */
   resetUnmatched(): void {
-    (this.server as any).resetUnmatched();
+    this.server.resetUnmatched();
   }
 
-  /** Assert that `id` served `expected` requests. Throws on mismatch. */
-  verify(id: string, expected: number): number {
-    return (this.server as any).verify(id, expected);
+  /** Assert that `id` satisfied an exact count or expectation. Throws on mismatch. */
+  verify(id: string, expected: number | VerifyExpectation): number {
+    if (typeof expected === "number") {
+      return this.server.verify(id, expected);
+    }
+    return this.server.verifyExpectation(id, expected);
+  }
+
+  /** Enable per-request call tracking for a specific mock ID. */
+  enableCallTracking(id: string, maxCalls?: number): void {
+    this.server.enableCallTracking(id, maxCalls ?? null);
+  }
+
+  /** Disable per-request call tracking for a specific mock ID. */
+  disableCallTracking(id: string): void {
+    this.server.disableCallTracking(id);
+  }
+
+  /** Return recorded calls for a specific mock ID. */
+  calls(id: string): MockCallInfo[] {
+    return this.server.getCalls(id);
+  }
+
+  /** Clear recorded calls for a specific mock ID, or all tracked mocks if omitted. */
+  clearCalls(id?: string): void {
+    this.server.clearCalls(id ?? null);
+  }
+
+  /** Explain why a request matched or failed to match every registered mock. */
+  explain(req: ExplainRequest): ExplainReport {
+    let path = req.path ?? "/";
+    let query = req.query;
+    let headers = req.headers;
+
+    const rawUrl =
+      req.url ??
+      (path.startsWith("http://") || path.startsWith("https://")
+        ? path
+        : undefined);
+    if (rawUrl) {
+      const parsed = new URL(rawUrl);
+      path = parsed.pathname;
+      if (query === undefined && parsed.search) {
+        query = parsed.search.slice(1);
+      }
+      if (!headers?.host) {
+        headers = { host: parsed.host, ...headers };
+      }
+    } else if (query === undefined) {
+      const qIdx = path.indexOf("?");
+      if (qIdx !== -1) {
+        query = path.slice(qIdx + 1) || undefined;
+        path = path.slice(0, qIdx) || "/";
+      }
+    }
+
+    return this.server.explain(
+      req.method,
+      path,
+      query ?? null,
+      headers ?? null,
+      req.body ?? null
+    ) as ExplainReport;
+  }
+
+  /** Suggest safe widenings for existing mocks based on recorded unmatched requests. */
+  suggestions(): Suggestion[] {
+    return this.server.suggestions() as Suggestion[];
+  }
+
+  /** Host scope of currently enabled mocks. */
+  interceptScope(): InterceptScope {
+    const scope = this.server.interceptScope();
+    return {
+      mode: scope.mode as InterceptScope["mode"],
+      hosts: scope.hosts,
+    };
   }
 
   // ===== Unhandled request handling =====

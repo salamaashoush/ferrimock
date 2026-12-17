@@ -19,23 +19,150 @@
  * ```
  */
 
-import { FerrimockInterceptor } from "ferrimock";
-
-const NETWORK_ERROR_HEADER = "x-ferrimock-network-error";
+import { FerrimockInterceptor, type MatchedAction } from "ferrimock";
 
 let playwrightWsCounter = 0;
 
 // ===== Route helpers =====
 
-async function fulfillOrAbort(route: any, match: any): Promise<void> {
-  if (match.headers?.[NETWORK_ERROR_HEADER] === "1") {
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function computeUpstreamUrl(
+  originalUrl: string,
+  action: Extract<MatchedAction, { kind: "patch_upstream" }>
+): string {
+  const url = new URL(originalUrl);
+  if (action.forwardTo) {
+    const forward = new URL(action.forwardTo);
+    url.protocol = forward.protocol;
+    url.username = forward.username;
+    url.password = forward.password;
+    url.hostname = forward.hostname;
+    url.port = forward.port;
+    if (!action.rewritePath && forward.pathname && forward.pathname !== "/") {
+      const base = forward.pathname.endsWith("/")
+        ? forward.pathname.slice(0, -1)
+        : forward.pathname;
+      url.pathname = `${base}${url.pathname}`;
+    }
+  }
+  if (action.rewritePath !== undefined) {
+    url.pathname = action.rewritePath;
+  }
+  if (action.patchedRequestQuery !== undefined) {
+    url.search = action.patchedRequestQuery
+      ? `?${action.patchedRequestQuery}`
+      : "";
+  }
+  return url.toString();
+}
+
+async function handlePlaywrightRoute(
+  route: any,
+  interceptor: FerrimockInterceptor
+): Promise<void> {
+  const request = route.request();
+  const originalUrl: string = request.url();
+  const url = new URL(originalUrl);
+  const method: string = request.method();
+  const path = url.pathname;
+  const query = url.search ? url.search.slice(1) : undefined;
+
+  const allHeaders = await request.allHeaders();
+  const headers: Record<string, string> = {};
+  for (const [k, v] of Object.entries(allHeaders)) {
+    headers[k.toLowerCase()] = String(v);
+  }
+  if (!headers.host) {
+    headers.host = url.host;
+  }
+
+  let body: Uint8Array | undefined;
+  try {
+    body = request.postDataBuffer() ?? undefined;
+  } catch {}
+
+  const action = await interceptor.matchRequestAction(
+    method,
+    path,
+    query,
+    headers,
+    body,
+    undefined,
+    url.host
+  );
+
+  if (!action) {
+    await route.continue();
+    return;
+  }
+
+  if (action.kind === "network_error") {
     await route.abort("failed");
     return;
   }
+
+  if (action.kind === "full") {
+    await route.fulfill({
+      status: action.status,
+      headers: action.headers,
+      body: Buffer.from(action.body),
+    });
+    return;
+  }
+
+  // action.kind === "patch_upstream"
+  if (action.preDelayMs && action.preDelayMs > 0) {
+    await sleep(action.preDelayMs);
+  }
+
+  const targetUrl = computeUpstreamUrl(originalUrl, action);
+  const fetchOptions: Record<string, unknown> = {};
+  if (targetUrl !== originalUrl) {
+    fetchOptions.url = targetUrl;
+  }
+  if (action.patchedRequestHeaders !== undefined) {
+    const reqHeaders = { ...action.patchedRequestHeaders };
+    if (action.forwardTo) {
+      reqHeaders.host = new URL(targetUrl).host;
+    }
+    fetchOptions.headers = reqHeaders;
+  }
+  if (action.patchedRequestBody !== undefined) {
+    fetchOptions.postData = Buffer.from(action.patchedRequestBody);
+  }
+  if (action.timeoutMs !== undefined) {
+    fetchOptions.timeout = action.timeoutMs;
+  }
+
+  const upstream = await route.fetch(
+    Object.keys(fetchOptions).length > 0 ? fetchOptions : undefined
+  );
+  const upstreamBody = new Uint8Array(await upstream.body());
+  const upstreamHeaders: Record<string, string> = {};
+  for (const [k, v] of Object.entries(
+    (upstream.headers() as Record<string, string>) ?? {}
+  )) {
+    upstreamHeaders[k.toLowerCase()] = String(v);
+  }
+
+  const patched = interceptor.applyUpstreamPatch(
+    action.patchHandleId,
+    upstream.status(),
+    upstreamHeaders,
+    upstreamBody
+  );
+
+  if (action.postDelayMs && action.postDelayMs > 0) {
+    await sleep(action.postDelayMs);
+  }
+
   await route.fulfill({
-    status: match.status,
-    headers: match.headers,
-    body: Buffer.from(match.body),
+    status: patched.status,
+    headers: patched.headers,
+    body: Buffer.from(patched.body),
   });
 }
 
@@ -48,12 +175,7 @@ export async function routePage(
   interceptor: FerrimockInterceptor
 ): Promise<void> {
   await page.route("**/*", async (route: any) => {
-    const match = await matchPlaywrightRoute(route, interceptor);
-    if (match) {
-      await fulfillOrAbort(route, match);
-    } else {
-      await route.continue();
-    }
+    await handlePlaywrightRoute(route, interceptor);
   });
 }
 
@@ -66,12 +188,7 @@ export async function routeContext(
   interceptor: FerrimockInterceptor
 ): Promise<void> {
   await context.route("**/*", async (route: any) => {
-    const match = await matchPlaywrightRoute(route, interceptor);
-    if (match) {
-      await fulfillOrAbort(route, match);
-    } else {
-      await route.continue();
-    }
+    await handlePlaywrightRoute(route, interceptor);
   });
 }
 
@@ -225,30 +342,6 @@ export async function routeWebSocketPage(
       handler.run({ client, server, info: { protocols: undefined } } as any);
     }
   });
-}
-
-async function matchPlaywrightRoute(route: any, interceptor: FerrimockInterceptor) {
-  const request = route.request();
-  const url = new URL(request.url());
-  const method = request.method();
-  const path = url.pathname;
-  const query = url.search ? url.search.slice(1) : undefined;
-
-  const allHeaders = await request.allHeaders();
-  const headers: Record<string, string> = {};
-  for (const [k, v] of Object.entries(allHeaders)) {
-    headers[k.toLowerCase()] = String(v);
-  }
-  if (!headers.host) {
-    headers.host = url.host;
-  }
-
-  let body: Uint8Array | undefined;
-  try {
-    body = request.postDataBuffer() ?? undefined;
-  } catch {}
-
-  return interceptor.matchRequest(method, path, query, headers, body);
 }
 
 // ===== Fixtures =====

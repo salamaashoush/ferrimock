@@ -69,5 +69,29 @@ pub fn problem(status: StatusCode, detail: &str) -> JsonValue {
     })
 }
 
+/// Build an RFC 9457 `application/problem+json` [`crate::types::DynamicResponse`]
+/// carrying OpenAPI contract validation errors.
+#[must_use]
+pub fn contract_problem_response(
+    status: StatusCode,
+    operation_id: &str,
+    direction: crate::spec::validate::ValidationDirection,
+    errors: &[crate::spec::validate::ContractViolation],
+) -> crate::types::DynamicResponse {
+    let body = crate::spec::validate::contract_problem_json(status, operation_id, direction, errors);
+    crate::types::DynamicResponse {
+        status: Some(status),
+        headers: Some(
+            std::iter::once((
+                "content-type".to_string(),
+                crate::spec::validate::PROBLEM_JSON_CONTENT_TYPE.to_string(),
+            ))
+            .collect(),
+        ),
+        body: bytes::Bytes::from(body.to_string()),
+        ..crate::types::DynamicResponse::default()
+    }
+}
+
 #[cfg(test)]
 mod tests;

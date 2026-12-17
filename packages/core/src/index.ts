@@ -2,8 +2,23 @@
 export { FerrimockInterceptor } from "./interceptor.js";
 export type {
   ApplyOptions,
+  CoverageReport,
+  ExplainAttempt,
+  ExplainCriterionOutcome,
+  ExplainReport,
+  ExplainRequest,
+  InterceptScope,
   ListedHandler,
+  MatchedAction,
+  MatchedResult,
+  MockCallInfo,
+  MockCoverage,
+  Suggestion,
+  SuggestionKind,
   UnhandledRequestStrategy,
+  UnmatchedReport,
+  UnmatchedRequest,
+  VerifyExpectation,
 } from "./interceptor.js";
 
 // Standalone request resolution (MSW's getResponse/handleRequest)

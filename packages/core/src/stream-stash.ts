@@ -41,7 +41,11 @@ export function stashResponse(response: Response): string {
   if ((seq & (PRUNE_INTERVAL - 1)) === 0 && map.size > 0) {
     const now = Date.now();
     for (const [key, entry] of map) {
-      if (now - entry.at > STASH_TTL_MS) {
+      if (entry.at === 0) {
+        // Entries stashed on the hot path (map.size <= 64) skip Date.now().
+        // Stamp them on their first prune tick instead of deleting them immediately.
+        entry.at = now;
+      } else if (now - entry.at > STASH_TTL_MS) {
         map.delete(key);
       }
     }

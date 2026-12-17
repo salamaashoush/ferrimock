@@ -4,7 +4,7 @@ use anyhow::Result;
 use clap::{ArgAction, CommandFactory, Parser, Subcommand, ValueEnum, ValueHint, builder::styling};
 use colored::Colorize;
 use ferrimock_cli::commands::world::WorldCommand;
-use ferrimock_cli::commands::{FakeCommand, MockCommand};
+use ferrimock_cli::commands::{DiffCommand, FakeCommand, MockCommand};
 use ferrimock_cli::config;
 use std::process::ExitCode;
 
@@ -99,6 +99,9 @@ enum Command {
     /// The entity world a mocks directory builds: what is in it, and from where
     #[command(visible_alias = "w")]
     World(WorldCommand),
+
+    /// Compare two HAR recordings or mock collections for semantic & breaking changes
+    Diff(DiffCommand),
 
     /// Reverse-proxy a dev server or backend, answering from mocks first
     ///
@@ -317,6 +320,7 @@ async fn main() -> ExitCode {
         Command::Mock(cmd) => ferrimock_cli::commands::execute(cmd).await,
         Command::Fake(cmd) => ferrimock_cli::commands::fake::execute(*cmd).await,
         Command::World(cmd) => ferrimock_cli::commands::world::execute(cmd).await,
+        Command::Diff(cmd) => ferrimock_cli::commands::diff::execute(cmd).await,
         Command::Proxy {
             upstream,
             routes,

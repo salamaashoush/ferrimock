@@ -652,12 +652,19 @@ impl MockCollectionConfig {
                 config.check_serve_is_alone(serve)?;
                 config.priority = super::serve::priority_for(config.priority);
             }
+            let mcp_auth = config.mcp.as_ref().and_then(|m| m.auth.clone());
 
             let mut def = config.into_mock_definition_with_dir(config_dir).await?;
             def.vars.clone_from(&final_vars);
 
             match serve {
-                None => definitions.push(def),
+                None => {
+                    if let Some(auth) = mcp_auth {
+                        let oauth_def = build_mcp_oauth_mock_definition(&def, &auth);
+                        definitions.push(oauth_def);
+                    }
+                    definitions.push(def);
+                }
                 Some(serve) => {
                     let world = world.ok_or_else(|| {
                         crate::mp_err!(
@@ -908,6 +915,16 @@ pub struct MockConfig {
     /// Move a machine's instance before answering.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fire: Option<FireConfig>,
+
+    /// Declarative AI / LLM protocol mock (`openai_chat`, `openai_responses`,
+    /// `anthropic`, `gemini`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ai: Option<super::ai::AiConfig>,
+
+    /// Declarative MCP Streamable HTTP server mock (`2025-03-26` / `2025-06-18` /
+    /// `2025-11-25`) with optional OAuth 2.1 RFC 9728 metadata.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp: Option<super::ai::McpConfig>,
 }
 
 /// Which schema serves a mock's URL, and over which protocol.
@@ -986,6 +1003,8 @@ impl Default for MockConfig {
             when: None,
             states: None,
             fire: None,
+            ai: None,
+            mcp: None,
         }
     }
 }
@@ -1096,6 +1115,10 @@ impl MockConfig {
             "sse"
         } else if self.ws.is_some() {
             "ws"
+        } else if self.ai.is_some() {
+            "ai"
+        } else if self.mcp.is_some() {
+            "mcp"
         } else if self.network_error == Some(true) {
             "network_error"
         } else if self.request.is_some() {
@@ -1145,11 +1168,13 @@ impl MockConfig {
                 || self.patch.is_some()
                 || self.sse.is_some()
                 || self.ws.is_some()
+                || self.ai.is_some()
+                || self.mcp.is_some()
                 || has_request_transforms
             {
                 return Err(crate::mp_err!(
                     "`network_error` cannot be combined with `response`, `patch`, \
-                     `sse`, `ws` or request transforms — the connection drops, so \
+                     `sse`, `ws`, `ai`, `mcp` or request transforms — the connection drops, so \
                      there is no response to shape"
                 ));
             }
@@ -1184,40 +1209,62 @@ impl MockConfig {
             .as_ref()
             .is_some_and(super::response::ResponseConfig::is_full_mock);
 
-        // Streaming mocks (ws/sse) are exclusive with body-producing and
-        // upstream-patching modes; `response` may only carry status-less
-        // extras (headers).
-        let streaming = match (self.sse, self.ws) {
-            (Some(_), Some(_)) => {
-                return Err(crate::mp_err!("Cannot combine `sse` and `ws` in one mock"));
-            }
-            (Some(sse), None) => Some(crate::types::StreamingResponse::Sse(std::sync::Arc::new(
+        // Streaming / protocol mocks (`sse`, `ws`, `ai`, `mcp`) are mutually
+        // exclusive with each other and with body-producing / patching modes.
+        let streaming_count = usize::from(self.sse.is_some())
+            + usize::from(self.ws.is_some())
+            + usize::from(self.ai.is_some())
+            + usize::from(self.mcp.is_some());
+        if streaming_count > 1 {
+            return Err(crate::mp_err!(
+                "Cannot combine more than one of `sse`, `ws`, `ai`, and `mcp` in one mock"
+            ));
+        }
+
+        let is_mcp = self.mcp.is_some();
+        let mut request = request_config.into_request_matcher()?;
+
+        let streaming = if let Some(sse) = self.sse {
+            Some(crate::types::StreamingResponse::Sse(std::sync::Arc::new(
                 sse.into_script()?,
-            ))),
-            (None, Some(ws)) => Some(crate::types::StreamingResponse::Ws(std::sync::Arc::new(
+            )))
+        } else if let Some(ws) = self.ws {
+            Some(crate::types::StreamingResponse::Ws(std::sync::Arc::new(
                 ws.into_script()?,
-            ))),
-            (None, None) => None,
+            )))
+        } else if let Some(ai_cfg) = self.ai {
+            Some(crate::types::StreamingResponse::DynamicStream(
+                crate::ai::build_ai_handler(ai_cfg),
+            ))
+        } else if let Some(mcp_cfg) = self.mcp {
+            let mcp_path = extract_mcp_path(&request);
+            Some(crate::types::StreamingResponse::DynamicStream(
+                crate::ai::mcp::build_handler(std::sync::Arc::new(mcp_cfg), mcp_path),
+            ))
+        } else {
+            None
         };
         if streaming.is_some() {
             if is_full_mock {
                 return Err(crate::mp_err!(
-                    "Cannot combine `sse`/`ws` with a full mock response body; \
+                    "Cannot combine `sse`/`ws`/`ai`/`mcp` with a full mock response body; \
                      `response` may only set extra headers"
                 ));
             }
             if self.patch.is_some() {
-                return Err(crate::mp_err!("Cannot combine `sse`/`ws` with `patch`"));
+                return Err(crate::mp_err!(
+                    "Cannot combine `sse`/`ws`/`ai`/`mcp` with `patch`"
+                ));
             }
             if has_request_transforms {
                 return Err(crate::mp_err!(
-                    "Cannot combine `sse`/`ws` with request transforms"
+                    "Cannot combine `sse`/`ws`/`ai`/`mcp` with request transforms"
                 ));
             }
             if self.delay.is_some() {
                 return Err(crate::mp_err!(
-                    "Cannot combine `sse`/`ws` with a top-level `delay`; \
-                     use per-event/per-action delays instead"
+                    "Cannot combine `sse`/`ws`/`ai`/`mcp` with a top-level `delay`; \
+                     use per-event/per-action/cadence delays instead"
                 ));
             }
         }
@@ -1281,7 +1328,13 @@ impl MockConfig {
             None
         };
 
-        let mut request = request_config.into_request_matcher()?;
+        if is_mcp && request.methods.is_empty() {
+            // MCP Streamable HTTP uses POST, GET, and DELETE on the same endpoint.
+            request.methods.push(http::Method::POST);
+            request.methods.push(http::Method::GET);
+            request.methods.push(http::Method::DELETE);
+        }
+
         if streaming
             .as_ref()
             .is_some_and(super::super::types::StreamingResponse::is_ws)
@@ -1322,6 +1375,71 @@ pub const DEFAULT_PRIORITY: u32 = 100;
 
 const fn default_priority() -> u32 {
     DEFAULT_PRIORITY
+}
+
+fn extract_mcp_path(request: &crate::types::RequestMatcher) -> String {
+    request
+        .url_patterns
+        .first()
+        .and_then(|p| match p {
+            crate::types::UrlPattern::Exact(s) | crate::types::UrlPattern::Prefix(s) => {
+                Some(s.clone())
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| "/mcp".to_string())
+}
+
+/// Build the companion OAuth 2.1 RFC 9728 Protected Resource Metadata mock
+/// (`GET /.well-known/oauth-protected-resource` and
+/// `GET /.well-known/oauth-protected-resource<mcp_path>`) for an `mcp:` mock
+/// with `auth:` configured.
+fn build_mcp_oauth_mock_definition(
+    mcp_def: &MockDefinition,
+    auth: &super::ai::McpAuthConfig,
+) -> MockDefinition {
+    let mcp_path = extract_mcp_path(&mcp_def.request);
+    let metadata_json = crate::ai::mcp::build_oauth_metadata_json(auth, &mcp_path);
+
+    let mut url_patterns = crate::types::SmallVec::new();
+    url_patterns.push(crate::types::UrlPattern::Exact(
+        "/.well-known/oauth-protected-resource".to_string(),
+    ));
+    if mcp_path != "/" && mcp_path.starts_with('/') {
+        url_patterns.push(crate::types::UrlPattern::Exact(format!(
+            "/.well-known/oauth-protected-resource{mcp_path}"
+        )));
+    }
+
+    let mut methods = crate::types::SmallVec::new();
+    methods.push(http::Method::GET);
+
+    let request = crate::types::RequestMatcher {
+        methods,
+        host: mcp_def.request.host.clone(),
+        url_patterns,
+        ..crate::types::RequestMatcher::default()
+    };
+
+    let response = crate::types::ResponseGenerator::new(
+        http::StatusCode::OK,
+        crate::types::BodySource::inline(metadata_json.to_string()),
+    )
+    .with_header("content-type", "application/json");
+
+    MockDefinition {
+        id: LeanString::from(format!("{}-oauth-protected-resource", mcp_def.id)),
+        priority: mcp_def.priority,
+        enabled: mcp_def.enabled,
+        once: false,
+        scope: mcp_def.scope.clone(),
+        source_file: mcp_def.source_file.clone(),
+        request_transforms: None,
+        request,
+        response,
+        vars: mcp_def.vars.clone(),
+        streaming: None,
+    }
 }
 
 /// Convert RequestTransformConfig into ResolvedRequestTransforms

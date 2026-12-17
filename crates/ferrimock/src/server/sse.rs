@@ -11,7 +11,8 @@ use tokio::sync::mpsc;
 
 use crate::streaming::{ConnectionGuard, SseUpstreamEvent, StreamingConnections};
 use crate::types::{
-    MockDefinition, RequestContext, SseData, SseHandlerFn, SseRepeat, SseScript, SseSinkMsg,
+    DynamicStreamFn, DynamicStreamOutcome, MockDefinition, RequestContext, SseData, SseHandlerFn,
+    SseRepeat, SseScript, SseSinkMsg,
 };
 
 fn build_ctx(
@@ -368,4 +369,133 @@ pub fn handler_response(
                 .into_response()
         });
     finalize(mock, response)
+}
+
+/// Encode one SSE frame in standard WHATWG wire shape (`field: value\n`,
+/// blank-line terminator), matching OpenAI, Anthropic, Gemini, and MCP specs.
+fn encode_frame_spaced(msg: &crate::types::SseMessage) -> bytes::Bytes {
+    let mut out = String::new();
+    if let Some(id) = &msg.id {
+        out.push_str("id: ");
+        out.push_str(id);
+        out.push('\n');
+    }
+    if let Some(event) = &msg.event {
+        out.push_str("event: ");
+        out.push_str(event);
+        out.push('\n');
+    }
+    if let Some(retry) = msg.retry {
+        out.push_str("retry: ");
+        out.push_str(&retry.to_string());
+        out.push('\n');
+    }
+    let pure_retry =
+        msg.retry.is_some() && msg.data.is_empty() && msg.id.is_none() && msg.event.is_none();
+    if !pure_retry {
+        for line in msg.data.split("\r\n").flat_map(|s| s.split(['\r', '\n'])) {
+            out.push_str("data: ");
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out.push('\n');
+    bytes::Bytes::from(out)
+}
+
+/// Dispatch a [`DynamicStreamFn`] mock: serves either a buffered HTTP response
+/// or a live SSE stream (`text/event-stream`) from the handler's channel.
+#[allow(clippy::implicit_hasher, clippy::too_many_arguments)]
+pub async fn dynamic_stream_response(
+    mock: &MockDefinition,
+    handler: DynamicStreamFn,
+    compiled_headers: http::HeaderMap,
+    method: &http::Method,
+    path: &str,
+    query: Option<&str>,
+    headers: &http::HeaderMap,
+    body: Option<&[u8]>,
+    captures: rustc_hash::FxHashMap<String, String>,
+    tracker: &Arc<StreamingConnections>,
+) -> Response {
+    let ctx = build_ctx(mock, method, path, query, headers, body, captures);
+    match handler(ctx).await {
+        Ok(DynamicStreamOutcome::Buffered(resp)) => {
+            let status = resp.status.unwrap_or(mock.response.status);
+            let mut out_headers = compiled_headers;
+            if let Some(ref extra) = resp.headers {
+                for key in extra.keys() {
+                    if let Ok(name) = http::header::HeaderName::from_bytes(key.as_bytes())
+                        && name != http::header::SET_COOKIE
+                    {
+                        out_headers.remove(&name);
+                    }
+                }
+            }
+            resp.append_to_header_map(&mut out_headers);
+            let mut out = http::Response::new(axum::body::Body::from(resp.body));
+            *out.status_mut() = status;
+            *out.headers_mut() = out_headers;
+            out
+        }
+        Ok(DynamicStreamOutcome::Sse {
+            status,
+            headers: extra_headers,
+            rx,
+        }) => {
+            let (guard, kill) = tracker.register(mock.id.as_str());
+            let body_stream =
+                futures::stream::unfold((rx, guard), |(mut rx, guard)| async move {
+                    match rx.recv().await {
+                        Some(SseSinkMsg::Message(msg)) => Some((
+                            Ok::<bytes::Bytes, std::io::Error>(encode_frame_spaced(&msg)),
+                            (rx, guard),
+                        )),
+                        Some(SseSinkMsg::Error) => Some((
+                            Err(std::io::Error::other("ferrimock dynamic stream error")),
+                            (rx, guard),
+                        )),
+                        Some(SseSinkMsg::Close) | None => None,
+                    }
+                })
+                .take_until(kill);
+
+            let response = http::Response::builder()
+                .status(status)
+                .header(http::header::CONTENT_TYPE, "text/event-stream")
+                .header(http::header::CACHE_CONTROL, "no-cache")
+                .header(http::header::CONNECTION, "keep-alive")
+                .body(axum::body::Body::from_stream(body_stream))
+                .unwrap_or_else(|_| {
+                    (
+                        http::StatusCode::INTERNAL_SERVER_ERROR,
+                        "Response build error",
+                    )
+                        .into_response()
+                });
+            let mut response = finalize(mock, response);
+            for (key, value) in &extra_headers {
+                if let (Ok(name), Ok(val)) = (
+                    http::header::HeaderName::try_from(key.as_str()),
+                    http::HeaderValue::from_str(value),
+                ) {
+                    response.headers_mut().insert(name, val);
+                }
+            }
+            response
+        }
+        Err(e) => {
+            let body = serde_json::json!({
+                "error": "Dynamic stream handler failed",
+                "mock_id": mock.id.as_str(),
+                "details": e.to_string(),
+            });
+            (
+                http::StatusCode::INTERNAL_SERVER_ERROR,
+                [(http::header::CONTENT_TYPE, "application/json")],
+                body.to_string(),
+            )
+                .into_response()
+        }
+    }
 }

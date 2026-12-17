@@ -13,6 +13,75 @@ use super::parser::ServeConfig;
 use crate::core::World;
 use crate::types::MockDefinition;
 
+/// How strictly an OpenAPI-backed REST mount validates traffic against its
+/// specification.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    Default,
+    PartialEq,
+    Eq,
+    Hash,
+    serde::Serialize,
+    serde::Deserialize,
+)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "lowercase")]
+pub enum ValidationMode {
+    /// No contract validation (default).
+    #[default]
+    Off,
+    /// Reject invalid requests (`400`) and invalid responses (`500`) with
+    /// RFC 9457 `application/problem+json`.
+    Strict,
+    /// Pass traffic through, attach `X-Ferrimock-Contract-Warnings`, and
+    /// record violations for inspection.
+    Warn,
+    /// Reject invalid requests (`400`); do not validate responses.
+    Request,
+    /// Reject invalid responses (`500`); do not validate requests.
+    Response,
+}
+
+impl ValidationMode {
+    /// Whether validation is completely disabled.
+    #[must_use]
+    pub const fn is_off(self) -> bool {
+        matches!(self, Self::Off)
+    }
+
+    /// Whether incoming requests are validated.
+    #[must_use]
+    pub const fn validates_request(self) -> bool {
+        matches!(self, Self::Strict | Self::Warn | Self::Request)
+    }
+
+    /// Whether outgoing responses are validated.
+    #[must_use]
+    pub const fn validates_response(self) -> bool {
+        matches!(self, Self::Strict | Self::Warn | Self::Response)
+    }
+
+    /// Whether invalid requests are rejected with `400`.
+    #[must_use]
+    pub const fn rejects_request(self) -> bool {
+        matches!(self, Self::Strict | Self::Request)
+    }
+
+    /// Whether invalid responses are rejected with `500`.
+    #[must_use]
+    pub const fn rejects_response(self) -> bool {
+        matches!(self, Self::Strict | Self::Response)
+    }
+
+    /// Whether violations are surfaced as warning headers instead of errors.
+    #[must_use]
+    pub const fn is_warn(self) -> bool {
+        matches!(self, Self::Warn)
+    }
+}
+
 /// What a mount asked the serve layer to do beyond answering.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -38,6 +107,8 @@ pub struct Behaviour {
     /// Replay the answer an `Idempotency-Key` already got rather than acting
     /// on the request twice.
     pub idempotency: bool,
+    /// OpenAPI contract validation mode (`off`, `strict`, `warn`, `request`, `response`).
+    pub validate: ValidationMode,
 }
 
 impl Behaviour {
@@ -51,6 +122,7 @@ impl Behaviour {
             problem_json: false,
             replica_lag: 0,
             idempotency: false,
+            validate: ValidationMode::Off,
         }
     }
 
@@ -61,6 +133,7 @@ impl Behaviour {
             && !self.problem_json
             && self.replica_lag == 0
             && !self.idempotency
+            && self.validate.is_off()
     }
 }
 

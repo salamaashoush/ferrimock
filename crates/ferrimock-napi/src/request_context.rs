@@ -162,7 +162,7 @@ fn build_fetch_request<'env>(env: &'env Env, data: &RequestData) -> Result<Objec
             // (protobuf, multipart with files) survive the crossing.
             init.set(
                 "body",
-                napi::bindgen_prelude::Uint8Array::from(bytes.to_vec()),
+                napi::bindgen_prelude::Uint8Array::with_data_copied(bytes),
             )?;
         }
     }

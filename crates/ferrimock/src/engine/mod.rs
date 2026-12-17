@@ -7,6 +7,7 @@
 //! - YAML/JSON configuration support
 
 pub mod diagnostics;
+pub mod har_diff;
 pub mod har_export;
 pub mod matcher;
 pub mod patcher;
@@ -21,7 +22,15 @@ pub mod validation;
 
 // Export only engine-specific types
 pub use diagnostics::{Criterion, CriterionOutcome, MatchAttempt, MatchReport};
-pub use har_export::export_mocks_to_har;
+pub use har_diff::{
+    DiffOptions, DiffReport, DiffSource, DiffSummary, EndpointDiff, EndpointKey, HeaderDiff,
+    SchemaChange, SchemaChangeKind, ValueDiff, diff_har_strs, diff_har_vs_mocks, diff_hars,
+    diff_mock_configs, diff_mocks_vs_har, diff_sources,
+};
+pub use har_export::{
+    ExportHarOptions, export_mocks_to_har, export_mocks_to_har_with_options,
+    export_recordings_to_har,
+};
 pub use matcher::{MockAction, MockMatch, MockMatcher, SyncMatchResult};
 pub use patcher::{PatchPlan, ResponsePatcher};
 pub use recorder_ext::{ConsolidatedRecording, MockRecorderConsolidationExt};

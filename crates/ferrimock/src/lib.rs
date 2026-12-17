@@ -96,6 +96,11 @@ pub mod handler;
 #[cfg(feature = "engine")]
 pub mod streaming;
 
+/// 2026 AI / LLM / MCP mock protocol engine (OpenAI Chat & Responses,
+/// Anthropic Messages, Google Gemini, MCP Streamable HTTP + OAuth 2.1)
+#[cfg(feature = "engine")]
+pub mod ai;
+
 /// Service layer — pure execution logic with no CLI/UI coupling.
 /// Used by NAPI bindings, TS CLI, and Rust consumers.
 #[cfg(feature = "engine")]

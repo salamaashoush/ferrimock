@@ -37,6 +37,7 @@ pub mod config;
 pub mod consolidate;
 pub mod convert;
 pub mod create;
+pub mod diff;
 pub mod export;
 pub mod fake_data;
 #[cfg(feature = "fake-media")]

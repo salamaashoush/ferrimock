@@ -27,6 +27,7 @@ use crate::spec::infer::openapi::document::{
 };
 use crate::spec::infer::openapi::entities::subresource_parent;
 use crate::spec::infer::openapi::schema::{Lens, value_spec_of};
+use crate::spec::validate::ContractValidator;
 
 /// Query parameter names that page a list, when the profile names none.
 const LIMIT_NAMES: [&str; 6] = ["limit", "per_page", "page_size", "first", "count", "take"];
@@ -78,12 +79,17 @@ impl RestBackend {
             profile,
         };
 
+        let validator = (!behaviour.validate.is_off())
+            .then(|| Arc::new(ContractValidator::new(Arc::clone(table))));
+
         let operations = table
             .operations
             .iter()
+            .enumerate()
             .zip(plans)
-            .map(|(operation, plan)| {
+            .map(|((operation_index, operation), plan)| {
                 Arc::new(bind_one(
+                    operation_index,
                     operation,
                     plan,
                     table,
@@ -93,6 +99,7 @@ impl RestBackend {
                     &coverage,
                     &pagination,
                     behaviour,
+                    validator.as_ref().map(Arc::clone),
                 ))
             })
             .collect();
@@ -112,6 +119,7 @@ impl RestBackend {
 
 #[allow(clippy::too_many_arguments)]
 fn bind_one(
+    operation_index: usize,
     operation: &Operation,
     plan: RootPlan,
     table: &OperationTable,
@@ -121,6 +129,7 @@ fn bind_one(
     coverage: &Arc<Coverage>,
     pagination: &Pagination,
     behaviour: Behaviour,
+    validator: Option<Arc<ContractValidator>>,
 ) -> BoundOperation {
     let response = operation.success();
     let status = response
@@ -206,6 +215,8 @@ fn bind_one(
         filterable,
         behaviour,
         replayed: dashmap::DashMap::new(),
+        validator,
+        operation_index,
     }
 }
 

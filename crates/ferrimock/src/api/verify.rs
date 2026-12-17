@@ -218,3 +218,87 @@ pub async fn get_suggestions(State(app_state): State<MockApiState>) -> impl Into
         uncovered,
     })
 }
+
+/// Recorded OpenAPI contract violations for the active world.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContractViolationsResponse {
+    /// Total violation events recorded since the last clear.
+    pub total: usize,
+    /// Violation events in chronological order.
+    #[cfg(feature = "spec")]
+    pub violations: Vec<crate::spec::validate::ContractViolationRecord>,
+    /// Empty when the `spec` feature is disabled.
+    #[cfg(not(feature = "spec"))]
+    pub violations: Vec<serde_json::Value>,
+}
+
+/// Result of clearing recorded OpenAPI contract violations.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClearContractViolationsResponse {
+    /// Number of violation events cleared.
+    pub cleared: usize,
+    /// Remaining count (always `0`).
+    pub total: usize,
+    /// Remaining violations (always empty).
+    #[cfg(feature = "spec")]
+    pub violations: Vec<crate::spec::validate::ContractViolationRecord>,
+    /// Remaining violations (always empty).
+    #[cfg(not(feature = "spec"))]
+    pub violations: Vec<serde_json::Value>,
+}
+
+/// List recorded OpenAPI contract violations.
+///
+/// GET /`__ferrimock`/contract/violations
+pub async fn get_contract_violations(State(app_state): State<MockApiState>) -> impl IntoResponse {
+    #[cfg(feature = "spec")]
+    let violations =
+        crate::spec::validate::violations_for_world(app_state.mock.mock_registry.world());
+    #[cfg(not(feature = "spec"))]
+    let violations: Vec<serde_json::Value> = {
+        let _ = &app_state;
+        Vec::new()
+    };
+
+    Json(ContractViolationsResponse {
+        total: violations.len(),
+        violations,
+    })
+}
+
+/// Clear all recorded OpenAPI contract violations.
+///
+/// DELETE /`__ferrimock`/contract/violations
+pub async fn clear_contract_violations(State(app_state): State<MockApiState>) -> impl IntoResponse {
+    #[cfg(feature = "spec")]
+    let cleared =
+        crate::spec::validate::clear_violations_for_world(app_state.mock.mock_registry.world());
+    #[cfg(not(feature = "spec"))]
+    let cleared = {
+        let _ = &app_state;
+        0usize
+    };
+
+    Json(ClearContractViolationsResponse {
+        cleared,
+        total: 0,
+        violations: Vec::new(),
+    })
+}
+
+/// Router exposing contract violation inspection endpoints under the default
+/// `/__ferrimock` prefix (`GET` and `DELETE /__ferrimock/contract/violations`).
+pub fn router() -> axum::Router<MockApiState> {
+    router_with_prefix(super::DEFAULT_PREFIX)
+}
+
+/// Router exposing contract violation inspection endpoints under `prefix`.
+pub fn router_with_prefix(prefix: &str) -> axum::Router<MockApiState> {
+    let route = format!("{prefix}/contract/violations");
+    axum::Router::new().route(
+        &route,
+        axum::routing::get(get_contract_violations).delete(clear_contract_violations),
+    )
+}

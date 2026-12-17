@@ -16,8 +16,16 @@ import {
   FerrimockInterceptor,
   type AnyHandler,
   type ApplyOptions,
+  type CoverageReport,
+  type ExplainReport,
+  type ExplainRequest,
+  type InterceptScope,
   type ListedHandler,
+  type MockCallInfo,
+  type Suggestion,
   type UnhandledRequestStrategy,
+  type UnmatchedReport,
+  type VerifyExpectation,
 } from "./interceptor.js";
 import type { LifecycleEvents } from "./events.js";
 
@@ -35,10 +43,18 @@ export interface SetupServerApi {
   matchCount(id: string): number;
   matchCounts(): Array<{ mockId: string; count: number }>;
   resetMatchCounts(): void;
-  coverage(): unknown;
-  unmatched(): unknown;
+  coverage(): CoverageReport;
+  unmatched(): UnmatchedReport;
+  setTrackUnmatched(enabled: boolean): void;
   resetUnmatched(): void;
-  verify(id: string, expected: number): number;
+  verify(id: string, expected: number | VerifyExpectation): number;
+  enableCallTracking(id: string, maxCalls?: number): void;
+  disableCallTracking(id: string): void;
+  calls(id: string): MockCallInfo[];
+  clearCalls(id?: string): void;
+  explain(req: ExplainRequest): ExplainReport;
+  suggestions(): Suggestion[];
+  interceptScope(): InterceptScope;
   boundary<Args extends unknown[], R>(
     callback: (...args: Args) => R
   ): (...args: Args) => R;
@@ -95,11 +111,35 @@ export function setupServer(...handlers: AnyHandler[]): SetupServerApi {
     unmatched() {
       return interceptor.unmatched();
     },
+    setTrackUnmatched(enabled: boolean) {
+      interceptor.setTrackUnmatched(enabled);
+    },
     resetUnmatched() {
       interceptor.resetUnmatched();
     },
-    verify(id: string, expected: number) {
+    verify(id: string, expected: number | VerifyExpectation) {
       return interceptor.verify(id, expected);
+    },
+    enableCallTracking(id: string, maxCalls?: number) {
+      interceptor.enableCallTracking(id, maxCalls);
+    },
+    disableCallTracking(id: string) {
+      interceptor.disableCallTracking(id);
+    },
+    calls(id: string) {
+      return interceptor.calls(id);
+    },
+    clearCalls(id?: string) {
+      interceptor.clearCalls(id);
+    },
+    explain(req: ExplainRequest) {
+      return interceptor.explain(req);
+    },
+    suggestions() {
+      return interceptor.suggestions();
+    },
+    interceptScope() {
+      return interceptor.interceptScope();
     },
     boundary(callback) {
       return interceptor.boundary(callback);

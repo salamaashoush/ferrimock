@@ -142,6 +142,10 @@ pub struct Operation {
     pub deprecated: bool,
     pub parameters: Vec<Parameter>,
     pub request_body: Option<SchemaRef>,
+    /// Whether `requestBody.required` is `true`.
+    pub request_body_required: bool,
+    /// Every media type declared under `requestBody.content`.
+    pub request_content_types: Vec<MediaTypeSpec>,
     pub responses: Vec<ResponseSpec>,
     pub extensions: JsonMap<String, JsonValue>,
 }
@@ -158,6 +162,26 @@ impl Operation {
                 StatusPattern::Exact(code) => (0, code),
                 StatusPattern::Range(class) => (1, u16::from(class) * 100),
                 StatusPattern::Default => (2, 0),
+            })
+    }
+
+    /// Match an HTTP status code against declared responses using OpenAPI
+    /// specificity order: exact code -> range (`2XX`) -> `default`.
+    #[must_use]
+    pub fn response_for_status(&self, status: u16) -> Option<&ResponseSpec> {
+        self.responses
+            .iter()
+            .find(|r| r.status == StatusPattern::Exact(status))
+            .or_else(|| {
+                let class = u8::try_from(status / 100).ok()?;
+                self.responses
+                    .iter()
+                    .find(|r| r.status == StatusPattern::Range(class))
+            })
+            .or_else(|| {
+                self.responses
+                    .iter()
+                    .find(|r| r.status == StatusPattern::Default)
             })
     }
 
@@ -245,6 +269,23 @@ impl StatusPattern {
             StatusPattern::Default => 200,
         }
     }
+
+    /// Whether this status pattern matches an HTTP status code.
+    #[must_use]
+    pub fn matches(self, status: u16) -> bool {
+        match self {
+            StatusPattern::Exact(code) => code == status,
+            StatusPattern::Range(class) => status / 100 == u16::from(class),
+            StatusPattern::Default => true,
+        }
+    }
+}
+
+/// One entry in a request body's or response's `content` map.
+#[derive(Debug, Clone)]
+pub struct MediaTypeSpec {
+    pub media_type: LeanString,
+    pub schema: Option<SchemaRef>,
 }
 
 #[derive(Debug, Clone)]
@@ -252,6 +293,8 @@ pub struct ResponseSpec {
     pub status: StatusPattern,
     pub content_type: Option<LeanString>,
     pub schema: Option<SchemaRef>,
+    /// All media types declared in this response's `content` map.
+    pub content: Vec<MediaTypeSpec>,
     pub links: Vec<SpecLink>,
 }
 
@@ -299,6 +342,131 @@ pub enum SchemaKind {
     Any,
 }
 
+/// A JSON Schema primitive type (OpenAPI 3.0 / 3.1 / JSON Schema 2020-12).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum JsonType {
+    Null,
+    Boolean,
+    Integer,
+    Number,
+    String,
+    Array,
+    Object,
+}
+
+impl fmt::Display for JsonType {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Null => "null",
+            Self::Boolean => "boolean",
+            Self::Integer => "integer",
+            Self::Number => "number",
+            Self::String => "string",
+            Self::Array => "array",
+            Self::Object => "object",
+        })
+    }
+}
+
+/// How undeclared object properties are governed (`additionalProperties`).
+#[derive(Debug, Clone)]
+pub enum AdditionalProperties {
+    /// `additionalProperties: true` or `additionalProperties: false`.
+    Bool(bool),
+    /// `additionalProperties: { ...schema... }`.
+    Schema(SchemaRef),
+}
+
+/// OpenAPI `discriminator` object for polymorphic schemas (`oneOf` / `anyOf`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Discriminator {
+    pub property_name: LeanString,
+    /// Explicit `(discriminator_value, schema_ref_or_name)` mappings.
+    pub mapping: Vec<(LeanString, LeanString)>,
+}
+
+/// Full JSON Schema / OpenAPI 3.0 + 3.1 validation keywords retained alongside
+/// the compact inference fields on [`SchemaNode`].
+#[derive(Debug, Clone, Default)]
+pub struct ValidationRules {
+    /// Declared JSON Schema types (supports OpenAPI 3.1 `type: ["string", "null"]`
+    /// and multi-type arrays like `type: ["string", "integer"]`).
+    pub types: Vec<JsonType>,
+    /// Inclusive lower bound (`minimum` when 3.0 `exclusiveMinimum` is not `true`).
+    pub minimum: Option<f64>,
+    /// Strict lower bound (3.1 numeric `exclusiveMinimum`, or 3.0 `minimum` when
+    /// `exclusiveMinimum: true`).
+    pub exclusive_minimum: Option<f64>,
+    /// Inclusive upper bound (`maximum` when 3.0 `exclusiveMaximum` is not `true`).
+    pub maximum: Option<f64>,
+    /// Strict upper bound (3.1 numeric `exclusiveMaximum`, or 3.0 `maximum` when
+    /// `exclusiveMaximum: true`).
+    pub exclusive_maximum: Option<f64>,
+    /// `multipleOf` divisor (`> 0`).
+    pub multiple_of: Option<f64>,
+    /// `pattern` regular expression.
+    pub pattern: Option<LeanString>,
+    /// `minItems` array minimum length.
+    pub min_items: Option<usize>,
+    /// `maxItems` array maximum length.
+    pub max_items: Option<usize>,
+    /// `uniqueItems` array uniqueness constraint.
+    pub unique_items: bool,
+    /// `minProperties` object minimum property count.
+    pub min_properties: Option<usize>,
+    /// `maxProperties` object maximum property count.
+    pub max_properties: Option<usize>,
+    /// Full `required` property name list (including names absent from `properties`).
+    pub required: Vec<LeanString>,
+    /// `additionalProperties: false | true | { schema }`.
+    pub additional_properties: Option<AdditionalProperties>,
+    /// `oneOf` branches only (kept separate from `anyOf` for strict validation).
+    pub one_of: Vec<SchemaRef>,
+    /// `anyOf` branches only.
+    pub any_of: Vec<SchemaRef>,
+    /// `not` negated schema.
+    pub not: Option<SchemaRef>,
+    /// Exact JSON values from `enum` (preserving types: numbers, bools, nulls, objects).
+    pub enum_values: Option<Vec<JsonValue>>,
+    /// OpenAPI 3.1 / JSON Schema `const` exact value.
+    pub const_value: Option<JsonValue>,
+    /// OpenAPI `discriminator` object.
+    pub discriminator: Option<Discriminator>,
+    /// `readOnly: true` (allowed in responses, rejected in strict requests).
+    pub read_only: bool,
+    /// `writeOnly: true` (allowed in requests, rejected in strict responses).
+    pub write_only: bool,
+}
+
+impl ValidationRules {
+    /// Whether no validation keywords were recorded.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.types.is_empty()
+            && self.minimum.is_none()
+            && self.exclusive_minimum.is_none()
+            && self.maximum.is_none()
+            && self.exclusive_maximum.is_none()
+            && self.multiple_of.is_none()
+            && self.pattern.is_none()
+            && self.min_items.is_none()
+            && self.max_items.is_none()
+            && !self.unique_items
+            && self.min_properties.is_none()
+            && self.max_properties.is_none()
+            && self.required.is_empty()
+            && self.additional_properties.is_none()
+            && self.one_of.is_empty()
+            && self.any_of.is_empty()
+            && self.not.is_none()
+            && self.enum_values.is_none()
+            && self.const_value.is_none()
+            && self.discriminator.is_none()
+            && !self.read_only
+            && !self.write_only
+    }
+}
+
 /// A JSON Schema, in the subset a mocked backend can act on.
 #[derive(Debug, Clone, Default)]
 pub struct SchemaNode {
@@ -321,6 +489,8 @@ pub struct SchemaNode {
     pub all_of: Vec<SchemaRef>,
     /// `oneOf`/`anyOf` together: both mean "one of these shapes" to a mock.
     pub one_of: Vec<SchemaRef>,
+    /// Extended JSON Schema / OpenAPI 3.0 + 3.1 rules for strict contract validation.
+    pub validation: Option<Box<ValidationRules>>,
     pub extensions: JsonMap<String, JsonValue>,
 }
 
@@ -626,6 +796,20 @@ fn read_schema_ref(
             });
             return None;
         };
+        let has_validation_siblings = value.as_object().is_some_and(|obj| {
+            obj.keys().any(|key| {
+                !key.starts_with("x-")
+                    && !matches!(
+                        key.as_str(),
+                        "$ref" | "description" | "summary" | "title" | "example" | "examples"
+                    )
+            })
+        });
+        if has_validation_siblings {
+            let mut node = read_schema(value, location, defects);
+            node.all_of.insert(0, SchemaRef::Named(LeanString::from(name)));
+            return Some(SchemaRef::Inline(Arc::new(node)));
+        }
         return Some(SchemaRef::Named(LeanString::from(name)));
     }
     if !value.is_object() {
@@ -641,7 +825,7 @@ fn read_schema(value: &JsonValue, location: &str, defects: &mut Vec<SpecDefect>)
         return SchemaNode::default();
     };
 
-    let (kind, mut nullable) = read_type(object);
+    let (kind, mut nullable, types) = read_type(object);
 
     // 3.0 spells absence as a sibling flag; 3.1 puts `"null"` in the type list,
     // which `read_type` already folded in.
@@ -676,23 +860,79 @@ fn read_schema(value: &JsonValue, location: &str, defects: &mut Vec<SpecDefect>)
         .get("items")
         .and_then(|items| read_schema_ref(items, &format!("{location}[]"), defects));
 
-    let enum_values = object
+    let enum_raw = object
         .get("enum")
         .and_then(JsonValue::as_array)
-        .map_or_default(|values| {
-            values
-                .iter()
-                .filter_map(|value| match value {
-                    JsonValue::String(s) => Some(LeanString::from(s.as_str())),
-                    JsonValue::Null => None,
-                    other => Some(LeanString::from(other.to_string())),
-                })
-                .collect()
-        });
+        .cloned();
+    let enum_values = enum_raw.as_ref().map_or_default(|values| {
+        values
+            .iter()
+            .filter_map(|value| match value {
+                JsonValue::String(s) => Some(LeanString::from(s.as_str())),
+                JsonValue::Null => None,
+                other => Some(LeanString::from(other.to_string())),
+            })
+            .collect()
+    });
 
     let all_of = read_composition(object, "allOf", location, defects);
-    let mut one_of = read_composition(object, "oneOf", location, defects);
-    one_of.extend(read_composition(object, "anyOf", location, defects));
+    let strict_one_of = read_composition(object, "oneOf", location, defects);
+    let strict_any_of = read_composition(object, "anyOf", location, defects);
+    let mut one_of = strict_one_of.clone();
+    one_of.extend(strict_any_of.iter().cloned());
+
+    let not = object
+        .get("not")
+        .and_then(|not_val| read_schema_ref(not_val, &format!("{location}.not"), defects));
+
+    let additional_properties = match object.get("additionalProperties") {
+        Some(JsonValue::Bool(b)) => Some(AdditionalProperties::Bool(*b)),
+        Some(schema @ JsonValue::Object(_)) => read_schema_ref(
+            schema,
+            &format!("{location}.additionalProperties"),
+            defects,
+        )
+        .map(AdditionalProperties::Schema),
+        _ => None,
+    };
+
+    let (minimum, exclusive_minimum) = read_bound_pair(object, "minimum", "exclusiveMinimum");
+    let (maximum, exclusive_maximum) = read_bound_pair(object, "maximum", "exclusiveMaximum");
+
+    let rules = ValidationRules {
+        types,
+        minimum,
+        exclusive_minimum,
+        maximum,
+        exclusive_maximum,
+        multiple_of: object.get("multipleOf").and_then(JsonValue::as_f64),
+        pattern: string_of(object, "pattern"),
+        min_items: usize_of(object, "minItems"),
+        max_items: usize_of(object, "maxItems"),
+        unique_items: object
+            .get("uniqueItems")
+            .and_then(JsonValue::as_bool)
+            .unwrap_or(false),
+        min_properties: usize_of(object, "minProperties"),
+        max_properties: usize_of(object, "maxProperties"),
+        required: required.iter().map(|name| LeanString::from(*name)).collect(),
+        additional_properties,
+        one_of: strict_one_of,
+        any_of: strict_any_of,
+        not,
+        enum_values: enum_raw,
+        const_value: object.get("const").cloned(),
+        discriminator: read_discriminator(object),
+        read_only: object
+            .get("readOnly")
+            .and_then(JsonValue::as_bool)
+            .unwrap_or(false),
+        write_only: object
+            .get("writeOnly")
+            .and_then(JsonValue::as_bool)
+            .unwrap_or(false),
+    };
+    let validation = (!rules.is_empty()).then(|| Box::new(rules));
 
     let mut examples: Vec<JsonValue> = object
         .get("examples")
@@ -717,8 +957,44 @@ fn read_schema(value: &JsonValue, location: &str, defects: &mut Vec<SpecDefect>)
         constraints: read_constraints(object),
         all_of,
         one_of,
+        validation,
         extensions: extensions_of(object),
     }
+}
+
+/// Read an inclusive/exclusive numeric bound pair supporting both OpenAPI 3.0
+/// (`exclusiveMinimum: true` paired with `minimum`) and OpenAPI 3.1
+/// (`exclusiveMinimum: 5`).
+fn read_bound_pair(
+    object: &JsonMap<String, JsonValue>,
+    inclusive_key: &str,
+    exclusive_key: &str,
+) -> (Option<f64>, Option<f64>) {
+    let inclusive = object.get(inclusive_key).and_then(JsonValue::as_f64);
+    match object.get(exclusive_key) {
+        Some(JsonValue::Bool(true)) => (None, inclusive),
+        Some(val) if val.as_f64().is_some() => (inclusive, val.as_f64()),
+        _ => (inclusive, None),
+    }
+}
+
+fn read_discriminator(object: &JsonMap<String, JsonValue>) -> Option<Discriminator> {
+    let disc = object.get("discriminator").and_then(JsonValue::as_object)?;
+    let property_name = string_of(disc, "propertyName")?;
+    let mapping = disc
+        .get("mapping")
+        .and_then(JsonValue::as_object)
+        .map_or_default(|map| {
+            map.iter()
+                .filter_map(|(k, v)| {
+                    Some((LeanString::from(k.as_str()), LeanString::from(v.as_str()?)))
+                })
+                .collect()
+        });
+    Some(Discriminator {
+        property_name,
+        mapping,
+    })
 }
 
 fn read_composition(
@@ -739,25 +1015,49 @@ fn read_composition(
         .collect()
 }
 
-/// The declared type, and whether the declaration itself allowed null.
-fn read_type(object: &JsonMap<String, JsonValue>) -> (Option<SchemaKind>, bool) {
+/// The declared type, whether the declaration itself allowed null, and the
+/// full list of JSON Schema types (for OpenAPI 3.1 type arrays).
+fn read_type(object: &JsonMap<String, JsonValue>) -> (Option<SchemaKind>, bool, Vec<JsonType>) {
     match object.get("type") {
-        Some(JsonValue::String(name)) => (schema_kind(name), false),
+        Some(JsonValue::String(name)) => {
+            let nullable = name == "null";
+            let types = json_type(name).into_iter().collect();
+            (schema_kind(name), nullable, types)
+        }
         // 3.1: `type: [string, "null"]`.
         Some(JsonValue::Array(names)) => {
             let mut nullable = false;
             let mut kind = None;
+            let mut types = Vec::new();
             for name in names.iter().filter_map(JsonValue::as_str) {
+                if let Some(jt) = json_type(name)
+                    && !types.contains(&jt)
+                {
+                    types.push(jt);
+                }
                 if name == "null" {
                     nullable = true;
                 } else if kind.is_none() {
                     kind = schema_kind(name);
                 }
             }
-            (kind, nullable)
+            (kind, nullable, types)
         }
-        _ => (None, false),
+        _ => (None, false, Vec::new()),
     }
+}
+
+fn json_type(name: &str) -> Option<JsonType> {
+    Some(match name {
+        "null" => JsonType::Null,
+        "boolean" => JsonType::Boolean,
+        "integer" => JsonType::Integer,
+        "number" => JsonType::Number,
+        "string" => JsonType::String,
+        "array" => JsonType::Array,
+        "object" => JsonType::Object,
+        _ => return None,
+    })
 }
 
 fn schema_kind(name: &str) -> Option<SchemaKind> {
@@ -867,6 +1167,9 @@ fn read_paths(
                 continue;
             }
 
+            let (request_body, request_body_required, request_content_types) =
+                read_request_body(operation, reader, &location, defects);
+
             operations.push(Operation {
                 id,
                 declared_id: declared_id.is_some(),
@@ -880,7 +1183,9 @@ fn read_paths(
                     .and_then(JsonValue::as_bool)
                     .unwrap_or(false),
                 parameters,
-                request_body: read_request_body(operation, reader, &location, defects),
+                request_body,
+                request_body_required,
+                request_content_types,
                 responses: read_responses(operation, reader, &location, defects),
                 extensions: extensions_of(operation),
             });
@@ -970,16 +1275,47 @@ fn read_request_body(
     reader: &Reader<'_>,
     location: &str,
     defects: &mut Vec<SpecDefect>,
-) -> Option<SchemaRef> {
-    let body = operation.get("requestBody")?;
-    let body = reader.follow("requestBodies", body, location, defects)?;
-    let content = body.get("content")?.as_object()?;
-    let (_, media) = preferred_media(content)?;
-    read_schema_ref(
-        media.get("schema")?,
-        &format!("{location}.requestBody"),
-        defects,
-    )
+) -> (Option<SchemaRef>, bool, Vec<MediaTypeSpec>) {
+    let Some(body) = operation.get("requestBody") else {
+        return (None, false, Vec::new());
+    };
+    let Some(body) = reader.follow("requestBodies", body, location, defects) else {
+        return (None, false, Vec::new());
+    };
+    let required = body
+        .get("required")
+        .and_then(JsonValue::as_bool)
+        .unwrap_or(false);
+    let Some(content) = body.get("content").and_then(JsonValue::as_object) else {
+        return (None, required, Vec::new());
+    };
+    let content_types = read_media_types(content, &format!("{location}.requestBody"), defects);
+    let preferred = preferred_media(content).and_then(|(name, _)| {
+        content_types
+            .iter()
+            .find(|entry| entry.media_type == name)
+            .and_then(|entry| entry.schema.clone())
+    });
+    (preferred, required, content_types)
+}
+
+fn read_media_types(
+    content: &JsonMap<String, JsonValue>,
+    location: &str,
+    defects: &mut Vec<SpecDefect>,
+) -> Vec<MediaTypeSpec> {
+    content
+        .iter()
+        .map(|(media_type, media)| {
+            let schema = media.get("schema").and_then(|schema| {
+                read_schema_ref(schema, &format!("{location}.{media_type}"), defects)
+            });
+            MediaTypeSpec {
+                media_type: LeanString::from(media_type.as_str()),
+                schema,
+            }
+        })
+        .collect()
 }
 
 fn read_responses(
@@ -997,19 +1333,24 @@ fn read_responses(
         .filter_map(|(status, response)| {
             let pattern = status_pattern(status)?;
             let response = reader.follow("responses", response, location, defects)?;
-            let content = response.get("content").and_then(JsonValue::as_object);
-            let media = content.and_then(preferred_media);
-            let schema = media.as_ref().and_then(|(_, media)| {
-                read_schema_ref(
-                    media.get("schema")?,
-                    &format!("{location}.responses.{status}"),
-                    defects,
-                )
+            let content_map = response.get("content").and_then(JsonValue::as_object);
+            let content = content_map.map_or_default(|map| {
+                read_media_types(map, &format!("{location}.responses.{status}"), defects)
+            });
+            let preferred_name = content_map
+                .and_then(preferred_media)
+                .map(|(name, _)| LeanString::from(name));
+            let schema = preferred_name.as_ref().and_then(|name| {
+                content
+                    .iter()
+                    .find(|entry| entry.media_type == *name)
+                    .and_then(|entry| entry.schema.clone())
             });
             Some(ResponseSpec {
                 status: pattern,
-                content_type: media.map(|(name, _)| LeanString::from(name)),
+                content_type: preferred_name,
                 schema,
+                content,
                 links: read_links(response),
             })
         })

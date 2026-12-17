@@ -57,6 +57,10 @@ pub struct FerrimockServer {
     handler_patterns: Arc<RwLock<HashMap<String, String>>>,
     shutdown_tx: Arc<Mutex<Option<tokio::sync::oneshot::Sender<()>>>>,
     port: Arc<std::sync::atomic::AtomicU16>,
+    /// Pending response patch plans keyed by `patch_handle_id` for two-phase
+    /// `PatchUpstream` adapters (e.g. `@ferrimock/playwright`).
+    pending_patches: Arc<Mutex<FxHashMap<String, PendingResponsePatch>>>,
+    patch_counter: Arc<std::sync::atomic::AtomicU64>,
 }
 
 #[napi]
@@ -66,6 +70,7 @@ impl FerrimockServer {
     pub fn new() -> Self {
         let registry = Arc::new(MockRegistry::new());
         let matcher = MockMatcher::new((*registry).clone());
+        matcher.set_track_unmatched(true);
         Self {
             registry,
             matcher,
@@ -73,6 +78,8 @@ impl FerrimockServer {
             handler_patterns: Arc::new(RwLock::new(HashMap::new())),
             shutdown_tx: Arc::new(Mutex::new(None)),
             port: Arc::new(std::sync::atomic::AtomicU16::new(0)),
+            pending_patches: Arc::new(Mutex::new(FxHashMap::default())),
+            patch_counter: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         }
     }
 
@@ -425,6 +432,156 @@ impl FerrimockServer {
             )
             .map_err(|e| Error::from_reason(e.to_string()))?;
         Ok(u32::try_from(actual).unwrap_or(u32::MAX))
+    }
+
+    /// Assert that `id` satisfied an expectation (`exactly`, `atLeast`, `atMost`, or `never`).
+    /// Throws on mismatch.
+    #[napi]
+    pub fn verify_expectation(
+        &self,
+        id: String,
+        expectation: JsVerifyExpectation,
+    ) -> Result<u32> {
+        let expected = match (
+            expectation.exactly,
+            expectation.at_least,
+            expectation.at_most,
+            expectation.never,
+        ) {
+            (Some(n), None, None, None | Some(false)) => {
+                ferrimock::engine::Expected::Exactly(u64::from(n))
+            }
+            (None, Some(n), None, None | Some(false)) => {
+                ferrimock::engine::Expected::AtLeast(u64::from(n))
+            }
+            (None, None, Some(n), None | Some(false)) => {
+                ferrimock::engine::Expected::AtMost(u64::from(n))
+            }
+            (None, None, None, Some(true)) => ferrimock::engine::Expected::Never,
+            _ => {
+                return Err(Error::from_reason(
+                    "VerifyExpectation must specify exactly one of: exactly, atLeast, atMost, or never: true",
+                ));
+            }
+        };
+        let actual = self
+            .registry
+            .verify(&id, expected)
+            .map_err(|e| Error::from_reason(e.to_string()))?;
+        Ok(u32::try_from(actual).unwrap_or(u32::MAX))
+    }
+
+    /// Enable per-request call tracking for a specific mock ID.
+    #[napi]
+    pub fn enable_call_tracking(&self, id: String, max_calls: Option<u32>) {
+        self.registry
+            .enable_call_tracking(&id, max_calls.map(|n| n as usize));
+    }
+
+    /// Disable per-request call tracking for a specific mock ID.
+    #[napi]
+    pub fn disable_call_tracking(&self, id: String) {
+        self.registry.disable_call_tracking(&id);
+    }
+
+    /// Return recorded calls for a specific mock ID (empty if not tracked or uncalled).
+    #[napi]
+    pub fn get_calls(&self, id: String) -> Vec<JsMockCall> {
+        self.registry
+            .get_calls(&id)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|call| JsMockCall {
+                timestamp: call.timestamp.to_string(),
+                method: call.method,
+                path: call.path,
+                query: call.query,
+                headers: call.headers.into_iter().collect(),
+                body_hash: call.body_hash,
+            })
+            .collect()
+    }
+
+    /// Clear recorded calls for a specific mock ID, or for all tracked mocks if omitted.
+    /// Keeps call tracking enabled on tracked mocks.
+    #[napi]
+    pub fn clear_calls(&self, id: Option<String>) {
+        match id {
+            Some(mock_id) => self.registry.clear_calls(&mock_id),
+            None => {
+                for mock_id in self.registry.get_tracked_mock_ids() {
+                    self.registry.clear_calls(&mock_id);
+                }
+            }
+        }
+    }
+
+    /// Explain why a request matched — or failed to match — every registered mock.
+    /// Read-only: does not consume `once` mocks, increment match counts, or record calls.
+    #[napi]
+    pub fn explain(
+        &self,
+        method: String,
+        path: String,
+        query: Option<String>,
+        headers: Option<HashMap<String, String>>,
+        body: Option<Either<String, Uint8Array>>,
+    ) -> Result<serde_json::Value> {
+        let http_method = parse_http_method_fast(&method)?;
+        let owned_headers = headers.as_ref().map(build_header_map);
+        let header_map: &http::HeaderMap = match &owned_headers {
+            Some(h) => h,
+            None => empty_header_map(),
+        };
+        let body_bytes: Option<&[u8]> = body.as_ref().map(|b| match b {
+            Either::A(s) => s.as_bytes(),
+            Either::B(arr) => arr.as_ref(),
+        });
+
+        let report = self.matcher.explain(
+            &http_method,
+            &path,
+            query.as_deref(),
+            header_map,
+            body_bytes,
+        );
+        Ok(serialize_match_report(&report))
+    }
+
+    /// Suggest safe widenings for existing mocks that would cover recorded unmatched requests.
+    #[napi]
+    pub fn suggestions(&self) -> Result<serde_json::Value> {
+        let unmatched = self.registry.unmatched_requests();
+        let list = ferrimock::engine::suggest(&self.matcher, &unmatched.requests);
+        serde_json::to_value(list)
+            .map_err(|e| Error::from_reason(format!("Failed to serialize suggestions: {e}")))
+    }
+
+    /// Host scope of currently enabled mocks (`"empty"`, `"all"`, or `"hosts"`).
+    #[napi]
+    pub fn intercept_scope(&self) -> JsInterceptScope {
+        match self.registry.intercept_scope() {
+            ferrimock::types::HostScope::Empty => JsInterceptScope {
+                mode: "empty".to_string(),
+                hosts: Vec::new(),
+            },
+            ferrimock::types::HostScope::AllHosts => JsInterceptScope {
+                mode: "all".to_string(),
+                hosts: Vec::new(),
+            },
+            ferrimock::types::HostScope::Hosts(matchers) => {
+                let mut hosts = Vec::new();
+                for matcher in &matchers {
+                    collect_host_patterns(matcher, &mut hosts);
+                }
+                hosts.sort();
+                hosts.dedup();
+                JsInterceptScope {
+                    mode: "hosts".to_string(),
+                    hosts,
+                }
+            }
+        }
     }
 
     /// Every WebSocket mock matching a connection handshake, in
@@ -786,6 +943,343 @@ impl FerrimockServer {
         }
     }
 
+    /// Match a request and return a discriminated action (`"full"`, `"network_error"`,
+    /// or `"patch_upstream"`) for adapters that can execute upstream fetches and
+    /// apply response patches (e.g. `@ferrimock/playwright`).
+    ///
+    /// Returns synchronously for declarative sync/patch/network-error mocks and
+    /// synchronous JS handlers, or a `Promise<JsMatchedAction | null>` for async
+    /// handlers and async declarative mocks (delay / file body).
+    #[napi(ts_return_type = "JsMatchedAction | Promise<JsMatchedAction | null> | null")]
+    #[allow(clippy::too_many_arguments)]
+    pub fn match_request_action<'env>(
+        &self,
+        env: &'env Env,
+        method: String,
+        path: String,
+        query: Option<String>,
+        headers: Option<HashMap<String, String>>,
+        body: Option<Either<String, Uint8Array>>,
+        request_id: Option<String>,
+        host: Option<String>,
+    ) -> Result<Unknown<'env>> {
+        let http_method = parse_http_method_fast(&method)?;
+        let owned_headers = headers.as_ref().map(build_header_map);
+        let header_map: &http::HeaderMap = match &owned_headers {
+            Some(h) => h,
+            None => empty_header_map(),
+        };
+        let body_bytes: Option<&[u8]> = body.as_ref().map(|b| match b {
+            Either::A(s) => s.as_bytes(),
+            Either::B(arr) => arr.as_ref(),
+        });
+
+        let mut exclude: Vec<String> = Vec::new();
+        let mut req = MockRequest::new(
+            &http_method,
+            &path,
+            query.as_deref(),
+            header_map,
+            body_bytes,
+        );
+        if let Some(ref h) = host {
+            req = req.with_host(h.as_str());
+        }
+
+        loop {
+            let Some(mock_match) = self.matcher.find_match_request(&req, &exclude) else {
+                #[allow(unsafe_code)]
+                let raw =
+                    unsafe { ToNapiValue::to_napi_value(env.raw(), None::<JsMatchedAction>)? };
+                #[allow(unsafe_code)]
+                return unsafe { Unknown::from_napi_value(env.raw(), raw) };
+            };
+
+            let mock_def = &mock_match.mock;
+            let captures = mock_match.captures;
+
+            // PatchUpstream: request transforms or response patch mode
+            let has_request_transforms = mock_def.request_transforms.is_some();
+            let has_response_patches = matches!(
+                &mock_def.response.mode,
+                ferrimock::types::ResponseMode::Patch { .. }
+            );
+            if has_request_transforms || has_response_patches {
+                let action = build_patch_upstream_action(
+                    &self.pending_patches,
+                    &self.patch_counter,
+                    mock_def,
+                    captures,
+                    &http_method,
+                    &path,
+                    query.as_deref(),
+                    header_map,
+                    body_bytes,
+                )?;
+                #[allow(unsafe_code)]
+                let raw = unsafe { ToNapiValue::to_napi_value(env.raw(), Some(action))? };
+                #[allow(unsafe_code)]
+                return unsafe { Unknown::from_napi_value(env.raw(), raw) };
+            }
+
+            // JS handler mock (sync or async, with fallthrough)
+            if matches!(&mock_def.response.body, BodySource::ForeignHandler(_)) {
+                let mut context = RequestContext::from_request_for_handler(
+                    http_method.as_str(),
+                    &path,
+                    query.as_deref(),
+                    header_map,
+                    body_bytes,
+                );
+                context.captures = captures;
+                let mock_id = mock_def.id.to_string();
+                let default_status = mock_def.response.status;
+                let def_headers = mock_def.response.headers.clone();
+                let kind = if mock_def.request.graphql_matcher.is_some() {
+                    HandlerKind::GraphQL
+                } else {
+                    HandlerKind::Http
+                };
+                let once = mock_def.once;
+
+                let raw_result = {
+                    let refs = self.handler_refs.read();
+                    let fn_ref = refs.get(&mock_id).ok_or_else(|| {
+                        Error::from_reason(format!("No FunctionRef for handler: {mock_id}"))
+                    })?;
+                    let func = fn_ref.borrow_back(env)?;
+                    let arg = ResolverArg::new(kind, context, request_id.clone());
+                    let raw: Unknown = func.call(arg)?;
+                    raw
+                };
+
+                let mut is_promise = false;
+                #[allow(unsafe_code)]
+                unsafe {
+                    napi::sys::napi_is_promise(env.raw(), raw_result.raw(), &mut is_promise);
+                }
+
+                if is_promise {
+                    #[allow(unsafe_code)]
+                    let promise_raw: PromiseRaw<'_, Option<HandlerResponse>> =
+                        unsafe { FromNapiValue::from_napi_value(env.raw(), raw_result.raw())? };
+
+                    let matcher = self.matcher.clone();
+                    let handler_refs = Arc::clone(&self.handler_refs);
+                    let pending_patches = Arc::clone(&self.pending_patches);
+                    let patch_counter = Arc::clone(&self.patch_counter);
+                    let next_method = http_method.clone();
+                    let next_path = path.clone();
+                    let next_query = query.clone();
+                    let next_headers = header_map.clone();
+                    let next_body = body_bytes.map(<[u8]>::to_vec);
+                    let next_request_id = request_id.clone();
+                    let next_host = host.clone();
+                    let mut next_exclude = exclude;
+                    next_exclude.push(mock_id.clone());
+
+                    let chained = promise_raw.then(move |ctx| match ctx.value {
+                        Some(js_resp) => {
+                            let dynamic: DynamicResponse = js_resp.into();
+                            let action =
+                                dynamic_to_matched_action(&mock_id, default_status, &def_headers, dynamic);
+                            MaybePromise::resolved_action(&ctx.env, action)
+                        }
+                        None => {
+                            if once {
+                                matcher.reenable_mock(&mock_id);
+                            }
+                            continue_async_action_fallthrough(
+                                &ctx.env,
+                                &matcher,
+                                &handler_refs,
+                                &pending_patches,
+                                &patch_counter,
+                                next_method,
+                                next_path,
+                                next_query,
+                                next_headers,
+                                next_body,
+                                next_request_id,
+                                next_host,
+                                next_exclude,
+                            )
+                        }
+                    })?;
+
+                    #[allow(unsafe_code)]
+                    return unsafe { Unknown::from_napi_value(env.raw(), chained.raw()) };
+                }
+
+                #[allow(unsafe_code)]
+                let resp: Option<HandlerResponse> =
+                    unsafe { FromNapiValue::from_napi_value(env.raw(), raw_result.raw())? };
+
+                match resp {
+                    Some(js_resp) => {
+                        let dynamic: DynamicResponse = js_resp.into();
+                        let action = dynamic_to_matched_action(
+                            &mock_id,
+                            default_status,
+                            &def_headers,
+                            dynamic,
+                        );
+                        #[allow(unsafe_code)]
+                        let raw = unsafe { ToNapiValue::to_napi_value(env.raw(), action)? };
+                        #[allow(unsafe_code)]
+                        return unsafe { Unknown::from_napi_value(env.raw(), raw) };
+                    }
+                    None => {
+                        if once {
+                            self.matcher.reenable_mock(&mock_id);
+                        }
+                        exclude.push(mock_id);
+                        continue;
+                    }
+                }
+            }
+
+            // Declarative sync fast path
+            if mock_def.response.can_generate_sync() {
+                let dynamic = mock_def
+                    .response
+                    .generate_dynamic_sync(
+                        http_method.as_str(),
+                        &path,
+                        query.as_deref(),
+                        header_map,
+                        body_bytes,
+                        captures,
+                        mock_def.vars.as_ref(),
+                    )
+                    .map_err(|e| Error::from_reason(format!("Response generation failed: {e}")))?;
+
+                let action = dynamic_to_matched_action(
+                    &mock_def.id,
+                    mock_def.response.status,
+                    &mock_def.response.headers,
+                    dynamic,
+                );
+                #[allow(unsafe_code)]
+                let raw = unsafe { ToNapiValue::to_napi_value(env.raw(), action)? };
+                #[allow(unsafe_code)]
+                return unsafe { Unknown::from_napi_value(env.raw(), raw) };
+            }
+
+            // Async declarative mock (delay, File body, or async Rust handler)
+            let mock_arc = Arc::clone(mock_def);
+            let method_str = http_method.as_str().to_string();
+            let path_owned = path;
+            let query_owned = query;
+            let headers_owned = header_map.clone();
+            let body_owned = body_bytes.map(<[u8]>::to_vec);
+
+            let promise = env.spawn_future_with_callback(
+                async move {
+                    let dynamic = mock_arc
+                        .response
+                        .generate_dynamic(
+                            &method_str,
+                            &path_owned,
+                            query_owned.as_deref(),
+                            &headers_owned,
+                            body_owned.as_deref(),
+                            captures,
+                            mock_arc.vars.as_ref(),
+                        )
+                        .await
+                        .map_err(|e| {
+                            Error::from_reason(format!("Response generation failed: {e}"))
+                        })?;
+                    Ok((mock_arc, dynamic))
+                },
+                move |_env, (mock_arc, dynamic)| -> Result<Option<JsMatchedAction>> {
+                    Ok(dynamic_to_matched_action(
+                        &mock_arc.id,
+                        mock_arc.response.status,
+                        &mock_arc.response.headers,
+                        dynamic,
+                    ))
+                },
+            )?;
+
+            #[allow(unsafe_code)]
+            return unsafe { Unknown::from_napi_value(env.raw(), promise.raw()) };
+        }
+    }
+
+    /// Consume a pending patch handle created by `matchRequestAction()` and apply
+    /// the response patches in Rust via `MockMatcher::apply_patches`.
+    #[napi]
+    pub fn apply_upstream_patch(
+        &self,
+        patch_handle_id: String,
+        status: u32,
+        headers: HashMap<String, String>,
+        body: Uint8Array,
+    ) -> Result<MatchedResponse> {
+        let pending = self
+            .pending_patches
+            .lock()
+            .remove(&patch_handle_id)
+            .ok_or_else(|| {
+                Error::from_reason(format!(
+                    "Unknown or already consumed patch handle: {patch_handle_id}"
+                ))
+            })?;
+
+        let status_u16 = u16::try_from(status)
+            .map_err(|_| Error::from_reason(format!("Invalid HTTP status code: {status}")))?;
+        let http_status = http::StatusCode::from_u16(status_u16)
+            .map_err(|e| Error::from_reason(format!("Invalid HTTP status code {status}: {e}")))?;
+
+        let mut header_map = build_header_map(&headers);
+        // Keep upstream response headers intact for patcher (gzip decompression, header patching).
+        let mut upstream = http::Response::new(bytes::Bytes::copy_from_slice(body.as_ref()));
+        *upstream.status_mut() = http_status;
+        *upstream.headers_mut() = std::mem::take(&mut header_map);
+
+        let patched = pending
+            .plan
+            .apply_response(upstream, Some(pending.request_context))
+            .map_err(|e| Error::from_reason(format!("Failed to apply upstream patches: {e}")))?;
+
+        let (patched_parts, patched_body) = patched.into_parts();
+        let mut out_headers: HashMap<String, String> =
+            HashMap::with_capacity(patched_parts.headers.len());
+        for (name, value) in &patched_parts.headers {
+            if let Ok(val_str) = value.to_str() {
+                let key = name.as_str().to_string();
+                if key == "set-cookie" {
+                    out_headers
+                        .entry(key)
+                        .and_modify(|existing| {
+                            existing.push('\n');
+                            existing.push_str(val_str);
+                        })
+                        .or_insert_with(|| val_str.to_string());
+                } else {
+                    out_headers.insert(key, val_str.to_string());
+                }
+            }
+        }
+
+        let body_u8 = if patched_body.is_empty() {
+            Uint8Array::new(Vec::new())
+        } else {
+            Uint8Array::with_data_copied(patched_body.as_ref())
+        };
+
+        Ok(MatchedResponse {
+            status: u32::from(patched_parts.status.as_u16()),
+            status_text: None,
+            headers: out_headers,
+            body: body_u8,
+            mock_id: pending.plan.mock_id.to_string(),
+            fallthrough: None,
+        })
+    }
+
     /// Match a request against the mock registry and generate the response.
     ///
     /// **Optimization**: For handler mocks, uses `FunctionRef` to call the JS
@@ -1143,6 +1637,118 @@ pub struct MatchedResponse {
     pub fallthrough: Option<bool>,
 }
 
+/// Expectation object for `verifyExpectation(id, expectation)`.
+/// Specify exactly one of `exactly`, `atLeast`, `atMost`, or `never: true`.
+#[napi(object)]
+pub struct JsVerifyExpectation {
+    pub exactly: Option<u32>,
+    pub at_least: Option<u32>,
+    pub at_most: Option<u32>,
+    pub never: Option<bool>,
+}
+
+/// One recorded call to a mock returned by `getCalls(id)`.
+#[napi(object)]
+pub struct JsMockCall {
+    pub timestamp: String,
+    pub method: String,
+    pub path: String,
+    pub query: Option<String>,
+    pub headers: HashMap<String, String>,
+    pub body_hash: Option<String>,
+}
+
+/// Host scope of enabled mocks returned by `interceptScope()`.
+#[napi(object)]
+pub struct JsInterceptScope {
+    /// One of `"empty"`, `"all"`, or `"hosts"`.
+    pub mode: String,
+    /// Host patterns when `mode === "hosts"`, empty otherwise.
+    pub hosts: Vec<String>,
+}
+
+/// Action returned by `matchRequestAction()` for browser/proxy adapters
+/// (e.g. `@ferrimock/playwright`) that can execute upstream fetches and
+/// apply response patches.
+#[napi(object)]
+pub struct JsMatchedAction {
+    /// `"full"`, `"network_error"`, or `"patch_upstream"`.
+    pub kind: String,
+    /// Matched mock ID.
+    pub mock_id: String,
+    // -- Fields for kind == "full" --
+    pub status: Option<u32>,
+    pub status_text: Option<String>,
+    pub headers: Option<HashMap<String, String>>,
+    pub body: Option<Uint8Array>,
+    // -- Fields for kind == "patch_upstream" --
+    pub pre_delay_ms: Option<u32>,
+    pub post_delay_ms: Option<u32>,
+    pub status_override: Option<u32>,
+    pub forward_to: Option<String>,
+    pub rewrite_path: Option<String>,
+    pub timeout_ms: Option<u32>,
+    pub patched_request_headers: Option<HashMap<String, String>>,
+    pub patched_request_query: Option<String>,
+    pub patched_request_body: Option<Uint8Array>,
+    pub patch_handle_id: Option<String>,
+}
+
+impl JsMatchedAction {
+    fn full(resp: MatchedResponse) -> Self {
+        Self {
+            kind: "full".to_string(),
+            mock_id: resp.mock_id,
+            status: Some(resp.status),
+            status_text: resp.status_text,
+            headers: Some(resp.headers),
+            body: Some(resp.body),
+            pre_delay_ms: None,
+            post_delay_ms: None,
+            status_override: None,
+            forward_to: None,
+            rewrite_path: None,
+            timeout_ms: None,
+            patched_request_headers: None,
+            patched_request_query: None,
+            patched_request_body: None,
+            patch_handle_id: None,
+        }
+    }
+
+    fn network_error(mock_id: &str) -> Self {
+        Self {
+            kind: "network_error".to_string(),
+            mock_id: mock_id.to_string(),
+            status: None,
+            status_text: None,
+            headers: None,
+            body: None,
+            pre_delay_ms: None,
+            post_delay_ms: None,
+            status_override: None,
+            forward_to: None,
+            rewrite_path: None,
+            timeout_ms: None,
+            patched_request_headers: None,
+            patched_request_query: None,
+            patched_request_body: None,
+            patch_handle_id: None,
+        }
+    }
+}
+
+/// Pending response patch plan stored on `FerrimockServer` between
+/// `matchRequestAction()` and `applyUpstreamPatch()`.
+struct PendingResponsePatch {
+    plan: ferrimock::engine::PatchPlan,
+    request_context: RequestContext,
+    created_at: std::time::Instant,
+}
+
+/// TTL for abandoned pending patch handles (5 minutes).
+const PENDING_PATCH_TTL: std::time::Duration = std::time::Duration::from_secs(300);
+
 // -- Internal types --
 
 /// Wrapper around a raw napi_value that may be either a direct value or a Promise.
@@ -1165,6 +1771,13 @@ impl ToNapiValue for MaybePromise {
 impl MaybePromise {
     /// Create from a sync value by converting to napi_value.
     fn resolved(env: &Env, value: Option<MatchedResponse>) -> Result<Self> {
+        #[allow(unsafe_code)]
+        let raw = unsafe { ToNapiValue::to_napi_value(env.raw(), value)? };
+        Ok(MaybePromise(raw))
+    }
+
+    /// Create from a sync `JsMatchedAction` value by converting to napi_value.
+    fn resolved_action(env: &Env, value: Option<JsMatchedAction>) -> Result<Self> {
         #[allow(unsafe_code)]
         let raw = unsafe { ToNapiValue::to_napi_value(env.raw(), value)? };
         Ok(MaybePromise(raw))
@@ -1459,6 +2072,492 @@ fn build_matched_response(
         body,
         mock_id: mock_id.to_string(),
         fallthrough: None,
+    }
+}
+
+/// Convert a `DynamicResponse` into an optional `JsMatchedAction`.
+/// Returns `None` for passthrough markers, `network_error` for network error markers,
+/// and `full` otherwise.
+fn dynamic_to_matched_action(
+    mock_id: &str,
+    default_status: http::StatusCode,
+    def_headers: &FxHashMap<String, String>,
+    dynamic: DynamicResponse,
+) -> Option<JsMatchedAction> {
+    if dynamic.is_passthrough() {
+        return None;
+    }
+    if dynamic.is_network_error() {
+        return Some(JsMatchedAction::network_error(mock_id));
+    }
+    let matched = build_matched_response(mock_id, default_status, def_headers, dynamic);
+    if matched
+        .headers
+        .get("x-ferrimock-passthrough")
+        .is_some_and(|v| v == "1")
+    {
+        return None;
+    }
+    if matched
+        .headers
+        .get("x-ferrimock-network-error")
+        .is_some_and(|v| v == "1")
+    {
+        return Some(JsMatchedAction::network_error(mock_id));
+    }
+    Some(JsMatchedAction::full(matched))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_patch_upstream_action(
+    pending_patches: &Mutex<FxHashMap<String, PendingResponsePatch>>,
+    patch_counter: &std::sync::atomic::AtomicU64,
+    mock_def: &ferrimock::types::MockDefinition,
+    captures: FxHashMap<String, String>,
+    http_method: &http::Method,
+    path: &str,
+    query: Option<&str>,
+    header_map: &http::HeaderMap,
+    body_bytes: Option<&[u8]>,
+) -> Result<JsMatchedAction> {
+    let response_patches = match &mock_def.response.mode {
+        ferrimock::types::ResponseMode::Patch { operations } => operations.clone(),
+        _ => Vec::new(),
+    };
+
+    let (request_patches, pre_delay, upstream_options, raw_rewrite_path) =
+        if let Some(rt) = &mock_def.request_transforms {
+            (
+                rt.patches.clone(),
+                rt.pre_delay,
+                rt.upstream_options.clone(),
+                rt.rewrite_path.clone(),
+            )
+        } else {
+            (
+                Vec::new(),
+                None,
+                ferrimock::types::UpstreamOptions::default(),
+                None,
+            )
+        };
+    let post_delay = mock_def.response.delay;
+
+    let mut request_context = RequestContext::from_request(
+        http_method.as_str(),
+        path,
+        query,
+        header_map,
+        body_bytes,
+    );
+    request_context.captures = captures.clone();
+    request_context.vars = mock_def.vars.clone();
+
+    let rewrite_path = match raw_rewrite_path {
+        Some(ref tpl) if tpl.contains("{{") || tpl.contains("{%") => {
+            let rendered = ferrimock::template::render_template(tpl, &request_context)
+                .map_err(|e| Error::from_reason(format!("Failed to render rewrite_path: {e}")))?;
+            Some(rendered)
+        }
+        other => other,
+    };
+
+    let has_header_patch = request_patches.iter().any(|p| {
+        matches!(
+            p,
+            ferrimock::types::RequestPatch::HeaderAdd { .. }
+                | ferrimock::types::RequestPatch::HeaderRemove { .. }
+        )
+    });
+    let has_query_patch = request_patches.iter().any(|p| {
+        matches!(
+            p,
+            ferrimock::types::RequestPatch::QueryAdd { .. }
+                | ferrimock::types::RequestPatch::QueryRemove { .. }
+        )
+    });
+    let has_body_patch = request_patches.iter().any(|p| {
+        matches!(
+            p,
+            ferrimock::types::RequestPatch::JsonPath { .. }
+                | ferrimock::types::RequestPatch::JsonPatch(_)
+                | ferrimock::types::RequestPatch::RegexReplace { .. }
+        )
+    });
+
+    let (patched_request_headers, patched_request_query, patched_request_body) =
+        if request_patches.is_empty() {
+            (None, None, None)
+        } else {
+            let patcher = ferrimock::engine::RequestPatcher::new(request_patches.clone());
+            let orig_body = body_bytes.map(bytes::Bytes::copy_from_slice);
+            let (new_headers, new_body, new_query) = patcher
+                .apply(header_map.clone(), orig_body, query)
+                .map_err(|e| Error::from_reason(format!("Request patch failed: {e}")))?;
+
+            let out_headers = if has_header_patch || has_body_patch {
+                let mut hdr_map = HashMap::with_capacity(new_headers.len());
+                for (k, v) in &new_headers {
+                    if let Ok(val) = v.to_str() {
+                        hdr_map.insert(k.as_str().to_string(), val.to_string());
+                    }
+                }
+                Some(hdr_map)
+            } else {
+                None
+            };
+            let out_query = if has_query_patch {
+                Some(new_query.unwrap_or_default())
+            } else {
+                None
+            };
+            let out_body = if has_body_patch {
+                new_body.map(|b| {
+                    if b.is_empty() {
+                        Uint8Array::new(Vec::new())
+                    } else {
+                        Uint8Array::with_data_copied(b.as_ref())
+                    }
+                })
+            } else {
+                None
+            };
+            (out_headers, out_query, out_body)
+        };
+
+    let plan = ferrimock::engine::PatchPlan {
+        response_patches,
+        request_patches,
+        pre_delay,
+        post_delay,
+        status_override: None,
+        upstream_options: upstream_options.clone(),
+        rewrite_path: rewrite_path.clone(),
+        mock_id: mock_def.id.clone(),
+        captures,
+        vars: mock_def.vars.clone(),
+    };
+
+    let handle_num = patch_counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let patch_handle_id = format!("patch:{handle_num:x}");
+
+    {
+        let mut map = pending_patches.lock();
+        if map.len() > 256 {
+            let now = std::time::Instant::now();
+            map.retain(|_, entry| now.duration_since(entry.created_at) < PENDING_PATCH_TTL);
+        }
+        map.insert(
+            patch_handle_id.clone(),
+            PendingResponsePatch {
+                plan,
+                request_context,
+                created_at: std::time::Instant::now(),
+            },
+        );
+    }
+
+    let duration_ms = |d: Option<std::time::Duration>| -> Option<u32> {
+        d.map(|dur| u32::try_from(dur.as_millis()).unwrap_or(u32::MAX))
+    };
+
+    Ok(JsMatchedAction {
+        kind: "patch_upstream".to_string(),
+        mock_id: mock_def.id.to_string(),
+        status: None,
+        status_text: None,
+        headers: None,
+        body: None,
+        pre_delay_ms: duration_ms(pre_delay),
+        post_delay_ms: duration_ms(post_delay),
+        status_override: None,
+        forward_to: upstream_options.forward_to,
+        rewrite_path,
+        timeout_ms: duration_ms(upstream_options.timeout),
+        patched_request_headers,
+        patched_request_query,
+        patched_request_body,
+        patch_handle_id: Some(patch_handle_id),
+    })
+}
+
+/// Continue `match_request_action` after an async JS handler fell through.
+#[allow(clippy::too_many_arguments)]
+fn continue_async_action_fallthrough(
+    env: &Env,
+    matcher: &MockMatcher,
+    handler_refs: &Arc<RwLock<HashMap<String, Arc<HandlerFnRef>>>>,
+    pending_patches: &Arc<Mutex<FxHashMap<String, PendingResponsePatch>>>,
+    patch_counter: &Arc<std::sync::atomic::AtomicU64>,
+    http_method: http::Method,
+    path: String,
+    query: Option<String>,
+    header_map: http::HeaderMap,
+    body: Option<Vec<u8>>,
+    request_id: Option<String>,
+    host: Option<String>,
+    mut exclude: Vec<String>,
+) -> Result<MaybePromise> {
+    loop {
+        let mut req = MockRequest::new(
+            &http_method,
+            &path,
+            query.as_deref(),
+            &header_map,
+            body.as_deref(),
+        );
+        if let Some(ref h) = host {
+            req = req.with_host(h.as_str());
+        }
+
+        let Some(mock_match) = matcher.find_match_request(&req, &exclude) else {
+            return MaybePromise::resolved_action(env, None);
+        };
+
+        let mock_def = &mock_match.mock;
+        let captures = mock_match.captures;
+
+        let has_request_transforms = mock_def.request_transforms.is_some();
+        let has_response_patches = matches!(
+            &mock_def.response.mode,
+            ferrimock::types::ResponseMode::Patch { .. }
+        );
+        if has_request_transforms || has_response_patches {
+            let action = build_patch_upstream_action(
+                pending_patches,
+                patch_counter,
+                mock_def,
+                captures,
+                &http_method,
+                &path,
+                query.as_deref(),
+                &header_map,
+                body.as_deref(),
+            )?;
+            return MaybePromise::resolved_action(env, Some(action));
+        }
+
+        if matches!(&mock_def.response.body, BodySource::ForeignHandler(_)) {
+            let mut context = RequestContext::from_request_for_handler(
+                http_method.as_str(),
+                &path,
+                query.as_deref(),
+                &header_map,
+                body.as_deref(),
+            );
+            context.captures = captures;
+            let mock_id = mock_def.id.to_string();
+            let default_status = mock_def.response.status;
+            let def_headers = mock_def.response.headers.clone();
+            let kind = if mock_def.request.graphql_matcher.is_some() {
+                HandlerKind::GraphQL
+            } else {
+                HandlerKind::Http
+            };
+            let once = mock_def.once;
+
+            let raw_result = {
+                let refs = handler_refs.read();
+                let fn_ref = refs.get(&mock_id).ok_or_else(|| {
+                    Error::from_reason(format!("No FunctionRef for handler: {mock_id}"))
+                })?;
+                let func = fn_ref.borrow_back(env)?;
+                let arg = ResolverArg::new(kind, context, request_id.clone());
+                let raw: Unknown = func.call(arg)?;
+                raw
+            };
+
+            let mut is_promise = false;
+            #[allow(unsafe_code)]
+            unsafe {
+                napi::sys::napi_is_promise(env.raw(), raw_result.raw(), &mut is_promise);
+            }
+
+            if is_promise {
+                #[allow(unsafe_code)]
+                let promise_raw: PromiseRaw<'_, Option<HandlerResponse>> =
+                    unsafe { FromNapiValue::from_napi_value(env.raw(), raw_result.raw())? };
+
+                let next_matcher = matcher.clone();
+                let next_refs = Arc::clone(handler_refs);
+                let next_patches = Arc::clone(pending_patches);
+                let next_counter = Arc::clone(patch_counter);
+                exclude.push(mock_id.clone());
+                let chained = promise_raw.then(move |ctx| match ctx.value {
+                    Some(js_resp) => {
+                        let action = dynamic_to_matched_action(
+                            &mock_id,
+                            default_status,
+                            &def_headers,
+                            js_resp.into(),
+                        );
+                        MaybePromise::resolved_action(&ctx.env, action)
+                    }
+                    None => {
+                        if once {
+                            next_matcher.reenable_mock(&mock_id);
+                        }
+                        continue_async_action_fallthrough(
+                            &ctx.env,
+                            &next_matcher,
+                            &next_refs,
+                            &next_patches,
+                            &next_counter,
+                            http_method,
+                            path,
+                            query,
+                            header_map,
+                            body,
+                            request_id,
+                            host,
+                            exclude,
+                        )
+                    }
+                })?;
+                return Ok(MaybePromise(chained.value().value));
+            }
+
+            #[allow(unsafe_code)]
+            let resp: Option<HandlerResponse> =
+                unsafe { FromNapiValue::from_napi_value(env.raw(), raw_result.raw())? };
+
+            match resp {
+                Some(js_resp) => {
+                    let action = dynamic_to_matched_action(
+                        &mock_id,
+                        default_status,
+                        &def_headers,
+                        js_resp.into(),
+                    );
+                    return MaybePromise::resolved_action(env, action);
+                }
+                None => {
+                    if once {
+                        matcher.reenable_mock(&mock_id);
+                    }
+                    exclude.push(mock_id);
+                    continue;
+                }
+            }
+        }
+
+        if mock_def.response.can_generate_sync() {
+            let dynamic = mock_def
+                .response
+                .generate_dynamic_sync(
+                    http_method.as_str(),
+                    &path,
+                    query.as_deref(),
+                    &header_map,
+                    body.as_deref(),
+                    captures,
+                    mock_def.vars.as_ref(),
+                )
+                .map_err(|e| Error::from_reason(format!("Response generation failed: {e}")))?;
+            let action = dynamic_to_matched_action(
+                &mock_def.id,
+                mock_def.response.status,
+                &mock_def.response.headers,
+                dynamic,
+            );
+            return MaybePromise::resolved_action(env, action);
+        }
+
+        let mock_arc = Arc::clone(mock_def);
+        let method_str = http_method.as_str().to_string();
+        let promise = env.spawn_future_with_callback(
+            async move {
+                let dynamic = mock_arc
+                    .response
+                    .generate_dynamic(
+                        &method_str,
+                        &path,
+                        query.as_deref(),
+                        &header_map,
+                        body.as_deref(),
+                        captures,
+                        mock_arc.vars.as_ref(),
+                    )
+                    .await
+                    .map_err(|e| Error::from_reason(format!("Response generation failed: {e}")))?;
+                Ok((mock_arc, dynamic))
+            },
+            move |_env, (mock_arc, dynamic)| -> Result<Option<JsMatchedAction>> {
+                Ok(dynamic_to_matched_action(
+                    &mock_arc.id,
+                    mock_arc.response.status,
+                    &mock_arc.response.headers,
+                    dynamic,
+                ))
+            },
+        )?;
+        return Ok(MaybePromise(promise.raw()));
+    }
+}
+
+fn serialize_attempt(attempt: &ferrimock::engine::MatchAttempt) -> serde_json::Value {
+    let outcomes: Vec<serde_json::Value> = attempt
+        .outcomes
+        .iter()
+        .map(|o| {
+            serde_json::json!({
+                "criterion": o.criterion.to_string(),
+                "passed": o.passed,
+                "expected": o.expected,
+                "actual": o.actual,
+            })
+        })
+        .collect();
+    let captures: serde_json::Map<String, serde_json::Value> = attempt
+        .captures
+        .iter()
+        .map(|(k, v)| (k.clone(), serde_json::Value::String(v.clone())))
+        .collect();
+    serde_json::json!({
+        "mockId": attempt.mock_id,
+        "priority": attempt.priority,
+        "enabled": attempt.enabled,
+        "matched": attempt.matched(),
+        "outcomes": outcomes,
+        "captures": captures,
+        "sharedPathSegments": attempt.shared_path_segments,
+    })
+}
+
+fn serialize_match_report(report: &ferrimock::engine::MatchReport) -> serde_json::Value {
+    let matched_mock_id = report.matched().map(|a| a.mock_id.clone());
+    let attempts: Vec<serde_json::Value> = report.attempts.iter().map(serialize_attempt).collect();
+    let near_misses: Vec<serde_json::Value> = report
+        .near_misses(5)
+        .into_iter()
+        .map(serialize_attempt)
+        .collect();
+    serde_json::json!({
+        "request": report.request,
+        "summary": report.summary(),
+        "matchedMockId": matched_mock_id,
+        "attempts": attempts,
+        "nearMisses": near_misses,
+    })
+}
+
+fn collect_host_patterns(matcher: &ferrimock::types::HostMatcher, out: &mut Vec<String>) {
+    match matcher {
+        ferrimock::types::HostMatcher::Exact(h) => out.push(h.to_string()),
+        ferrimock::types::HostMatcher::ExactOrigin { scheme, authority } => {
+            if let Some(s) = scheme {
+                out.push(format!("{s}://{authority}"));
+            } else {
+                out.push(authority.to_string());
+            }
+        }
+        ferrimock::types::HostMatcher::AnyOf(list) => {
+            for item in list {
+                collect_host_patterns(item, out);
+            }
+        }
+        ferrimock::types::HostMatcher::Wildcard { suffix } => out.push(format!("*{suffix}")),
+        ferrimock::types::HostMatcher::Regex(re) => out.push(format!("~/{}/", re.as_str())),
     }
 }
 

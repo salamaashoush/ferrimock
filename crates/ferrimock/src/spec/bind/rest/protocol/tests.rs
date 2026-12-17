@@ -57,6 +57,7 @@ fn replay_gets_nothing_whatever_the_mount_asked_for() {
         problem_json: true,
         replica_lag: 3,
         idempotency: true,
+        validate: crate::config::serve::ValidationMode::Strict,
     };
     assert!(!asked.is_none());
     assert!(Behaviour::none().is_none());
