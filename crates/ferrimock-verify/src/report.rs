@@ -94,6 +94,21 @@ impl CheckReport {
         self.accepted_rules.contains(&finding.rule) || self.accepted_rules.contains(&finding.code)
     }
 
+    /// Returns `true` if `finding` is an unaccepted blocking failure under the
+    /// report's strict/lenient policy (exact predicate used by both [`Self::is_ok`]
+    /// and [`Self::to_junit_xml`]).
+    #[must_use]
+    fn is_blocking_failure(&self, finding: &CheckFinding) -> bool {
+        if finding.verdict != FindingVerdict::Violated || self.is_accepted(finding) {
+            return false;
+        }
+        match finding.severity {
+            DiagnosticSeverity::Error => true,
+            DiagnosticSeverity::Warning => !self.lenient,
+            DiagnosticSeverity::Info => false,
+        }
+    }
+
     /// Returns `true` if no unaccepted blocking violations were found.
     ///
     /// - In strict mode (`lenient == false`): fails on any unaccepted `Violated` finding
@@ -102,16 +117,7 @@ impl CheckReport {
     ///   with severity `Error`.
     #[must_use]
     pub fn is_ok(&self) -> bool {
-        !self.findings.iter().any(|f| {
-            if f.verdict != FindingVerdict::Violated || self.is_accepted(f) {
-                return false;
-            }
-            match f.severity {
-                DiagnosticSeverity::Error => true,
-                DiagnosticSeverity::Warning => !self.lenient,
-                DiagnosticSeverity::Info => false,
-            }
-        })
+        !self.findings.iter().any(|f| self.is_blocking_failure(f))
     }
 
     /// Iterator over all `Violated` findings (including accepted ones).
@@ -165,6 +171,14 @@ impl CheckReport {
                         step.request.method,
                         step.request.url
                     );
+                }
+                if let Some(ref timeline) = cx.timeline_ascii
+                    && !timeline.trim().is_empty()
+                {
+                    let _ = writeln!(out, "    timeline:");
+                    for line in timeline.lines() {
+                        let _ = writeln!(out, "      {line}");
+                    }
                 }
             }
             if let Some(ref hint) = finding.fix_hint {
@@ -271,7 +285,7 @@ impl CheckReport {
         let failures = self
             .findings
             .iter()
-            .filter(|f| f.verdict == FindingVerdict::Violated && !self.is_accepted(f))
+            .filter(|f| self.is_blocking_failure(f))
             .count();
         let skipped = self
             .findings
@@ -306,7 +320,7 @@ impl CheckReport {
                     finding.code, finding.rule, finding.subject
                 ));
 
-                if finding.verdict == FindingVerdict::Violated && !self.is_accepted(finding) {
+                if self.is_blocking_failure(finding) {
                     let msg = xml_escape(&finding.message);
                     let mut body = finding.message.clone();
                     if let Some(ref cx) = finding.counterexample {
@@ -345,10 +359,13 @@ impl CheckReport {
                     let _ = writeln!(xml, "      <skipped message=\"{reason}\"/>");
                     xml.push_str("    </testcase>\n");
                 } else {
+                    let info_out = xml_escape(&finding.message);
                     let _ = writeln!(
                         xml,
-                        "    <testcase classname=\"{classname}\" name=\"{name}\"/>"
+                        "    <testcase classname=\"{classname}\" name=\"{name}\">"
                     );
+                    let _ = writeln!(xml, "      <system-out>{info_out}</system-out>");
+                    xml.push_str("    </testcase>\n");
                 }
             }
         }

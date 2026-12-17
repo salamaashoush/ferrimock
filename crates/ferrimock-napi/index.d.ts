@@ -489,6 +489,29 @@ export interface AiToolResultJs {
 }
 
 /**
+ * Run live differential refinement, contract validation, and optional concurrent
+ * linearizability checks against a live target URL.
+ *
+ * Accepts a JSON-serialized options object and returns a JSON-serialized `CheckReport`.
+ */
+export declare function checkAgainstLive(optionsJson: string): Promise<string>
+
+/**
+ * Audit a live LLM streaming SSE endpoint (`openai_chat`, `openai_responses`,
+ * `anthropic`, or `gemini`).
+ *
+ * Accepts a JSON-serialized options object and returns a JSON-serialized `CheckReport`.
+ */
+export declare function checkAiEndpoint(optionsJson: string): Promise<string>
+
+/**
+ * Audit a live Streamable HTTP or stdio MCP server against MCP 2025-11-25 (`MCP-01..09`).
+ *
+ * Accepts a JSON-serialized options object and returns a JSON-serialized `CheckReport`.
+ */
+export declare function checkMcpServer(optionsJson: string): Promise<string>
+
+/**
  * Formally verify declarative mock directories/files or offline HAR traces.
  *
  * Accepts a JSON-serialized options object and returns a JSON-serialized `CheckReport`.

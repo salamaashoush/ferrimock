@@ -25,7 +25,7 @@ use ferrimock::core::world::Binding;
 use ferrimock::engine::har_diff::is_breaking_status_change;
 use ferrimock::engine::{MockAction, MockMatcher, MockRegistry, SplitMix64};
 use ferrimock::spec::infer::openapi::document::{
-    Operation, OperationTable, ParamIn, SchemaKind, SchemaRef, Segment,
+    Operation, OperationTable, ParamIn, Property, SchemaBook, SchemaKind, SchemaNode, Segment,
 };
 use ferrimock::spec::validate::ContractValidator;
 use ferrimock::type_detector::{FieldType, TypeDetector, semantic};
@@ -36,9 +36,12 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map as JsonMap, Value as JsonValue, json};
 
-use crate::linearizability::{LinearizabilityConfig, run_concurrent_protocol_checks};
+use crate::linearizability::{
+    LinearizabilityConfig, run_concurrent_protocol_checks_with_context,
+};
 use crate::report::CheckReport;
 use crate::schema_witness::{SchemaExpr, generate_witness};
+use crate::sfa::Sfa;
 use crate::shrink::{SymbolicStep, shrink_sequence_async, shrink_step_async};
 use crate::verdict::{
     CheckCategory, CheckConfig, CheckFinding, ConcreteRequest, Counterexample, DiagnosticSeverity,
@@ -231,13 +234,19 @@ fn collect_mock_endpoints(
     };
 
     for pattern in &mock.request.url_patterns {
-        let Some(raw_path) = (match pattern {
-            UrlPattern::Exact(s) => Some(s.as_str()),
+        let sample_path: Option<String> = match pattern {
+            UrlPattern::Exact(s) => Some(s.clone()),
+            UrlPattern::Prefix(p) if !p.is_empty() => Some(p.clone()),
+            UrlPattern::Regex(re) => Sfa::from_regex(re.as_str(), 4_096)
+                .ok()
+                .and_then(|sfa| sfa.shortest_witness())
+                .filter(|w| !w.is_empty()),
             _ => None,
-        }) else {
+        };
+        let Some(raw_path) = sample_path else {
             continue;
         };
-        let without_query = raw_path.split('?').next().unwrap_or(raw_path);
+        let without_query = raw_path.split('?').next().unwrap_or(raw_path.as_str());
         let path = normalize_path(without_query);
         let param_names = extract_template_vars(&path);
 
@@ -276,7 +285,7 @@ fn group_crud_resources(ops: &[DiscoveredOp]) -> Vec<CrudResourceGroup> {
                     delete_op: None,
                     id_param_name: param_name.clone(),
                 });
-            if group.id_param_name.is_empty() {
+            if group.id_param_name.is_empty() || group.id_param_name == "id" {
                 group.id_param_name = param_name;
             }
             match op.method {
@@ -287,7 +296,9 @@ fn group_crud_resources(ops: &[DiscoveredOp]) -> Vec<CrudResourceGroup> {
                 Method::DELETE if group.delete_op.is_none() => group.delete_op = Some(op.clone()),
                 _ => {}
             }
-        } else if !op.has_path_params() {
+        } else {
+            // Support both top-level collections (`/items`) AND nested collections
+            // (`/orgs/{orgId}/projects`, `/users/{userId}/orders`)!
             let col = op.path_template.clone();
             let group = by_collection
                 .entry(col.clone())
@@ -308,7 +319,106 @@ fn group_crud_resources(ops: &[DiscoveredOp]) -> Vec<CrudResourceGroup> {
         }
     }
 
-    by_collection.into_values().collect()
+    // Order parents (shallower segment count) before nested children so parent IDs can be discovered first.
+    let mut groups: Vec<CrudResourceGroup> = by_collection.into_values().collect();
+    groups.sort_by_key(|g| {
+        (
+            g.collection_path.split('/').filter(|s| !s.is_empty()).count(),
+            g.collection_path.clone(),
+        )
+    });
+    groups
+}
+
+fn synthesize_param_value(op: &DiscoveredOp, param_name: &str, max_states: usize) -> String {
+    if let (Some(operation), Some(table)) = (&op.operation, &op.table)
+        && let Some(param) = operation.parameter(param_name)
+        && let Some(ref sref) = param.schema
+    {
+        if let Some(node) = table.schemas.resolve(sref) {
+            if let Some(ex) = node.examples.first() {
+                if let Some(s) = ex.as_str()
+                    && !s.is_empty()
+                    && !s.contains('/')
+                {
+                    return s.to_string();
+                }
+                if ex.is_number() {
+                    return ex.to_string();
+                }
+            }
+            if node.format.as_deref() == Some("uuid") {
+                return "00000000-0000-4000-8000-000000000001".to_string();
+            }
+        }
+        if let Ok(expr) = SchemaExpr::from_schema_ref(sref, &table.schemas)
+            && let Ok(Some(w)) = generate_witness(&expr, max_states.min(4_096))
+        {
+            match w {
+                JsonValue::String(s) if !s.is_empty() && !s.contains('/') => return s,
+                JsonValue::Number(n) => return n.to_string(),
+                _ => {}
+            }
+        }
+    }
+    let lower = param_name.to_ascii_lowercase();
+    if lower.contains("uuid") {
+        "00000000-0000-4000-8000-000000000001".to_string()
+    } else if lower == "id" || lower.ends_with("_id") || lower.ends_with("id") {
+        format!("{}-1", lower.trim_end_matches("_id").trim_end_matches("id").trim_end_matches('_'))
+            .trim_start_matches('-')
+            .to_string()
+    } else {
+        "1".to_string()
+    }
+}
+
+fn build_parent_param_env(
+    op: &DiscoveredOp,
+    known_ids: &FxHashMap<String, String>,
+    max_states: usize,
+    exclude_trailing: bool,
+) -> FxHashMap<String, String> {
+    let trailing = exclude_trailing.then(|| op.trailing_param()).flatten();
+    let mut env = FxHashMap::default();
+    for pname in &op.param_names {
+        if trailing.as_deref() == Some(pname.as_str()) {
+            continue;
+        }
+        let lower = pname.to_ascii_lowercase();
+        let val = known_ids
+            .get(pname)
+            .or_else(|| known_ids.get(&lower))
+            .cloned()
+            .unwrap_or_else(|| synthesize_param_value(op, pname, max_states));
+        env.insert(pname.clone(), val);
+    }
+    env
+}
+
+fn record_discovered_resource_id(
+    collection_path: &str,
+    id: &str,
+    known_ids: &mut FxHashMap<String, String>,
+) {
+    // For `/orgs` -> record `orgId`, `org_id`, `orgs_id`, etc.
+    if let Some(last_lit) = collection_path
+        .split('/')
+        .rev()
+        .find(|s| !s.is_empty() && !s.starts_with('{') && !s.starts_with(':'))
+    {
+        let lower = last_lit.to_ascii_lowercase();
+        let singular = lower.strip_suffix('s').unwrap_or(&lower);
+        known_ids
+            .entry(format!("{singular}id"))
+            .or_insert_with(|| id.to_string());
+        known_ids
+            .entry(format!("{singular}_id"))
+            .or_insert_with(|| id.to_string());
+        known_ids
+            .entry(format!("{lower}_id"))
+            .or_insert_with(|| id.to_string());
+    }
 }
 
 fn normalize_path(path: &str) -> String {
@@ -607,10 +717,17 @@ fn bind_produced_vars(step: &SymbolicStep, obs: &HttpObservation, env: &mut FxHa
 // Tier 3: Bidirectional Structural Refinement Diff (Modulo Volatile Fields)
 // ============================================================================
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DriftKind {
+    Breaking,
+    StaleSchema,
+    ValueDrift,
+}
+
 #[derive(Debug, Clone)]
 struct StructuralDrift {
     pointer: String,
-    breaking: bool,
+    kind: DriftKind,
     detail: String,
 }
 
@@ -631,7 +748,7 @@ fn diff_mock_vs_live_json(
         (JsonValue::Null, _) => {
             out.push(StructuralDrift {
                 pointer: display_ptr(pointer),
-                breaking: false,
+                kind: DriftKind::StaleSchema,
                 detail: format!(
                     "field `{}` is null in mock but non-null ({}) in live response",
                     display_ptr(pointer),
@@ -642,7 +759,7 @@ fn diff_mock_vs_live_json(
         (_, JsonValue::Null) => {
             out.push(StructuralDrift {
                 pointer: display_ptr(pointer),
-                breaking: true,
+                kind: DriftKind::Breaking,
                 detail: format!(
                     "field `{}` was {} in mock but became null in live response",
                     display_ptr(pointer),
@@ -658,7 +775,7 @@ fn diff_mock_vs_live_json(
                     (Some(_), None) => {
                         out.push(StructuralDrift {
                             pointer: child_ptr.clone(),
-                            breaking: true,
+                            kind: DriftKind::Breaking,
                             detail: format!(
                                 "provider removed field `{child_ptr}` present in mock response"
                             ),
@@ -667,7 +784,7 @@ fn diff_mock_vs_live_json(
                     (None, Some(_)) => {
                         out.push(StructuralDrift {
                             pointer: child_ptr.clone(),
-                            breaking: false,
+                            kind: DriftKind::StaleSchema,
                             detail: format!(
                                 "live response added field `{child_ptr}` missing from mock"
                             ),
@@ -683,31 +800,42 @@ fn diff_mock_vs_live_json(
             }
         }
         (JsonValue::Array(m_arr), JsonValue::Array(l_arr)) => {
-            // Compare representative first element structurally to tolerate differing
-            // record counts between mock fixtures and live databases.
-            if let (Some(m_first), Some(l_first)) = (m_arr.first(), l_arr.first()) {
-                let child_ptr = format!("{pointer}/0");
-                diff_mock_vs_live_json(
-                    &child_ptr, field_name, m_first, l_first, detector, bound_ids, out,
-                );
+            // Inspect up to 5 representative elements to catch schema/type drift
+            // occurring past element `[0]` while tolerating differing list lengths.
+            if let Some(m_fallback) = m_arr.first() {
+                let sample_count = l_arr.len().min(5);
+                for (idx, l_elem) in l_arr.iter().take(sample_count).enumerate() {
+                    let m_elem = m_arr.get(idx).unwrap_or(m_fallback);
+                    let child_ptr = format!("{pointer}/{idx}");
+                    diff_mock_vs_live_json(
+                        &child_ptr, field_name, m_elem, l_elem, detector, bound_ids, out,
+                    );
+                }
             }
         }
         (JsonValue::String(_), JsonValue::String(_))
         | (JsonValue::Number(_), JsonValue::Number(_))
         | (JsonValue::Bool(_), JsonValue::Bool(_)) => {
-            // Same JSON type: value differences are expected across mock fixtures and live
-            // databases (and volatile fields/bound IDs are explicitly suppressed).
-            let _ = (detector, bound_ids, field_name);
-        }
-        _ => {
-            // Suppress only if both sides represent the same volatile ID formatted differently
-            // is NOT valid — changing `integer` to `string` IS a breaking type change!
+            // Suppress genuinely volatile fields (bound IDs, UUIDs, ISO-8601 timestamps,
+            // etags, request_ids, etc.); surface non-volatile primitive value drift!
             if is_volatile_same_kind(detector, field_name, mock_val, live_val, bound_ids) {
                 return;
             }
             out.push(StructuralDrift {
                 pointer: display_ptr(pointer),
-                breaking: true,
+                kind: DriftKind::ValueDrift,
+                detail: format!(
+                    "non-volatile value drift at `{}`: mock={} vs live={}",
+                    display_ptr(pointer),
+                    mock_val,
+                    live_val
+                ),
+            });
+        }
+        _ => {
+            out.push(StructuralDrift {
+                pointer: display_ptr(pointer),
+                kind: DriftKind::Breaking,
                 detail: format!(
                     "provider changed type at `{}` from `{}` (mock) to `{}` (live)",
                     display_ptr(pointer),
@@ -716,6 +844,54 @@ fn diff_mock_vs_live_json(
                 ),
             });
         }
+    }
+}
+
+fn is_volatile_field_name(field_name: &str) -> bool {
+    let lower = field_name.to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "id" | "_id"
+            | "uuid"
+            | "guid"
+            | "created_at"
+            | "createdat"
+            | "updated_at"
+            | "updatedat"
+            | "deleted_at"
+            | "deletedat"
+            | "timestamp"
+            | "etag"
+            | "request_id"
+            | "requestid"
+            | "trace_id"
+            | "traceid"
+            | "correlation_id"
+            | "correlationid"
+            | "nonce"
+            | "expires_at"
+            | "expiresat"
+    ) || semantic::matches_field_name(field_name, "id")
+        || semantic::ends_with_field_pattern(field_name, "id")
+}
+
+fn is_volatile_value(val: &JsonValue, bound_ids: &FxHashSet<String>) -> bool {
+    match val {
+        JsonValue::String(s) => {
+            let trimmed = s.trim();
+            if bound_ids.contains(trimmed) {
+                return true;
+            }
+            if uuid::Uuid::parse_str(trimmed).is_ok() {
+                return true;
+            }
+            if trimmed.len() >= 19 && trimmed.parse::<jiff::Timestamp>().is_ok() {
+                return true;
+            }
+            false
+        }
+        JsonValue::Number(n) => bound_ids.contains(&n.to_string()),
+        _ => false,
     }
 }
 
@@ -729,9 +905,10 @@ fn is_volatile_same_kind(
     if json_type_name(left) != json_type_name(right) {
         return false;
     }
-    if let (Some(ls), Some(rs)) = (left.as_str(), right.as_str())
-        && (bound_ids.contains(ls) || bound_ids.contains(rs))
-    {
+    if is_volatile_field_name(field_name) {
+        return true;
+    }
+    if is_volatile_value(left, bound_ids) || is_volatile_value(right, bound_ids) {
         return true;
     }
     let (ft, _) = detector.detect_type(field_name, &[left, right]);
@@ -745,8 +922,7 @@ fn is_volatile_same_kind(
             | FieldType::Token
             | FieldType::ETag
             | FieldType::NumericStringId
-    ) || semantic::matches_field_name(field_name, "id")
-        || semantic::ends_with_field_pattern(field_name, "id")
+    )
 }
 
 fn json_type_name(v: &JsonValue) -> &'static str {
@@ -796,8 +972,51 @@ fn synthesize_valid_payload(op: &DiscoveredOp, max_states: usize, seed: u64) -> 
     })
 }
 
-/// Synthesize negative/invalid payloads (missing required fields, wrong primitive types)
-/// for `NegativeDataRejection` (`ST201` / `V076`).
+fn collect_merged_schema_properties(
+    node: &SchemaNode,
+    book: &SchemaBook,
+    depth: usize,
+    props_out: &mut Vec<Property>,
+    required_out: &mut Vec<String>,
+    seen_props: &mut FxHashSet<String>,
+    seen_req: &mut FxHashSet<String>,
+) {
+    if depth > 8 {
+        return;
+    }
+    for prop in &node.properties {
+        if prop.required && seen_req.insert(prop.name.to_string()) {
+            required_out.push(prop.name.to_string());
+        }
+        if seen_props.insert(prop.name.to_string()) {
+            props_out.push(prop.clone());
+        }
+    }
+    if let Some(ref val) = node.validation {
+        for req in &val.required {
+            if seen_req.insert(req.to_string()) {
+                required_out.push(req.to_string());
+            }
+        }
+    }
+    for branch in &node.all_of {
+        if let Some(resolved) = book.resolve(branch) {
+            collect_merged_schema_properties(
+                &resolved,
+                book,
+                depth + 1,
+                props_out,
+                required_out,
+                seen_props,
+                seen_req,
+            );
+        }
+    }
+}
+
+/// Synthesize negative/invalid payloads (missing required fields across `allOf`
+/// up to 4 required fields, wrong primitive types, and `oneOf`/`anyOf` mismatch
+/// payloads) for `NegativeDataRejection` (`ST201` / `V076`).
 fn synthesize_negative_payloads(op: &DiscoveredOp, valid: &JsonValue) -> Vec<(String, JsonValue)> {
     let mut negatives = Vec::new();
     let (Some(operation), Some(table)) = (&op.operation, &op.table) else {
@@ -812,46 +1031,88 @@ fn synthesize_negative_payloads(op: &DiscoveredOp, valid: &JsonValue) -> Vec<(St
         return negatives;
     };
 
-    let node = match schema_ref {
-        SchemaRef::Named(name) => table.schemas.get(name.as_str()).map(Arc::as_ref),
-        SchemaRef::Inline(n) => Some(n.as_ref()),
-    };
-    let Some(node) = node else {
+    let Some(node) = table.schemas.resolve(schema_ref) else {
         return negatives;
     };
 
-    // 1. Missing required field (drop first required field from a valid object).
-    if let Some(req_prop) = node.properties.iter().find(|p| p.required)
-        && let Some(mut obj) = valid.as_object().cloned()
-    {
-        obj.remove(req_prop.name.as_str());
-        negatives.push((
-            format!("missing required field `{}`", req_prop.name),
-            JsonValue::Object(obj),
-        ));
+    // Merge properties and required fields across `allOf` branches.
+    let mut merged_props = Vec::new();
+    let mut merged_required = Vec::new();
+    let mut seen_props = FxHashSet::default();
+    let mut seen_req = FxHashSet::default();
+    collect_merged_schema_properties(
+        &node,
+        &table.schemas,
+        0,
+        &mut merged_props,
+        &mut merged_required,
+        &mut seen_props,
+        &mut seen_req,
+    );
+
+    // 1. Missing required fields (iterate over up to 4 required properties).
+    if let Some(base_obj) = valid.as_object() {
+        for req_name in merged_required.iter().take(4) {
+            let mut obj = base_obj.clone();
+            obj.remove(req_name.as_str());
+            negatives.push((
+                format!("missing required field `{req_name}`"),
+                JsonValue::Object(obj),
+            ));
+        }
     }
 
-    // 2. Wrong JSON type for a typed property.
-    if let Some(prop) = node.properties.first()
-        && let Some(mut obj) = valid.as_object().cloned()
-    {
-        let prop_node = match &prop.schema {
-            SchemaRef::Named(n) => table.schemas.get(n.as_str()).map(Arc::as_ref),
-            SchemaRef::Inline(n) => Some(n.as_ref()),
-        };
-        let wrong_val = match prop_node.and_then(|n| n.kind) {
-            Some(SchemaKind::String) => json!(12345),
-            Some(SchemaKind::Integer | SchemaKind::Number) => json!("not-a-number"),
-            Some(SchemaKind::Boolean) => json!("not-a-bool"),
-            Some(SchemaKind::Array) => json!({ "invalid": true }),
-            Some(SchemaKind::Object) => json!("not-an-object"),
-            _ => json!([1, 2, 3]),
-        };
-        obj.insert(prop.name.to_string(), wrong_val);
-        negatives.push((
-            format!("wrong JSON type for field `{}`", prop.name),
-            JsonValue::Object(obj),
-        ));
+    // 2. Wrong JSON type for up to 4 typed properties.
+    if let Some(base_obj) = valid.as_object() {
+        for prop in merged_props.iter().take(4) {
+            let prop_node = table.schemas.resolve(&prop.schema);
+            let wrong_val = match prop_node.as_deref().and_then(|n| n.kind) {
+                Some(SchemaKind::String) => json!(12345),
+                Some(SchemaKind::Integer | SchemaKind::Number) => json!("not-a-number"),
+                Some(SchemaKind::Boolean) => json!("not-a-bool"),
+                Some(SchemaKind::Array) => json!({ "invalid": true }),
+                Some(SchemaKind::Object) => json!("not-an-object"),
+                _ => continue,
+            };
+            let mut obj = base_obj.clone();
+            obj.insert(prop.name.to_string(), wrong_val);
+            negatives.push((
+                format!("wrong JSON type for field `{}`", prop.name),
+                JsonValue::Object(obj),
+            ));
+        }
+    }
+
+    // 3. `oneOf` / `anyOf` mismatch payload (fails all union branches).
+    let has_union = !node.one_of.is_empty()
+        || node
+            .validation
+            .as_deref()
+            .is_some_and(|v| !v.one_of.is_empty() || !v.any_of.is_empty());
+    if has_union {
+        let union_candidates = [
+            json!({ "__ferrimock_union_mismatch__": true }),
+            json!(987_654_321_i64),
+            json!(false),
+        ];
+        if let Some(ref validator) = op.validator {
+            for cand in union_candidates {
+                let errs = validator.validate_value(
+                    schema_ref,
+                    &cand,
+                    ferrimock::spec::validate::ValidationDirection::Request,
+                );
+                if !errs.is_empty() {
+                    negatives.push(("oneOf/anyOf union mismatch".to_string(), cand));
+                    break;
+                }
+            }
+        } else {
+            negatives.push((
+                "oneOf/anyOf union mismatch".to_string(),
+                json!({ "__ferrimock_union_mismatch__": true }),
+            ));
+        }
     }
 
     negatives
@@ -867,16 +1128,20 @@ struct OracleCollector<'a> {
     findings: Vec<CheckFinding>,
     seen_keys: FxHashSet<(String, String, String)>,
     bounded_ok: usize,
+    run_contract: bool,
+    run_differential: bool,
 }
 
 impl<'a> OracleCollector<'a> {
-    fn new(cfg: &'a DifferentialConfig) -> Self {
+    fn new(cfg: &'a DifferentialConfig, run_contract: bool, run_differential: bool) -> Self {
         Self {
             cfg,
             detector: TypeDetector::new(),
             findings: Vec::new(),
             seen_keys: FxHashSet::default(),
             bounded_ok: 0,
+            run_contract,
+            run_differential,
         }
     }
 
@@ -988,7 +1253,8 @@ impl<'a> OracleCollector<'a> {
         }
 
         // Tier 2: OpenAPI Contract Validation (V071)
-        if let (Some(validator), Some(operation)) = (&op.validator, &op.operation)
+        if self.run_contract
+            && let (Some(validator), Some(operation)) = (&op.validator, &op.operation)
             && let Ok(status_code) = StatusCode::from_u16(live.status)
         {
             let violations = validator.validate_response(
@@ -1038,7 +1304,9 @@ impl<'a> OracleCollector<'a> {
         }
 
         // Tier 3: Bidirectional Refinement — Provider Breaking Drift (V072) vs Stale Mock Drift (V073)
-        if let Some(mock_obs) = mock {
+        if self.run_differential
+            && let Some(mock_obs) = mock
+        {
             if is_breaking_status_change(mock_obs.status, live.status) {
                 self.push_unique(
                     &format!("status-{}-{}", mock_obs.status, live.status),
@@ -1086,66 +1354,92 @@ impl<'a> OracleCollector<'a> {
                     bound_ids,
                     &mut drifts,
                 );
-                if drifts.is_empty() {
+                if drifts
+                    .iter()
+                    .all(|d| d.kind == DriftKind::ValueDrift)
+                {
                     self.bounded_ok += 1;
                 }
                 for drift in drifts {
-                    if drift.breaking {
-                        self.push_unique(
-                            &format!("breaking:{}", drift.pointer),
-                            CheckFinding {
-                                code: "V072".to_string(),
-                                rule: "provider-breaking-drift".to_string(),
-                                category: CheckCategory::Differential,
-                                severity: DiagnosticSeverity::Error,
-                                verdict: FindingVerdict::Violated,
-                                subject: subject.clone(),
-                                message: drift.detail.clone(),
-                                location: Some(req.full_url(Some(&self.cfg.target_url))),
-                                fix_hint: Some(format!(
-                                    "Restore field `{}` on the live provider or update the API contract.",
-                                    drift.pointer
-                                )),
-                                counterexample: Some(Counterexample::single(
-                                    format!(
-                                        "provider breaking drift at `{}` on {} {}",
-                                        drift.pointer, req.method, req.url
-                                    ),
-                                    req.clone(),
-                                    Some(format!("field `{}` matching mock", drift.pointer)),
-                                    Some(drift.detail),
-                                    true,
-                                )),
-                            },
-                        );
-                    } else {
-                        self.push_unique(
-                            &format!("stale:{}", drift.pointer),
-                            CheckFinding {
-                                code: "V073".to_string(),
-                                rule: "stale-mock-drift".to_string(),
-                                category: CheckCategory::Differential,
-                                severity: DiagnosticSeverity::Warning,
-                                verdict: FindingVerdict::Violated,
-                                subject: subject.clone(),
-                                message: drift.detail.clone(),
-                                location: Some(req.full_url(Some(&self.cfg.target_url))),
-                                fix_hint: Some(format!(
-                                    "Update mock fixtures/schema to include `{}` returned by the live API.",
-                                    drift.pointer
-                                )),
-                                counterexample: Some(Counterexample::single(
-                                    format!(
-                                        "stale mock drift at `{}` on {} {}",
-                                        drift.pointer, req.method, req.url
-                                    ),
-                                    req.clone(),
-                                    Some(format!("mock includes `{}`", drift.pointer)),
-                                    Some(drift.detail),
-                                    true,
-                                )),
-                            },
-                        );
+                    match drift.kind {
+                        DriftKind::Breaking => {
+                            self.push_unique(
+                                &format!("breaking:{}", drift.pointer),
+                                CheckFinding {
+                                    code: "V072".to_string(),
+                                    rule: "provider-breaking-drift".to_string(),
+                                    category: CheckCategory::Differential,
+                                    severity: DiagnosticSeverity::Error,
+                                    verdict: FindingVerdict::Violated,
+                                    subject: subject.clone(),
+                                    message: drift.detail.clone(),
+                                    location: Some(req.full_url(Some(&self.cfg.target_url))),
+                                    fix_hint: Some(format!(
+                                        "Restore field `{}` on the live provider or update the API contract.",
+                                        drift.pointer
+                                    )),
+                                    counterexample: Some(Counterexample::single(
+                                        format!(
+                                            "provider breaking drift at `{}` on {} {}",
+                                            drift.pointer, req.method, req.url
+                                        ),
+                                        req.clone(),
+                                        Some(format!("field `{}` matching mock", drift.pointer)),
+                                        Some(drift.detail),
+                                        true,
+                                    )),
+                                },
+                            );
+                        }
+                        DriftKind::StaleSchema => {
+                            self.push_unique(
+                                &format!("stale:{}", drift.pointer),
+                                CheckFinding {
+                                    code: "V073".to_string(),
+                                    rule: "stale-mock-drift".to_string(),
+                                    category: CheckCategory::Differential,
+                                    severity: DiagnosticSeverity::Warning,
+                                    verdict: FindingVerdict::Violated,
+                                    subject: subject.clone(),
+                                    message: drift.detail.clone(),
+                                    location: Some(req.full_url(Some(&self.cfg.target_url))),
+                                    fix_hint: Some(format!(
+                                        "Update mock fixtures/schema to include `{}` returned by the live API.",
+                                        drift.pointer
+                                    )),
+                                    counterexample: Some(Counterexample::single(
+                                        format!(
+                                            "stale mock drift at `{}` on {} {}",
+                                            drift.pointer, req.method, req.url
+                                        ),
+                                        req.clone(),
+                                        Some(format!("mock includes `{}`", drift.pointer)),
+                                        Some(drift.detail),
+                                        true,
+                                    )),
+                                },
+                            );
+                        }
+                        DriftKind::ValueDrift => {
+                            self.push_unique(
+                                &format!("value-drift:{}", drift.pointer),
+                                CheckFinding {
+                                    code: "V079".to_string(),
+                                    rule: "stale-mock-value-drift".to_string(),
+                                    category: CheckCategory::Differential,
+                                    severity: DiagnosticSeverity::Info,
+                                    verdict: FindingVerdict::Violated,
+                                    subject: subject.clone(),
+                                    message: drift.detail.clone(),
+                                    location: Some(req.full_url(Some(&self.cfg.target_url))),
+                                    fix_hint: Some(format!(
+                                        "Verify whether non-volatile constant drift at `{}` indicates stale mock fixture data.",
+                                        drift.pointer
+                                    )),
+                                    counterexample: None,
+                                },
+                            );
+                        }
                     }
                 }
             }
@@ -1204,7 +1498,7 @@ async fn run_metamorphic_relations(
                     &FxHashSet::default(),
                     &mut drifts,
                 );
-                drifts.iter().any(|d| d.breaking)
+                drifts.iter().any(|d| d.kind == DriftKind::Breaking)
             }
             _ => false,
         };
@@ -1255,18 +1549,18 @@ async fn run_metamorphic_relations(
         return;
     };
 
-    // MR-Limit: `?limit=2` (or declared limit param) must return at most 2 items.
+    // MR-Limit: ONLY run when the OpenAPI operation explicitly declares a pagination limit param.
+    // NEVER fire `?limit=2` at unpaginated endpoints!
     let limit_param = op
         .query_params
         .iter()
         .find(|p| {
             matches!(
                 p.as_str(),
-                "limit" | "per_page" | "page_size" | "first" | "count" | "take"
+                "limit" | "per_page" | "page_size" | "pageSize" | "first" | "count" | "take"
             )
         })
-        .map(String::as_str)
-        .or_else(|| (baseline_items.len() > 2).then_some("limit"));
+        .map(String::as_str);
 
     if let Some(lp) = limit_param {
         let mut limit_req = baseline_req.clone();
@@ -1335,47 +1629,68 @@ async fn run_metamorphic_relations(
                         i1.iter().filter_map(extract_id_from_json).collect();
                     let ids2: FxHashSet<String> =
                         i2.iter().filter_map(extract_id_from_json).collect();
-                    let overlap: Vec<&String> = ids1.intersection(&ids2).collect();
-                    if overlap.is_empty() {
-                        collector.bounded_ok += 1;
-                    } else {
+                    if (!i1.is_empty() && ids1.is_empty()) || (!i2.is_empty() && ids2.is_empty()) {
+                        // Never emit a vacuous bounded_ok when items lack an identifiable ID key!
                         collector.push_unique(
-                            "mr-pagination-partition",
+                            "mr-pagination-partition-unchecked",
                             CheckFinding {
-                                code: "V078".to_string(),
+                                code: "U078".to_string(),
                                 rule: "metamorphic-pagination-partition".to_string(),
                                 category: CheckCategory::Differential,
-                                severity: DiagnosticSeverity::Error,
-                                verdict: FindingVerdict::Violated,
+                                severity: DiagnosticSeverity::Info,
+                                verdict: FindingVerdict::Unchecked,
                                 subject: subject.clone(),
-                                message: format!(
-                                    "MR-Pagination-Partition violated: page 1 and page 2 share {} duplicate item IDs ({overlap:?})",
-                                    overlap.len()
-                                ),
+                                message: "MR-Pagination-Partition unchecked: paginated items have no identifiable ID key (`id`, `_id`, `uuid`, `key`)".to_string(),
                                 location: Some(req_p2.full_url(Some(&collector.cfg.target_url))),
-                                fix_hint: Some("Ensure pagination pages are strictly disjoint with deterministic ordering.".to_string()),
-                                counterexample: Some(Counterexample {
-                                    summary: format!("overlapping pages on {}", op.path_template),
-                                    steps: vec![
-                                        TraceStep {
-                                            request: req_p1,
-                                            advance_clock_ms: None,
-                                            expected_note: Some("page 1 items".to_string()),
-                                            actual_note: Some(format!("{} items", ids1.len())),
-                                        },
-                                        TraceStep {
-                                            request: req_p2,
-                                            advance_clock_ms: None,
-                                            expected_note: Some("disjoint page 2 items".to_string()),
-                                            actual_note: Some(format!("overlap: {overlap:?}")),
-                                        },
-                                    ],
-                                    loop_start: None,
-                                    self_verified: true,
-                                    timeline_ascii: None,
-                                }),
+                                fix_hint: Some("Expose a stable item identifier key to verify disjoint pagination pages.".to_string()),
+                                counterexample: None,
                             },
                         );
+                    } else {
+                        let overlap: Vec<&String> = ids1.intersection(&ids2).collect();
+                        if overlap.is_empty() {
+                            if !ids1.is_empty() && !ids2.is_empty() {
+                                collector.bounded_ok += 1;
+                            }
+                        } else {
+                            collector.push_unique(
+                                "mr-pagination-partition",
+                                CheckFinding {
+                                    code: "V078".to_string(),
+                                    rule: "metamorphic-pagination-partition".to_string(),
+                                    category: CheckCategory::Differential,
+                                    severity: DiagnosticSeverity::Error,
+                                    verdict: FindingVerdict::Violated,
+                                    subject: subject.clone(),
+                                    message: format!(
+                                        "MR-Pagination-Partition violated: page 1 and page 2 share {} duplicate item IDs ({overlap:?})",
+                                        overlap.len()
+                                    ),
+                                    location: Some(req_p2.full_url(Some(&collector.cfg.target_url))),
+                                    fix_hint: Some("Ensure pagination pages are strictly disjoint with deterministic ordering.".to_string()),
+                                    counterexample: Some(Counterexample {
+                                        summary: format!("overlapping pages on {}", op.path_template),
+                                        steps: vec![
+                                            TraceStep {
+                                                request: req_p1,
+                                                advance_clock_ms: None,
+                                                expected_note: Some("page 1 items".to_string()),
+                                                actual_note: Some(format!("{} items", ids1.len())),
+                                            },
+                                            TraceStep {
+                                                request: req_p2,
+                                                advance_clock_ms: None,
+                                                expected_note: Some("disjoint page 2 items".to_string()),
+                                                actual_note: Some(format!("overlap: {overlap:?}")),
+                                            },
+                                        ],
+                                        loop_start: None,
+                                        self_verified: true,
+                                        timeline_ascii: None,
+                                    }),
+                                },
+                            );
+                        }
                     }
                 }
             }
@@ -1387,7 +1702,7 @@ async fn run_metamorphic_relations(
     for param in &op.query_params {
         if matches!(
             param.as_str(),
-            "limit" | "per_page" | "page_size" | "first" | "count" | "take" | "offset" | "page" | "cursor" | "sort" | "sort_by"
+            "limit" | "per_page" | "page_size" | "pageSize" | "first" | "count" | "take" | "offset" | "page" | "cursor" | "sort" | "sort_by"
         ) {
             continue;
         }
@@ -1555,8 +1870,9 @@ async fn execute_live_sequence_for_shrink(
     auth: Option<&str>,
     steps: &[SymbolicStep],
     delete_template: Option<&str>,
+    initial_env: &FxHashMap<String, String>,
 ) -> Vec<(ConcreteRequest, HttpObservation)> {
-    let mut env: FxHashMap<String, String> = FxHashMap::default();
+    let mut env: FxHashMap<String, String> = initial_env.clone();
     let mut cleanup = LifoCleanupStack::default();
     let mut trace = Vec::with_capacity(steps.len());
 
@@ -1593,6 +1909,7 @@ async fn run_sandbox_resource_checks(
     group: &CrudResourceGroup,
     check_cfg: &CheckConfig,
     rng: &mut SplitMix64,
+    known_parent_ids: &mut FxHashMap<String, String>,
     collector: &mut OracleCollector<'_>,
 ) {
     let Some(ref create_op) = group.create_op else {
@@ -1603,6 +1920,8 @@ async fn run_sandbox_resource_checks(
     let base_url = collector.cfg.target_url.clone();
     let valid_payload = synthesize_valid_payload(create_op, check_cfg.max_states, rng.next_u64());
     let id_var = group.id_param_name.clone();
+    let base_parent_env =
+        build_parent_param_env(create_op, known_parent_ids, check_cfg.max_states, false);
     let delete_path_template = group
         .delete_op
         .as_ref()
@@ -1664,8 +1983,8 @@ async fn run_sandbox_resource_checks(
     }
 
     // Execute lockstep against local MockMatcher (theta_M) and live target (theta_S) with LIFO cleanup.
-    let mut env_mock: FxHashMap<String, String> = FxHashMap::default();
-    let mut env_live: FxHashMap<String, String> = FxHashMap::default();
+    let mut env_mock: FxHashMap<String, String> = base_parent_env.clone();
+    let mut env_live: FxHashMap<String, String> = base_parent_env.clone();
     let mut cleanup = LifoCleanupStack::default();
 
     let mut created_live_ok = false;
@@ -1675,7 +1994,7 @@ async fn run_sandbox_resource_checks(
     let mut item_etag: Option<(String, String)> = None;
     let mut live_trace: Vec<(ConcreteRequest, HttpObservation)> = Vec::new();
 
-    for (idx, step) in seq_steps.iter().enumerate() {
+    for step in &seq_steps {
         let req_live = build_concrete_request(step, &env_live, auth_a);
         let req_mock = build_concrete_request(step, &env_mock, auth_a);
 
@@ -1695,6 +2014,13 @@ async fn run_sandbox_resource_checks(
         // Push created live resource onto LIFO cleanup stack immediately.
         if step.method.eq_ignore_ascii_case("POST") && (200..300).contains(&obs_live.status) {
             created_live_ok = true;
+            if let Some(created_id) = env_live.get(&id_var) {
+                record_discovered_resource_id(
+                    &group.collection_path,
+                    created_id,
+                    known_parent_ids,
+                );
+            }
             if let Some(ref del_tmpl) = delete_path_template
                 && env_live.contains_key(&id_var)
             {
@@ -1752,7 +2078,7 @@ async fn run_sandbox_resource_checks(
         }
 
         live_trace.push((req_live, obs_live));
-        if idx == 0 && !created_live_ok && step.method.eq_ignore_ascii_case("POST") {
+        if !created_live_ok && step.method.eq_ignore_ascii_case("POST") {
             break;
         }
     }
@@ -1767,13 +2093,15 @@ async fn run_sandbox_resource_checks(
             let base_c = base_url.clone();
             let auth_c = auth_a.map(str::to_string);
             let del_c = delete_path_template.clone();
+            let env_c = base_parent_env.clone();
             shrink_sequence_async(&seq_steps, move |cand| {
                 let cl = client_c.clone();
                 let bu = base_c.clone();
                 let au = auth_c.clone();
                 let dl = del_c.clone();
+                let ie = env_c.clone();
                 async move {
-                    let tr = execute_live_sequence_for_shrink(&cl, &bu, au.as_deref(), &cand, dl.as_deref()).await;
+                    let tr = execute_live_sequence_for_shrink(&cl, &bu, au.as_deref(), &cand, dl.as_deref(), &ie).await;
                     let mut saw_create = false;
                     for (r, o) in &tr {
                         if r.method == "POST" && (200..300).contains(&o.status) {
@@ -1791,7 +2119,7 @@ async fn run_sandbox_resource_checks(
         };
 
         let cx_steps = if final_steps.len() < seq_steps.len() {
-            execute_live_sequence_for_shrink(client, &base_url, auth_a, &final_steps, delete_path_template.as_deref())
+            execute_live_sequence_for_shrink(client, &base_url, auth_a, &final_steps, delete_path_template.as_deref(), &base_parent_env)
                 .await
                 .into_iter()
                 .map(|(r, o)| TraceStep {
@@ -1846,13 +2174,15 @@ async fn run_sandbox_resource_checks(
             let base_c = base_url.clone();
             let auth_c = auth_a.map(str::to_string);
             let del_c = delete_path_template.clone();
+            let env_c = base_parent_env.clone();
             shrink_sequence_async(&seq_steps, move |cand| {
                 let cl = client_c.clone();
                 let bu = base_c.clone();
                 let au = auth_c.clone();
                 let dl = del_c.clone();
+                let ie = env_c.clone();
                 async move {
-                    let tr = execute_live_sequence_for_shrink(&cl, &bu, au.as_deref(), &cand, dl.as_deref()).await;
+                    let tr = execute_live_sequence_for_shrink(&cl, &bu, au.as_deref(), &cand, dl.as_deref(), &ie).await;
                     let mut created = false;
                     let mut deleted = false;
                     for (r, o) in &tr {
@@ -1878,6 +2208,7 @@ async fn run_sandbox_resource_checks(
             auth_a,
             &shrunk_steps,
             delete_path_template.as_deref(),
+            &base_parent_env,
         )
         .await;
         let cx_steps: Vec<TraceStep> = shrunk_trace
@@ -1938,7 +2269,7 @@ async fn run_sandbox_resource_checks(
             produces: vec![id_var.clone()],
             ..SymbolicStep::new(0, "POST", &create_op.path_template)
         };
-        let mut env = FxHashMap::default();
+        let mut env = base_parent_env.clone();
         let req_post = build_concrete_request(&post_step, &env, auth_a);
         let obs_post = execute_live_request(client, &base_url, &req_post).await;
         bind_produced_vars(&post_step, &obs_post, &mut env);
@@ -2012,14 +2343,14 @@ async fn run_sandbox_resource_checks(
         let mut step1 = SymbolicStep::new(0, "POST", &create_op.path_template);
         step1.headers.push(("idempotency-key".to_string(), idem_key.clone()));
         step1.body = Some(valid_payload.clone());
-        let req1 = build_concrete_request(&step1, &FxHashMap::default(), auth_a);
+        let req1 = build_concrete_request(&step1, &base_parent_env, auth_a);
         let obs1 = execute_live_request(client, &base_url, &req1).await;
 
         if (200..300).contains(&obs1.status)
             && let Some(id1) = obs1.extracted_id()
         {
             if let Some(ref del_tmpl) = delete_path_template {
-                let mut e = FxHashMap::default();
+                let mut e = base_parent_env.clone();
                 e.insert(id_var.clone(), id1.clone());
                 let dp = substitute_template(del_tmpl, &e);
                 idem_cleanup.push(
@@ -2041,7 +2372,7 @@ async fn run_sandbox_resource_checks(
                     let mut step3 = SymbolicStep::new(1, "POST", &create_op.path_template);
                     step3.headers.push(("idempotency-key".to_string(), idem_key));
                     step3.body = Some(mutated);
-                    let req3 = build_concrete_request(&step3, &FxHashMap::default(), auth_a);
+                    let req3 = build_concrete_request(&step3, &base_parent_env, auth_a);
                     let obs3 = execute_live_request(client, &base_url, &req3).await;
                     if obs3.status == 409 || obs3.status == 422 {
                         collector.bounded_ok += 1;
@@ -2073,7 +2404,7 @@ async fn run_sandbox_resource_checks(
                     }
                 } else if let Some(ref del_tmpl) = delete_path_template {
                     // Clean up the second created resource too.
-                    let mut e = FxHashMap::default();
+                    let mut e = base_parent_env.clone();
                     e.insert(id_var.clone(), id2);
                     let dp = substitute_template(del_tmpl, &e);
                     idem_cleanup.push(
@@ -2095,14 +2426,14 @@ async fn run_sandbox_resource_checks(
         let mut neg_step = SymbolicStep::new(0, "POST", &create_op.path_template);
         neg_step.body = Some(neg_payload);
 
-        let neg_req = build_concrete_request(&neg_step, &FxHashMap::default(), auth_a);
+        let neg_req = build_concrete_request(&neg_step, &base_parent_env, auth_a);
         let neg_obs = execute_live_request(client, &base_url, &neg_req).await;
 
         if (200..300).contains(&neg_obs.status) {
             if let Some(id) = neg_obs.extracted_id()
                 && let Some(ref del_tmpl) = delete_path_template
             {
-                let mut e = FxHashMap::default();
+                let mut e = base_parent_env.clone();
                 e.insert(id_var.clone(), id);
                 let dp = substitute_template(del_tmpl, &e);
                 neg_cleanup.push(
@@ -2121,6 +2452,7 @@ async fn run_sandbox_resource_checks(
                 let id_var_c = id_var.clone();
                 let validator_c = create_op.validator.clone();
                 let op_c = create_op.operation.clone();
+                let env_c = base_parent_env.clone();
 
                 shrink_step_async(&neg_step, move |cand| {
                     let cl = client_c.clone();
@@ -2130,6 +2462,7 @@ async fn run_sandbox_resource_checks(
                     let iv = id_var_c.clone();
                     let vc = validator_c.clone();
                     let oc = op_c.clone();
+                    let pe = env_c.clone();
                     async move {
                         // Candidate must STILL be contract-invalid for this operation!
                         let Some(ref body_val) = cand.body else {
@@ -2152,13 +2485,13 @@ async fn run_sandbox_resource_checks(
                                 }
                             }
                         }
-                        let req = build_concrete_request(&cand, &FxHashMap::default(), au.as_deref());
+                        let req = build_concrete_request(&cand, &pe, au.as_deref());
                         let obs = execute_live_request(&cl, &bu, &req).await;
                         if (200..300).contains(&obs.status) {
                             if let Some(id) = obs.extracted_id()
                                 && let Some(ref del_tmpl) = dl
                             {
-                                let mut e = FxHashMap::default();
+                                let mut e = pe;
                                 e.insert(iv, id);
                                 let dp = substitute_template(del_tmpl, &e);
                                 let mut c = LifoCleanupStack::default();
@@ -2175,7 +2508,7 @@ async fn run_sandbox_resource_checks(
                 neg_step
             };
 
-            let final_req = build_concrete_request(&final_step, &FxHashMap::default(), auth_a);
+            let final_req = build_concrete_request(&final_step, &base_parent_env, auth_a);
             collector.push_unique(
                 &format!("negative:{reason}"),
                 CheckFinding {
@@ -2239,7 +2572,7 @@ async fn run_sandbox_resource_checks(
         create_a.body = Some(valid_payload);
         create_a.produces = vec![id_var.clone()];
 
-        let mut env = FxHashMap::default();
+        let mut env = base_parent_env;
         let req_a = build_concrete_request(&create_a, &env, Some(tok_a));
         let obs_a = execute_live_request(client, &base_url, &req_a).await;
         bind_produced_vars(&create_a, &obs_a, &mut env);
@@ -2336,35 +2669,96 @@ pub async fn check_against_live(
         .unwrap_or_default();
     let matcher = MockMatcher::new(registry.clone());
 
-    let discovered = discover_operations(registry, openapi_tables);
-    let mut collector = OracleCollector::new(cfg);
+    // Merge OpenAPI tables from both explicit parameter and `registry.world()`.
+    let mut all_tables: Vec<Arc<OperationTable>> = openapi_tables.to_vec();
+    for loaded in registry.world().schemas() {
+        if let Binding::OpenApi(table) = loaded.binding
+            && !all_tables.iter().any(|t| Arc::ptr_eq(t, &table))
+        {
+            all_tables.push(table);
+        }
+    }
+
+    // Respect `check_cfg.rules`: run all differential checks when rules are empty,
+    // default static set, or explicitly include `Differential`; otherwise run only
+    // the requested categories.
+    let run_default_diff = check_cfg.rules.is_empty()
+        || check_cfg.includes(CheckCategory::Differential)
+        || check_cfg.rules == CheckCategory::DEFAULT_STATIC;
+    let run_contract = run_default_diff || check_cfg.includes(CheckCategory::Contract);
+    let run_differential = run_default_diff;
+    let run_linearizability =
+        run_default_diff || check_cfg.includes(CheckCategory::Linearizability);
+
+    let discovered = discover_operations(registry, &all_tables);
+    let mut collector = OracleCollector::new(cfg, run_contract, run_differential);
     let empty_ids: FxHashSet<String> = FxHashSet::default();
     let auth_a = cfg.auth_a.as_deref();
+    let mut known_parent_ids: FxHashMap<String, String> = FxHashMap::default();
 
     // 1. Read-only GET checks (Tier 1 Availability, Tier 2 OpenAPI Contract,
     //    Tier 3 Bidirectional Refinement, Tier 4 ETag/If-None-Match, Tier 6 Segura MRs).
     //    Runs in BOTH `DiffMode::Safe` and `DiffMode::Sandbox`.
-    for op in &discovered {
-        if op.method != Method::GET || op.has_path_params() {
-            continue;
-        }
-        let step = SymbolicStep::new(0, "GET", &op.path_template);
-        let req = build_concrete_request(&step, &FxHashMap::default(), auth_a);
+    //    Execute parameterless GETs first so real parent IDs can be harvested for nested GETs.
+    if run_contract || run_differential {
+        let mut get_ops: Vec<&DiscoveredOp> = discovered
+            .iter()
+            .filter(|op| op.method == Method::GET)
+            .collect();
+        get_ops.sort_by_key(|op| (op.param_names.len(), op.path_template.clone()));
 
-        let live_obs = execute_live_request(&client, &cfg.target_url, &req).await;
-        let mock_obs = execute_mock_request(&matcher, &req).await;
+        for op in get_ops {
+            // Skip item-level GETs (`/{id}`) in Safe read-only sweep unless we harvested a
+            // real parent ID or it's a nested collection (`/orgs/{orgId}/projects`)!
+            let is_item_get = op.parent_collection().is_some();
+            if is_item_get {
+                let trailing_ok = op.trailing_param().is_some_and(|p| {
+                    known_parent_ids.contains_key(&p)
+                        || known_parent_ids.contains_key(&p.to_ascii_lowercase())
+                });
+                if !trailing_ok {
+                    continue;
+                }
+            }
 
-        collector.evaluate_exchange(op, &req, &live_obs, mock_obs.as_ref(), &empty_ids);
+            let param_env = if op.has_path_params() {
+                build_parent_param_env(op, &known_parent_ids, check_cfg.max_states, false)
+            } else {
+                FxHashMap::default()
+            };
+            let step = SymbolicStep::new(0, "GET", &op.path_template);
+            let req = build_concrete_request(&step, &param_env, auth_a);
 
-        if live_obs.transport_error.is_none() && (200..300).contains(&live_obs.status) {
-            check_etag_conditional_get(&client, op, &req, &live_obs, &mut collector).await;
-            run_metamorphic_relations(&client, op, &req, &live_obs, &mut collector).await;
+            let live_obs = execute_live_request(&client, &cfg.target_url, &req).await;
+            let mock_obs = execute_mock_request(&matcher, &req).await;
+
+            // Harvest real IDs from collection GET responses for nested child endpoints.
+            if !is_item_get
+                && live_obs.transport_error.is_none()
+                && (200..300).contains(&live_obs.status)
+                && let Some(ref lj) = live_obs.json
+                && let Some(first_id) = extract_list_items(lj)
+                    .and_then(|items| items.first())
+                    .and_then(extract_id_from_json)
+            {
+                record_discovered_resource_id(&op.path_template, &first_id, &mut known_parent_ids);
+            }
+
+            collector.evaluate_exchange(op, &req, &live_obs, mock_obs.as_ref(), &empty_ids);
+
+            if run_differential
+                && live_obs.transport_error.is_none()
+                && (200..300).contains(&live_obs.status)
+            {
+                check_etag_conditional_get(&client, op, &req, &live_obs, &mut collector).await;
+                run_metamorphic_relations(&client, op, &req, &live_obs, &mut collector).await;
+            }
         }
     }
 
     // 2. Stateful Sandbox checks (CRUD lifecycle, UseAfterFree, ResourceAvailability,
     //    NegativeDataRejection, Idempotency-Key, stale If-Match, CrossTenantBola).
-    if cfg.mode == DiffMode::Sandbox {
+    if cfg.mode == DiffMode::Sandbox && run_differential {
         let groups = group_crud_resources(&discovered);
         let mut rng = SplitMix64::new(cfg.seed);
         let budget = cfg.max_sequences.max(1);
@@ -2375,6 +2769,7 @@ pub async fn check_against_live(
                 group,
                 check_cfg,
                 &mut rng,
+                &mut known_parent_ids,
                 &mut collector,
             )
             .await;
@@ -2382,27 +2777,57 @@ pub async fn check_against_live(
     }
 
     // 3. Optional active concurrency linearizability checks.
+    //    CRITICAL SAFETY GUARD: NEVER run mutating concurrency probes in `DiffMode::Safe`!
     if let Some(conc) = cfg.concurrency
         && conc > 1
+        && run_linearizability
     {
-        let lin_cfg = LinearizabilityConfig {
-            timeout_ms: cfg.timeout_ms.max(2_000),
-            ..LinearizabilityConfig::default()
-        };
-        let lin_report = run_concurrent_protocol_checks(&cfg.target_url, conc, &lin_cfg).await;
-        collector.bounded_ok += lin_report.bounded_ok_count;
-        for f in lin_report.findings {
-            let detail = f.message.clone();
-            collector.push_unique(&detail, f);
+        if cfg.mode == DiffMode::Sandbox {
+            let lin_cfg = LinearizabilityConfig {
+                timeout_ms: cfg.timeout_ms.max(2_000),
+                ..LinearizabilityConfig::default()
+            };
+            let lin_report = run_concurrent_protocol_checks_with_context(
+                &cfg.target_url,
+                conc,
+                &all_tables,
+                cfg.auth_a.as_deref(),
+                &lin_cfg,
+            )
+            .await;
+            collector.bounded_ok += lin_report.bounded_ok_count;
+            for f in lin_report.findings {
+                let detail = f.message.clone();
+                collector.push_unique(&detail, f);
+            }
+        } else {
+            collector.push_unique(
+                "concurrency-requires-sandbox",
+                CheckFinding {
+                    code: "U080".to_string(),
+                    rule: "concurrency-requires-sandbox".to_string(),
+                    category: CheckCategory::Linearizability,
+                    severity: DiagnosticSeverity::Info,
+                    verdict: FindingVerdict::Unchecked,
+                    subject: cfg.target_url.clone(),
+                    message: format!(
+                        "Skipped concurrent write linearizability checks (concurrency={conc}) in Safe mode; re-run with `--mode sandbox` to enable mutating concurrency probes."
+                    ),
+                    location: Some(cfg.target_url.clone()),
+                    fix_hint: Some("Pass `--mode sandbox` alongside `--concurrency` to execute concurrent write checks against a sandbox target.".to_string()),
+                    counterexample: None,
+                },
+            );
         }
     }
 
     let elapsed_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
     let mut effective_cfg = check_cfg.clone();
-    if !effective_cfg.includes(CheckCategory::Differential) {
+    if run_differential && !effective_cfg.includes(CheckCategory::Differential) {
         effective_cfg.rules.push(CheckCategory::Differential);
     }
-    if cfg.concurrency.is_some_and(|n| n > 1)
+    if run_linearizability
+        && cfg.concurrency.is_some_and(|n| n > 1)
         && !effective_cfg.includes(CheckCategory::Linearizability)
     {
         effective_cfg.rules.push(CheckCategory::Linearizability);

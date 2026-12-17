@@ -16,7 +16,6 @@ pub mod repro;
 pub mod schema_witness;
 pub mod sfa;
 pub mod shrink;
-pub mod smt;
 pub mod tefsm;
 pub mod trace_rv;
 pub mod verdict;
@@ -35,13 +34,15 @@ use ferrimock::spec::infer::graphql::parse_sdl;
 use ferrimock::spec::infer::openapi::{OperationTable, parse_openapi};
 
 pub use ai_oracle::{
-    AiStreamCheckResult, AiStreamProtocol, ReassembledToolCall, check_ai_endpoint, check_sse_stream,
+    AiStreamCheckResult, AiStreamProtocol, ReassembledToolCall, check_ai_endpoint,
+    check_ai_endpoint_with_timeout, check_sse_stream, extract_tool_schemas_from_request,
 };
 pub use differential::{DiffMode, DifferentialConfig, check_against_live};
 pub use linearizability::{
     BoundedStalenessSpec, CrudSpec, IdempotencySpec, LinearizabilityConfig, LinearizabilityOutcome,
     McpSessionSpec, OptimisticCasSpec, PaginationSpec, SequentialSpec, TimedOp,
     check_linearizability, run_concurrent_protocol_checks,
+    run_concurrent_protocol_checks_with_context,
 };
 pub use mcp_oracle::{McpCheckConfig, McpTarget, check_mcp_server, lint_mcp_manifest_security};
 pub use report::{CheckReport, SummaryCounts};
@@ -51,9 +52,9 @@ pub use schema_witness::{
     generate_witness,
 };
 pub use sfa::{ByteSet, MintermPartition, OptionSfa, RegAst, Sfa};
-pub use shrink::{SymbolicStep, shrink_json_value, shrink_sequence_async, shrink_step_async};
-pub use smt::{
-    SmtQuery, SmtResult, SmtSolverKind, build_regex_intersection_smt, run_smt_query,
+pub use shrink::{
+    SymbolicStep, shrink_json_value, shrink_json_value_with_budget, shrink_sequence_async,
+    shrink_sequence_async_with_budget, shrink_step_async, shrink_step_async_with_budget,
 };
 pub use tefsm::{
     TefsmModel, TefsmOutput, check_machines_and_invariants, export_quint, export_quint_model,
@@ -143,7 +144,9 @@ impl<'a> Verifier<'a> {
     /// `validate: strict`) for algebraic consistency checking against OpenAPI specs.
     #[must_use]
     pub fn with_serve_behaviour(mut self, behaviour: Behaviour) -> Self {
-        self.serve_behaviours.push(behaviour);
+        if !behaviour.is_none() && !self.serve_behaviours.contains(&behaviour) {
+            self.serve_behaviours.push(behaviour);
+        }
         self
     }
 
@@ -154,7 +157,7 @@ impl<'a> Verifier<'a> {
         for mock in &config.mocks {
             if let Some(ref serve) = mock.serve {
                 let b = serve.behaviour();
-                if !b.is_none() {
+                if !b.is_none() && !self.serve_behaviours.contains(&b) {
                     self.serve_behaviours.push(b);
                 }
             }
@@ -260,6 +263,48 @@ impl<'a> Verifier<'a> {
                 } else {
                     findings.extend(sec_findings);
                 }
+            }
+        }
+
+        // Surface explicit Unchecked (`U090`) findings when online/trace-only categories
+        // are requested during offline `Verifier::run()` instead of silently passing.
+        for &(category, requirement, hint) in &[
+            (
+                CheckCategory::Ai,
+                "`check ai` (live SSE endpoint verification)",
+                "Run `ferrimock check ai <URL> --protocol <PROTOCOL>` or `check_ai_endpoint_with_timeout(...)`.",
+            ),
+            (
+                CheckCategory::Trace,
+                "`--trace <HAR_FILE>` (HAR trace runtime verification)",
+                "Run `ferrimock check --trace <HAR_FILE>` or `check_har_trace(...)`.",
+            ),
+            (
+                CheckCategory::Differential,
+                "`--against <URL>` (live differential verification)",
+                "Run `ferrimock check --against <URL>` or `check_against_live(...)`.",
+            ),
+            (
+                CheckCategory::Linearizability,
+                "`--against <URL> --mode sandbox --concurrency <N>` (concurrent linearizability verification)",
+                "Run `ferrimock check --against <URL> --mode sandbox --concurrency <N>` or `check_linearizability(...)`.",
+            ),
+        ] {
+            if self.config.includes(category) {
+                findings.push(CheckFinding {
+                    code: "U090".to_string(),
+                    rule: "offline-category-requires-runtime".to_string(),
+                    category,
+                    severity: DiagnosticSeverity::Info,
+                    verdict: FindingVerdict::Unchecked,
+                    subject: category.as_str().to_string(),
+                    message: format!(
+                        "Category `{category}` cannot be verified offline by `Verifier::run()`; it requires {requirement}."
+                    ),
+                    location: None,
+                    fix_hint: Some(hint.to_string()),
+                    counterexample: None,
+                });
             }
         }
 

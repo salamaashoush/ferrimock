@@ -503,7 +503,7 @@ async fn export_quint_emits_valid_quint_module_text() {
     let quint = export_quint(Some(&file)).await.expect("export_quint");
     assert!(quint.contains("module "), "quint:\n{quint}");
     assert!(
-        quint.contains(r#"type OrderState = "draft" | "paid" | "shipped" | "cancelled""#),
+        quint.contains("type OrderState = Draft | Paid | Shipped | Cancelled"),
         "quint:\n{quint}"
     );
     assert!(quint.contains("val inv_shipped_never_cancelled ="));
@@ -816,7 +816,7 @@ async fn check_ai_passes_against_in_process_openai_chat_sse_server() {
         protocol: AiStreamProtocol::OpenAiChat,
         headers: vec!["Authorization: Bearer test-key".to_string()],
         body: None,
-        shared: SharedCheckOptions::default(),
+        ..CheckAiOptions::default()
     })
     .await
     .expect("run_check_ai");
@@ -867,5 +867,275 @@ fn cli_help_and_helpers_work_without_flag_conflicts() {
             CheckCategory::Machine,
             CheckCategory::Invariant,
         ]
+    );
+}
+
+// ============================================================================
+// 8. H2 Regression Tests: --accept aliases, check ai --timeout-ms, --against --safe --concurrency
+// ============================================================================
+
+#[tokio::test]
+async fn accept_dead_mock_alias_works_identically_to_shadowed_mock() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let file = dir.path().join("shadowed.yaml");
+    tokio::fs::write(&file, SHADOWED_ONLY_YAML)
+        .await
+        .expect("write shadowed yaml");
+
+    let by_canonical = run_check(&CheckOptions {
+        path: Some(file.clone()),
+        shared: SharedCheckOptions {
+            accept: vec!["shadowed-mock".to_string()],
+            ..SharedCheckOptions::default()
+        },
+        ..CheckOptions::default()
+    })
+    .await
+    .expect("run_check --accept shadowed-mock");
+
+    let by_alias = run_check(&CheckOptions {
+        path: Some(file.clone()),
+        shared: SharedCheckOptions {
+            accept: vec!["dead-mock".to_string()],
+            ..SharedCheckOptions::default()
+        },
+        ..CheckOptions::default()
+    })
+    .await
+    .expect("run_check --accept dead-mock");
+
+    assert!(by_canonical.is_ok());
+    assert!(by_alias.is_ok());
+    assert_eq!(by_canonical.summary_counts, by_alias.summary_counts);
+    assert_eq!(by_canonical.violated_count, by_alias.violated_count);
+
+    // Also via CLI binary: `--accept dead-mock` exits 0
+    let cli_out = Command::new(ferrimock_bin())
+        .args([
+            "check",
+            file.to_str().expect("utf8"),
+            "--accept",
+            "dead-mock",
+        ])
+        .output()
+        .expect("run cli with --accept dead-mock");
+    assert!(
+        cli_out.status.success(),
+        "expected exit 0 with --accept dead-mock, stderr:\n{}",
+        String::from_utf8_lossy(&cli_out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&cli_out.stdout);
+    assert!(stdout.contains("[PASS]"), "stdout:\n{stdout}");
+    assert!(stdout.contains("[accepted]"), "stdout:\n{stdout}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cli_check_ai_with_timeout_ms_flag_succeeds() {
+    use axum::response::IntoResponse;
+
+    let sse_body = concat!(
+        "data: {\"id\":\"chatcmpl-timeout\",\"object\":\"chat.completion.chunk\",\"created\":1700000000,\"model\":\"gpt-4o-mini\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"Hi\"},\"finish_reason\":null}]}\n\n",
+        "data: {\"id\":\"chatcmpl-timeout\",\"object\":\"chat.completion.chunk\",\"created\":1700000000,\"model\":\"gpt-4o-mini\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+        "data: [DONE]\n\n"
+    );
+
+    let app = axum::Router::new().route(
+        "/v1/chat/completions",
+        axum::routing::post(move || async move {
+            (
+                [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
+                sse_body,
+            )
+                .into_response()
+        }),
+    );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let addr = listener.local_addr().expect("local addr");
+    let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app)
+            .with_graceful_shutdown(async {
+                let _ = rx.await;
+            })
+            .await;
+    });
+
+    let url = format!("http://{addr}/v1/chat/completions");
+    let bin = ferrimock_bin();
+    let cli_out = tokio::task::spawn_blocking(move || {
+        Command::new(bin)
+            .args([
+                "check",
+                "ai",
+                &url,
+                "--protocol",
+                "openai_chat",
+                "--timeout-ms",
+                "5000",
+                "--format",
+                "json",
+            ])
+            .output()
+            .expect("spawn ferrimock check ai --timeout-ms 5000")
+    })
+    .await
+    .expect("join blocking cli");
+
+    let _ = tx.send(());
+
+    assert!(
+        cli_out.status.success(),
+        "expected exit 0 for check ai --timeout-ms 5000, stderr:\n{}\nstdout:\n{}",
+        String::from_utf8_lossy(&cli_out.stderr),
+        String::from_utf8_lossy(&cli_out.stdout)
+    );
+    let parsed: Value = serde_json::from_slice(&cli_out.stdout).expect("valid JSON report");
+    assert_eq!(parsed["violatedCount"], 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cli_against_safe_with_concurrency_emits_u080_and_never_mutates_server() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let mutations = Arc::new(AtomicUsize::new(0));
+    let mutations_post = Arc::clone(&mutations);
+    let mutations_put = Arc::clone(&mutations);
+    let mutations_del = Arc::clone(&mutations);
+
+    let app = axum::Router::new()
+        .route(
+            "/api/items",
+            axum::routing::get(|| async {
+                axum::Json(json!([{ "id": "item-1", "name": "alpha" }]))
+            })
+            .post(move || {
+                let m = Arc::clone(&mutations_post);
+                async move {
+                    m.fetch_add(1, Ordering::SeqCst);
+                    (
+                        axum::http::StatusCode::CREATED,
+                        axum::Json(json!({ "id": "item-2", "name": "mutated" })),
+                    )
+                }
+            }),
+        )
+        .route(
+            "/api/items/{id}",
+            axum::routing::get(|| async {
+                axum::Json(json!({ "id": "item-1", "name": "alpha" }))
+            })
+            .put(move || {
+                let m = Arc::clone(&mutations_put);
+                async move {
+                    m.fetch_add(1, Ordering::SeqCst);
+                    axum::Json(json!({ "id": "item-1", "name": "mutated" }))
+                }
+            })
+            .delete(move || {
+                let m = Arc::clone(&mutations_del);
+                async move {
+                    m.fetch_add(1, Ordering::SeqCst);
+                    axum::http::StatusCode::NO_CONTENT
+                }
+            }),
+        );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let addr = listener.local_addr().expect("local addr");
+    let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app)
+            .with_graceful_shutdown(async {
+                let _ = rx.await;
+            })
+            .await;
+    });
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mock_file = dir.path().join("items.yaml");
+    tokio::fs::write(
+        &mock_file,
+        r#"
+mocks:
+  - id: list-items
+    match:
+      method: GET
+      url: /api/items
+    response:
+      status: 200
+      json:
+        - id: "item-1"
+          name: "alpha"
+  - id: create-item
+    match:
+      method: POST
+      url: /api/items
+    response:
+      status: 201
+      json:
+        id: "item-2"
+        name: "beta"
+  - id: get-item
+    match:
+      method: GET
+      url: /api/items/:id
+    response:
+      status: 200
+      json:
+        id: "item-1"
+        name: "alpha"
+"#,
+    )
+    .await
+    .expect("write items.yaml");
+
+    let target_url = format!("http://{addr}");
+    let mock_path = mock_file.to_string_lossy().into_owned();
+    let bin = ferrimock_bin();
+    let cli_out = tokio::task::spawn_blocking(move || {
+        Command::new(bin)
+            .args([
+                "check",
+                &mock_path,
+                "--against",
+                &target_url,
+                "--safe",
+                "--concurrency",
+                "4",
+                "--format",
+                "json",
+            ])
+            .output()
+            .expect("spawn ferrimock check --against --safe --concurrency 4")
+    })
+    .await
+    .expect("join blocking cli");
+
+    let _ = tx.send(());
+
+    assert_eq!(
+        mutations.load(Ordering::SeqCst),
+        0,
+        "Safe mode must NEVER send POST/PUT/DELETE mutations even when --concurrency 4 is set"
+    );
+    assert!(
+        cli_out.status.success(),
+        "expected exit 0 for safe differential check, stderr:\n{}\nstdout:\n{}",
+        String::from_utf8_lossy(&cli_out.stderr),
+        String::from_utf8_lossy(&cli_out.stdout)
+    );
+    let parsed: Value = serde_json::from_slice(&cli_out.stdout).expect("valid JSON report");
+    let findings = parsed["findings"].as_array().expect("findings array");
+    assert!(
+        findings
+            .iter()
+            .any(|f| f["code"] == "U080" && f["verdict"] == "unchecked"),
+        "expected U080 unchecked finding when --concurrency 4 is used with --safe, got: {parsed}"
     );
 }

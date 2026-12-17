@@ -1306,3 +1306,545 @@ fn mcp_output_schema_drift_and_href_regex_host_clash() {
         report.render_text()
     );
 }
+
+// ============================================================================
+// Hardening Track H1A Regression Tests
+// ============================================================================
+
+#[test]
+fn exact_embedded_query_subtraction_and_multi_url_embedded_queries() {
+    // 1. `/items?a=1&b=2` (prio 100) must NOT falsely mark `/items` + `query(a=1)` (prio 50) dead!
+    let registry = MockRegistry::isolated();
+    registry.add_mock(base_mock(
+        "exact-ab",
+        100,
+        req_get(UrlPattern::exact("/items?a=1&b=2")),
+    ));
+    let mut query_a = req_get(UrlPattern::exact("/items"));
+    query_a.query_matchers.push(QueryMatcher::exact("a", "1"));
+    registry.add_mock(base_mock("query-a-only", 50, query_a));
+
+    let report = Verifier::new(&registry).run();
+    assert!(
+        !report
+            .findings
+            .iter()
+            .any(|f| f.code == "V002" && f.subject == "query-a-only"),
+        "/items?a=1&b=2 must NOT falsely mark /items + query(a=1) dead:\n{}",
+        report.render_text()
+    );
+
+    // 2. Multi-URL exact embedded queries `["/a?x=1", "/a?x=2"]` must NOT widen to `/a` (any query)
+    let multi_reg = MockRegistry::isolated();
+    let multi_req = RequestMatcher {
+        methods: SmallVec::from_vec(vec![Method::GET]),
+        url_patterns: SmallVec::from_vec(vec![
+            UrlPattern::exact("/a?x=1"),
+            UrlPattern::exact("/a?x=2"),
+        ]),
+        ..RequestMatcher::default()
+    };
+    multi_reg.add_mock(base_mock("multi-q", 100, multi_req));
+    multi_reg.add_mock(base_mock("other-q3", 50, req_get(UrlPattern::exact("/a?x=3"))));
+    multi_reg.add_mock(base_mock("shadowed-q1", 50, req_get(UrlPattern::exact("/a?x=1"))));
+
+    let multi_report = Verifier::new(&multi_reg).run();
+    assert!(
+        !multi_report
+            .findings
+            .iter()
+            .any(|f| f.code == "V002" && f.subject == "other-q3"),
+        "multi-URL exact queries must not falsely shadow /a?x=3:\n{}",
+        multi_report.render_text()
+    );
+    let shadowed_q1 = multi_report
+        .findings
+        .iter()
+        .find(|f| f.code == "V002" && f.subject == "shadowed-q1")
+        .expect("expected /a?x=1 to be shadowed by [\"/a?x=1\", \"/a?x=2\"]");
+    assert!(
+        shadowed_q1
+            .counterexample
+            .as_ref()
+            .is_some_and(|cx| cx.self_verified)
+    );
+}
+
+#[test]
+fn host_matcher_exact_vs_exact_origin_https_self_verification_and_v004_symmetry() {
+    // 1. SFA parity: `Exact("api.example.com")` and `ExactOrigin("https", "api.example.com:443")` intersect
+    let exact_sfa =
+        Sfa::from_host_matcher(&HostMatcher::exact("api.example.com"), 4096).unwrap();
+    let origin_sfa = Sfa::from_host_matcher(
+        &HostMatcher::exact_origin(Some("https"), "api.example.com:443"),
+        4096,
+    )
+    .unwrap();
+    let inter = exact_sfa.intersect(&origin_sfa, 4096).unwrap();
+    assert!(!inter.is_empty(), "Exact and ExactOrigin(:443) must intersect");
+    assert!(inter.accepts("api.example.com:443"));
+
+    // 2. Equal-priority ambiguity with HTTPS ExactOrigin self-verification passes!
+    let amb_reg = MockRegistry::isolated();
+    let mut r_exact = req_get(UrlPattern::exact("/v1/data"));
+    r_exact.host = Some(HostMatcher::exact("api.example.com"));
+    let mut r_origin = req_get(UrlPattern::exact("/v1/data"));
+    r_origin.host = Some(HostMatcher::exact_origin(
+        Some("https"),
+        "api.example.com:443",
+    ));
+    amb_reg.add_mock(base_mock("host-exact", 100, r_exact.clone()));
+    amb_reg.add_mock(base_mock("host-https-origin", 100, r_origin.clone()));
+
+    let amb_report = Verifier::new(&amb_reg).run();
+    let amb = amb_report
+        .findings
+        .iter()
+        .find(|f| f.code == "V004" && f.rule == "equal-priority-ambiguity")
+        .expect("expected V004 equal-priority ambiguity between Exact and HTTPS ExactOrigin");
+    let cx = amb.counterexample.as_ref().expect("expected witness");
+    assert!(cx.self_verified, "HTTPS ExactOrigin witness must self-verify");
+    assert_eq!(cx.steps[0].request.scheme(), Some("https"));
+
+    // 3. Higher-priority Exact shadows lower-priority HTTPS ExactOrigin (self-verified V002)
+    let shad_reg = MockRegistry::isolated();
+    shad_reg.add_mock(base_mock("host-exact-hi", 200, r_exact));
+    shad_reg.add_mock(base_mock("host-https-lo", 50, r_origin));
+    let shad_report = Verifier::new(&shad_reg).run();
+    let shad = shad_report
+        .findings
+        .iter()
+        .find(|f| f.code == "V002" && f.subject == "host-https-lo")
+        .expect("expected V002 shadowing on HTTPS ExactOrigin");
+    assert!(
+        shad.counterexample
+            .as_ref()
+            .is_some_and(|c| c.self_verified && c.steps[0].request.scheme() == Some("https"))
+    );
+
+    // 4. HostMatcher::Regex case-insensitivity: `Host: API.EXAMPLE.COM` must NOT be falsely proved UNSAT
+    let ci_reg = MockRegistry::isolated();
+    let mut r_ci = req_get(UrlPattern::exact("/v1/ci"));
+    r_ci.host = Some(HostMatcher::regex(r"^api\.example\.com$").unwrap());
+    r_ci.header_matchers.push(
+        HeaderMatcher::regex(HeaderName::from_static("host"), r"^API\.EXAMPLE\.COM$").unwrap(),
+    );
+    ci_reg.add_mock(base_mock("host-regex-ci", 100, r_ci));
+    let ci_report = Verifier::new(&ci_reg).run();
+    assert!(
+        !ci_report
+            .findings
+            .iter()
+            .any(|f| f.code == "V001" && f.subject == "host-regex-ci"),
+        "case-insensitive Host header matching HostMatcher::Regex must NOT be falsely UNSAT:\n{}",
+        ci_report.render_text()
+    );
+
+    // 5. V004 symmetry: non-permanent `lb` (`once: true`) must be skipped just like `la`
+    let sym_reg = MockRegistry::isolated();
+    sym_reg.add_mock(base_mock("perm-first", 100, req_get(UrlPattern::exact("/sym"))));
+    let mut once_second = base_mock("once-second", 100, req_get(UrlPattern::exact("/sym")));
+    once_second.once = true;
+    sym_reg.add_mock(once_second);
+    let sym_report = Verifier::new(&sym_reg).run();
+    assert!(
+        !sym_report.findings.iter().any(|f| f.code == "V004"),
+        "V004 must skip non-permanent lb symmetrically with la:\n{}",
+        sym_report.render_text()
+    );
+}
+
+#[test]
+fn sfa_anchored_regex_crlf_glob_escapes_named_captures_and_hopcroft_minimization() {
+    // 1. `from_anchored_regex("^foo$")` strips outer anchors cleanly
+    let anchored = Sfa::from_anchored_regex("^foo$", 4096).unwrap();
+    assert!(anchored.accepts("foo"));
+    assert!(!anchored.accepts("xfoo"));
+    assert!(!anchored.accepts("foox"));
+
+    // 2. CRLF multiline anchors match `\r\n` as well as `\n`
+    let crlf = Sfa::from_regex(r"(?mR)^foo$", 4096).unwrap();
+    assert!(crlf.accepts("foo"));
+    assert!(crlf.accepts("a\r\nfoo\r\nb"));
+    assert!(crlf.accepts("a\nfoo\nb"));
+    assert!(crlf.accepts("foo\r\n"));
+    assert!(!crlf.accepts("afoo"));
+
+    // 3. `parse_glob_class`: escapes, inverted range rejection, full UTF-8 negation
+    let esc_glob = Sfa::from_glob(r"[\]]", 4096).unwrap();
+    assert!(esc_glob.accepts("]"));
+    assert!(!esc_glob.accepts("a"));
+
+    let inv_glob = Sfa::from_glob("[z-a]", 4096);
+    assert!(inv_glob.is_err(), "inverted glob range [z-a] must be rejected");
+
+    let neg_glob = Sfa::from_glob("[!a]", 4096).unwrap();
+    assert!(!neg_glob.accepts("a"));
+    assert!(neg_glob.accepts("b"));
+    assert!(neg_glob.accepts("é"), "negated glob class must accept UTF-8 scalars");
+    assert!(!neg_glob.accepts("bb"));
+
+    // 4. `extract_named_capture_patterns`: `(?<name>...)`, `(?P<name>...)`, `[)]`, nested groups
+    let caps = ferrimock_verify::sfa::extract_named_capture_patterns(
+        r"^/([)])/(?<id>[0-9]+)/(?P<tok>[^/)]+)/(?<outer>a(?<inner>[a-z]+))$",
+    );
+    assert_eq!(caps.get("id").map(String::as_str), Some("^(?:[0-9]+)$"));
+    assert_eq!(caps.get("tok").map(String::as_str), Some("^(?:[^/)]+)$"));
+    assert_eq!(
+        caps.get("outer").map(String::as_str),
+        Some("^(?:a(?<inner>[a-z]+))$")
+    );
+    assert_eq!(caps.get("inner").map(String::as_str), Some("^(?:[a-z]+)$"));
+
+    // 5. Hopcroft minimization keeps chained unions compact
+    let mut unioned = Sfa::empty();
+    for i in 0..80 {
+        let lit = Sfa::literal(&format!("/api/v1/resource-{i:03}/items"));
+        unioned = unioned.union(&lit, 4096).unwrap();
+    }
+    assert!(unioned.accepts("/api/v1/resource-000/items"));
+    assert!(unioned.accepts("/api/v1/resource-079/items"));
+    assert!(!unioned.accepts("/api/v1/resource-080/items"));
+    // Shared prefix `/api/v1/resource-` + 3 digits + shared suffix `/items` minimizes dramatically!
+    assert!(
+        unioned.state_count() < 120,
+        "expected Hopcroft minimization to keep chained union compact, got {} states",
+        unioned.state_count()
+    );
+
+    // 6. Larger bounded repeat (`MAX_REPEAT_EXPAND >= 1024`)
+    let rep = Sfa::from_anchored_regex("a{0,512}", 4096).unwrap();
+    assert!(rep.accepts(&"a".repeat(512)));
+    assert!(!rep.accepts(&"a".repeat(513)));
+}
+
+#[test]
+fn json_tree_subset_avoiding_and_cross_domain_json_byte_regex() {
+    use ferrimock_verify::lattice::JsonTree;
+    use std::collections::BTreeMap;
+
+    // 1. `StringLang("^a$") ⊆ Exact("a")` returns `true`
+    let sl_exact = JsonTree::StringLang(Box::new(Sfa::from_regex("^a$", 4096).unwrap()));
+    let sl_two = JsonTree::StringLang(Box::new(Sfa::from_regex("^(a|b)$", 4096).unwrap()));
+    let exact_a = JsonTree::Exact(json!("a"));
+    assert!(sl_exact.is_subset_of(&exact_a, 4096).unwrap());
+    assert!(!sl_two.is_subset_of(&exact_a, 4096).unwrap());
+
+    // 2. Recursive `synthesize_avoiding` into nested objects with multiple avoids
+    let mut inner_self = BTreeMap::new();
+    inner_self.insert(
+        "k".to_string(),
+        JsonTree::StringLang(Box::new(Sfa::from_regex("^[a-c]$", 4096).unwrap())),
+    );
+    let mut outer_self = BTreeMap::new();
+    outer_self.insert("nested".to_string(), JsonTree::Object(inner_self));
+    let self_tree = JsonTree::Object(outer_self);
+
+    let avoid_a = JsonTree::from_path_constraint("$.nested.k", &json!("a"), false, 4096).unwrap();
+    let avoid_b = JsonTree::from_path_constraint("$.nested.k", &json!("b"), false, 4096).unwrap();
+    let witness = self_tree
+        .synthesize_avoiding(&[avoid_a.clone(), avoid_b.clone()])
+        .expect("expected nested witness avoiding both 'a' and 'b'");
+    assert!(self_tree.matches_value(&witness));
+    assert!(!avoid_a.matches_value(&witness));
+    assert!(!avoid_b.matches_value(&witness));
+    assert_eq!(witness["nested"]["k"], json!("c"));
+
+    // 3. `BodyMatcher::All([JsonEquals(1), Contains("hello")])` is caught as UNSAT (not dropped!)
+    let reg = MockRegistry::isolated();
+    let mut r_unsat = req_post(UrlPattern::exact("/api/cross-unsat"));
+    r_unsat.body_matcher = Some(BodyMatcher::all(vec![
+        BodyMatcher::json_equals(json!(1)),
+        BodyMatcher::contains("hello"),
+    ]));
+    reg.add_mock(base_mock("cross-json-byte-unsat", 100, r_unsat));
+
+    // 4. `BodyMatcher::All([JsonPath("$.a", 1), Regex("foo")])` returns Unchecked(CrossDomainJsonByteRegex)
+    let mut r_unch = req_post(UrlPattern::exact("/api/cross-unchecked"));
+    r_unch.body_matcher = Some(BodyMatcher::all(vec![
+        BodyMatcher::json_path("$.a", json!(1)),
+        BodyMatcher::regex("foo").unwrap(),
+    ]));
+    reg.add_mock(base_mock("cross-json-byte-unchecked", 100, r_unch));
+
+    let report = Verifier::new(&reg).run();
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|f| f.code == "V001" && f.subject == "cross-json-byte-unsat"),
+        "expected V001 on JsonEquals(1) + Contains(\"hello\"):\n{}",
+        report.render_text()
+    );
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|f| f.code == "U003"
+                && f.verdict == FindingVerdict::Unchecked
+                && f.subject == "cross-json-byte-unchecked"),
+        "expected U003 CrossDomainJsonByteRegex on JsonPath + Regex:\n{}",
+        report.render_text()
+    );
+}
+
+#[test]
+fn repro_sanitization_header_casing_bodyless_fetch_deterministic_har_and_report_rendering() {
+    use ferrimock_verify::report::CheckReport;
+    use ferrimock_verify::verdict::{
+        CheckCategory, CheckFinding, ConcreteRequest, Counterexample, TraceStep,
+    };
+
+    let mut req_get_with_headers = ConcreteRequest::new(
+        "GET",
+        "https://api.example.com:443/search?a%20b=hello%20world",
+    );
+    req_get_with_headers.host = Some("api.example.com:443".to_string());
+    req_get_with_headers
+        .headers
+        .push(("Authorization".to_string(), "Bearer tok".to_string()));
+    req_get_with_headers.body = Some(String::new());
+
+    let mut req_step2 = ConcreteRequest::new("POST", "/submit");
+    req_step2.body = Some(r#"{"ok":true}"#.to_string());
+
+    let cx = Counterexample {
+        summary: "Line1\nINJECTED_CMD\rLine3".to_string(),
+        steps: vec![
+            TraceStep {
+                request: req_get_with_headers,
+                advance_clock_ms: Some(600_000),
+                expected_note: Some("exp\ninjected".to_string()),
+                actual_note: Some("act\rinjected".to_string()),
+            },
+            TraceStep {
+                request: req_step2,
+                advance_clock_ms: Some(1_500),
+                expected_note: None,
+                actual_note: None,
+            },
+        ],
+        loop_start: None,
+        self_verified: true,
+        timeline_ascii: Some("t=0ms   GET /search\nt=1500ms POST /submit".to_string()),
+    };
+
+    let violated_finding = CheckFinding {
+        code: "V002".to_string(),
+        rule: "shadowed-mock".to_string(),
+        category: CheckCategory::Routing,
+        severity: DiagnosticSeverity::Error,
+        verdict: FindingVerdict::Violated,
+        subject: "dead\nmock".to_string(),
+        message: "mock is dead".to_string(),
+        location: Some("mocks/api.yaml".to_string()),
+        fix_hint: None,
+        counterexample: Some(cx),
+    };
+
+    let report = CheckReport::from_parts(vec![violated_finding], 1, 0, 12, &CheckConfig::default());
+
+    // 1. `render_text()` renders `timeline_ascii` indented
+    let text = report.render_text();
+    assert!(text.contains("timeline:"), "expected timeline header:\n{text}");
+    assert!(
+        text.contains("      t=0ms   GET /search"),
+        "expected indented timeline lines:\n{text}"
+    );
+
+    // 2. `export_curl`: sanitizes newlines, skips `--data-raw` on empty GET body, skips 10-min `sleep`
+    let curl = export_repro(&report, ReproFormat::Curl, Some("http://localhost:3000"));
+    assert!(
+        !curl.lines().any(|l| l == "INJECTED_CMD"),
+        "newline injection must not escape bash comment:\n{curl}"
+    );
+    assert!(
+        !curl.contains("sleep 600"),
+        "must not emit 600s sleep in curl script:\n{curl}"
+    );
+    assert!(
+        curl.contains("sleep 1.500"),
+        "should still emit short sleep <= 5000ms:\n{curl}"
+    );
+    let get_line = curl
+        .lines()
+        .find(|l| l.contains("curl -sS -X 'GET'"))
+        .expect("expected GET curl line");
+    assert!(
+        !get_line.contains("--data-raw"),
+        "GET with empty body must not send --data-raw:\n{get_line}"
+    );
+
+    // 3. `export_vitest`: sanitizes newlines, no `body:` on GET, no 600s `setTimeout`, loads location, real asserts
+    let vitest = export_repro(&report, ReproFormat::Vitest, Some("http://localhost:3000"));
+    assert!(
+        !vitest.lines().any(|l| l.trim() == "INJECTED_CMD"),
+        "newline injection must not escape JS comment:\n{vitest}"
+    );
+    assert!(
+        !vitest.contains("setTimeout(r, 600000)"),
+        "must not emit 600s setTimeout:\n{vitest}"
+    );
+    assert!(vitest.contains("loadMockFile(\"mocks/api.yaml\")"));
+    assert!(!vitest.contains(".toBeDefined()"));
+    // First fetch (GET) must not contain `body:` before `res1`
+    let first_fetch_section = vitest.split("const res1").next().unwrap();
+    assert!(
+        !first_fetch_section.contains("body:"),
+        "GET fetch in vitest must never attach body:\n{first_fetch_section}"
+    );
+
+    // 4. `export_rust`: lowercases header names, passes scheme, sanitizes comments, emits real `assert!`
+    let rust = export_repro(&report, ReproFormat::Rust, None);
+    assert!(
+        !rust.lines().any(|l| l.trim() == "INJECTED_CMD"),
+        "newline injection must not escape Rust doc comment:\n{rust}"
+    );
+    assert!(
+        rust.contains(r#"HeaderName::from_bytes("authorization".as_bytes())"#),
+        "header name must be lowercased in export_rust:\n{rust}"
+    );
+    assert!(
+        !rust.contains(r#"HeaderName::from_bytes("Authorization".as_bytes())"#),
+        "uppercase header name would panic at runtime:\n{rust}"
+    );
+    assert!(rust.contains(r#".with_scheme("https")"#));
+    assert!(rust.contains("assert!("));
+    assert!(!rust.contains("let _matched_0"));
+
+    // 5. `export_har`: deterministic timestamps + URL-decoded queryString
+    let har_str = export_repro(&report, ReproFormat::Har, Some("http://localhost:3000"));
+    let har: Value = serde_json::from_str(&har_str).unwrap();
+    let entries = har["log"]["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0]["startedDateTime"], "2025-01-01T00:10:00.000Z");
+    assert_eq!(entries[1]["startedDateTime"], "2025-01-01T00:10:01.500Z");
+    assert_eq!(entries[0]["request"]["queryString"][0]["name"], "a b");
+    assert_eq!(
+        entries[0]["request"]["queryString"][0]["value"],
+        "hello world"
+    );
+
+    // 6. `report.rs`: Info-severity Violated finding (like V036) passes `is_ok()` AND `to_junit_xml()`!
+    let info_only_finding = CheckFinding {
+        code: "V036".to_string(),
+        rule: "tautological-guard".to_string(),
+        category: CheckCategory::Machine,
+        severity: DiagnosticSeverity::Info,
+        verdict: FindingVerdict::Violated,
+        subject: "order.draft".to_string(),
+        message: "guard is always true".to_string(),
+        location: None,
+        fix_hint: None,
+        counterexample: None,
+    };
+    let info_report =
+        CheckReport::from_parts(vec![info_only_finding], 1, 0, 5, &CheckConfig::default());
+    assert!(info_report.is_ok(), "Info-severity finding must not fail is_ok()");
+    let junit = info_report.to_junit_xml();
+    assert!(
+        junit.contains("failures=\"0\""),
+        "JUnit XML must match is_ok() with failures=\"0\" for Info findings:\n{junit}"
+    );
+    assert!(
+        !junit.contains("<failure"),
+        "Info finding must not emit <failure> in JUnit XML:\n{junit}"
+    );
+    assert!(
+        junit.contains("<system-out>guard is always true</system-out>"),
+        "Info finding should emit <system-out> in JUnit XML:\n{junit}"
+    );
+}
+
+#[test]
+fn offline_verifier_emits_u090_for_online_categories_and_deduplicates_serve_behaviours() {
+    use ferrimock::config::MockCollectionConfig;
+    use ferrimock_verify::verdict::CheckCategory;
+
+    // 1. Requesting online/trace-only categories in offline `Verifier::run()` emits U090
+    let registry = MockRegistry::isolated();
+    let cfg = CheckConfig::default().with_rules(vec![
+        CheckCategory::Ai,
+        CheckCategory::Trace,
+        CheckCategory::Differential,
+        CheckCategory::Linearizability,
+    ]);
+    let report = Verifier::new(&registry).with_config(cfg).run();
+    assert_eq!(report.unchecked_count, 4);
+    for cat in [
+        CheckCategory::Ai,
+        CheckCategory::Trace,
+        CheckCategory::Differential,
+        CheckCategory::Linearizability,
+    ] {
+        assert!(
+            report.findings.iter().any(|f| {
+                f.code == "U090"
+                    && f.verdict == FindingVerdict::Unchecked
+                    && f.category == cat
+            }),
+            "expected U090 finding for {cat}, got:\n{}",
+            report.render_text()
+        );
+    }
+
+    // 2. Duplicate identical `serve:` behaviours across collections do not emit duplicate V023 findings
+    let openapi = r#"
+openapi: 3.0.3
+info:
+  title: Items
+  version: "1.0.0"
+paths:
+  /items/{id}:
+    get:
+      operationId: getItem
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: ok
+        "404":
+          description: not found
+"#;
+    let col_yaml = r"
+mocks:
+  - id: rest-a
+    match:
+      url: /items
+    serve:
+      protocol: rest
+      behaviour:
+        soft_delete: true
+        validate: strict
+  - id: rest-b
+    match:
+      url: /items
+    serve:
+      protocol: rest
+      behaviour:
+        soft_delete: true
+        validate: strict
+";
+    let col: MockCollectionConfig = serde_yaml_ng::from_str(col_yaml).unwrap();
+    let dedup_report = Verifier::new(&registry)
+        .with_openapi_str(openapi)
+        .unwrap()
+        .with_collection_config(col.clone())
+        .with_collection_config(col)
+        .run();
+    let soft_delete_count = dedup_report
+        .findings
+        .iter()
+        .filter(|f| f.code == "V023" && f.subject.contains("soft_delete"))
+        .count();
+    assert_eq!(
+        soft_delete_count,
+        1,
+        "identical serve behaviours must be deduplicated cleanly:\n{}",
+        dedup_report.render_text()
+    );
+}

@@ -10,7 +10,8 @@
 //! `AiTextPattern`, and JSON Schema `pattern` + length bounds) lowers directly
 //! into this exact engine.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::OnceLock;
 
 use ferrimock::types::{
     AiStringPattern, AiTextPattern, HeaderMatchPattern, HostMatcher, McpPattern, QueryMatchPattern,
@@ -26,7 +27,7 @@ use crate::verdict::UncheckedReason;
 pub const DEFAULT_MAX_DFA_STATES: usize = 16_384;
 
 /// Maximum expanded finite repetition count before hitting the state cap.
-const MAX_REPEAT_EXPAND: u32 = 256;
+const MAX_REPEAT_EXPAND: u32 = 1024;
 
 // ============================================================================
 // ByteSet: O(1) 256-bit predicate over bytes 0..=255
@@ -205,6 +206,25 @@ impl ByteSet {
     #[must_use]
     pub const fn has_ascii(&self) -> bool {
         self.0[0] != 0 || self.0[1] != 0
+    }
+
+    /// Exact preimage of `self` under `u8::to_ascii_lowercase`:
+    /// returns the set of raw bytes `b` such that `b.to_ascii_lowercase()` is in `self`.
+    #[must_use]
+    pub fn preimage_ascii_lowercase(self) -> Self {
+        let mut out = self;
+        for lower in b'a'..=b'z' {
+            let upper = lower.to_ascii_uppercase();
+            if self.contains(lower) {
+                out.insert(upper);
+            } else {
+                // Clear `upper` since `upper.to_ascii_lowercase() == lower` is not in `self`.
+                if let Some(word) = out.0.get_mut((upper >> 6) as usize) {
+                    *word &= !(1u64 << (upper & 63));
+                }
+            }
+        }
+        out
     }
 }
 
@@ -443,11 +463,52 @@ impl RegAst {
     }
 
     /// Lower an anchored Rust `regex` string (full-string semantics).
+    ///
+    /// Strips outer `^`/`$` anchors (`Look::Start`/`Look::End`) so patterns like
+    /// `"^foo$"` compile cleanly alongside unanchored fragments like `"foo"`.
     pub fn from_anchored_regex(pattern: &str) -> Result<Self, UncheckedReason> {
         let hir = regex_syntax::Parser::new()
             .parse(pattern)
             .map_err(|_| UncheckedReason::UnsupportedRegexFeature("invalid-regex-syntax"))?;
-        lower_hir_anchored(&hir)
+        lower_hir_anchored_top(&hir)
+    }
+
+    /// Compute the exact AST preimage under `str::to_ascii_lowercase` (for matching
+    /// raw case-variant spellings against a normalized lowercase regex).
+    #[must_use]
+    pub fn preimage_ascii_lowercase(&self) -> Self {
+        match self {
+            Self::Empty => Self::Empty,
+            Self::Epsilon => Self::Epsilon,
+            Self::CharSet(bs) => {
+                let pre = bs.preimage_ascii_lowercase();
+                if pre.is_empty() {
+                    Self::Empty
+                } else {
+                    Self::CharSet(pre)
+                }
+            }
+            Self::Concat(parts) => {
+                Self::Concat(parts.iter().map(Self::preimage_ascii_lowercase).collect())
+            }
+            Self::Alt(branches) => {
+                Self::Alt(branches.iter().map(Self::preimage_ascii_lowercase).collect())
+            }
+            Self::Repeat { inner, min, max } => Self::Repeat {
+                inner: Box::new(inner.preimage_ascii_lowercase()),
+                min: *min,
+                max: *max,
+            },
+            Self::Inter(a, b) => Self::Inter(
+                Box::new(a.preimage_ascii_lowercase()),
+                Box::new(b.preimage_ascii_lowercase()),
+            ),
+            Self::Compl(inner) => Self::Compl(Box::new(inner.preimage_ascii_lowercase())),
+            Self::Diff(a, b) => Self::Diff(
+                Box::new(a.preimage_ascii_lowercase()),
+                Box::new(b.preimage_ascii_lowercase()),
+            ),
+        }
     }
 
     /// Lower a `globset` glob pattern (default `literal_separator = false` semantics).
@@ -465,12 +526,14 @@ enum AnchorKind {
     None,
     Text,
     LineLF,
+    LineCRLF,
 }
 
 fn leading_anchor(hir: &Hir) -> Option<AnchorKind> {
     match hir.kind() {
         HirKind::Look(Look::Start) => Some(AnchorKind::Text),
-        HirKind::Look(Look::StartLF | Look::StartCRLF) => Some(AnchorKind::LineLF),
+        HirKind::Look(Look::StartLF) => Some(AnchorKind::LineLF),
+        HirKind::Look(Look::StartCRLF) => Some(AnchorKind::LineCRLF),
         _ => None,
     }
 }
@@ -478,7 +541,8 @@ fn leading_anchor(hir: &Hir) -> Option<AnchorKind> {
 fn trailing_anchor(hir: &Hir) -> Option<AnchorKind> {
     match hir.kind() {
         HirKind::Look(Look::End) => Some(AnchorKind::Text),
-        HirKind::Look(Look::EndLF | Look::EndCRLF) => Some(AnchorKind::LineLF),
+        HirKind::Look(Look::EndLF) => Some(AnchorKind::LineLF),
+        HirKind::Look(Look::EndCRLF) => Some(AnchorKind::LineCRLF),
         _ => None,
     }
 }
@@ -549,6 +613,23 @@ fn lower_hir_unanchored(hir: &Hir) -> Result<RegAst, UncheckedReason> {
                         ]),
                     ]));
                 }
+                AnchorKind::LineCRLF => {
+                    seq.push(RegAst::Alt(vec![
+                        RegAst::Epsilon,
+                        RegAst::Concat(vec![
+                            RegAst::any_utf8_star(),
+                            RegAst::literal("\r\n"),
+                        ]),
+                        RegAst::Concat(vec![
+                            RegAst::any_utf8_star(),
+                            RegAst::CharSet(ByteSet::single(b'\n')),
+                        ]),
+                        RegAst::Concat(vec![
+                            RegAst::any_utf8_star(),
+                            RegAst::CharSet(ByteSet::single(b'\r')),
+                        ]),
+                    ]));
+                }
                 AnchorKind::None => {
                     seq.push(RegAst::any_utf8_star());
                 }
@@ -565,6 +646,23 @@ fn lower_hir_unanchored(hir: &Hir) -> Result<RegAst, UncheckedReason> {
                         RegAst::Epsilon,
                         RegAst::Concat(vec![
                             RegAst::CharSet(ByteSet::single(b'\n')),
+                            RegAst::any_utf8_star(),
+                        ]),
+                    ]));
+                }
+                AnchorKind::LineCRLF => {
+                    seq.push(RegAst::Alt(vec![
+                        RegAst::Epsilon,
+                        RegAst::Concat(vec![
+                            RegAst::literal("\r\n"),
+                            RegAst::any_utf8_star(),
+                        ]),
+                        RegAst::Concat(vec![
+                            RegAst::CharSet(ByteSet::single(b'\n')),
+                            RegAst::any_utf8_star(),
+                        ]),
+                        RegAst::Concat(vec![
+                            RegAst::CharSet(ByteSet::single(b'\r')),
                             RegAst::any_utf8_star(),
                         ]),
                     ]));
@@ -591,6 +689,49 @@ fn lower_hir_unanchored(hir: &Hir) -> Result<RegAst, UncheckedReason> {
                 RegAst::any_utf8_star(),
             ]))
         }
+    }
+}
+
+fn lower_hir_anchored_top(hir: &Hir) -> Result<RegAst, UncheckedReason> {
+    match hir.kind() {
+        HirKind::Capture(cap) => lower_hir_anchored_top(&cap.sub),
+        HirKind::Alternation(branches) => {
+            let mut alts = Vec::with_capacity(branches.len());
+            for b in branches {
+                alts.push(lower_hir_anchored_top(b)?);
+            }
+            Ok(RegAst::Alt(alts))
+        }
+        HirKind::Concat(parts) => {
+            let mut slice = parts.as_slice();
+            while let Some(first) = slice.first() {
+                if matches!(first.kind(), HirKind::Look(Look::Start)) {
+                    slice = slice.get(1..).unwrap_or(&[]);
+                } else {
+                    break;
+                }
+            }
+            while let Some(last) = slice.last() {
+                if matches!(last.kind(), HirKind::Look(Look::End)) {
+                    slice = slice.get(..slice.len().saturating_sub(1)).unwrap_or(&[]);
+                } else {
+                    break;
+                }
+            }
+            match slice {
+                [] => Ok(RegAst::Epsilon),
+                [only] => lower_hir_anchored_top(only),
+                _ => {
+                    let mut seq = Vec::with_capacity(slice.len());
+                    for p in slice {
+                        seq.push(lower_hir_anchored(p)?);
+                    }
+                    Ok(RegAst::Concat(seq))
+                }
+            }
+        }
+        HirKind::Look(Look::Start | Look::End) => Ok(RegAst::Epsilon),
+        _ => lower_hir_anchored(hir),
     }
 }
 
@@ -809,6 +950,21 @@ fn parse_glob_seq(
     Ok((ast, i))
 }
 
+fn read_glob_class_char(chars: &[char], idx: usize) -> Result<(char, usize), UncheckedReason> {
+    match chars.get(idx) {
+        Some(&'\\') => match chars.get(idx + 1) {
+            Some(&escaped) => Ok((escaped, idx + 2)),
+            None => Err(UncheckedReason::UnsupportedRegexFeature(
+                "unclosed-glob-class",
+            )),
+        },
+        Some(&ch) => Ok((ch, idx + 1)),
+        None => Err(UncheckedReason::UnsupportedRegexFeature(
+            "unclosed-glob-class",
+        )),
+    }
+}
+
 fn parse_glob_class(chars: &[char], start: usize) -> Result<(RegAst, usize), UncheckedReason> {
     let mut i = start;
     let negated = matches!(chars.get(i), Some('!' | '^'));
@@ -816,39 +972,66 @@ fn parse_glob_class(chars: &[char], start: usize) -> Result<(RegAst, usize), Unc
         i += 1;
     }
 
-    let mut bs = ByteSet::EMPTY;
+    let mut ascii_bs = ByteSet::EMPTY;
+    let mut extra_alts: Vec<RegAst> = Vec::new();
     let mut first = true;
     while let Some(&ch) = chars.get(i) {
         if ch == ']' && !first {
-            let final_bs = if negated {
-                // Negated class over ASCII bytes (`0x00..=0x7F`)
-                ByteSet::range(0x00, 0x7F).difference(bs)
+            let positive_ast = if extra_alts.is_empty() {
+                if ascii_bs.is_empty() {
+                    RegAst::Empty
+                } else {
+                    RegAst::CharSet(ascii_bs)
+                }
             } else {
-                bs
+                if !ascii_bs.is_empty() {
+                    extra_alts.push(RegAst::CharSet(ascii_bs));
+                }
+                RegAst::Alt(extra_alts)
             };
-            return Ok((RegAst::CharSet(final_bs), i + 1));
+
+            let final_ast = if negated {
+                // Complement over full valid UTF-8 scalar values (1-to-4-byte sequences).
+                RegAst::Diff(Box::new(RegAst::any_utf8_char()), Box::new(positive_ast))
+            } else {
+                positive_ast
+            };
+            return Ok((final_ast, i + 1));
         }
         first = false;
-        if !ch.is_ascii() {
-            return Err(UncheckedReason::UnsupportedRegexFeature(
-                "non-ascii-glob-class",
-            ));
-        }
-        let lo = ch as u8;
-        if chars.get(i + 1) == Some(&'-')
-            && let Some(&end_ch) = chars.get(i + 2)
-            && end_ch != ']'
+        let (lo_ch, after_lo) = read_glob_class_char(chars, i)?;
+        if chars.get(after_lo) == Some(&'-')
+            && chars.get(after_lo + 1).is_some_and(|&c| c != ']')
         {
-            if !end_ch.is_ascii() {
+            let (hi_ch, after_hi) = read_glob_class_char(chars, after_lo + 1)?;
+            if lo_ch > hi_ch {
                 return Err(UncheckedReason::UnsupportedRegexFeature(
-                    "non-ascii-glob-class",
+                    "inverted-glob-class-range",
                 ));
             }
-            bs = bs.union(ByteSet::range(lo, end_ch as u8));
-            i += 3;
+            for seq in Utf8Sequences::new(lo_ch, hi_ch) {
+                let slices = seq.as_slice();
+                if slices.len() == 1
+                    && let Some(r) = slices.first()
+                {
+                    ascii_bs = ascii_bs.union(ByteSet::range(r.start, r.end));
+                } else {
+                    let mut parts = Vec::with_capacity(slices.len());
+                    for r in slices {
+                        parts.push(RegAst::CharSet(ByteSet::range(r.start, r.end)));
+                    }
+                    extra_alts.push(RegAst::Concat(parts));
+                }
+            }
+            i = after_hi;
         } else {
-            bs.insert(lo);
-            i += 1;
+            if lo_ch.is_ascii() {
+                ascii_bs.insert(lo_ch as u8);
+            } else {
+                let mut buf = [0u8; 4];
+                extra_alts.push(RegAst::literal(lo_ch.encode_utf8(&mut buf)));
+            }
+            i = after_lo;
         }
     }
 
@@ -1089,25 +1272,54 @@ impl Nfa {
             }
         }
     }
+}
 
-    fn eps_closure(&self, seeds: &[usize]) -> Vec<usize> {
-        let mut visited = BTreeSet::new();
-        let mut stack: Vec<usize> = Vec::with_capacity(seeds.len());
+struct EpsWorkspace {
+    visited: Vec<bool>,
+    stack: Vec<usize>,
+}
+
+impl EpsWorkspace {
+    fn new(nfa_states: usize) -> Self {
+        Self {
+            visited: vec![false; nfa_states],
+            stack: Vec::new(),
+        }
+    }
+}
+
+impl Nfa {
+    fn eps_closure_with(&self, seeds: &[usize], ws: &mut EpsWorkspace) -> Vec<usize> {
+        let mut out = Vec::with_capacity(seeds.len());
         for &s in seeds {
-            if visited.insert(s) {
-                stack.push(s);
+            if let Some(slot) = ws.visited.get_mut(s)
+                && !*slot
+            {
+                *slot = true;
+                ws.stack.push(s);
+                out.push(s);
             }
         }
-        while let Some(u) = stack.pop() {
+        while let Some(u) = ws.stack.pop() {
             if let Some(edges) = self.eps.get(u) {
                 for &v in edges {
-                    if visited.insert(v) {
-                        stack.push(v);
+                    if let Some(slot) = ws.visited.get_mut(v)
+                        && !*slot
+                    {
+                        *slot = true;
+                        ws.stack.push(v);
+                        out.push(v);
                     }
                 }
             }
         }
-        visited.into_iter().collect()
+        for &s in &out {
+            if let Some(slot) = ws.visited.get_mut(s) {
+                *slot = false;
+            }
+        }
+        out.sort_unstable();
+        out
     }
 }
 
@@ -1151,9 +1363,18 @@ impl Sfa {
         }
     }
 
-    /// Universal valid UTF-8 language ($\Sigma_{\text{UTF-8}}^*$, exact 9-state RFC 3629 DFA).
+    /// Universal valid UTF-8 language ($\Sigma_{\text{UTF-8}}^*$, cached exact 9-state RFC 3629 DFA).
     #[must_use]
     pub fn all_utf8() -> Self {
+        Self::all_utf8_ref().clone()
+    }
+
+    fn all_utf8_ref() -> &'static Self {
+        static ALL_UTF8_SFA: OnceLock<Sfa> = OnceLock::new();
+        ALL_UTF8_SFA.get_or_init(Self::build_all_utf8)
+    }
+
+    fn build_all_utf8() -> Self {
         let preds = [
             ByteSet::range(0x00, 0x7F),
             ByteSet::range(0x80, 0x8F),
@@ -1288,7 +1509,8 @@ impl Sfa {
         max_states: usize,
     ) -> Result<Self, UncheckedReason> {
         let num_classes = partition.len();
-        let start_set = nfa.eps_closure(&[nfa_start]);
+        let mut eps_ws = EpsWorkspace::new(nfa.eps.len());
+        let start_set = nfa.eps_closure_with(&[nfa_start], &mut eps_ws);
 
         let mut state_map: FxHashMap<Vec<usize>, usize> = FxHashMap::default();
         let mut worklist: VecDeque<(usize, Vec<usize>)> = VecDeque::new();
@@ -1317,7 +1539,7 @@ impl Sfa {
                 let next_set = if move_buf.is_empty() {
                     Vec::new()
                 } else {
-                    nfa.eps_closure(&move_buf)
+                    nfa.eps_closure_with(&move_buf, &mut eps_ws)
                 };
 
                 let next_id = if let Some(&existing) = state_map.get(&next_set) {
@@ -1341,13 +1563,18 @@ impl Sfa {
         }
 
         let num_states = accept.len();
-        Ok(Self {
+        let dfa = Self {
             partition,
             num_states,
             start: 0,
             accept,
             transitions,
-        })
+        };
+        if dfa.num_states > 16 {
+            Ok(dfa.minimize())
+        } else {
+            Ok(dfa)
+        }
     }
 
     /// Number of states in this DFA.
@@ -1412,8 +1639,275 @@ impl Sfa {
         for a in &mut flipped.accept {
             *a = !*a;
         }
-        // Intersect with valid UTF-8 so complement never accepts invalid byte sequences.
-        flipped.intersect(&Self::all_utf8(), max_states)
+        // Intersect with cached valid UTF-8 DFA so complement never accepts invalid byte sequences.
+        flipped.intersect(Self::all_utf8_ref(), max_states)
+    }
+
+    /// Hopcroft DFA state minimization with minterm column compaction.
+    ///
+    /// Computes the unique minimal total DFA recognizing the exact same language
+    /// $L(\text{self})$, and merges minterm classes with identical transition columns.
+    #[must_use]
+    pub fn minimize(&self) -> Self {
+        let num_classes = self.partition.len();
+        if self.num_states <= 1 || num_classes == 0 {
+            return self.clone();
+        }
+
+        // 1. Reachability pass from `self.start`.
+        let mut old_to_reach: Vec<Option<usize>> = vec![None; self.num_states];
+        let mut reachable: Vec<usize> = Vec::with_capacity(self.num_states);
+        let mut bfs = VecDeque::new();
+        if let Some(slot) = old_to_reach.get_mut(self.start) {
+            *slot = Some(0);
+        }
+        reachable.push(self.start);
+        bfs.push_back(self.start);
+
+        while let Some(u) = bfs.pop_front() {
+            for cid in 0..num_classes {
+                if let Some(&v) = self.transitions.get(u * num_classes + cid)
+                    && let Some(slot) = old_to_reach.get_mut(v)
+                    && slot.is_none()
+                {
+                    let rid = reachable.len();
+                    *slot = Some(rid);
+                    reachable.push(v);
+                    bfs.push_back(v);
+                }
+            }
+        }
+
+        let r_count = reachable.len();
+        let mut accepting = Vec::new();
+        let mut non_accepting = Vec::new();
+        for (rid, &old_s) in reachable.iter().enumerate() {
+            if self.accept.get(old_s).copied().unwrap_or(false) {
+                accepting.push(rid);
+            } else {
+                non_accepting.push(rid);
+            }
+        }
+
+        if accepting.is_empty() {
+            return Self::empty();
+        }
+        if non_accepting.is_empty() {
+            return Self {
+                partition: MintermPartition::trivial(),
+                num_states: 1,
+                start: 0,
+                accept: vec![true],
+                transitions: vec![0],
+            };
+        }
+
+        // 2. Build compact transition table + inverse adjacency over reachable states.
+        let mut r_trans = vec![0usize; r_count * num_classes];
+        let mut inv: Vec<Vec<usize>> = vec![Vec::new(); r_count * num_classes];
+        for (u, &old_u) in reachable.iter().enumerate() {
+            for cid in 0..num_classes {
+                let old_v = self
+                    .transitions
+                    .get(old_u * num_classes + cid)
+                    .copied()
+                    .unwrap_or(self.start);
+                let v = old_to_reach.get(old_v).copied().flatten().unwrap_or(0);
+                if let Some(slot) = r_trans.get_mut(u * num_classes + cid) {
+                    *slot = v;
+                }
+                if let Some(preds) = inv.get_mut(v * num_classes + cid) {
+                    preds.push(u);
+                }
+            }
+        }
+
+        // 3. Hopcroft partition refinement.
+        let mut state_block = vec![0usize; r_count];
+        for &s in &non_accepting {
+            if let Some(slot) = state_block.get_mut(s) {
+                *slot = 1;
+            }
+        }
+        let initial_smaller = usize::from(non_accepting.len() < accepting.len());
+        let mut blocks: Vec<Vec<usize>> = vec![accepting, non_accepting];
+        let mut worklist: Vec<usize> = vec![initial_smaller];
+        let mut seen_stamp: Vec<u32> = vec![0; r_count];
+        let mut stamp: u32 = 0;
+        let mut block_hits: Vec<Vec<usize>> = vec![Vec::new(); 2];
+        let mut touched_blocks: Vec<usize> = Vec::new();
+
+        while let Some(splitter_id) = worklist.pop() {
+            let splitter = blocks.get(splitter_id).cloned().unwrap_or_default();
+            for cid in 0..num_classes {
+                if stamp == u32::MAX {
+                    seen_stamp.fill(0);
+                    stamp = 1;
+                } else {
+                    stamp += 1;
+                }
+                touched_blocks.clear();
+
+                for &target in &splitter {
+                    if let Some(preds) = inv.get(target * num_classes + cid) {
+                        for &pred in preds {
+                            if let Some(st_slot) = seen_stamp.get_mut(pred)
+                                && *st_slot != stamp
+                            {
+                                *st_slot = stamp;
+                                let b = state_block.get(pred).copied().unwrap_or(0);
+                                if let Some(hits) = block_hits.get_mut(b) {
+                                    if hits.is_empty() {
+                                        touched_blocks.push(b);
+                                    }
+                                    hits.push(pred);
+                                }
+                            }
+                        }
+                    }
+                }
+
+                for &b in &touched_blocks {
+                    let Some(in_x) = block_hits.get_mut(b).map(std::mem::take) else {
+                        continue;
+                    };
+                    let b_len = blocks.get(b).map_or(0, Vec::len);
+                    if in_x.len() < b_len {
+                        let out_x: Vec<usize> = blocks.get(b).map_or_default(|members| {
+                            members
+                                .iter()
+                                .copied()
+                                .filter(|&s| seen_stamp.get(s).copied().unwrap_or(0) != stamp)
+                                .collect()
+                        });
+
+                        // Keep the larger half in `b` and move the smaller half to `new_b`.
+                        // Pushing `new_b` satisfies Hopcroft's worklist invariant whether or
+                        // not `b` was already queued.
+                        let (keep, split_off) = if in_x.len() <= out_x.len() {
+                            (out_x, in_x)
+                        } else {
+                            (in_x, out_x)
+                        };
+                        let new_b = blocks.len();
+                        if let Some(slot) = blocks.get_mut(b) {
+                            *slot = keep;
+                        }
+                        for &s in &split_off {
+                            if let Some(sb) = state_block.get_mut(s) {
+                                *sb = new_b;
+                            }
+                        }
+                        blocks.push(split_off);
+                        block_hits.push(Vec::new());
+                        worklist.push(new_b);
+                    }
+                }
+            }
+        }
+
+        // 4. Reconstruct minimized DFA with start block assigned state ID `0`.
+        let num_blocks = blocks.len();
+        let start_block = state_block.first().copied().unwrap_or(0);
+        let mut block_to_new = vec![0usize; num_blocks];
+        let mut next_id = 1usize;
+        for (b, slot) in block_to_new.iter_mut().enumerate() {
+            if b == start_block {
+                *slot = 0;
+            } else {
+                *slot = next_id;
+                next_id += 1;
+            }
+        }
+
+        let mut new_accept = vec![false; num_blocks];
+        let mut new_transitions = vec![0usize; num_blocks * num_classes];
+        for (b, members) in blocks.iter().enumerate() {
+            let Some(&rep) = members.first() else {
+                continue;
+            };
+            let new_u = block_to_new.get(b).copied().unwrap_or(0);
+            let old_rep = reachable.get(rep).copied().unwrap_or(self.start);
+            if let Some(slot) = new_accept.get_mut(new_u) {
+                *slot = self.accept.get(old_rep).copied().unwrap_or(false);
+            }
+            for cid in 0..num_classes {
+                let target_r = r_trans.get(rep * num_classes + cid).copied().unwrap_or(0);
+                let target_b = state_block.get(target_r).copied().unwrap_or(0);
+                let new_v = block_to_new.get(target_b).copied().unwrap_or(0);
+                if let Some(slot) = new_transitions.get_mut(new_u * num_classes + cid) {
+                    *slot = new_v;
+                }
+            }
+        }
+
+        // 5. Compact minterm classes with identical transition columns.
+        let mut col_map: FxHashMap<Vec<usize>, usize> = FxHashMap::default();
+        let mut merged_classes: Vec<ByteSet> = Vec::new();
+        let mut rep_cids: Vec<usize> = Vec::new();
+        for cid in 0..num_classes {
+            let mut col = Vec::with_capacity(num_blocks);
+            for st in 0..num_blocks {
+                col.push(
+                    new_transitions
+                        .get(st * num_classes + cid)
+                        .copied()
+                        .unwrap_or(0),
+                );
+            }
+            let cls_bs = self
+                .partition
+                .classes
+                .get(cid)
+                .copied()
+                .unwrap_or(ByteSet::EMPTY);
+            if let Some(&merged_cid) = col_map.get(&col) {
+                if let Some(slot) = merged_classes.get_mut(merged_cid) {
+                    *slot = slot.union(cls_bs);
+                }
+            } else {
+                let merged_cid = merged_classes.len();
+                col_map.insert(col, merged_cid);
+                merged_classes.push(cls_bs);
+                rep_cids.push(cid);
+            }
+        }
+
+        let compact_num_classes = merged_classes.len();
+        let mut byte_to_class = [0u8; 256];
+        for (mcid, cls) in merged_classes.iter().enumerate() {
+            let mcid_u8 = u8::try_from(mcid).unwrap_or(0);
+            for b in 0u8..=255u8 {
+                if cls.contains(b)
+                    && let Some(slot) = byte_to_class.get_mut(usize::from(b))
+                {
+                    *slot = mcid_u8;
+                }
+            }
+        }
+        let mut compact_transitions = vec![0usize; num_blocks * compact_num_classes];
+        for st in 0..num_blocks {
+            for (mcid, &orig_cid) in rep_cids.iter().enumerate() {
+                let target = new_transitions
+                    .get(st * num_classes + orig_cid)
+                    .copied()
+                    .unwrap_or(0);
+                if let Some(slot) = compact_transitions.get_mut(st * compact_num_classes + mcid) {
+                    *slot = target;
+                }
+            }
+        }
+
+        Self {
+            partition: MintermPartition {
+                classes: merged_classes,
+                byte_to_class: Box::new(byte_to_class),
+            },
+            num_states: num_blocks,
+            start: 0,
+            accept: new_accept,
+            transitions: compact_transitions,
+        }
     }
 
     /// Exact intersection: $L(\text{self}) \cap L(\text{other})$.
@@ -1526,13 +2020,18 @@ impl Sfa {
         }
 
         let num_states = accept.len();
-        Ok(Self {
+        let dfa = Self {
             partition,
             num_states,
             start: 0,
             accept,
             transitions,
-        })
+        };
+        if dfa.num_states > 16 {
+            Ok(dfa.minimize())
+        } else {
+            Ok(dfa)
+        }
     }
 
     /// BFS shortest-witness extraction preferring printable ASCII bytes.
@@ -1758,23 +2257,60 @@ impl Sfa {
     }
 }
 
+fn has_explicit_port(host: &str) -> bool {
+    if let Some(after_bracket) = host.strip_prefix('[') {
+        after_bracket
+            .split_once(']')
+            .is_some_and(|(_, tail)| tail.starts_with(':'))
+    } else {
+        host.contains(':')
+    }
+}
+
+fn default_port_suffix_ast() -> RegAst {
+    RegAst::Alt(vec![
+        RegAst::Epsilon,
+        RegAst::literal(":80"),
+        RegAst::literal(":443"),
+    ])
+}
+
 fn host_matcher_to_ast(matcher: &HostMatcher) -> Result<RegAst, UncheckedReason> {
     match matcher {
-        HostMatcher::Exact(h) => Ok(RegAst::literal(normalize_host(h.as_str()).as_ref())),
+        HostMatcher::Exact(h) => {
+            // `HostMatcher::Exact` compares via `normalize_host(raw)`, which elides
+            // default HTTP/HTTPS/WS/WSS ports (`:80`, `:443`). Include both bare and
+            // default-port authorities so `Exact("api.example.com")` properly
+            // intersects `ExactOrigin { scheme: Some("https"), authority: "api.example.com:443" }`
+            // matching `ferrimock::types::HostMatcher::matches_request`.
+            let norm = normalize_host(h.as_str());
+            if has_explicit_port(norm.as_ref()) {
+                Ok(RegAst::literal(norm.as_ref()))
+            } else {
+                Ok(RegAst::Concat(vec![
+                    RegAst::literal(norm.as_ref()),
+                    default_port_suffix_ast(),
+                ]))
+            }
+        }
         HostMatcher::ExactOrigin { authority, .. } => {
-            // `ExactOrigin` compares port-preserving normalized authority;
-            // we also accept default-port-stripped form if equal.
+            // `ExactOrigin` compares port-preserving normalized authority verbatim.
             let preserved = normalize_host_preserving_port(authority.as_str()).into_owned();
             Ok(RegAst::literal(&preserved))
         }
         HostMatcher::Wildcard { suffix } => {
-            // Matches any non-empty subdomain prefix followed by `suffix` (e.g. `.stripe.com`).
+            // Matches any non-empty subdomain prefix followed by `suffix` (e.g. `.stripe.com`),
+            // allowing default `:80`/`:443` ports since runtime runs `normalize_host`.
             Ok(RegAst::Concat(vec![
                 RegAst::any_utf8_plus(),
                 RegAst::literal(suffix.as_str()),
+                default_port_suffix_ast(),
             ]))
         }
-        HostMatcher::Regex(re) => RegAst::from_regex(re.as_str()),
+        HostMatcher::Regex(re) => Ok(RegAst::Concat(vec![
+            RegAst::from_regex(re.as_str())?,
+            default_port_suffix_ast(),
+        ])),
         HostMatcher::AnyOf(list) => {
             let mut alts = Vec::with_capacity(list.len());
             for item in list {
@@ -1953,46 +2489,99 @@ impl OptionSfa {
 }
 
 /// Extract named capture group regexes from an anchored route regex such as
-/// `^/api/users/(?P<id>[^/]+)$`, mapping capture name -> inner regex string.
+/// `^/api/users/(?P<id>[^/]+)$` or `^/api/users/(?<id>[0-9]+)$`, mapping capture
+/// name -> inner regex string.
+///
+/// Properly skips parentheses inside character classes (`[...]`) and handles
+/// nested groups (including nested named captures).
 #[must_use]
 pub fn extract_named_capture_patterns(regex_str: &str) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
     let bytes = regex_str.as_bytes();
     let mut i = 0usize;
+    let mut in_class = false;
 
     while i < bytes.len() {
         if bytes.get(i) == Some(&b'\\') {
             i += 2;
             continue;
         }
-        if bytes.get(i..i + 4) == Some(b"(?P<") {
-            let name_start = i + 4;
-            if let Some(rel_end) = regex_str.get(name_start..).and_then(|s| s.find('>')) {
-                let name_end = name_start + rel_end;
-                let name = regex_str.get(name_start..name_end).unwrap_or("");
-                let body_start = name_end + 1;
-                let mut depth = 1usize;
-                let mut j = body_start;
-                while j < bytes.len() && depth > 0 {
-                    match bytes.get(j) {
-                        Some(b'\\') => {
-                            j += 2;
-                            continue;
-                        }
-                        Some(b'(') => depth += 1,
-                        Some(b')') => depth -= 1,
-                        _ => {}
-                    }
-                    if depth > 0 {
-                        j += 1;
-                    }
-                }
-                if depth == 0 && !name.is_empty() {
-                    let body = regex_str.get(body_start..j).unwrap_or("");
-                    out.insert(name.to_string(), format!("^(?:{body})$"));
-                    i = j + 1;
+        if in_class {
+            if bytes.get(i) == Some(&b']') {
+                in_class = false;
+            }
+            i += 1;
+            continue;
+        }
+        if bytes.get(i) == Some(&b'[') {
+            in_class = true;
+            i += 1;
+            if bytes.get(i) == Some(&b'^') {
+                i += 1;
+            }
+            if bytes.get(i) == Some(&b']') {
+                i += 1;
+            }
+            continue;
+        }
+
+        let name_start = if bytes.get(i..i + 4) == Some(b"(?P<") {
+            Some(i + 4)
+        } else if bytes.get(i..i + 3) == Some(b"(?<")
+            && !matches!(bytes.get(i + 3), Some(b'=' | b'!'))
+        {
+            Some(i + 3)
+        } else {
+            None
+        };
+
+        if let Some(name_start) = name_start
+            && let Some(rel_end) = regex_str.get(name_start..).and_then(|s| s.find('>'))
+        {
+            let name_end = name_start + rel_end;
+            let name = regex_str.get(name_start..name_end).unwrap_or("");
+            let body_start = name_end + 1;
+            let mut depth = 1usize;
+            let mut body_in_class = false;
+            let mut j = body_start;
+            while j < bytes.len() && depth > 0 {
+                if bytes.get(j) == Some(&b'\\') {
+                    j += 2;
                     continue;
                 }
+                if body_in_class {
+                    if bytes.get(j) == Some(&b']') {
+                        body_in_class = false;
+                    }
+                    j += 1;
+                    continue;
+                }
+                match bytes.get(j) {
+                    Some(b'[') => {
+                        body_in_class = true;
+                        j += 1;
+                        if bytes.get(j) == Some(&b'^') {
+                            j += 1;
+                        }
+                        if bytes.get(j) == Some(&b']') {
+                            j += 1;
+                        }
+                        continue;
+                    }
+                    Some(b'(') => depth += 1,
+                    Some(b')') => depth -= 1,
+                    _ => {}
+                }
+                if depth > 0 {
+                    j += 1;
+                }
+            }
+            if depth == 0 && !name.is_empty() {
+                let body = regex_str.get(body_start..j).unwrap_or("");
+                out.insert(name.to_string(), format!("^(?:{body})$"));
+                // Continue scanning from `body_start` so nested named captures are also extracted.
+                i = body_start;
+                continue;
             }
         }
         i += 1;

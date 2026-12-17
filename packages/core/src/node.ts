@@ -33,8 +33,13 @@ import type { LifecycleEvents } from "./events.js";
 import type { CheckOptions, CheckReport } from "./check.js";
 
 export type {
+  AiStreamProtocol,
+  CheckAgainstOptions,
+  CheckAiOptions,
   CheckCategory,
   CheckFinding,
+  CheckHeadersInput,
+  CheckMcpOptions,
   CheckOptions,
   CheckReport,
   CheckSeverity,
@@ -42,6 +47,7 @@ export type {
   CheckVerdict,
   ConcreteRequest,
   Counterexample,
+  DiffMode,
   ReproFormat,
   ServiceCheckOptions,
   TraceStep,

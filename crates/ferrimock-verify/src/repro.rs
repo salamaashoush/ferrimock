@@ -4,12 +4,19 @@
 //! in a [`CheckReport`] into runnable artifacts for immediate debugging or
 //! regression test creation.
 
+use std::borrow::Cow;
 use std::fmt::Write as _;
 
 use serde_json::{Value, json};
 
 use crate::report::CheckReport;
-use crate::verdict::{CheckFinding, Counterexample, FindingVerdict};
+use crate::verdict::{CheckCategory, CheckFinding, Counterexample, FindingVerdict};
+
+/// Maximum real-time sleep emitted in repro scripts before switching to a virtual-clock comment.
+const MAX_REAL_SLEEP_MS: u64 = 5_000;
+
+/// Deterministic HAR 1.2 base timestamp: `2025-01-01T00:00:00.000Z` in Unix milliseconds.
+const HAR_BASE_EPOCH_MS: i64 = 1_735_689_600_000;
 
 /// Output format for [`export_repro`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -59,23 +66,40 @@ fn export_curl(items: &[(&CheckFinding, &Counterexample)], base_url: Option<&str
             out,
             "# Finding {}: [{}] {} ({})",
             idx + 1,
-            finding.code,
-            finding.rule,
-            finding.subject
+            sanitize_comment_line(&finding.code),
+            sanitize_comment_line(&finding.rule),
+            sanitize_comment_line(&finding.subject)
         );
-        let _ = writeln!(out, "# Summary: {}", cx.summary);
+        let _ = writeln!(out, "# Summary: {}", sanitize_comment_line(&cx.summary));
         for (step_idx, step) in cx.steps.iter().enumerate() {
             if let Some(ms) = step.advance_clock_ms {
-                let secs = ms / 1000;
-                let millis = ms % 1000;
-                let _ = writeln!(out, "# Advance simulated clock by {ms}ms");
-                let _ = writeln!(out, "sleep {secs}.{millis:03}");
+                let _ = writeln!(out, "# Virtual clock advance: +{ms}ms");
+                if ms <= MAX_REAL_SLEEP_MS {
+                    let secs = ms / 1000;
+                    let millis = ms % 1000;
+                    let _ = writeln!(out, "sleep {secs}.{millis:03}");
+                } else {
+                    let _ = writeln!(
+                        out,
+                        "# (skipped real `sleep` for {ms}ms > {MAX_REAL_SLEEP_MS}ms; advance virtual clock instead)"
+                    );
+                }
             }
             if let Some(ref note) = step.expected_note {
-                let _ = writeln!(out, "# Step {} expected: {note}", step_idx + 1);
+                let _ = writeln!(
+                    out,
+                    "# Step {} expected: {}",
+                    step_idx + 1,
+                    sanitize_comment_line(note)
+                );
             }
             if let Some(ref note) = step.actual_note {
-                let _ = writeln!(out, "# Step {} actual: {note}", step_idx + 1);
+                let _ = writeln!(
+                    out,
+                    "# Step {} actual: {}",
+                    step_idx + 1,
+                    sanitize_comment_line(note)
+                );
             }
             let full_url = step.request.full_url(base_url);
             let _ = write!(out, "curl -sS -X {}", shell_quote(&step.request.method));
@@ -91,7 +115,10 @@ fn export_curl(items: &[(&CheckFinding, &Counterexample)], base_url: Option<&str
             for (k, v) in &step.request.headers {
                 let _ = write!(out, " -H {}", shell_quote(&format!("{k}: {v}")));
             }
-            if let Some(ref body) = step.request.body {
+            let is_bodyless = is_bodyless_method(&step.request.method);
+            if let Some(ref body) = step.request.body
+                && !(is_bodyless && body.is_empty())
+            {
                 let _ = write!(out, " --data-raw {}", shell_quote(body));
             }
             let _ = writeln!(out, " {}", shell_quote(&full_url));
@@ -127,13 +154,43 @@ fn export_vitest(items: &[(&CheckFinding, &Counterexample)], base_url: Option<&s
             idx + 1
         ));
         let _ = writeln!(out, "  it({title}, async () => {{");
-        let _ = writeln!(out, "    // {}", cx.summary);
+        let _ = writeln!(out, "    // {}", sanitize_comment_line(&cx.summary));
+        if let Some(ref loc) = finding.location {
+            let is_file = std::path::Path::new(loc).extension().is_some_and(|ext| {
+                ext.eq_ignore_ascii_case("yaml")
+                    || ext.eq_ignore_ascii_case("yml")
+                    || ext.eq_ignore_ascii_case("json")
+            });
+            let loader = if is_file {
+                "loadMockFile"
+            } else {
+                "loadMocksDir"
+            };
+            let _ = writeln!(
+                out,
+                "    // Load mocks from finding location: {loader}({})",
+                js_string(&sanitize_comment_line(loc))
+            );
+        }
         for (step_idx, step) in cx.steps.iter().enumerate() {
             if let Some(ms) = step.advance_clock_ms {
-                let _ = writeln!(
-                    out,
-                    "    await new Promise((r) => setTimeout(r, {ms})); // clock advance"
-                );
+                if ms <= MAX_REAL_SLEEP_MS {
+                    let _ = writeln!(
+                        out,
+                        "    await new Promise((r) => setTimeout(r, {ms})); // virtual clock advance"
+                    );
+                } else {
+                    let _ = writeln!(
+                        out,
+                        "    // Virtual clock advance: +{ms}ms (exceeds {MAX_REAL_SLEEP_MS}ms cap; use vi.advanceTimersByTime({ms}))"
+                    );
+                }
+            }
+            if let Some(ref note) = step.expected_note {
+                let _ = writeln!(out, "    // Expected: {}", sanitize_comment_line(note));
+            }
+            if let Some(ref note) = step.actual_note {
+                let _ = writeln!(out, "    // Actual: {}", sanitize_comment_line(note));
             }
             let url = js_string(&step.request.full_url(base_url));
             let method = js_string(&step.request.method);
@@ -150,11 +207,36 @@ fn export_vitest(items: &[(&CheckFinding, &Counterexample)], base_url: Option<&s
             let _ = writeln!(out, "    const res{step_idx} = await fetch({url}, {{");
             let _ = writeln!(out, "      method: {method},");
             let _ = writeln!(out, "      headers: {headers_json},");
-            if let Some(ref body) = step.request.body {
+            if let Some(ref body) = step.request.body
+                && !is_bodyless_method(&step.request.method)
+            {
                 let _ = writeln!(out, "      body: {},", js_string(body));
             }
             out.push_str("    });\n");
-            let _ = writeln!(out, "    expect(res{step_idx}.status).toBeDefined();");
+            match finding.category {
+                CheckCategory::Contract | CheckCategory::Mcp | CheckCategory::Ai => {
+                    let _ = writeln!(out, "    expect(res{step_idx}.ok).toBe(true);");
+                    let _ = writeln!(out, "    const body{step_idx} = await res{step_idx}.text();");
+                    let _ = writeln!(
+                        out,
+                        "    expect(body{step_idx}.length).toBeGreaterThan(0);"
+                    );
+                }
+                CheckCategory::Routing => {
+                    let _ = writeln!(
+                        out,
+                        "    expect(res{step_idx}.status).toBeGreaterThanOrEqual(200);"
+                    );
+                    let _ = writeln!(out, "    expect(res{step_idx}.status).toBeLessThan(500);");
+                }
+                _ => {
+                    let _ = writeln!(
+                        out,
+                        "    expect(res{step_idx}.status).toBeGreaterThanOrEqual(200);"
+                    );
+                    let _ = writeln!(out, "    expect(res{step_idx}.status).toBeLessThan(600);");
+                }
+            }
         }
         out.push_str("  });\n\n");
     }
@@ -182,14 +264,24 @@ fn export_rust(items: &[(&CheckFinding, &Counterexample)], _base_url: Option<&st
             finding.code.to_ascii_lowercase(),
             finding.rule
         ));
+        let clean_code = sanitize_comment_line(&finding.code);
+        let clean_rule = sanitize_comment_line(&finding.rule);
+        let clean_subject = sanitize_comment_line(&finding.subject);
+        let clean_summary = sanitize_comment_line(&cx.summary);
         let _ = writeln!(
             out,
-            "/// [{}] {} ({}): {}",
-            finding.code, finding.rule, finding.subject, cx.summary
+            "/// [{clean_code}] {clean_rule} ({clean_subject}): {clean_summary}"
         );
         out.push_str("#[tokio::test]\n");
         let _ = writeln!(out, "async fn {fn_name}() {{");
         out.push_str("    let registry = MockRegistry::isolated();\n");
+        if let Some(ref loc) = finding.location {
+            let _ = writeln!(
+                out,
+                "    // Load mock definitions from `{}` (e.g. via `ferrimock::config::load_mocks_from_path({loc:?})`)",
+                sanitize_comment_line(loc)
+            );
+        }
         out.push_str("    let matcher = MockMatcher::new(registry);\n");
 
         for (step_idx, step) in cx.steps.iter().enumerate() {
@@ -200,12 +292,29 @@ fn export_rust(items: &[(&CheckFinding, &Counterexample)], _base_url: Option<&st
                     step_idx + 1
                 );
             }
+            if let Some(ref note) = step.expected_note {
+                let _ = writeln!(
+                    out,
+                    "    // Step {} expected: {}",
+                    step_idx + 1,
+                    sanitize_comment_line(note)
+                );
+            }
+            if let Some(ref note) = step.actual_note {
+                let _ = writeln!(
+                    out,
+                    "    // Step {} actual: {}",
+                    step_idx + 1,
+                    sanitize_comment_line(note)
+                );
+            }
             let (path, query) = step.request.path_and_query();
             let _ = writeln!(out, "    let mut headers_{step_idx} = HeaderMap::new();");
             for (k, v) in &step.request.headers {
+                let lower_k = k.to_ascii_lowercase();
                 let _ = writeln!(
                     out,
-                    "    headers_{step_idx}.insert(HeaderName::from_bytes({k:?}.as_bytes()).unwrap(), HeaderValue::from_str({v:?}).unwrap());"
+                    "    headers_{step_idx}.insert(HeaderName::from_bytes({lower_k:?}.as_bytes()).unwrap(), HeaderValue::from_str({v:?}).unwrap());"
                 );
             }
             let _ = writeln!(
@@ -228,10 +337,37 @@ fn export_rust(items: &[(&CheckFinding, &Counterexample)], _base_url: Option<&st
             if let Some(ref host) = step.request.host {
                 let _ = writeln!(out, "    req_{step_idx} = req_{step_idx}.with_host({host:?});");
             }
+            if let Some(scheme) = step.request.scheme() {
+                let _ = writeln!(
+                    out,
+                    "    req_{step_idx} = req_{step_idx}.with_scheme({scheme:?});"
+                );
+            }
             let _ = writeln!(
                 out,
-                "    let _matched_{step_idx} = matcher.find_match_request(&req_{step_idx}, &[]);"
+                "    let matched_{step_idx} = matcher.find_match_request(&req_{step_idx}, &[]);"
             );
+            let subject_lit = &finding.subject;
+            match finding.rule.as_str() {
+                "shadowed-mock" => {
+                    let _ = writeln!(
+                        out,
+                        "    assert!(matched_{step_idx}.as_ref().is_none_or(|m| m.mock.id.as_str() != {subject_lit:?}), \"shadowed mock `{clean_subject}` should be intercepted by a higher-precedence mock\");"
+                    );
+                }
+                "api-surface-incomplete" => {
+                    let _ = writeln!(
+                        out,
+                        "    assert!(matched_{step_idx}.is_none(), \"uncovered surface witness for `{clean_subject}` should not match any mock\");"
+                    );
+                }
+                _ => {
+                    let _ = writeln!(
+                        out,
+                        "    assert!(matched_{step_idx}.is_some() || matcher.registry().get_enabled_mocks().is_empty(), \"expected witness for `{clean_subject}` to exercise matching behavior\");"
+                    );
+                }
+            }
         }
         out.push_str("}\n\n");
     }
@@ -240,18 +376,26 @@ fn export_rust(items: &[(&CheckFinding, &Counterexample)], _base_url: Option<&st
 }
 
 fn export_har(items: &[(&CheckFinding, &Counterexample)], base_url: Option<&str>) -> String {
-    let started = jiff::Timestamp::now().to_string();
     let mut entries: Vec<Value> = Vec::new();
+    let mut cumulative_ms: u64 = 0;
 
     for (finding, cx) in items {
         for step in &cx.steps {
+            if let Some(ms) = step.advance_clock_ms {
+                cumulative_ms = cumulative_ms.saturating_add(ms);
+            }
+            let started = format_har_timestamp(cumulative_ms);
             let full_url = step.request.full_url(base_url);
             let (_, query) = step.request.path_and_query();
             let query_string: Vec<Value> = query.map_or_default(|q| {
                 q.split('&')
                     .filter(|p| !p.is_empty())
                     .map(|pair| {
-                        let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+                        let (k_raw, v_raw) = pair.split_once('=').unwrap_or((pair, ""));
+                        let k = urlencoding::decode(k_raw)
+                            .map_or_else(|_| k_raw.to_string(), Cow::into_owned);
+                        let v = urlencoding::decode(v_raw)
+                            .map_or_else(|_| v_raw.to_string(), Cow::into_owned);
                         json!({ "name": k, "value": v })
                     })
                     .collect()
@@ -335,6 +479,25 @@ fn export_har(items: &[(&CheckFinding, &Counterexample)], base_url: Option<&str>
     });
 
     serde_json::to_string_pretty(&har).unwrap_or_else(|_| "{}".to_string())
+}
+
+fn sanitize_comment_line(s: &str) -> String {
+    s.chars()
+        .map(|ch| if ch == '\r' || ch == '\n' { ' ' } else { ch })
+        .collect()
+}
+
+fn is_bodyless_method(method: &str) -> bool {
+    method.eq_ignore_ascii_case("GET") || method.eq_ignore_ascii_case("HEAD")
+}
+
+fn format_har_timestamp(offset_ms: u64) -> String {
+    let offset = i64::try_from(offset_ms).unwrap_or(i64::MAX);
+    let total_ms = HAR_BASE_EPOCH_MS.saturating_add(offset);
+    jiff::Timestamp::from_millisecond(total_ms).map_or_else(
+        |_| "2025-01-01T00:00:00.000Z".to_string(),
+        |ts| ts.strftime("%Y-%m-%dT%H:%M:%S%.3fZ").to_string(),
+    )
 }
 
 fn shell_quote(s: &str) -> String {

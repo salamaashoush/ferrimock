@@ -410,4 +410,152 @@ invariants:
     expect(fromInline.ok).toBe(false);
     expect(fromInline.findings.some((f) => f.code === "V062")).toBe(true);
   });
+
+  it("7. includeJunit emits valid JUnit XML on server.check() and services.check()", async () => {
+    const server = setupServer();
+    activeServer = server;
+
+    await server.addMock({
+      id: "broad",
+      priority: 100,
+      match: { method: "GET", url: "/api/items/:id" },
+      response: { status: 200, json: { ok: true } },
+    });
+    await server.addMock({
+      id: "shadowed",
+      priority: 50,
+      match: { method: "GET", url: "/api/items/special" },
+      response: { status: 200, json: { special: true } },
+    });
+
+    const report = server.check({ includeJunit: true });
+    expect(report.ok).toBe(false);
+    expect(report.junit).toBeDefined();
+    expect(report.junit).toContain('<?xml version="1.0"');
+    expect(report.junit).toContain("<testsuites ");
+    expect(report.junit).toContain("<failure ");
+    expect(report.junit).toContain("shadowed-mock");
+    expect(report.junit).toContain("</testsuites>");
+  });
+
+  it("8. services.checkAi verifies a live Bun.serve OpenAI Chat SSE endpoint", async () => {
+    const sseBody = [
+      'data: {"id":"chatcmpl-bun-1","object":"chat.completion.chunk","created":1700000000,"model":"gpt-4o-mini","choices":[{"index":0,"delta":{"role":"assistant","content":"Hello"},"finish_reason":null}]}\n\n',
+      'data: {"id":"chatcmpl-bun-1","object":"chat.completion.chunk","created":1700000000,"model":"gpt-4o-mini","choices":[{"index":0,"delta":{"content":" from Bun!"},"finish_reason":null}]}\n\n',
+      'data: {"id":"chatcmpl-bun-1","object":"chat.completion.chunk","created":1700000000,"model":"gpt-4o-mini","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\n',
+      "data: [DONE]\n\n",
+    ].join("");
+
+    const aiServer = Bun.serve({
+      port: 0,
+      fetch(req) {
+        const url = new URL(req.url);
+        if (req.method === "POST" && url.pathname === "/v1/chat/completions") {
+          return new Response(sseBody, {
+            status: 200,
+            headers: { "content-type": "text/event-stream" },
+          });
+        }
+        return new Response("Not Found", { status: 404 });
+      },
+    });
+
+    try {
+      const report = await services.checkAi({
+        url: `http://127.0.0.1:${aiServer.port}/v1/chat/completions`,
+        protocol: "openai_chat",
+        headers: { Authorization: "Bearer test-key" },
+        timeoutMs: 5000,
+        includeText: true,
+        includeJunit: true,
+      });
+
+      expect(report.ok).toBe(true);
+      expect(report.violatedCount).toBe(0);
+      expect(report.provedCount).toBeGreaterThanOrEqual(1);
+      expect(report.text).toContain("PASS");
+      expect(report.junit).toContain("<testsuites ");
+    } finally {
+      aiServer.stop(true);
+    }
+  });
+
+  it("9. services.checkAgainst in safe mode emits U080 with concurrency and never mutates the live server", async () => {
+    let mutations = 0;
+    const liveServer = Bun.serve({
+      port: 0,
+      fetch(req) {
+        const url = new URL(req.url);
+        if (req.method !== "GET") {
+          mutations += 1;
+          return Response.json({ mutated: true }, { status: 201 });
+        }
+        if (url.pathname === "/api/widgets") {
+          return Response.json([{ id: "w-1", name: "sprocket" }]);
+        }
+        if (url.pathname.startsWith("/api/widgets/")) {
+          return Response.json({ id: "w-1", name: "sprocket" });
+        }
+        return new Response("Not Found", { status: 404 });
+      },
+    });
+
+    const dir = makeTempDir("ferrimock-check-against-");
+    const mockFile = join(dir, "widgets.yaml");
+    writeFileSync(
+      mockFile,
+      `
+mocks:
+  - id: list-widgets
+    match:
+      method: GET
+      url: /api/widgets
+    response:
+      status: 200
+      json:
+        - id: "w-1"
+          name: "sprocket"
+  - id: create-widget
+    match:
+      method: POST
+      url: /api/widgets
+    response:
+      status: 201
+      json:
+        id: "w-2"
+        name: "gear"
+  - id: get-widget
+    match:
+      method: GET
+      url: /api/widgets/:id
+    response:
+      status: 200
+      json:
+        id: "w-1"
+        name: "sprocket"
+`,
+      "utf8"
+    );
+
+    try {
+      const report = await services.checkAgainst({
+        targetUrl: `http://127.0.0.1:${liveServer.port}`,
+        file: mockFile,
+        mode: "safe",
+        concurrency: 4,
+        includeJunit: true,
+      });
+
+      expect(mutations).toBe(0);
+      expect(report.ok).toBe(true);
+      expect(
+        report.findings.some(
+          (f) => f.code === "U080" && f.verdict === "unchecked"
+        )
+      ).toBe(true);
+      expect(report.junit).toContain("<skipped ");
+    } finally {
+      liveServer.stop(true);
+    }
+  });
 });

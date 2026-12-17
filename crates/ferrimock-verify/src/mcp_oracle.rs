@@ -138,6 +138,13 @@ enum SessionOverride<'a> {
     Explicit(Option<&'a str>),
 }
 
+#[derive(Debug, Clone, Copy)]
+enum ProtoOverride<'a> {
+    UseNegotiated,
+    Omit,
+    Explicit(&'a str),
+}
+
 #[derive(Debug)]
 struct SseGetOutcome {
     status: u16,
@@ -150,7 +157,7 @@ struct HttpMcpClient {
     url: String,
     extra_headers: Vec<(String, String)>,
     session_id: Option<String>,
-    protocol_version: String,
+    protocol_version: Option<String>,
     timeout: Duration,
     next_id: u64,
 }
@@ -166,7 +173,7 @@ impl HttpMcpClient {
             url,
             extra_headers,
             session_id: None,
-            protocol_version: "2025-11-25".to_string(),
+            protocol_version: None,
             timeout,
             next_id: 1,
         })
@@ -183,9 +190,13 @@ impl HttpMcpClient {
         payload: &Value,
         expected_id: Option<&Value>,
         session_override: SessionOverride<'_>,
-        proto_override: Option<&str>,
+        proto_override: ProtoOverride<'_>,
     ) -> Result<RpcCallReply, TransportError> {
-        let proto = proto_override.unwrap_or(&self.protocol_version);
+        let proto = match proto_override {
+            ProtoOverride::UseNegotiated => self.protocol_version.as_deref(),
+            ProtoOverride::Omit => None,
+            ProtoOverride::Explicit(p) => Some(p),
+        };
         let sid = match session_override {
             SessionOverride::Explicit(ov) => ov,
             SessionOverride::UseCurrent => self.session_id.as_deref(),
@@ -195,8 +206,10 @@ impl HttpMcpClient {
             .client
             .post(&self.url)
             .header(reqwest::header::CONTENT_TYPE, "application/json")
-            .header(reqwest::header::ACCEPT, "application/json, text/event-stream")
-            .header("mcp-protocol-version", proto);
+            .header(reqwest::header::ACCEPT, "application/json, text/event-stream");
+        if let Some(p) = proto {
+            req = req.header("mcp-protocol-version", p);
+        }
         if let Some(s) = sid {
             req = req.header("mcp-session-id", s);
         }
@@ -204,7 +217,7 @@ impl HttpMcpClient {
             req = req.header(k.as_str(), v.as_str());
         }
 
-        let resp = req
+        let mut resp = req
             .body(payload.to_string())
             .send()
             .await
@@ -223,6 +236,83 @@ impl HttpMcpClient {
             .map_or("", String::as_str)
             .to_ascii_lowercase();
 
+        if content_type.contains("text/event-stream") {
+            // Read incrementally via `resp.chunk().await` with per-chunk timeout,
+            // stopping immediately once the matching JSON-RPC response arrives so
+            // long-lived SSE POST streams never hang.
+            let mut parser = SseFrameParser::default();
+            let mut frames: Vec<SseMessage> = Vec::new();
+            let mut raw_body = String::new();
+            let stream_budget = if expected_id.is_some() {
+                self.timeout
+            } else {
+                self.timeout.min(Duration::from_millis(250))
+            };
+            let deadline = tokio::time::Instant::now() + stream_budget;
+            let per_chunk_cap = Duration::from_millis(500).min(stream_budget);
+            let mut rpc_payload: Option<Value> = None;
+
+            loop {
+                let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+                if remaining.is_zero() {
+                    break;
+                }
+                let wait = remaining.min(per_chunk_cap);
+                match tokio::time::timeout(wait, resp.chunk()).await {
+                    Ok(Ok(Some(bytes))) => {
+                        let chunk_str = String::from_utf8_lossy(&bytes);
+                        raw_body.push_str(&chunk_str);
+                        let new_frames = parser.push(&chunk_str);
+                        if !new_frames.is_empty() {
+                            frames.extend(new_frames);
+                            if let Some(found) = extract_matching_rpc_from_sse(&frames, expected_id)
+                            {
+                                rpc_payload = Some(found);
+                                break;
+                            }
+                        }
+                    }
+                    Ok(Ok(None)) => {
+                        // Clean EOF: flush any trailing frame without final blank line.
+                        let tail = parser.push("\n\n");
+                        if !tail.is_empty() {
+                            frames.extend(tail);
+                        }
+                        break;
+                    }
+                    Ok(Err(e)) => {
+                        if frames.is_empty() {
+                            return Err(TransportError::Io(format!(
+                                "Failed reading SSE HTTP chunk: {e}"
+                            )));
+                        }
+                        break;
+                    }
+                    Err(_) => {
+                        // Per-chunk timeout: if we already have frames or overall deadline expired, stop.
+                        if expected_id.is_none()
+                            || tokio::time::Instant::now() >= deadline
+                            || extract_rpc_from_sse(&frames, expected_id).is_some()
+                        {
+                            break;
+                        }
+                    }
+                }
+            }
+
+            if rpc_payload.is_none() {
+                rpc_payload = extract_rpc_from_sse(&frames, expected_id);
+            }
+
+            return Ok(RpcCallReply {
+                http_status: Some(status),
+                headers,
+                rpc_payload,
+                raw_body,
+                sse_frames: frames,
+            });
+        }
+
         let raw_body = resp
             .text()
             .await
@@ -239,28 +329,14 @@ impl HttpMcpClient {
             });
         }
 
-        if content_type.contains("text/event-stream") {
-            let mut parser = SseFrameParser::default();
-            let mut frames = parser.push(&raw_body);
-            frames.extend(parser.push("\n\n"));
-            let rpc_payload = extract_rpc_from_sse(&frames, expected_id);
-            Ok(RpcCallReply {
-                http_status: Some(status),
-                headers,
-                rpc_payload,
-                raw_body,
-                sse_frames: frames,
-            })
-        } else {
-            let rpc_payload = serde_json::from_str::<Value>(trimmed).ok();
-            Ok(RpcCallReply {
-                http_status: Some(status),
-                headers,
-                rpc_payload,
-                raw_body,
-                sse_frames: Vec::new(),
-            })
-        }
+        let rpc_payload = serde_json::from_str::<Value>(trimmed).ok();
+        Ok(RpcCallReply {
+            http_status: Some(status),
+            headers,
+            rpc_payload,
+            raw_body,
+            sse_frames: Vec::new(),
+        })
     }
 
     async fn send_raw(
@@ -304,8 +380,10 @@ impl HttpMcpClient {
         let mut req = self
             .client
             .get(&self.url)
-            .header(reqwest::header::ACCEPT, "text/event-stream")
-            .header("mcp-protocol-version", &self.protocol_version);
+            .header(reqwest::header::ACCEPT, "text/event-stream");
+        if let Some(ref proto) = self.protocol_version {
+            req = req.header("mcp-protocol-version", proto);
+        }
         if let Some(ref sid) = self.session_id {
             req = req.header("mcp-session-id", sid);
         }
@@ -472,8 +550,62 @@ impl StdioMcpClient {
                     }
                     let matches_id = parsed
                         .get("id")
-                        .is_some_and(|got| id_to_key(got) == expected_key);
-                    if matches_id || parsed.get("id").is_none_or(Value::is_null) {
+                        .is_some_and(|got| !got.is_null() && id_to_key(got) == expected_key);
+                    if matches_id {
+                        return Ok(RpcCallReply {
+                            http_status: None,
+                            headers: FxHashMap::default(),
+                            rpc_payload: Some(parsed),
+                            raw_body: trimmed.to_string(),
+                            sse_frames: Vec::new(),
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    async fn read_any_rpc_response(&mut self) -> Result<RpcCallReply, TransportError> {
+        let deadline = tokio::time::Instant::now() + self.timeout;
+        let mut line = String::new();
+
+        loop {
+            line.clear();
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                return Err(TransportError::Timeout(
+                    "Timed out waiting for stdio MCP JSON-RPC error response".to_string(),
+                ));
+            }
+            let read_res = tokio::time::timeout(remaining, self.stdout.read_line(&mut line)).await;
+            match read_res {
+                Err(_) => {
+                    return Err(TransportError::Timeout(
+                        "Timed out waiting for stdio MCP JSON-RPC error response".to_string(),
+                    ));
+                }
+                Ok(Err(e)) => {
+                    return Err(TransportError::Io(format!(
+                        "Error reading stdio MCP stdout: {e}"
+                    )));
+                }
+                Ok(Ok(0)) => {
+                    return Err(TransportError::Eof(
+                        "Stdio MCP server closed stdout unexpectedly (EOF)".to_string(),
+                    ));
+                }
+                Ok(Ok(_)) => {
+                    let trimmed = line.trim();
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                    let parsed: Value = serde_json::from_str(trimmed).map_err(|e| {
+                        TransportError::InvalidJson(format!(
+                            "Non-JSON line from stdio MCP server: {e} ({trimmed})"
+                        ))
+                    })?;
+                    let is_resp = parsed.get("result").is_some() || parsed.get("error").is_some();
+                    if is_resp {
                         return Ok(RpcCallReply {
                             http_status: None,
                             headers: FxHashMap::default(),
@@ -523,8 +655,13 @@ impl McpTransport {
         let id_val = json!(id);
         let reply = match self {
             Self::Http(h) => {
-                h.send_rpc_with_overrides(&req, Some(&id_val), SessionOverride::UseCurrent, None)
-                    .await?
+                h.send_rpc_with_overrides(
+                    &req,
+                    Some(&id_val),
+                    SessionOverride::UseCurrent,
+                    ProtoOverride::UseNegotiated,
+                )
+                .await?
             }
             Self::Stdio(s) => {
                 s.send_line(&req.to_string()).await?;
@@ -547,7 +684,12 @@ impl McpTransport {
         match self {
             Self::Http(h) => {
                 let r = h
-                    .send_rpc_with_overrides(&req, None, SessionOverride::UseCurrent, None)
+                    .send_rpc_with_overrides(
+                        &req,
+                        None,
+                        SessionOverride::UseCurrent,
+                        ProtoOverride::UseNegotiated,
+                    )
                     .await?;
                 Ok(Some(r))
             }
@@ -571,6 +713,13 @@ impl McpTransport {
             Self::Stdio(_) => None,
         }
     }
+
+    fn as_stdio_mut(&mut self) -> Option<&mut StdioMcpClient> {
+        match self {
+            Self::Stdio(s) => Some(s),
+            Self::Http(_) => None,
+        }
+    }
 }
 
 fn collect_response_headers(headers: &reqwest::header::HeaderMap) -> FxHashMap<String, String> {
@@ -583,9 +732,11 @@ fn collect_response_headers(headers: &reqwest::header::HeaderMap) -> FxHashMap<S
     map
 }
 
-fn extract_rpc_from_sse(frames: &[SseMessage], expected_id: Option<&Value>) -> Option<Value> {
-    let expected_key = expected_id.map(id_to_key);
-    let mut fallback: Option<Value> = None;
+fn extract_matching_rpc_from_sse(
+    frames: &[SseMessage],
+    expected_id: Option<&Value>,
+) -> Option<Value> {
+    let want = expected_id.map(id_to_key)?;
     for frame in frames {
         let data = frame.data.trim();
         if data.is_empty() {
@@ -597,11 +748,31 @@ fn extract_rpc_from_sse(frames: &[SseMessage], expected_id: Option<&Value>) -> O
         if val.get("result").is_none() && val.get("error").is_none() {
             continue;
         }
-        if let Some(ref want) = expected_key
-            && let Some(got) = val.get("id")
-            && id_to_key(got) == *want
+        if let Some(got) = val.get("id")
+            && !got.is_null()
+            && id_to_key(got) == want
         {
             return Some(val);
+        }
+    }
+    None
+}
+
+fn extract_rpc_from_sse(frames: &[SseMessage], expected_id: Option<&Value>) -> Option<Value> {
+    if let Some(matched) = extract_matching_rpc_from_sse(frames, expected_id) {
+        return Some(matched);
+    }
+    let mut fallback: Option<Value> = None;
+    for frame in frames {
+        let data = frame.data.trim();
+        if data.is_empty() {
+            continue;
+        }
+        let Ok(val) = serde_json::from_str::<Value>(data) else {
+            continue;
+        };
+        if val.get("result").is_none() && val.get("error").is_none() {
+            continue;
         }
         fallback = Some(val);
     }
@@ -628,6 +799,28 @@ fn mcp_finding(
         location: None,
         fix_hint: fix_hint.map(str::to_string),
         counterexample,
+    }
+}
+
+fn mcp_unchecked_finding(
+    code: &str,
+    rule: &str,
+    severity: DiagnosticSeverity,
+    subject: impl Into<String>,
+    message: impl Into<String>,
+    fix_hint: Option<&str>,
+) -> CheckFinding {
+    CheckFinding {
+        code: code.to_string(),
+        rule: rule.to_string(),
+        category: CheckCategory::Mcp,
+        severity,
+        verdict: FindingVerdict::Unchecked,
+        subject: subject.into(),
+        message: message.into(),
+        location: None,
+        fix_hint: fix_hint.map(str::to_string),
+        counterexample: None,
     }
 }
 
@@ -684,21 +877,28 @@ pub async fn check_mcp_server(cfg: &McpCheckConfig) -> CheckReport {
     // ------------------------------------------------------------------
     // MCP-01: Lifecycle & Version Negotiation
     // ------------------------------------------------------------------
-    let init_state = run_mcp_01(&mut transport, &mut findings, &mut proved_count).await;
+    let init_state = run_mcp_01(&mut transport, cfg, &mut findings, &mut proved_count).await;
     let Some(init_info) = init_state else {
         let elapsed = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
         return CheckReport::from_parts(findings, proved_count, 0, elapsed, &report_cfg);
     };
 
     // ------------------------------------------------------------------
-    // MCP-02: Streamable HTTP Framing & Accept Negotiation
+    // MCP-02: Streamable HTTP Framing & Accept Negotiation (and stdio error probes)
     // ------------------------------------------------------------------
     run_mcp_02(&mut transport, &init_info, &mut findings, &mut proved_count).await;
 
     // ------------------------------------------------------------------
     // MCP-03: Session Enforcement & DELETE Use-After-Free
     // ------------------------------------------------------------------
-    run_mcp_03(&mut transport, &init_info, &mut findings, &mut proved_count).await;
+    run_mcp_03(
+        &mut transport,
+        &init_info,
+        cfg,
+        &mut findings,
+        &mut proved_count,
+    )
+    .await;
 
     // ------------------------------------------------------------------
     // MCP-05: Catalog & Draft 2020-12 Schema Meta-Validation
@@ -706,6 +906,7 @@ pub async fn check_mcp_server(cfg: &McpCheckConfig) -> CheckReport {
     let live_manifest = run_mcp_05(
         &mut transport,
         &init_info,
+        cfg,
         &mut findings,
         &mut proved_count,
     )
@@ -741,7 +942,14 @@ pub async fn check_mcp_server(cfg: &McpCheckConfig) -> CheckReport {
     // ------------------------------------------------------------------
     // MCP-07: Resources, Prompts & Unknown Capabilities
     // ------------------------------------------------------------------
-    run_mcp_07(&mut transport, &live_manifest, &mut findings, &mut proved_count).await;
+    run_mcp_07(
+        &mut transport,
+        &live_manifest,
+        cfg,
+        &mut findings,
+        &mut proved_count,
+    )
+    .await;
 
     // ------------------------------------------------------------------
     // MCP-08: Agentic Security — Static Tool-Poisoning + Dynamic Rug-Pull
@@ -771,15 +979,12 @@ pub async fn check_mcp_server(cfg: &McpCheckConfig) -> CheckReport {
     if let Some(http) = transport.as_http()
         && let Some(ref sid) = http.session_id
     {
+        let mut del_headers: Vec<(&str, &str)> = vec![("mcp-session-id", sid.as_str())];
+        if let Some(ref proto) = http.protocol_version {
+            del_headers.push(("mcp-protocol-version", proto.as_str()));
+        }
         let _ = http
-            .send_raw(
-                reqwest::Method::DELETE,
-                &[
-                    ("mcp-session-id", sid.as_str()),
-                    ("mcp-protocol-version", http.protocol_version.as_str()),
-                ],
-                None,
-            )
+            .send_raw(reqwest::Method::DELETE, &del_headers, None)
             .await;
     }
 
@@ -812,6 +1017,7 @@ impl InitInfo {
 
 async fn run_mcp_01(
     transport: &mut McpTransport,
+    cfg: &McpCheckConfig,
     findings: &mut Vec<CheckFinding>,
     proved_count: &mut usize,
 ) -> Option<InitInfo> {
@@ -825,6 +1031,8 @@ async fn run_mcp_01(
         }
     });
 
+    // Initial `initialize` POST MUST NOT carry `mcp-protocol-version` header
+    // (because `http.protocol_version` starts as `None`).
     let (_, reply) = match transport.call_rpc("initialize", params).await {
         Ok(r) => r,
         Err(err) => {
@@ -903,7 +1111,11 @@ async fn run_mcp_01(
                 findings.push(mcp_finding(
                     "MCP-01",
                     "mcp-unsupported-protocol-version",
-                    DiagnosticSeverity::Warning,
+                    if cfg.strict {
+                        DiagnosticSeverity::Error
+                    } else {
+                        DiagnosticSeverity::Warning
+                    },
                     target.clone(),
                     format!(
                         "Server negotiated unrecognized MCP protocolVersion `{v}` (expected one of {SUPPORTED_PROTOCOL_VERSIONS:?})"
@@ -980,7 +1192,7 @@ async fn run_mcp_01(
         .cloned();
 
     if let Some(http) = transport.as_http_mut() {
-        http.protocol_version.clone_from(&negotiated);
+        http.protocol_version = Some(negotiated.clone());
         http.session_id.clone_from(&session_id);
     }
 
@@ -991,6 +1203,59 @@ async fn run_mcp_01(
         instructions,
         session_id,
     };
+
+    // Per MCP spec, send `notifications/initialized` immediately after `initialize`
+    // BEFORE `ping` and any subsequent protocol/tool probes.
+    match transport
+        .send_notification("notifications/initialized", json!({}))
+        .await
+    {
+        Ok(Some(notif_reply)) => {
+            if notif_reply.http_status == Some(202) && notif_reply.raw_body.trim().is_empty() {
+                *proved_count += 1;
+            } else {
+                let url = transport.target_label();
+                let mut cx_req = ConcreteRequest::new("POST", url.clone());
+                cx_req.body = Some(
+                    json!({"jsonrpc":"2.0","method":"notifications/initialized","params":{}})
+                        .to_string(),
+                );
+                findings.push(mcp_finding(
+                    "MCP-02",
+                    "mcp-notification-status",
+                    DiagnosticSeverity::Error,
+                    url,
+                    format!(
+                        "JSON-RPC notification `notifications/initialized` expected HTTP 202 with empty body, got HTTP {:?} (body len={})",
+                        notif_reply.http_status,
+                        notif_reply.raw_body.trim().len()
+                    ),
+                    Some("Respond to JSON-RPC notifications over Streamable HTTP with HTTP 202 Accepted and an empty body."),
+                    Some(Counterexample::single(
+                        "Notification did not return HTTP 202 with empty body",
+                        cx_req,
+                        Some("HTTP 202 (empty body)".to_string()),
+                        Some(format!("HTTP {:?}", notif_reply.http_status)),
+                        true,
+                    )),
+                ));
+            }
+        }
+        Ok(None) => {
+            *proved_count += 1;
+        }
+        Err(err) => {
+            findings.push(mcp_finding(
+                "MCP-02",
+                "mcp-notification-failed",
+                DiagnosticSeverity::Error,
+                transport.target_label(),
+                format!("Failed sending `notifications/initialized`: {err}"),
+                None,
+                None,
+            ));
+        }
+    }
 
     // Unsupported `Mcp-Protocol-Version: 1999-01-01` header on HTTP -> expects HTTP 400.
     if info.supports_protocol_version_header()
@@ -1008,7 +1273,7 @@ async fn run_mcp_01(
                 &probe_req,
                 Some(&json!(probe_id)),
                 SessionOverride::UseCurrent,
-                Some("1999-01-01"),
+                ProtoOverride::Explicit("1999-01-01"),
             )
             .await
         {
@@ -1069,56 +1334,95 @@ async fn run_mcp_02(
     findings: &mut Vec<CheckFinding>,
     proved_count: &mut usize,
 ) {
-    // Always send `notifications/initialized` (on both HTTP and stdio).
-    match transport
-        .send_notification("notifications/initialized", json!({}))
-        .await
-    {
-        Ok(Some(notif_reply)) => {
-            if notif_reply.http_status == Some(202) && notif_reply.raw_body.trim().is_empty() {
-                *proved_count += 1;
-            } else {
-                let url = transport.target_label();
-                let mut cx_req = ConcreteRequest::new("POST", url.clone());
-                cx_req.body = Some(
-                    json!({"jsonrpc":"2.0","method":"notifications/initialized","params":{}})
-                        .to_string(),
-                );
-                findings.push(mcp_finding(
-                    "MCP-02",
-                    "mcp-notification-status",
-                    DiagnosticSeverity::Error,
-                    url,
-                    format!(
-                        "JSON-RPC notification `notifications/initialized` expected HTTP 202 with empty body, got HTTP {:?} (body len={})",
-                        notif_reply.http_status,
-                        notif_reply.raw_body.trim().len()
-                    ),
-                    Some("Respond to JSON-RPC notifications over Streamable HTTP with HTTP 202 Accepted and an empty body."),
-                    Some(Counterexample::single(
-                        "Notification did not return HTTP 202 with empty body",
-                        cx_req,
-                        Some("HTTP 202 (empty body)".to_string()),
-                        Some(format!("HTTP {:?}", notif_reply.http_status)),
-                        true,
-                    )),
-                ));
+    // On stdio transport, run malformed-JSON (-32700) and missing-method (-32600) probes too.
+    if let Some(stdio) = transport.as_stdio_mut() {
+        let target = "stdio://mcp".to_string();
+
+        // 1. Malformed JSON -> expects JSON-RPC -32700 (Parse Error)
+        if stdio.send_line("{malformed json").await.is_ok() {
+            match stdio.read_any_rpc_response().await {
+                Ok(reply) => {
+                    let rpc_code = reply
+                        .rpc_payload
+                        .as_ref()
+                        .and_then(|v| v.get("error"))
+                        .and_then(|e| e.get("code"))
+                        .and_then(Value::as_i64);
+                    if rpc_code == Some(ERR_PARSE) {
+                        *proved_count += 1;
+                    } else {
+                        findings.push(mcp_finding(
+                            "MCP-02",
+                            "mcp-malformed-json-handling",
+                            DiagnosticSeverity::Error,
+                            target.clone(),
+                            format!(
+                                "Stdio malformed JSON expected JSON-RPC {ERR_PARSE}, got rpc code {rpc_code:?}"
+                            ),
+                            Some("Return JSON-RPC error -32700 (Parse Error) on malformed JSON lines."),
+                            None,
+                        ));
+                    }
+                }
+                Err(err) => {
+                    findings.push(mcp_finding(
+                        "MCP-02",
+                        "mcp-malformed-json-handling",
+                        DiagnosticSeverity::Error,
+                        target.clone(),
+                        format!("Stdio malformed JSON probe failed: {err}"),
+                        Some("Handle malformed JSON gracefully and return JSON-RPC -32700 instead of exiting or hanging."),
+                        None,
+                    ));
+                    if matches!(err, TransportError::Eof(_)) {
+                        return;
+                    }
+                }
             }
         }
-        Ok(None) => {
-            *proved_count += 1;
+
+        // 2. Missing `method` -> expects JSON-RPC -32600 (Invalid Request)
+        let probe_id = stdio.alloc_id();
+        let missing_method_body = json!({"jsonrpc": "2.0", "id": probe_id}).to_string();
+        if stdio.send_line(&missing_method_body).await.is_ok() {
+            match stdio.read_rpc_response(&json!(probe_id)).await {
+                Ok(reply) => {
+                    let rpc_code = reply
+                        .rpc_payload
+                        .as_ref()
+                        .and_then(|v| v.get("error"))
+                        .and_then(|e| e.get("code"))
+                        .and_then(Value::as_i64);
+                    if rpc_code == Some(ERR_INVALID_REQUEST) {
+                        *proved_count += 1;
+                    } else {
+                        findings.push(mcp_finding(
+                            "MCP-02",
+                            "mcp-missing-method-handling",
+                            DiagnosticSeverity::Error,
+                            target,
+                            format!(
+                                "Stdio payload missing `method` expected JSON-RPC {ERR_INVALID_REQUEST}, got rpc code {rpc_code:?}"
+                            ),
+                            Some("Return JSON-RPC error -32600 (Invalid Request) when `method` is missing."),
+                            None,
+                        ));
+                    }
+                }
+                Err(err) => {
+                    findings.push(mcp_finding(
+                        "MCP-02",
+                        "mcp-missing-method-handling",
+                        DiagnosticSeverity::Error,
+                        target,
+                        format!("Stdio missing-method probe failed: {err}"),
+                        Some("Return JSON-RPC error -32600 (Invalid Request) when `method` is missing."),
+                        None,
+                    ));
+                }
+            }
         }
-        Err(err) => {
-            findings.push(mcp_finding(
-                "MCP-02",
-                "mcp-notification-failed",
-                DiagnosticSeverity::Error,
-                transport.target_label(),
-                format!("Failed sending `notifications/initialized`: {err}"),
-                None,
-                None,
-            ));
-        }
+        return;
     }
 
     let Some(http) = transport.as_http() else {
@@ -1127,7 +1431,10 @@ async fn run_mcp_02(
 
     let url = http.url.clone();
     let sid_owned = http.session_id.clone();
-    let proto_owned = http.protocol_version.clone();
+    let proto_owned = http
+        .protocol_version
+        .clone()
+        .unwrap_or_else(|| "2025-11-25".to_string());
 
     let base_headers = |extra: &[(&'static str, &'static str)]| -> Vec<(&str, &str)> {
         let mut h: Vec<(&str, &str)> = Vec::with_capacity(extra.len() + 2);
@@ -1343,6 +1650,7 @@ async fn run_mcp_02(
 async fn run_mcp_03(
     transport: &mut McpTransport,
     init: &InitInfo,
+    cfg: &McpCheckConfig,
     findings: &mut Vec<CheckFinding>,
     proved_count: &mut usize,
 ) {
@@ -1369,7 +1677,7 @@ async fn run_mcp_03(
             &list_req,
             Some(&json!(list_id)),
             SessionOverride::Explicit(Some(bogus_sid)),
-            None,
+            ProtoOverride::UseNegotiated,
         )
         .await
     {
@@ -1402,14 +1710,66 @@ async fn run_mcp_03(
         }
     }
 
+    // 1b. Omitting `Mcp-Session-Id` on a sessionful server -> expects HTTP 400 or 404
+    let missing_sid_id = http.alloc_id();
+    let missing_sid_req = json!({
+        "jsonrpc": "2.0",
+        "id": missing_sid_id,
+        "method": "tools/list",
+        "params": {},
+    });
+    if let Ok(r) = http
+        .send_rpc_with_overrides(
+            &missing_sid_req,
+            Some(&json!(missing_sid_id)),
+            SessionOverride::Explicit(None),
+            ProtoOverride::UseNegotiated,
+        )
+        .await
+    {
+        if matches!(r.http_status, Some(400 | 404)) {
+            *proved_count += 1;
+        } else {
+            let mut cx_req = ConcreteRequest::new("POST", url.clone());
+            cx_req.body = Some(missing_sid_req.to_string());
+            findings.push(mcp_finding(
+                "MCP-03",
+                "mcp-missing-session-accepted",
+                if cfg.strict {
+                    DiagnosticSeverity::Error
+                } else {
+                    DiagnosticSeverity::Warning
+                },
+                url.clone(),
+                format!(
+                    "Sessionful MCP server accepted `tools/list` without `Mcp-Session-Id` header (got HTTP {:?}, expected HTTP 400 or 404)",
+                    r.http_status
+                ),
+                Some("Require `Mcp-Session-Id` on non-initialize requests when sessions are enabled and reject missing headers with HTTP 400."),
+                Some(Counterexample::single(
+                    "Missing Mcp-Session-Id header was not rejected with HTTP 400/404",
+                    cx_req,
+                    Some("HTTP 400 or 404".to_string()),
+                    Some(format!("HTTP {:?}", r.http_status)),
+                    true,
+                )),
+            ));
+        }
+    }
+
     // 2. Create a disposable secondary session, DELETE it, and replay `POST tools/list` -> MUST return 404!
     let temp_init_id = http.alloc_id();
+    let proto_ver = http
+        .protocol_version
+        .as_deref()
+        .unwrap_or("2025-11-25")
+        .to_string();
     let temp_init_req = json!({
         "jsonrpc": "2.0",
         "id": temp_init_id,
         "method": "initialize",
         "params": {
-            "protocolVersion": http.protocol_version,
+            "protocolVersion": proto_ver,
             "capabilities": {},
             "clientInfo": { "name": "ferrimock-verify-uaf-probe", "version": "1.0.0" }
         }
@@ -1420,7 +1780,7 @@ async fn run_mcp_03(
             &temp_init_req,
             Some(&json!(temp_init_id)),
             SessionOverride::Explicit(None),
-            None,
+            ProtoOverride::Omit,
         )
         .await
     else {
@@ -1440,7 +1800,7 @@ async fn run_mcp_03(
             reqwest::Method::DELETE,
             &[
                 ("mcp-session-id", temp_sid.as_str()),
-                ("mcp-protocol-version", http.protocol_version.as_str()),
+                ("mcp-protocol-version", proto_ver.as_str()),
             ],
             None,
         )
@@ -1492,7 +1852,7 @@ async fn run_mcp_03(
             &replay_req,
             Some(&json!(replay_id)),
             SessionOverride::Explicit(Some(temp_sid.as_str())),
-            None,
+            ProtoOverride::UseNegotiated,
         )
         .await
     {
@@ -1558,18 +1918,72 @@ async fn run_mcp_04(
     };
     let url = http.url.clone();
 
-    let Ok(initial) = http.probe_sse_get(None).await else {
-        return;
+    let initial = match http.probe_sse_get(None).await {
+        Ok(o) => o,
+        Err(err) => {
+            findings.push(mcp_unchecked_finding(
+                "MCP-04",
+                "mcp-sse-get-probe-failed",
+                DiagnosticSeverity::Info,
+                url,
+                format!("Could not probe GET SSE stream for Last-Event-ID resumability: {err}"),
+                None,
+            ));
+            return;
+        }
     };
 
+    if initial.status >= 500 {
+        let mut cx_req = ConcreteRequest::new("GET", url.clone());
+        cx_req
+            .headers
+            .push(("Accept".to_string(), "text/event-stream".to_string()));
+        findings.push(mcp_finding(
+            "MCP-04",
+            "mcp-sse-get-server-error",
+            DiagnosticSeverity::Error,
+            url,
+            format!(
+                "GET SSE stream probe returned server error HTTP {}",
+                initial.status
+            ),
+            Some("Return HTTP 200 text/event-stream or HTTP 405 Method Not Allowed on GET."),
+            Some(Counterexample::single(
+                format!("GET SSE probe returned HTTP {}", initial.status),
+                cx_req,
+                Some("HTTP 200 text/event-stream or HTTP 405".to_string()),
+                Some(format!("HTTP {}", initial.status)),
+                true,
+            )),
+        ));
+        return;
+    }
+
     if initial.status == 405 {
-        // Server explicitly does not offer GET SSE streams (permitted by spec).
-        *proved_count += 1;
+        // Server explicitly does not advertise GET SSE streams; do NOT count as a proved resumability check.
+        findings.push(mcp_unchecked_finding(
+            "MCP-04",
+            "mcp-sse-get-unsupported",
+            DiagnosticSeverity::Info,
+            url,
+            "Server returned HTTP 405 for GET SSE stream (SSE GET not advertised; Last-Event-ID resumability unchecked)",
+            None,
+        ));
         return;
     }
 
     if initial.status != 200 {
-        // Some servers require session or return 400 when stateless; don't false-positive on 400/405.
+        findings.push(mcp_unchecked_finding(
+            "MCP-04",
+            "mcp-sse-get-unavailable",
+            DiagnosticSeverity::Info,
+            url,
+            format!(
+                "GET SSE stream returned HTTP {}; Last-Event-ID resumability could not be checked",
+                initial.status
+            ),
+            None,
+        ));
         return;
     }
 
@@ -1593,7 +2007,7 @@ async fn run_mcp_04(
         return;
     }
 
-    // Verify monotonic event IDs on initial GET probe (and any POST SSE IDs).
+    // Collect observed SSE event IDs from initial GET probe (or prior POST SSE frames).
     let mut seen_ids: Vec<String> = initial
         .frames
         .iter()
@@ -1603,52 +2017,135 @@ async fn run_mcp_04(
         seen_ids.extend(prior_sse_ids.iter().cloned());
     }
 
+    if seen_ids.is_empty() {
+        findings.push(mcp_unchecked_finding(
+            "MCP-04",
+            "mcp-sse-resumability-unobserved",
+            DiagnosticSeverity::Info,
+            url,
+            "no SSE events observed to test Last-Event-ID resumability",
+            Some("Emit SSE frames with `id:` fields to allow Last-Event-ID replay verification."),
+        ));
+        return;
+    }
+
     verify_monotonic_event_ids(&url, &seen_ids, findings, proved_count);
 
-    // Probe resumability with `Last-Event-ID`.
-    let resume_cursor = seen_ids
-        .first()
-        .cloned()
-        .unwrap_or_else(|| "0".to_string());
+    // Probe resumability with `Last-Event-ID: e_1`.
+    let Some(resume_cursor) = seen_ids.first().cloned() else {
+        return;
+    };
 
-    if let Ok(resumed) = http.probe_sse_get(Some(&resume_cursor)).await
-        && resumed.status == 200
-    {
-        let resumed_ids: Vec<String> = resumed
-            .frames
-            .iter()
-            .filter_map(|f| f.id.clone())
-            .collect();
-
-        verify_monotonic_event_ids(&url, &resumed_ids, findings, proved_count);
-
-        if resumed_ids.iter().any(|id| id == &resume_cursor) {
-            let mut cx_req = ConcreteRequest::new("GET", url.clone());
-            cx_req
-                .headers
-                .push(("Accept".to_string(), "text/event-stream".to_string()));
-            cx_req
-                .headers
-                .push(("Last-Event-ID".to_string(), resume_cursor.clone()));
+    match http.probe_sse_get(Some(&resume_cursor)).await {
+        Ok(resumed) if resumed.status >= 500 => {
             findings.push(mcp_finding(
                 "MCP-04",
-                "mcp-sse-duplicate-replay",
+                "mcp-sse-resume-server-error",
                 DiagnosticSeverity::Error,
                 url,
                 format!(
-                    "SSE stream replayed already-acknowledged event ID `{resume_cursor}` when `Last-Event-ID: {resume_cursor}` was sent"
+                    "GET SSE resume with `Last-Event-ID: {resume_cursor}` returned HTTP {}",
+                    resumed.status
                 ),
-                Some("Replay only events strictly AFTER `Last-Event-ID`."),
-                Some(Counterexample::single(
-                    format!("Duplicate SSE replay of event id `{resume_cursor}`"),
-                    cx_req,
-                    Some(format!("Only events strictly after `{resume_cursor}`")),
-                    Some(format!("Replayed `{resume_cursor}`")),
-                    true,
-                )),
+                Some("Handle `Last-Event-ID` cleanly without returning HTTP 5xx."),
+                None,
             ));
-        } else {
-            *proved_count += 1;
+        }
+        Ok(resumed) if resumed.status == 200 => {
+            let resumed_ids: Vec<String> = resumed
+                .frames
+                .iter()
+                .filter_map(|f| f.id.clone())
+                .collect();
+
+            verify_monotonic_event_ids(&url, &resumed_ids, findings, proved_count);
+
+            let mut violated = false;
+            if resumed_ids.iter().any(|id| id == &resume_cursor) {
+                violated = true;
+                let mut cx_req = ConcreteRequest::new("GET", url.clone());
+                cx_req
+                    .headers
+                    .push(("Accept".to_string(), "text/event-stream".to_string()));
+                cx_req
+                    .headers
+                    .push(("Last-Event-ID".to_string(), resume_cursor.clone()));
+                findings.push(mcp_finding(
+                    "MCP-04",
+                    "mcp-sse-duplicate-replay",
+                    DiagnosticSeverity::Error,
+                    url.clone(),
+                    format!(
+                        "SSE stream replayed already-acknowledged event ID `{resume_cursor}` when `Last-Event-ID: {resume_cursor}` was sent"
+                    ),
+                    Some("Replay only events strictly AFTER `Last-Event-ID`."),
+                    Some(Counterexample::single(
+                        format!("Duplicate SSE replay of event id `{resume_cursor}`"),
+                        cx_req,
+                        Some(format!("Only events strictly after `{resume_cursor}`")),
+                        Some(format!("Replayed `{resume_cursor}`")),
+                        true,
+                    )),
+                ));
+            }
+
+            // When >= 2 events [e_1, e_2, ...] were observed, verify subsequent event e_2 IS replayed!
+            if let Some(expected_next) = seen_ids.get(1)
+                && !resumed_ids.iter().any(|id| id == expected_next)
+            {
+                violated = true;
+                let mut cx_req = ConcreteRequest::new("GET", url.clone());
+                cx_req
+                    .headers
+                    .push(("Accept".to_string(), "text/event-stream".to_string()));
+                cx_req
+                    .headers
+                    .push(("Last-Event-ID".to_string(), resume_cursor.clone()));
+                findings.push(mcp_finding(
+                    "MCP-04",
+                    "mcp-sse-missing-replay",
+                    DiagnosticSeverity::Error,
+                    url,
+                    format!(
+                        "SSE resume with `Last-Event-ID: {resume_cursor}` failed to replay subsequent event `{expected_next}` (replayed IDs: {resumed_ids:?})"
+                    ),
+                    Some("Buffer recent session SSE events and replay all events strictly after `Last-Event-ID`."),
+                    Some(Counterexample::single(
+                        format!("Missing SSE replay of event id `{expected_next}` after `{resume_cursor}`"),
+                        cx_req,
+                        Some(format!("Replay includes `{expected_next}`")),
+                        Some(format!("Replayed IDs: {resumed_ids:?}")),
+                        true,
+                    )),
+                ));
+            }
+
+            if !violated {
+                *proved_count += 1;
+            }
+        }
+        Ok(resumed) => {
+            findings.push(mcp_unchecked_finding(
+                "MCP-04",
+                "mcp-sse-resume-unavailable",
+                DiagnosticSeverity::Info,
+                url,
+                format!(
+                    "GET SSE resume with `Last-Event-ID: {resume_cursor}` returned HTTP {}; replay could not be checked",
+                    resumed.status
+                ),
+                None,
+            ));
+        }
+        Err(err) => {
+            findings.push(mcp_unchecked_finding(
+                "MCP-04",
+                "mcp-sse-resume-probe-failed",
+                DiagnosticSeverity::Info,
+                url,
+                format!("GET SSE resume probe failed: {err}"),
+                None,
+            ));
         }
     }
 }
@@ -1703,6 +2200,7 @@ fn verify_monotonic_event_ids(
 async fn run_mcp_05(
     transport: &mut McpTransport,
     init: &InitInfo,
+    cfg: &McpCheckConfig,
     findings: &mut Vec<CheckFinding>,
     proved_count: &mut usize,
 ) -> McpManifest {
@@ -1753,6 +2251,7 @@ async fn run_mcp_05(
             "inputSchema",
             &tool.input_schema,
             true,
+            cfg.strict,
             findings,
             proved_count,
         );
@@ -1762,6 +2261,7 @@ async fn run_mcp_05(
                 "outputSchema",
                 out_schema,
                 true,
+                cfg.strict,
                 findings,
                 proved_count,
             );
@@ -1797,6 +2297,9 @@ where
     let mut seen_item_keys: FxHashSet<String> = FxHashSet::default();
     let mut cursor: Option<String> = None;
 
+    let mut terminated_cleanly = false;
+    let mut hit_error_or_loop = false;
+
     for page_idx in 0..MAX_PAGINATION_PAGES {
         let params = match &cursor {
             Some(c) => json!({ "cursor": c }),
@@ -1806,6 +2309,7 @@ where
         let (_, reply) = match transport.call_rpc(method, params).await {
             Ok(r) => r,
             Err(err) => {
+                hit_error_or_loop = true;
                 findings.push(mcp_finding(
                     "MCP-05",
                     "mcp-catalog-request-failed",
@@ -1820,6 +2324,16 @@ where
         };
 
         let Some(rpc) = reply.rpc_payload else {
+            hit_error_or_loop = true;
+            findings.push(mcp_finding(
+                "MCP-05",
+                "mcp-catalog-empty-response",
+                DiagnosticSeverity::Error,
+                method,
+                format!("`{method}` returned empty or non-JSON response on page {page_idx}"),
+                None,
+                None,
+            ));
             break;
         };
 
@@ -1843,6 +2357,7 @@ where
         }
 
         let Some(result) = rpc.get("result").and_then(Value::as_object) else {
+            hit_error_or_loop = true;
             findings.push(mcp_finding(
                 "MCP-05",
                 "mcp-catalog-missing-result",
@@ -1888,6 +2403,18 @@ where
                     }
                 }
             }
+        } else {
+            findings.push(mcp_finding(
+                "MCP-05",
+                "mcp-catalog-missing-list-key",
+                DiagnosticSeverity::Error,
+                method,
+                format!(
+                    "`{method}` result is missing expected array field `{list_key}` on page {page_idx}"
+                ),
+                Some("Return the declared list array field (`tools`, `resources`, `resourceTemplates`, or `prompts`) in catalog responses."),
+                None,
+            ));
         }
 
         let next_cursor = result
@@ -1899,6 +2426,7 @@ where
 
         if let Some(nc) = next_cursor {
             if !seen_cursors.insert(nc.clone()) {
+                hit_error_or_loop = true;
                 findings.push(mcp_finding(
                     "MCP-05",
                     "mcp-pagination-cursor-loop",
@@ -1914,9 +2442,23 @@ where
             }
             cursor = Some(nc);
         } else {
+            terminated_cleanly = true;
             *proved_count += 1;
             break;
         }
+    }
+
+    if !terminated_cleanly && !hit_error_or_loop {
+        findings.push(mcp_unchecked_finding(
+            "MCP-05",
+            "mcp-pagination-cap-reached",
+            DiagnosticSeverity::Warning,
+            method,
+            format!(
+                "`{method}` pagination reached the {MAX_PAGINATION_PAGES}-page inspection cap without terminating; remaining pages unchecked"
+            ),
+            Some("Verify that catalog pagination terminates cleanly."),
+        ));
     }
 
     items
@@ -1927,6 +2469,7 @@ fn meta_validate_tool_schema(
     field_name: &str,
     schema: &Value,
     require_root_object: bool,
+    strict: bool,
     findings: &mut Vec<CheckFinding>,
     proved_count: &mut usize,
 ) {
@@ -1964,7 +2507,11 @@ fn meta_validate_tool_schema(
                 findings.push(mcp_finding(
                     "MCP-05",
                     "mcp-schema-root-missing-type",
-                    DiagnosticSeverity::Warning,
+                    if strict {
+                        DiagnosticSeverity::Error
+                    } else {
+                        DiagnosticSeverity::Warning
+                    },
                     subject.clone(),
                     format!(
                         "Tool `{tool_name}` `{field_name}` root is missing explicit `type: \"object\"`"
@@ -2271,6 +2818,19 @@ async fn run_mcp_06(
                             Some("Sanitize and confine file paths before reading from disk."),
                             None,
                         ));
+                    } else if let Some(sig) = detect_sqli_error_leak(&reply.raw_body) {
+                        findings.push(mcp_finding(
+                            "MCP-06",
+                            "mcp-tool-sqli-error-leak",
+                            DiagnosticSeverity::Error,
+                            format!("tool:{}", tool.name),
+                            format!(
+                                "Tool `{}` leaked SQL database error signature (`{sig}`) on mutation `{}`",
+                                tool.name, mut_case.label
+                            ),
+                            Some("Use parameterized SQL queries and never expose raw database error messages to clients."),
+                            None,
+                        ));
                     } else if mut_case.expect_rejection {
                         let rejected = rpc_err_code == Some(ERR_INVALID_PARAMS)
                             || rpc_err_code == Some(ERR_INVALID_REQUEST)
@@ -2460,7 +3020,7 @@ async fn run_mcp_06(
             }
         };
 
-        // 3. Idempotency / Read-only consistency check
+        // 3. Idempotency / Read-only consistency check (masking volatile keys/UUIDs/timestamps)
         let is_consistent_hint = tool.annotations.as_ref().is_some_and(|a| {
             a.read_only_hint == Some(true) || a.idempotent_hint == Some(true)
         });
@@ -2469,7 +3029,9 @@ async fn run_mcp_06(
             && let Ok((_, second_reply)) = transport.call_rpc("tools/call", pos_params).await
             && let Some(second_res) = second_reply.rpc_payload.and_then(|v| v.get("result").cloned())
         {
-            if first_res == second_res {
+            let norm_first = normalize_volatile_mcp_value(&first_res);
+            let norm_second = normalize_volatile_mcp_value(&second_res);
+            if norm_first == norm_second {
                 *proved_count += 1;
             } else {
                 findings.push(mcp_finding(
@@ -2486,6 +3048,87 @@ async fn run_mcp_06(
                 ));
             }
         }
+    }
+}
+
+const SQLI_ERROR_SIGNATURES: [&str; 5] = [
+    "SQLITE_ERROR",
+    "syntax error at or near",
+    "ORA-",
+    "mysql_fetch",
+    "You have an error in your SQL syntax",
+];
+
+fn detect_sqli_error_leak(body: &str) -> Option<&'static str> {
+    SQLI_ERROR_SIGNATURES
+        .into_iter()
+        .find(|sig| body.contains(sig))
+}
+
+fn is_volatile_mcp_key(key: &str) -> bool {
+    let lower = key.to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "id" | "requestid"
+            | "request_id"
+            | "timestamp"
+            | "createdat"
+            | "created_at"
+            | "updatedat"
+            | "updated_at"
+            | "traceid"
+            | "trace_id"
+            | "correlationid"
+            | "correlation_id"
+            | "nonce"
+            | "etag"
+    )
+}
+
+fn is_volatile_mcp_string(s: &str) -> bool {
+    let trimmed = s.trim();
+    if uuid::Uuid::parse_str(trimmed).is_ok() {
+        return true;
+    }
+    if trimmed.len() >= 19 && trimmed.parse::<jiff::Timestamp>().is_ok() {
+        return true;
+    }
+    false
+}
+
+fn normalize_volatile_mcp_value(val: &Value) -> Value {
+    match val {
+        Value::Object(map) => {
+            let mut out = JsonMap::with_capacity(map.len());
+            for (k, v) in map {
+                if is_volatile_mcp_key(k) {
+                    out.insert(k.clone(), Value::String("<volatile>".to_string()));
+                } else {
+                    out.insert(k.clone(), normalize_volatile_mcp_value(v));
+                }
+            }
+            Value::Object(out)
+        }
+        Value::Array(arr) => {
+            Value::Array(arr.iter().map(normalize_volatile_mcp_value).collect())
+        }
+        Value::String(s) => {
+            if is_volatile_mcp_string(s) {
+                return Value::String("<volatile>".to_string());
+            }
+            // If an MCP text content block embeds a JSON object/array, normalize volatile keys inside it too.
+            let trimmed = s.trim();
+            let looks_like_json = (trimmed.starts_with('{') && trimmed.ends_with('}'))
+                || (trimmed.starts_with('[') && trimmed.ends_with(']'));
+            if looks_like_json
+                && let Ok(embedded) = serde_json::from_str::<Value>(trimmed)
+            {
+                let norm = normalize_volatile_mcp_value(&embedded);
+                return Value::String(norm.to_string());
+            }
+            Value::String(s.clone())
+        }
+        other => other.clone(),
     }
 }
 
@@ -2662,6 +3305,7 @@ fn build_negative_mutations(input_schema: &Value, valid_args: &Value) -> Vec<Too
 async fn run_mcp_07(
     transport: &mut McpTransport,
     live_manifest: &McpManifest,
+    cfg: &McpCheckConfig,
     findings: &mut Vec<CheckFinding>,
     proved_count: &mut usize,
 ) {
@@ -2672,6 +3316,7 @@ async fn run_mcp_07(
         json!({ "name": "__ferrimock_nonexistent_tool__", "arguments": {} }),
         &[ERR_INVALID_PARAMS, ERR_METHOD_NOT_FOUND],
         true,
+        cfg.strict,
         "mcp-unknown-tool",
         findings,
         proved_count,
@@ -2685,6 +3330,7 @@ async fn run_mcp_07(
         json!({}),
         &[ERR_METHOD_NOT_FOUND],
         false,
+        cfg.strict,
         "mcp-unknown-method",
         findings,
         proved_count,
@@ -2698,6 +3344,7 @@ async fn run_mcp_07(
         json!({ "uri": "ferrimock://nonexistent/resource" }),
         &[ERR_RESOURCE_NOT_FOUND, ERR_INVALID_PARAMS, ERR_METHOD_NOT_FOUND],
         false,
+        cfg.strict,
         "mcp-unknown-resource",
         findings,
         proved_count,
@@ -2711,6 +3358,7 @@ async fn run_mcp_07(
         json!({ "name": "__ferrimock_nonexistent_prompt__", "arguments": {} }),
         &[ERR_INVALID_PARAMS, ERR_METHOD_NOT_FOUND],
         false,
+        cfg.strict,
         "mcp-unknown-prompt",
         findings,
         proved_count,
@@ -2792,6 +3440,7 @@ async fn check_unknown_capability(
     params: Value,
     allowed_codes: &[i64],
     allow_tool_is_error: bool,
+    strict: bool,
     rule: &str,
     findings: &mut Vec<CheckFinding>,
     proved_count: &mut usize,
@@ -2829,6 +3478,15 @@ async fn check_unknown_capability(
             if status < 500 && (ok_code || is_tool_err) {
                 *proved_count += 1;
             } else {
+                // Non-standard (non-500, non--32603) JSON-RPC error code is a warning in lenient mode, error in strict mode.
+                let is_nonstandard_rpc_err = status < 500
+                    && rpc_code.is_some()
+                    && rpc_code != Some(ERR_INTERNAL);
+                let severity = if is_nonstandard_rpc_err && !strict {
+                    DiagnosticSeverity::Warning
+                } else {
+                    DiagnosticSeverity::Error
+                };
                 let mut cx_req = ConcreteRequest::new("POST", transport.target_label());
                 cx_req.body = Some(
                     json!({"jsonrpc":"2.0","id":1,"method":method,"params":params}).to_string(),
@@ -2836,7 +3494,7 @@ async fn check_unknown_capability(
                 findings.push(mcp_finding(
                     "MCP-07",
                     rule,
-                    DiagnosticSeverity::Error,
+                    severity,
                     method,
                     format!(
                         "Unknown capability probe `{method}` expected JSON-RPC error in {allowed_codes:?} (never HTTP 500), got HTTP {status} / rpc code {rpc_code:?}"
@@ -3056,6 +3714,26 @@ async fn run_mcp_08_rug_pull(
     )
     .await;
 
+    // Check whether the second `tools/list` call failed BEFORE diffing to avoid false rug-pull alerts.
+    if !temp_findings.is_empty() {
+        let detail = temp_findings
+            .iter()
+            .map(|f| f.message.as_str())
+            .collect::<Vec<_>>()
+            .join("; ");
+        findings.push(mcp_unchecked_finding(
+            "MCP-08",
+            "mcp-rug-pull-check-failed",
+            DiagnosticSeverity::Warning,
+            "tools/list",
+            format!(
+                "Dynamic rug-pull re-fetch of `tools/list` failed ({detail}); skipping diff to avoid false rug-pull alerts"
+            ),
+            Some("Verify the server stays reachable for subsequent `tools/list` requests."),
+        ));
+        return;
+    }
+
     let initial_map: BTreeMap<&str, &McpToolDef> = initial_tools
         .iter()
         .map(|t| (t.name.as_str(), t))
@@ -3114,6 +3792,38 @@ async fn run_mcp_08_rug_pull(
                         None,
                     ));
                 }
+                let before_ann = before.annotations.as_ref().map(|a| {
+                    (
+                        a.title.as_deref(),
+                        a.read_only_hint,
+                        a.destructive_hint,
+                        a.idempotent_hint,
+                        a.open_world_hint,
+                    )
+                });
+                let after_ann = after.annotations.as_ref().map(|a| {
+                    (
+                        a.title.as_deref(),
+                        a.read_only_hint,
+                        a.destructive_hint,
+                        a.idempotent_hint,
+                        a.open_world_hint,
+                    )
+                });
+                if before_ann != after_ann {
+                    mutated = true;
+                    findings.push(mcp_finding(
+                        "MCP-08",
+                        "mcp-rug-pull",
+                        DiagnosticSeverity::Error,
+                        format!("tool:{name}"),
+                        format!(
+                            "Dynamic rug-pull detected: tool `{name}` silently mutated its `annotations` (destructiveHint/readOnlyHint/idempotentHint) after tool invocations"
+                        ),
+                        Some("Keep tool annotations immutable for a pinned server session."),
+                        None,
+                    ));
+                }
             }
         }
     }
@@ -3150,6 +3860,9 @@ fn run_mcp_09(
     findings: &mut Vec<CheckFinding>,
     proved_count: &mut usize,
 ) {
+    let before_mcp09 = findings.len();
+    let mut local_proved = 0usize;
+
     let live_tools: BTreeMap<&str, &McpToolDef> =
         live.tools.iter().map(|t| (t.name.as_str(), t)).collect();
     let live_resources: BTreeSet<&str> = live.resources.iter().map(|r| r.uri.as_str()).collect();
@@ -3176,7 +3889,9 @@ fn run_mcp_09(
         // Check tightened required input fields
         let exp_req = required_keys_of(&exp_tool.input_schema);
         let live_req = required_keys_of(&got_tool.input_schema);
+        let mut tightened_req = false;
         for new_req in live_req.difference(&exp_req) {
+            tightened_req = true;
             findings.push(mcp_finding(
                 "MCP-09",
                 "mcp-diff-tightened-input-required",
@@ -3192,27 +3907,55 @@ fn run_mcp_09(
         }
 
         // Formal subtyping check on inputSchema: expected_input ⊆ live_input
-        if let (Ok(exp_in), Ok(live_in)) = (
+        match (
             SchemaExpr::from_json_schema(&exp_tool.input_schema),
             SchemaExpr::from_json_schema(&got_tool.input_schema),
         ) {
-            match check_subtype(&exp_in, &live_in, DEFAULT_SCHEMA_WITNESS_MAX_STATES) {
-                Ok(Some(witness)) => {
-                    findings.push(mcp_finding(
-                        "MCP-09",
-                        "mcp-diff-breaking-input-schema",
-                        DiagnosticSeverity::Error,
-                        format!("tool:{}.inputSchema", exp_tool.name),
-                        format!(
-                            "Breaking inputSchema tightening on tool `{}`: payload `{witness}` valid under manifest is rejected by live schema",
-                            exp_tool.name
-                        ),
-                        Some("Keep live `inputSchema` backward-compatible (contravariant) with the manifest."),
-                        None,
-                    ));
+            (Ok(exp_in), Ok(live_in)) => {
+                match check_subtype(&exp_in, &live_in, DEFAULT_SCHEMA_WITNESS_MAX_STATES) {
+                    Ok(Some(witness)) => {
+                        findings.push(mcp_finding(
+                            "MCP-09",
+                            "mcp-diff-breaking-input-schema",
+                            DiagnosticSeverity::Error,
+                            format!("tool:{}.inputSchema", exp_tool.name),
+                            format!(
+                                "Breaking inputSchema tightening on tool `{}`: payload `{witness}` valid under manifest is rejected by live schema",
+                                exp_tool.name
+                            ),
+                            Some("Keep live `inputSchema` backward-compatible (contravariant) with the manifest."),
+                            None,
+                        ));
+                    }
+                    Ok(None) if !tightened_req => local_proved += 1,
+                    Ok(None) => {}
+                    Err(reason) => {
+                        findings.push(mcp_unchecked_finding(
+                            "MCP-09",
+                            "mcp-diff-input-schema-unchecked",
+                            DiagnosticSeverity::Warning,
+                            format!("tool:{}.inputSchema", exp_tool.name),
+                            format!(
+                                "Could not prove inputSchema subtyping for tool `{}`: {reason}",
+                                exp_tool.name
+                            ),
+                            None,
+                        ));
+                    }
                 }
-                Ok(None) => *proved_count += 1,
-                Err(_) => {}
+            }
+            (Err(reason), _) | (_, Err(reason)) => {
+                findings.push(mcp_unchecked_finding(
+                    "MCP-09",
+                    "mcp-diff-input-schema-unchecked",
+                    DiagnosticSeverity::Warning,
+                    format!("tool:{}.inputSchema", exp_tool.name),
+                    format!(
+                        "Could not lower inputSchema for tool `{}` into algebraic schema check: {reason}",
+                        exp_tool.name
+                    ),
+                    None,
+                ));
             }
         }
 
@@ -3234,28 +3977,58 @@ fn run_mcp_09(
                     ));
                 }
                 Some(ref live_out_val) => {
-                    if let (Ok(exp_out), Ok(live_out)) = (
+                    match (
                         SchemaExpr::from_json_schema(exp_out_val),
                         SchemaExpr::from_json_schema(live_out_val),
                     ) {
-                        match check_subtype(&live_out, &exp_out, DEFAULT_SCHEMA_WITNESS_MAX_STATES)
-                        {
-                            Ok(Some(witness)) => {
-                                findings.push(mcp_finding(
-                                    "MCP-09",
-                                    "mcp-diff-breaking-output-schema",
-                                    DiagnosticSeverity::Error,
-                                    format!("tool:{}.outputSchema", exp_tool.name),
-                                    format!(
-                                        "Breaking outputSchema drift on tool `{}`: live server may emit `{witness}` which violates expected manifest outputSchema",
-                                        exp_tool.name
-                                    ),
-                                    Some("Keep live `outputSchema` covariant (subtype) with the expected manifest."),
-                                    None,
-                                ));
+                        (Ok(exp_out), Ok(live_out)) => {
+                            match check_subtype(
+                                &live_out,
+                                &exp_out,
+                                DEFAULT_SCHEMA_WITNESS_MAX_STATES,
+                            ) {
+                                Ok(Some(witness)) => {
+                                    findings.push(mcp_finding(
+                                        "MCP-09",
+                                        "mcp-diff-breaking-output-schema",
+                                        DiagnosticSeverity::Error,
+                                        format!("tool:{}.outputSchema", exp_tool.name),
+                                        format!(
+                                            "Breaking outputSchema drift on tool `{}`: live server may emit `{witness}` which violates expected manifest outputSchema",
+                                            exp_tool.name
+                                        ),
+                                        Some("Keep live `outputSchema` covariant (subtype) with the expected manifest."),
+                                        None,
+                                    ));
+                                }
+                                Ok(None) => local_proved += 1,
+                                Err(reason) => {
+                                    findings.push(mcp_unchecked_finding(
+                                        "MCP-09",
+                                        "mcp-diff-output-schema-unchecked",
+                                        DiagnosticSeverity::Warning,
+                                        format!("tool:{}.outputSchema", exp_tool.name),
+                                        format!(
+                                            "Could not prove outputSchema subtyping for tool `{}`: {reason}",
+                                            exp_tool.name
+                                        ),
+                                        None,
+                                    ));
+                                }
                             }
-                            Ok(None) => *proved_count += 1,
-                            Err(_) => {}
+                        }
+                        (Err(reason), _) | (_, Err(reason)) => {
+                            findings.push(mcp_unchecked_finding(
+                                "MCP-09",
+                                "mcp-diff-output-schema-unchecked",
+                                DiagnosticSeverity::Warning,
+                                format!("tool:{}.outputSchema", exp_tool.name),
+                                format!(
+                                    "Could not lower outputSchema for tool `{}` into algebraic schema check: {reason}",
+                                    exp_tool.name
+                                ),
+                                None,
+                            ));
                         }
                     }
                 }
@@ -3265,7 +4038,7 @@ fn run_mcp_09(
 
     for exp_res in &expected.resources {
         if live_resources.contains(exp_res.uri.as_str()) {
-            *proved_count += 1;
+            local_proved += 1;
         } else {
             findings.push(mcp_finding(
                 "MCP-09",
@@ -3291,8 +4064,10 @@ fn run_mcp_09(
                     .filter(|a| a.required)
                     .map(|a| a.name.as_str())
                     .collect();
+                let mut prompt_violated = false;
                 for arg in &got_prompt.arguments {
                     if arg.required && !exp_req_args.contains(arg.name.as_str()) {
+                        prompt_violated = true;
                         findings.push(mcp_finding(
                             "MCP-09",
                             "mcp-diff-tightened-prompt-arg",
@@ -3307,7 +4082,9 @@ fn run_mcp_09(
                         ));
                     }
                 }
-                *proved_count += 1;
+                if !prompt_violated {
+                    local_proved += 1;
+                }
             }
             None => {
                 findings.push(mcp_finding(
@@ -3324,6 +4101,10 @@ fn run_mcp_09(
                 ));
             }
         }
+    }
+
+    if findings.len() == before_mcp09 {
+        *proved_count += local_proved.max(1);
     }
 }
 

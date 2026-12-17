@@ -17,6 +17,7 @@ use ferrimock::engine::MockRegistry;
 use ferrimock::mcp::protocol::id_to_key;
 use ferrimock::spec::infer::openapi::document::{Operation, OperationTable, Segment};
 use ferrimock::spec::validate::ContractValidator;
+use ferrimock::streaming::SseFrameParser;
 use ferrimock::types::RequestContext;
 use http::{Method, StatusCode};
 use regex::Regex;
@@ -477,26 +478,55 @@ pub fn check_har_trace(
         }
     }
 
+    // Respect `config.rules`: run all trace monitors when `Trace` is included,
+    // `rules` is empty, or `rules` is the default static set; otherwise only run
+    // the monitors corresponding to the explicitly requested categories.
+    let run_all_trace = config.rules.is_empty()
+        || config.includes(CheckCategory::Trace)
+        || config.rules == CheckCategory::DEFAULT_STATIC;
+
     // 1. V060: OpenAPI Contract Trace Monitor
-    monitor_openapi_contracts(&events, &tables, &mut findings, &mut proved_count);
+    if run_all_trace || config.includes(CheckCategory::Contract) {
+        monitor_openapi_contracts(&events, &tables, &mut findings, &mut proved_count);
+    }
 
     // 2. V061: Machine Trajectory & State::empty Monitor
-    monitor_machine_trajectories(&events, registry.machines(), &mut findings, &mut proved_count);
+    if run_all_trace || config.includes(CheckCategory::Machine) {
+        monitor_machine_trajectories(&events, registry.machines(), &mut findings, &mut proved_count);
+    }
 
     // 3. V062: Cross-Origin Secret / PII Taint Leak Monitor
-    monitor_cross_origin_secret_leaks(&events, &mut findings, &mut proved_count);
+    if run_all_trace {
+        monitor_cross_origin_secret_leaks(&events, &mut findings, &mut proved_count);
+    }
 
     // 4. V063: Retry & Rate-Limit Backoff Monitor
-    monitor_retry_backoff(&events, &mut findings, &mut proved_count);
+    if run_all_trace {
+        monitor_retry_backoff(&events, &mut findings, &mut proved_count);
+    }
 
     // 5. V064: Embedded AI SSE & MCP Stream Monitors
-    monitor_embedded_ai_and_mcp(&events, &mut findings, &mut proved_count);
+    let run_ai = run_all_trace || config.includes(CheckCategory::Ai);
+    let run_mcp = run_all_trace || config.includes(CheckCategory::Mcp);
+    if run_ai || run_mcp {
+        monitor_embedded_ai_and_mcp(
+            &events,
+            run_ai,
+            run_mcp,
+            &mut findings,
+            &mut proved_count,
+        );
+    }
 
     // 6. V065: AGORA-Style World Drift Monitor
-    monitor_world_drift(&events, registry, &mut findings, &mut proved_count);
+    if run_all_trace || config.includes(CheckCategory::World) {
+        monitor_world_drift(&events, registry, &mut findings, &mut proved_count);
+    }
 
     // 7. Declarative InvariantConfig Parametric FO-LTL / MTL Monitor
-    evaluate_declarative_invariants(&events, extra_invariants, &mut findings, &mut proved_count);
+    if run_all_trace || config.includes(CheckCategory::Invariant) {
+        evaluate_declarative_invariants(&events, extra_invariants, &mut findings, &mut proved_count);
+    }
 
     let elapsed = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
     CheckReport::from_parts(findings, proved_count, 0, elapsed, config)
@@ -690,29 +720,25 @@ fn monitor_machine_trajectories(
         return;
     }
 
-    // Build an isolated replay `Machines` clone so we can invoke `state_at(ts)` without
-    // mutating any live state on the registry.
     let declared_list: Vec<(lean_string::LeanString, Machine)> = names
         .iter()
         .filter_map(|name| machines.get(name.as_str()).map(|m| (name.clone(), (*m).clone())))
         .collect();
-    let replay_machines = Machines::new(declared_list.clone());
 
     for (machine_name, machine) in &declared_list {
         let mut tracked: FxHashMap<String, ObservedInstance> = FxHashMap::default();
 
         for event in events {
-            // Inspect JSON objects from response (and request for mutations if response absent)
-            let payload_opt = event.resp_json.as_ref().or(event.req_json.as_ref());
-            let Some(payload) = payload_opt else {
+            // Only extract and verify state transitions from successful 2xx responses!
+            // NEVER fall back to `req_json` on 4xx/5xx rejected requests.
+            if !(200..300).contains(&event.status) {
+                continue;
+            }
+            let Some(ref payload) = event.resp_json else {
                 continue;
             };
 
-            let items: Vec<&serde_json::Map<String, Value>> = match payload {
-                Value::Object(map) => vec![map],
-                Value::Array(arr) => arr.iter().filter_map(Value::as_object).collect(),
-                _ => Vec::new(),
-            };
+            let items = extract_envelope_objects(payload, machine_name.as_str());
 
             for obj in items {
                 let Some(observed_status) = extract_machine_state(obj, machine) else {
@@ -759,15 +785,9 @@ fn monitor_machine_trajectories(
                     }
                 }
 
-                // Check transition legality using `replay_machines.state_at` + `machine.allows`
+                // Check transition legality using pure timer advancement + `machine.allows`
                 if let Some(prev) = tracked.get_mut(&key) {
-                    // Advance any elapsed `after:` timers from `prev` up to `event.timestamp_ms`
                     let mut effective_prev = prev.state.clone();
-                    let _ = replay_machines.state_at(
-                        machine_name.as_str(),
-                        &key,
-                        event.timestamp_ms,
-                    );
                     advance_timers_pure(
                         machine,
                         &mut effective_prev,
@@ -850,12 +870,6 @@ fn monitor_machine_trajectories(
                         }
                     }
                 } else {
-                    // First observation of this instance: prime `replay_machines.state_at`
-                    let _ = replay_machines.state_at(
-                        machine_name.as_str(),
-                        &key,
-                        event.timestamp_ms,
-                    );
                     *proved_count += 1;
                     tracked.insert(
                         key,
@@ -870,6 +884,57 @@ fn monitor_machine_trajectories(
             }
         }
     }
+}
+
+/// Unwrap common REST response envelopes (`data`, `item`, `items`, `result`, `results`,
+/// `record`, `records`, `{machine_name}`, `{machine_name}s`) while also checking the
+/// top-level object/array.
+fn extract_envelope_objects<'a>(
+    payload: &'a Value,
+    machine_name: &str,
+) -> Vec<&'a serde_json::Map<String, Value>> {
+    let mut out = Vec::new();
+    match payload {
+        Value::Array(arr) => {
+            out.extend(arr.iter().filter_map(Value::as_object));
+        }
+        Value::Object(map) => {
+            let lower_name = machine_name.to_ascii_lowercase();
+            let plural = format!("{lower_name}s");
+            let envelope_keys = [
+                "data",
+                "item",
+                "items",
+                "result",
+                "results",
+                "record",
+                "records",
+                lower_name.as_str(),
+                plural.as_str(),
+            ];
+            let mut unwrapped_any = false;
+            for key in envelope_keys {
+                if let Some(child) = map.get(key) {
+                    match child {
+                        Value::Object(inner) => {
+                            out.push(inner);
+                            unwrapped_any = true;
+                        }
+                        Value::Array(arr) => {
+                            out.extend(arr.iter().filter_map(Value::as_object));
+                            unwrapped_any = true;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            if !unwrapped_any || map.contains_key("status") || map.contains_key("state") {
+                out.push(map);
+            }
+        }
+        _ => {}
+    }
+    out
 }
 
 fn advance_timers_pure(machine: &Machine, state: &mut String, since_ms: &mut u64, now_ms: u64) {
@@ -910,10 +975,19 @@ fn event_relates_to_machine(
 ) -> bool {
     let lower_path = event.path.to_ascii_lowercase();
     let lower_name = machine_name.to_ascii_lowercase();
+    let plural = format!("{lower_name}s");
     let id_field = format!("{lower_name}_id");
-    lower_path.contains(&lower_name)
-        || obj.contains_key(&id_field)
-        || obj.contains_key("id")
+    let path_mentions_machine = lower_path
+        .split('/')
+        .any(|seg| seg == lower_name || seg == plural || seg.contains(&lower_name));
+    let has_entity_tag = obj
+        .get("type")
+        .or_else(|| obj.get("kind"))
+        .or_else(|| obj.get("entity"))
+        .and_then(Value::as_str)
+        .is_some_and(|t| t.eq_ignore_ascii_case(machine_name));
+
+    path_mentions_machine || obj.contains_key(&id_field) || has_entity_tag
 }
 
 fn extract_instance_key(
@@ -964,6 +1038,7 @@ struct TaintedSecret {
     source_origin: String,
     source_label: String,
     source_index: usize,
+    source_timestamp_ms: u64,
     source_request: ConcreteRequest,
 }
 
@@ -990,6 +1065,10 @@ fn secret_token_regexes() -> &'static [(&'static str, Regex)] {
             ("API key (sk-)", r"sk-[A-Za-z0-9_\-]{8,}"),
             ("GitHub PAT (ghp_)", r"ghp_[A-Za-z0-9]{12,}"),
             ("AWS Access Key (AKIA)", r"AKIA[0-9A-Z]{16}"),
+            (
+                "JWT token",
+                r"eyJ[A-Za-z0-9_\-]{6,}\.eyJ[A-Za-z0-9_\-]{6,}\.[A-Za-z0-9_\-]{6,}",
+            ),
         ];
         specs
             .into_iter()
@@ -1060,7 +1139,9 @@ fn monitor_cross_origin_secret_leaks(
                                     TraceStep {
                                         request: event.to_concrete_request(),
                                         advance_clock_ms: Some(
-                                            event.timestamp_ms.saturating_sub(0),
+                                            event
+                                                .timestamp_ms
+                                                .saturating_sub(secret.source_timestamp_ms),
                                         ),
                                         expected_note: Some(format!(
                                             "Outbound request to `{}` must not contain secrets from `{}`",
@@ -1161,11 +1242,12 @@ fn harvest_secrets_from_event(
             source_origin: event.origin.clone(),
             source_label: label.to_string(),
             source_index: event.index,
+            source_timestamp_ms: event.timestamp_ms,
             source_request: event.to_concrete_request(),
         });
     };
 
-    // Auth headers on request
+    // Auth & Cookie headers on request
     for (k, v) in &event.req_headers {
         let lower = k.to_ascii_lowercase();
         if lower == "authorization" {
@@ -1181,6 +1263,35 @@ fn harvest_secrets_from_event(
             && v.len() >= 8
         {
             add(v, "API key header");
+        } else if lower == "cookie" {
+            for pair in v.split(';') {
+                if let Some((cname, cval)) = pair.trim().split_once('=') {
+                    let cname_lower = cname.trim().to_ascii_lowercase();
+                    let cval_trimmed = cval.trim();
+                    let is_session_cookie = cname_lower.contains("sess")
+                        || cname_lower.contains("tok")
+                        || cname_lower.contains("auth")
+                        || cname_lower.contains("sid")
+                        || cname_lower.contains("jwt")
+                        || cname_lower.contains("csrf");
+                    if (is_session_cookie && cval_trimmed.len() >= 8) || cval_trimmed.len() >= 16 {
+                        add(cval_trimmed, "Cookie session token");
+                    }
+                }
+            }
+        }
+    }
+
+    // Set-Cookie session tokens on response
+    for (k, v) in &event.resp_headers {
+        if k.eq_ignore_ascii_case("set-cookie")
+            && let Some(first_part) = v.split(';').next()
+            && let Some((_, cval)) = first_part.trim().split_once('=')
+        {
+            let cval_trimmed = cval.trim();
+            if cval_trimmed.len() >= 8 {
+                add(cval_trimmed, "Set-Cookie session token");
+            }
         }
     }
 
@@ -1307,10 +1418,15 @@ fn monitor_retry_backoff(
     findings: &mut Vec<CheckFinding>,
     proved_count: &mut usize,
 ) {
-    let mut active_backoffs: FxHashMap<(String, String), PendingBackoff> = FxHashMap::default();
+    let mut active_backoffs: FxHashMap<(String, String, String), PendingBackoff> =
+        FxHashMap::default();
 
     for event in events {
-        let key = (event.origin.clone(), event.path.clone());
+        let key = (
+            event.origin.clone(),
+            event.method.clone(),
+            event.path.clone(),
+        );
 
         if let Some(pending) = active_backoffs.get(&key) {
             let elapsed_ms = event.timestamp_ms.saturating_sub(pending.timestamp_ms);
@@ -1326,10 +1442,15 @@ fn monitor_retry_backoff(
                     category: CheckCategory::Trace,
                     severity: DiagnosticSeverity::Error,
                     verdict: FindingVerdict::Violated,
-                    subject: format!("{}{}", event.origin, event.path),
+                    subject: format!("{} {}{}", event.method, event.origin, event.path),
                     message: format!(
-                        "Client ignored HTTP {} {source_desc} on `{}{}`: retried after only {elapsed_ms}ms (step {} -> step {})",
-                        pending.status, event.origin, event.path, pending.event_index, event.index
+                        "Client ignored HTTP {} {source_desc} on `{} {}{}`: retried after only {elapsed_ms}ms (step {} -> step {})",
+                        pending.status,
+                        event.method,
+                        event.origin,
+                        event.path,
+                        pending.event_index,
+                        event.index
                     ),
                     location: None,
                     fix_hint: Some(
@@ -1371,7 +1492,9 @@ fn monitor_retry_backoff(
         }
 
         if event.status == 429 || event.status == 529 {
-            let parsed_retry = event.resp_header("retry-after").and_then(parse_retry_after_ms);
+            let parsed_retry = event
+                .resp_header("retry-after")
+                .and_then(|raw| parse_retry_after_ms(raw, event.timestamp_ms));
             let (required_wait_ms, from_header) = match parsed_retry {
                 Some(ms) => (ms, true),
                 None => (DEFAULT_MIN_BACKOFF_MS, false),
@@ -1393,7 +1516,7 @@ fn monitor_retry_backoff(
     }
 }
 
-fn parse_retry_after_ms(raw: &str) -> Option<u64> {
+fn parse_retry_after_ms(raw: &str, event_timestamp_ms: u64) -> Option<u64> {
     let trimmed = raw.trim();
     if let Ok(secs) = trimmed.parse::<u64>() {
         return Some(secs.saturating_mul(1_000));
@@ -1404,6 +1527,19 @@ fn parse_retry_after_ms(raw: &str) -> Option<u64> {
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         return Some((secs_f * 1_000.0) as u64);
     }
+    // RFC 9110 HTTP-date (IMF-fixdate / RFC 2822), e.g. `Wed, 21 Oct 2026 07:28:00 GMT`
+    if let Ok(zoned) = jiff::fmt::rfc2822::parse(trimmed) {
+        let target_ms = zoned.timestamp().as_millisecond();
+        if let Ok(target_u64) = u64::try_from(target_ms) {
+            return Some(target_u64.saturating_sub(event_timestamp_ms));
+        }
+    }
+    if let Ok(ts) = jiff::Timestamp::from_str(trimmed) {
+        let target_ms = ts.as_millisecond();
+        if let Ok(target_u64) = u64::try_from(target_ms) {
+            return Some(target_u64.saturating_sub(event_timestamp_ms));
+        }
+    }
     None
 }
 
@@ -1413,6 +1549,8 @@ fn parse_retry_after_ms(raw: &str) -> Option<u64> {
 
 fn monitor_embedded_ai_and_mcp(
     events: &[TraceEvent],
+    run_ai: bool,
+    run_mcp: bool,
     findings: &mut Vec<CheckFinding>,
     proved_count: &mut usize,
 ) {
@@ -1421,7 +1559,8 @@ fn monitor_embedded_ai_and_mcp(
 
     for event in events {
         // 1. Embedded AI SSE stream check
-        if let Some(ai_proto) = event.protocol.as_ai_protocol()
+        if run_ai
+            && let Some(ai_proto) = event.protocol.as_ai_protocol()
             && let Some(ref body) = event.resp_body
         {
             let is_sse = event
@@ -1456,7 +1595,7 @@ fn monitor_embedded_ai_and_mcp(
         }
 
         // 2. MCP JSON-RPC `id` bijection & session lifecycle monitor
-        if event.protocol == TraceProtocol::Mcp {
+        if run_mcp && event.protocol == TraceProtocol::Mcp {
             if event.method == "DELETE"
                 && (200..300).contains(&event.status)
                 && let Some(ref sid) = event.session_id
@@ -1506,40 +1645,92 @@ fn monitor_embedded_ai_and_mcp(
                 });
             }
 
-            // JSON-RPC request/response `id` bijection
-            if let (Some(req_j), Some(resp_j)) = (&event.req_json, &event.resp_json)
+            // JSON-RPC request/response `id` bijection (supporting both JSON and `text/event-stream` SSE responses!)
+            if let Some(ref req_j) = event.req_json
                 && let Some(req_id) = req_j.get("id")
                 && (200..300).contains(&event.status)
             {
-                match resp_j.get("id") {
-                    Some(resp_id) if id_to_key(req_id) == id_to_key(resp_id) => {
-                        *proved_count += 1;
+                let is_sse_resp = event
+                    .resp_header("content-type")
+                    .is_some_and(|ct| ct.to_ascii_lowercase().contains("text/event-stream"));
+
+                if let Some(ref resp_j) = event.resp_json {
+                    check_mcp_rpc_id_match(event, req_id, resp_j.get("id"), findings, proved_count);
+                } else if is_sse_resp
+                    && let Some(ref raw_sse) = event.resp_body
+                {
+                    let mut parser = SseFrameParser::default();
+                    let mut frames = parser.push(raw_sse);
+                    frames.extend(parser.push("\n\n"));
+                    let mut rpc_responses: Vec<Value> = Vec::new();
+                    for frame in &frames {
+                        let data = frame.data.trim();
+                        if data.is_empty() {
+                            continue;
+                        }
+                        if let Ok(val) = serde_json::from_str::<Value>(data)
+                            && (val.get("result").is_some() || val.get("error").is_some())
+                        {
+                            rpc_responses.push(val);
+                        }
                     }
-                    other => {
-                        findings.push(CheckFinding {
-                            code: "V064".to_string(),
-                            rule: "trace-mcp-rpc-id-mismatch".to_string(),
-                            category: CheckCategory::Trace,
-                            severity: DiagnosticSeverity::Error,
-                            verdict: FindingVerdict::Violated,
-                            subject: format!("trace[{}]:mcp-rpc-id", event.index),
-                            message: format!(
-                                "MCP JSON-RPC `id` mismatch at step {}: request id `{req_id}` != response id `{other:?}`",
-                                event.index
-                            ),
-                            location: None,
-                            fix_hint: Some("Echo the exact JSON-RPC request `id` on every MCP response.".to_string()),
-                            counterexample: Some(Counterexample::single(
-                                format!("MCP JSON-RPC id mismatch at step {}", event.index),
-                                event.to_concrete_request(),
-                                Some(format!("response.id == {req_id}")),
-                                Some(format!("response.id == {other:?}")),
-                                true,
-                            )),
-                        });
+                    if !rpc_responses.is_empty() {
+                        let req_key = id_to_key(req_id);
+                        let matched = rpc_responses
+                            .iter()
+                            .any(|r| r.get("id").is_some_and(|rid| id_to_key(rid) == req_key));
+                        if matched {
+                            *proved_count += 1;
+                        } else {
+                            let first_other = rpc_responses.first().and_then(|r| r.get("id"));
+                            check_mcp_rpc_id_match(
+                                event,
+                                req_id,
+                                first_other,
+                                findings,
+                                proved_count,
+                            );
+                        }
                     }
                 }
             }
+        }
+    }
+}
+
+fn check_mcp_rpc_id_match(
+    event: &TraceEvent,
+    req_id: &Value,
+    resp_id_opt: Option<&Value>,
+    findings: &mut Vec<CheckFinding>,
+    proved_count: &mut usize,
+) {
+    match resp_id_opt {
+        Some(resp_id) if id_to_key(req_id) == id_to_key(resp_id) => {
+            *proved_count += 1;
+        }
+        other => {
+            findings.push(CheckFinding {
+                code: "V064".to_string(),
+                rule: "trace-mcp-rpc-id-mismatch".to_string(),
+                category: CheckCategory::Trace,
+                severity: DiagnosticSeverity::Error,
+                verdict: FindingVerdict::Violated,
+                subject: format!("trace[{}]:mcp-rpc-id", event.index),
+                message: format!(
+                    "MCP JSON-RPC `id` mismatch at step {}: request id `{req_id}` != response id `{other:?}`",
+                    event.index
+                ),
+                location: None,
+                fix_hint: Some("Echo the exact JSON-RPC request `id` on every MCP response.".to_string()),
+                counterexample: Some(Counterexample::single(
+                    format!("MCP JSON-RPC id mismatch at step {}", event.index),
+                    event.to_concrete_request(),
+                    Some(format!("response.id == {req_id}")),
+                    Some(format!("response.id == {other:?}")),
+                    true,
+                )),
+            });
         }
     }
 }
@@ -1705,6 +1896,26 @@ fn evaluate_declarative_invariants(
             InvariantSeverity::Warning => DiagnosticSeverity::Warning,
         };
 
+        // Emit explicit `Unchecked` when `InvariantConfig.terminal` is declared in `--trace` mode
+        // (deadlock-freedom / reachability of terminal states requires static TEFSM analysis).
+        if !inv.terminal.is_empty() {
+            findings.push(CheckFinding {
+                code: "U066".to_string(),
+                rule: inv.id.to_string(),
+                category: CheckCategory::Invariant,
+                severity: DiagnosticSeverity::Info,
+                verdict: FindingVerdict::Unchecked,
+                subject: format!("{}[terminal]", inv.id),
+                message: format!(
+                    "Invariant `{}` declares `terminal` states ({:?}) which cannot be checked on a finite offline trace; run static TEFSM verification for deadlock-freedom checks",
+                    inv.id, inv.terminal
+                ),
+                location: None,
+                fix_hint: inv.description.as_ref().map(ToString::to_string),
+                counterexample: None,
+            });
+        }
+
         // Partition events into parametric slices by `inv.scope`
         let mut slices: BTreeMap<String, Vec<&TraceEvent>> = BTreeMap::new();
         for ev in events {
@@ -1735,9 +1946,8 @@ fn evaluate_declarative_invariants(
                 let mut slice_violated = false;
 
                 for ev in &slice_events {
-                    if matches_trace_predicate(prec.before.as_str(), ev) {
-                        last_before = Some(*ev);
-                    }
+                    // Evaluate `target` against strictly earlier `last_before` FIRST so a single
+                    // event cannot trivially satisfy both `before` and `target` simultaneously.
                     if matches_trace_predicate(prec.target.as_str(), ev) {
                         match last_before {
                             None => {
@@ -1820,6 +2030,9 @@ fn evaluate_declarative_invariants(
                                 }
                             }
                         }
+                    }
+                    if matches_trace_predicate(prec.before.as_str(), ev) {
+                        last_before = Some(*ev);
                     }
                 }
                 if !slice_violated {
@@ -2164,8 +2377,45 @@ fn path_matches_pattern(actual: &str, pattern: &str) -> bool {
 }
 
 fn split_after_clause(expr: &str) -> Option<(&str, &str)> {
-    let (left, right) = expr.split_once(" after ")?;
-    Some((left.trim(), right.trim()))
+    let bytes = expr.as_bytes();
+    let needle = b" after ";
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut paren_depth = 0usize;
+    let mut i = 0usize;
+
+    while i < bytes.len() {
+        let b = bytes.get(i).copied().unwrap_or(0);
+        if b == b'\\' && (in_single || in_double) {
+            i += 2;
+            continue;
+        }
+        if b == b'\'' && !in_double {
+            in_single = !in_single;
+            i += 1;
+            continue;
+        }
+        if b == b'"' && !in_single {
+            in_double = !in_double;
+            i += 1;
+            continue;
+        }
+        if !in_single && !in_double {
+            if b == b'(' {
+                paren_depth += 1;
+            } else if b == b')' {
+                paren_depth = paren_depth.saturating_sub(1);
+            } else if paren_depth == 0
+                && bytes.get(i..i.saturating_add(needle.len())) == Some(needle)
+            {
+                let left = expr.get(..i)?.trim();
+                let right = expr.get(i + needle.len()..)?.trim();
+                return Some((left, right));
+            }
+        }
+        i += 1;
+    }
+    None
 }
 
 /// Parse human-friendly duration strings (`"500ms"`, `"5s"`, `"5m"`, `"1h"`, `"2d"`)
@@ -2203,46 +2453,340 @@ pub fn parse_duration_ms(raw: &str) -> Option<u64> {
     s.parse::<u64>().ok()
 }
 
-/// Evaluate a declarative trace predicate (`&&`, `||`, `!`, comparisons, MCP
-/// shorthand, or HTTP route shorthand) against a single [`TraceEvent`].
-fn matches_trace_predicate(expr: &str, ev: &TraceEvent) -> bool {
+// ============================================================================
+// Quote-Aware Recursive-Descent Predicate Parser
+// ============================================================================
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CmpOp {
+    Eq,
+    Ne,
+    Ge,
+    Le,
+    Gt,
+    Lt,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ParsedLiteral {
+    Quoted(String),
+    Bare(String),
+}
+
+impl ParsedLiteral {
+    fn as_str(&self) -> &str {
+        match self {
+            Self::Quoted(s) | Self::Bare(s) => s.as_str(),
+        }
+    }
+
+    fn is_bare_null(&self) -> bool {
+        matches!(self, Self::Bare(s) if s == "null")
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PredToken {
+    LParen,
+    RParen,
+    LBracket,
+    RBracket,
+    Comma,
+    Or,
+    And,
+    Not,
+    Op(CmpOp),
+    In,
+    StringLit(String),
+    Word(String),
+}
+
+fn tokenize_predicate(input: &str) -> Vec<PredToken> {
+    let mut tokens = Vec::new();
+    let chars: Vec<char> = input.chars().collect();
+    let len = chars.len();
+    let mut i = 0usize;
+
+    while i < len {
+        let Some(&ch) = chars.get(i) else {
+            break;
+        };
+        if ch.is_whitespace() {
+            i += 1;
+            continue;
+        }
+        match ch {
+            '(' => {
+                tokens.push(PredToken::LParen);
+                i += 1;
+            }
+            ')' => {
+                tokens.push(PredToken::RParen);
+                i += 1;
+            }
+            '[' => {
+                tokens.push(PredToken::LBracket);
+                i += 1;
+            }
+            ']' => {
+                tokens.push(PredToken::RBracket);
+                i += 1;
+            }
+            ',' => {
+                tokens.push(PredToken::Comma);
+                i += 1;
+            }
+            '|' if chars.get(i + 1) == Some(&'|') => {
+                tokens.push(PredToken::Or);
+                i += 2;
+            }
+            '&' if chars.get(i + 1) == Some(&'&') => {
+                tokens.push(PredToken::And);
+                i += 2;
+            }
+            '=' if chars.get(i + 1) == Some(&'=') => {
+                tokens.push(PredToken::Op(CmpOp::Eq));
+                i += 2;
+            }
+            '!' if chars.get(i + 1) == Some(&'=') => {
+                tokens.push(PredToken::Op(CmpOp::Ne));
+                i += 2;
+            }
+            '!' => {
+                tokens.push(PredToken::Not);
+                i += 1;
+            }
+            '>' if chars.get(i + 1) == Some(&'=') => {
+                tokens.push(PredToken::Op(CmpOp::Ge));
+                i += 2;
+            }
+            '<' if chars.get(i + 1) == Some(&'=') => {
+                tokens.push(PredToken::Op(CmpOp::Le));
+                i += 2;
+            }
+            '>' => {
+                tokens.push(PredToken::Op(CmpOp::Gt));
+                i += 1;
+            }
+            '<' => {
+                tokens.push(PredToken::Op(CmpOp::Lt));
+                i += 1;
+            }
+            '"' | '\'' => {
+                let quote = ch;
+                i += 1;
+                let mut buf = String::new();
+                while let Some(&c) = chars.get(i) {
+                    if c == '\\'
+                        && let Some(&esc) = chars.get(i + 1)
+                    {
+                        match esc {
+                            'n' => buf.push('\n'),
+                            't' => buf.push('\t'),
+                            'r' => buf.push('\r'),
+                            other => buf.push(other),
+                        }
+                        i += 2;
+                        continue;
+                    }
+                    if c == quote {
+                        i += 1;
+                        break;
+                    }
+                    buf.push(c);
+                    i += 1;
+                }
+                tokens.push(PredToken::StringLit(buf));
+            }
+            _ => {
+                let mut word = String::new();
+                while let Some(&c) = chars.get(i) {
+                    if c.is_whitespace()
+                        || matches!(c, '(' | ')' | '[' | ']' | ',' | '"' | '\'' | '!' | '>' | '<')
+                        || (c == '|' && chars.get(i + 1) == Some(&'|'))
+                        || (c == '&' && chars.get(i + 1) == Some(&'&'))
+                        || (c == '=' && chars.get(i + 1) == Some(&'='))
+                    {
+                        break;
+                    }
+                    word.push(c);
+                    i += 1;
+                }
+                if word == "in" {
+                    tokens.push(PredToken::In);
+                } else if !word.is_empty() {
+                    tokens.push(PredToken::Word(word));
+                }
+            }
+        }
+    }
+
+    tokens
+}
+
+struct PredParser<'a> {
+    tokens: &'a [PredToken],
+    pos: usize,
+    ev: &'a TraceEvent,
+}
+
+impl<'a> PredParser<'a> {
+    fn peek(&self) -> Option<&'a PredToken> {
+        self.tokens.get(self.pos)
+    }
+
+    fn peek_at(&self, offset: usize) -> Option<&'a PredToken> {
+        self.tokens.get(self.pos.saturating_add(offset))
+    }
+
+    fn advance(&mut self) -> Option<&'a PredToken> {
+        let tok = self.tokens.get(self.pos)?;
+        self.pos += 1;
+        Some(tok)
+    }
+
+    fn parse_or(&mut self) -> bool {
+        let mut lhs = self.parse_and();
+        while matches!(self.peek(), Some(PredToken::Or)) {
+            self.advance();
+            let rhs = self.parse_and();
+            lhs = lhs || rhs;
+        }
+        lhs
+    }
+
+    fn parse_and(&mut self) -> bool {
+        let mut lhs = self.parse_unary();
+        while matches!(self.peek(), Some(PredToken::And)) {
+            self.advance();
+            let rhs = self.parse_unary();
+            lhs = lhs && rhs;
+        }
+        lhs
+    }
+
+    fn parse_unary(&mut self) -> bool {
+        if matches!(self.peek(), Some(PredToken::Not)) {
+            self.advance();
+            return !self.parse_unary();
+        }
+        self.parse_primary()
+    }
+
+    fn parse_literal(&mut self) -> Option<ParsedLiteral> {
+        match self.advance()? {
+            PredToken::StringLit(s) => Some(ParsedLiteral::Quoted(s.clone())),
+            PredToken::Word(w) => Some(ParsedLiteral::Bare(w.clone())),
+            _ => None,
+        }
+    }
+
+    fn parse_primary(&mut self) -> bool {
+        match self.peek() {
+            Some(PredToken::LParen) => {
+                self.advance();
+                let val = self.parse_or();
+                if matches!(self.peek(), Some(PredToken::RParen)) {
+                    self.advance();
+                }
+                val
+            }
+            Some(PredToken::Word(lhs)) => {
+                // Comparison: `lhs OP rhs`
+                if let Some(PredToken::Op(cmp)) = self.peek_at(1) {
+                    let cmp = *cmp;
+                    let lhs_str = lhs.as_str();
+                    self.advance(); // lhs
+                    self.advance(); // op
+                    let Some(rhs) = self.parse_literal() else {
+                        return false;
+                    };
+                    return eval_comparison(lhs_str, cmp, &rhs, self.ev);
+                }
+
+                // Membership: `lhs in [v1, v2, ...]`
+                if matches!(self.peek_at(1), Some(PredToken::In)) {
+                    let lhs_str = lhs.as_str();
+                    self.advance(); // lhs
+                    self.advance(); // `in`
+                    if !matches!(self.peek(), Some(PredToken::LBracket)) {
+                        return false;
+                    }
+                    self.advance(); // `[`
+                    let mut list = Vec::new();
+                    while let Some(tok) = self.peek() {
+                        if matches!(tok, PredToken::RBracket) {
+                            self.advance();
+                            break;
+                        }
+                        if matches!(tok, PredToken::Comma) {
+                            self.advance();
+                            continue;
+                        }
+                        if let Some(lit) = self.parse_literal() {
+                            list.push(lit);
+                        } else {
+                            self.advance();
+                        }
+                    }
+                    return eval_in_list(lhs_str, &list, self.ev);
+                }
+
+                // HTTP route shorthand: `GET /orders/:id`
+                if matches!(
+                    lhs.to_ascii_uppercase().as_str(),
+                    "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD" | "OPTIONS"
+                ) && let Some(PredToken::Word(path_pat)) = self.peek_at(1)
+                {
+                    let method_str = lhs.as_str();
+                    let pat_str = path_pat.as_str();
+                    self.advance();
+                    self.advance();
+                    return self.ev.method.eq_ignore_ascii_case(method_str)
+                        && path_matches_pattern(&self.ev.path, pat_str);
+                }
+
+                // Bare atom: MCP shorthand (`tools/call:foo`), tool/method name, status code, wildcard
+                let atom = lhs.as_str();
+                self.advance();
+                eval_bare_atom(atom, self.ev)
+            }
+            Some(PredToken::StringLit(s)) => {
+                let atom = s.as_str();
+                self.advance();
+                eval_bare_atom(atom, self.ev)
+            }
+            _ => {
+                self.advance();
+                false
+            }
+        }
+    }
+}
+
+/// Evaluate a declarative trace predicate (`&&`, `||`, `!`, `( ... )`,
+/// `==`, `!=`, `>=`, `<=`, `>`, `<`, `in [...]`, MCP shorthand, or HTTP route
+/// shorthand) against a single [`TraceEvent`].
+#[must_use]
+pub fn matches_trace_predicate(expr: &str, ev: &TraceEvent) -> bool {
     let trimmed = expr.trim();
     if trimmed.is_empty() {
         return false;
     }
+    let tokens = tokenize_predicate(trimmed);
+    if tokens.is_empty() {
+        return false;
+    }
+    let mut parser = PredParser {
+        tokens: &tokens,
+        pos: 0,
+        ev,
+    };
+    parser.parse_or()
+}
 
-    // Logical OR (lowest precedence)
-    if let Some(parts) = split_top_level(trimmed, "||") {
-        return parts.iter().any(|p| matches_trace_predicate(p, ev));
-    }
-    // Logical AND
-    if let Some(parts) = split_top_level(trimmed, "&&") {
-        return parts.iter().all(|p| matches_trace_predicate(p, ev));
-    }
-    // Unary NOT
-    if let Some(inner) = trimmed.strip_prefix('!') {
-        return !matches_trace_predicate(inner, ev);
-    }
-
-    // Comparisons: ==, !=, >=, <=, >, <
-    for op in ["==", "!=", ">=", "<=", ">", "<"] {
-        if let Some((lhs, rhs)) = trimmed.split_once(op) {
-            return eval_comparison(lhs.trim(), op, rhs.trim(), ev);
-        }
-    }
-
-    // Shorthand: `"METHOD /path"`
-    if let Some((m, p)) = trimmed.split_once(' ')
-        && matches!(
-            m.to_ascii_uppercase().as_str(),
-            "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD" | "OPTIONS"
-        )
-    {
-        return ev.method.eq_ignore_ascii_case(m) && path_matches_pattern(&ev.path, p.trim());
-    }
-
-    // MCP shorthand: `"tools/call:deploy_service"` or `"elicitation/create:accept"`
-    if let Some((left, right)) = trimmed.split_once(':') {
+fn eval_bare_atom(atom: &str, ev: &TraceEvent) -> bool {
+    if let Some((left, right)) = atom.split_once(':') {
         let left_t = left.trim();
         let right_t = right.trim();
         if left_t == "tools/call" || left_t == "tool" {
@@ -2270,100 +2814,55 @@ fn matches_trace_predicate(expr: &str, ev: &TraceEvent) -> bool {
         return false;
     }
 
-    // Bare MCP tool name or MCP method name (e.g. `"deploy_service"`, `"elicitation/create"`)
-    if ev.tool_name.as_deref() == Some(trimmed) || ev.mcp_method.as_deref() == Some(trimmed) {
+    if ev.tool_name.as_deref() == Some(atom) || ev.mcp_method.as_deref() == Some(atom) {
         return true;
     }
 
-    // Bare HTTP status code (e.g. `"429"`)
-    if let Ok(code) = trimmed.parse::<u16>() {
+    if let Ok(code) = atom.parse::<u16>() {
         return ev.status == code;
     }
 
-    // Bare wildcard `"*"` or `"any"`
-    trimmed == "*" || trimmed.eq_ignore_ascii_case("any")
-}
-
-fn split_top_level<'a>(s: &'a str, sep: &str) -> Option<Vec<&'a str>> {
-    let mut parts = Vec::new();
-    let mut in_single = false;
-    let mut in_double = false;
-    let mut start = 0usize;
-    let bytes = s.as_bytes();
-    let sep_bytes = sep.as_bytes();
-    let mut i = 0usize;
-
-    while i < bytes.len() {
-        let b = bytes.get(i).copied().unwrap_or(0);
-        if b == b'\'' && !in_double {
-            in_single = !in_single;
-            i += 1;
-            continue;
-        }
-        if b == b'"' && !in_single {
-            in_double = !in_double;
-            i += 1;
-            continue;
-        }
-        if !in_single
-            && !in_double
-            && bytes.get(i..i.saturating_add(sep_bytes.len())) == Some(sep_bytes)
-        {
-            if let Some(chunk) = s.get(start..i) {
-                parts.push(chunk.trim());
-            }
-            i += sep_bytes.len();
-            start = i;
-            continue;
-        }
-        i += 1;
+    if atom == "*" || atom.eq_ignore_ascii_case("any") {
+        return true;
     }
 
-    if parts.is_empty() {
-        None
-    } else {
-        if let Some(tail) = s.get(start..) {
-            parts.push(tail.trim());
-        }
-        Some(parts)
-    }
+    matches!(resolve_trace_field(atom, ev), Some(Value::Bool(true)))
 }
 
-fn eval_comparison(lhs: &str, op: &str, rhs: &str, ev: &TraceEvent) -> bool {
-    let lhs_val = resolve_trace_field(lhs, ev);
-    let rhs_clean = strip_quotes(rhs);
+fn eval_comparison(lhs: &str, op: CmpOp, rhs: &ParsedLiteral, ev: &TraceEvent) -> bool {
+    let Some(lhs_val) = resolve_trace_field(lhs, ev) else {
+        // Missing-field semantics: `missing == null` is `true`, while
+        // `missing != "foo"` is `false` (prevents silent typo bugs!).
+        return op == CmpOp::Eq && rhs.is_bare_null();
+    };
 
     match op {
-        "==" => lhs_val
-            .as_ref()
-            .is_some_and(|v| value_matches_literal(v, rhs_clean)),
-        "!=" => !lhs_val
-            .as_ref()
-            .is_some_and(|v| value_matches_literal(v, rhs_clean)),
-        ">=" | "<=" | ">" | "<" => {
-            let Some(lnum) = lhs_val.as_ref().and_then(value_to_f64) else {
+        CmpOp::Eq => value_matches_literal(&lhs_val, rhs),
+        CmpOp::Ne => !value_matches_literal(&lhs_val, rhs),
+        CmpOp::Ge | CmpOp::Le | CmpOp::Gt | CmpOp::Lt => {
+            let Some(lnum) = value_to_f64(&lhs_val) else {
                 return false;
             };
-            let Ok(rnum) = rhs_clean.parse::<f64>() else {
+            let Ok(rnum) = rhs.as_str().parse::<f64>() else {
                 return false;
             };
             match op {
-                ">=" => lnum >= rnum,
-                "<=" => lnum <= rnum,
-                ">" => lnum > rnum,
-                "<" => lnum < rnum,
-                _ => false,
+                CmpOp::Ge => lnum >= rnum,
+                CmpOp::Le => lnum <= rnum,
+                CmpOp::Gt => lnum > rnum,
+                CmpOp::Lt => lnum < rnum,
+                CmpOp::Eq | CmpOp::Ne => false,
             }
         }
-        _ => false,
     }
 }
 
-fn strip_quotes(s: &str) -> &str {
-    s.strip_prefix('\'')
-        .and_then(|x| x.strip_suffix('\''))
-        .or_else(|| s.strip_prefix('"').and_then(|x| x.strip_suffix('"')))
-        .unwrap_or(s)
+fn eval_in_list(lhs: &str, list: &[ParsedLiteral], ev: &TraceEvent) -> bool {
+    let Some(lhs_val) = resolve_trace_field(lhs, ev) else {
+        return list.iter().any(ParsedLiteral::is_bare_null);
+    };
+    list.iter()
+        .any(|lit| value_matches_literal(&lhs_val, lit))
 }
 
 fn resolve_trace_field(path: &str, ev: &TraceEvent) -> Option<Value> {
@@ -2412,13 +2911,28 @@ fn lookup_dot_path(root: Option<&Value>, dot_path: &str) -> Option<Value> {
     Some(cur.clone())
 }
 
-fn value_matches_literal(val: &Value, lit: &str) -> bool {
+fn value_matches_literal(val: &Value, lit: &ParsedLiteral) -> bool {
+    let lit_str = lit.as_str();
     match val {
-        Value::String(s) => s == lit,
-        Value::Bool(b) => (*b && lit == "true") || (!*b && lit == "false"),
-        Value::Null => lit == "null",
-        Value::Number(n) => n.to_string() == lit,
-        other => other.to_string().as_str() == lit,
+        Value::String(s) => s == lit_str,
+        Value::Bool(b) => {
+            matches!(lit, ParsedLiteral::Bare(_))
+                && ((*b && lit_str == "true") || (!*b && lit_str == "false"))
+        }
+        Value::Null => lit.is_bare_null(),
+        Value::Number(n) => {
+            if let (Some(li), Ok(ri)) = (n.as_i64(), lit_str.parse::<i64>()) {
+                return li == ri;
+            }
+            if let (Some(lu), Ok(ru)) = (n.as_u64(), lit_str.parse::<u64>()) {
+                return lu == ru;
+            }
+            if let (Some(lf), Ok(rf)) = (n.as_f64(), lit_str.parse::<f64>()) {
+                return (lf - rf).abs() <= f64::EPSILON;
+            }
+            n.to_string() == lit_str
+        }
+        other => other.to_string().as_str() == lit_str,
     }
 }
 

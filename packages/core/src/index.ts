@@ -113,8 +113,13 @@ export type { EventSourceLike } from "./event-source.js";
 
 // Formal verification types
 export type {
+  AiStreamProtocol,
+  CheckAgainstOptions,
+  CheckAiOptions,
   CheckCategory,
   CheckFinding,
+  CheckHeadersInput,
+  CheckMcpOptions,
   CheckOptions,
   CheckReport,
   CheckSeverity,
@@ -122,6 +127,7 @@ export type {
   CheckVerdict,
   ConcreteRequest,
   Counterexample,
+  DiffMode,
   ReproFormat,
   ServiceCheckOptions,
   TraceStep,

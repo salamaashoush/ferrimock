@@ -5,11 +5,15 @@
 //! HAR trace runtime verification, live differential checking, Quint export,
 //! MCP protocol auditing, and AI streaming checks without depending on `clap`.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use ferrimock::config::MockCollectionConfig;
+use ferrimock::config::invariants::InvariantConfig;
+use ferrimock::core::world::Binding;
 use ferrimock::engine::MockRegistry;
 use ferrimock::graphql::introspection::ParsedSchema;
 use ferrimock::mcp::manifest::McpManifest;
@@ -17,8 +21,9 @@ use ferrimock::spec::infer::graphql::parse_sdl;
 use ferrimock::spec::infer::openapi::{OperationTable, parse_openapi};
 use ferrimock_verify::{
     AiStreamProtocol, CheckCategory, CheckConfig, CheckReport, DiffMode, DifferentialConfig,
-    McpCheckConfig, McpTarget, ReproFormat, Verifier, check_against_live, check_ai_endpoint,
-    check_har_trace, check_mcp_server, export_quint as verify_export_quint, export_repro,
+    McpCheckConfig, McpTarget, ReproFormat, TefsmModel, Verifier, check_against_live,
+    check_ai_endpoint_with_timeout, check_har_trace, check_mcp_server, export_quint_model,
+    export_repro,
 };
 
 const OPENAPI_SUFFIXES: [&str; 3] = [".openapi.yaml", ".openapi.yml", ".openapi.json"];
@@ -120,11 +125,42 @@ impl SharedCheckOptions {
         for rule in &self.accept {
             let trimmed = rule.trim();
             if !trimmed.is_empty() {
-                cfg = cfg.accept_rule(trimmed);
+                cfg = accept_rule_with_aliases(cfg, trimmed);
             }
         }
         cfg
     }
+}
+
+/// Accept a rule name, diagnostic code, or friendly CLI/NAPI alias.
+fn accept_rule_with_aliases(mut cfg: CheckConfig, raw: &str) -> CheckConfig {
+    cfg = cfg.accept_rule(raw);
+    match raw.to_ascii_lowercase().as_str() {
+        "dead-mock" => {
+            cfg = cfg.accept_rule("shadowed-mock").accept_rule("V002");
+        }
+        "shadowed-mock" => {
+            cfg = cfg.accept_rule("V002");
+        }
+        "unsat-matcher" => {
+            cfg = cfg
+                .accept_rule("unsatisfiable-matcher")
+                .accept_rule("V001");
+        }
+        "unsatisfiable-matcher" => {
+            cfg = cfg.accept_rule("V001");
+        }
+        "priority-tie" => {
+            cfg = cfg
+                .accept_rule("equal-priority-ambiguity")
+                .accept_rule("V004");
+        }
+        "equal-priority-ambiguity" => {
+            cfg = cfg.accept_rule("V004");
+        }
+        _ => {}
+    }
+    cfg
 }
 
 /// Options for default static verification, HAR trace RV (`--trace`), or live
@@ -233,8 +269,26 @@ pub struct CheckAiOptions {
     pub headers: Vec<String>,
     /// Request JSON body string, or `@path` to load from a file (defaults to a minimal streaming body).
     pub body: Option<String>,
+    /// Optional JSON file mapping tool names to JSON Schema objects for tool-call validation.
+    pub tool_schema: Option<PathBuf>,
+    /// Per-request timeout in milliseconds (default: `30_000`).
+    pub timeout_ms: u64,
     /// Shared output and acceptance options.
     pub shared: SharedCheckOptions,
+}
+
+impl Default for CheckAiOptions {
+    fn default() -> Self {
+        Self {
+            url: String::new(),
+            protocol: AiStreamProtocol::OpenAiChat,
+            headers: Vec::new(),
+            body: None,
+            tool_schema: None,
+            timeout_ms: 30_000,
+            shared: SharedCheckOptions::default(),
+        }
+    }
 }
 
 /// Parse a list of category names (each entry may itself be comma-separated).
@@ -267,7 +321,7 @@ pub fn parse_rules_csv(raw: &[String]) -> Result<Vec<CheckCategory>> {
                 other => {
                     bail!(
                         "Unknown rule category '{other}'. Expected one of: \
-                         routing, contract, world, machine, invariant, mcp, ai, trace, differential, linearizability"
+                         routing, contract, world, machine, invariant, mcp, ai, trace, differential, linearizability, all"
                     );
                 }
             }
@@ -427,11 +481,30 @@ pub async fn run_check(opts: &CheckOptions) -> Result<CheckReport> {
     let graphql_schemas = load_graphql_files(&opts.graphql).await?;
     let check_cfg = opts.shared.to_check_config();
 
+    if opts.trace.is_some() || opts.against.is_some() {
+        for (path, manifest) in opts.mcp_manifests.iter().zip(mcp_manifests.iter()) {
+            let inference = ferrimock::spec::infer::mcp::to_entity_graph(manifest);
+            let _ = registry.world().add_schema(
+                path,
+                Binding::Mcp(Arc::clone(manifest)),
+                &inference.graph,
+            );
+        }
+        for (path, schema) in opts.graphql.iter().zip(graphql_schemas.iter()) {
+            let graph = ferrimock::spec::infer::graphql::to_entity_graph(schema);
+            let _ = registry.world().add_schema(
+                path,
+                Binding::GraphQL(Arc::clone(schema)),
+                &graph,
+            );
+        }
+    }
+
     if let Some(ref har_path) = opts.trace {
         let har_json = tokio::fs::read_to_string(har_path)
             .await
             .with_context(|| format!("Failed to read HAR trace file '{}'", har_path.display()))?;
-        let invariants = registry.invariants();
+        let invariants = merge_invariants(&collections, &registry);
         return Ok(check_har_trace(
             &har_json,
             &registry,
@@ -478,8 +551,9 @@ pub async fn run_check(opts: &CheckOptions) -> Result<CheckReport> {
 /// Export declared state machines and invariants from `path` as a Quint module.
 #[allow(clippy::large_futures)]
 pub async fn export_quint(path: Option<&Path>) -> Result<String> {
-    let (registry, _) = load_registry_and_collections(path, false).await?;
-    Ok(verify_export_quint(&registry))
+    let (registry, collections) = load_registry_and_collections(path, false).await?;
+    let model = TefsmModel::from_registry(&registry, &collections);
+    Ok(export_quint_model(&model))
 }
 
 /// Audit a live Streamable HTTP or stdio MCP server (`MCP-01..09`).
@@ -537,9 +611,41 @@ pub async fn run_check_ai(opts: &CheckAiOptions) -> Result<CheckReport> {
         None => default_ai_body(opts.protocol),
     };
 
-    let empty_tool_schemas = std::collections::HashMap::default();
-    let raw_report =
-        check_ai_endpoint(&opts.url, opts.protocol, &headers, body, &empty_tool_schemas).await;
+    let mut tool_schemas = std::collections::HashMap::default();
+    if let Some(ref schema_path) = opts.tool_schema {
+        let src = tokio::fs::read_to_string(schema_path).await.with_context(|| {
+            format!(
+                "Failed to read tool schema file '{}'",
+                schema_path.display()
+            )
+        })?;
+        let parsed: serde_json::Value = serde_json::from_str(&src).with_context(|| {
+            format!(
+                "Failed to parse tool schema file '{}' as JSON",
+                schema_path.display()
+            )
+        })?;
+        let Some(obj) = parsed.as_object() else {
+            bail!(
+                "Tool schema file '{}' must contain a JSON object mapping tool names to schemas",
+                schema_path.display()
+            );
+        };
+        for (name, schema) in obj {
+            tool_schemas.insert(name.clone(), schema.clone());
+        }
+    }
+
+    let timeout = Duration::from_millis(opts.timeout_ms.max(100));
+    let raw_report = check_ai_endpoint_with_timeout(
+        &opts.url,
+        opts.protocol,
+        &headers,
+        body,
+        &tool_schemas,
+        timeout,
+    )
+    .await;
     Ok(apply_shared_config(raw_report, &opts.shared))
 }
 
@@ -620,13 +726,44 @@ pub async fn write_quint_output(quint: &str, target: &ExportQuintTarget) -> Resu
 
 fn apply_shared_config(report: CheckReport, shared: &SharedCheckOptions) -> CheckReport {
     let cfg = shared.to_check_config();
+    let filter_by_rules = !shared.rules.is_empty() && shared.rules != CheckCategory::DEFAULT_STATIC;
+    let findings = if filter_by_rules {
+        report
+            .findings
+            .into_iter()
+            .filter(|f| cfg.includes(f.category))
+            .collect()
+    } else {
+        report.findings
+    };
     CheckReport::from_parts(
-        report.findings,
+        findings,
         report.proved_count,
         report.bounded_ok_count,
         report.elapsed_ms,
         &cfg,
     )
+}
+
+fn merge_invariants(
+    collections: &[MockCollectionConfig],
+    registry: &MockRegistry,
+) -> Vec<InvariantConfig> {
+    let mut merged = Vec::new();
+    let mut seen = HashSet::new();
+    for col in collections {
+        for inv in &col.invariants {
+            if seen.insert(inv.id.to_string()) {
+                merged.push(inv.clone());
+            }
+        }
+    }
+    for inv in registry.invariants() {
+        if seen.insert(inv.id.to_string()) {
+            merged.push(inv);
+        }
+    }
+    merged
 }
 
 fn push_unique(vec: &mut Vec<CheckCategory>, cat: CheckCategory) {
@@ -692,14 +829,14 @@ async fn load_registry_and_collections(
                     anyhow::anyhow!("Failed to parse mock file '{}': {e}", target_path.display())
                 })?;
             if collection.enabled {
-                collections.push(collection);
+                collections.push(collection.clone());
+                registry
+                    .load_collection(collection, &target_path)
+                    .await
+                    .map_err(|e| {
+                        anyhow::anyhow!("Failed to load mock file '{}': {e}", target_path.display())
+                    })?;
             }
-            registry
-                .load_collection_file(&target_path)
-                .await
-                .map_err(|e| {
-                    anyhow::anyhow!("Failed to load mock file '{}': {e}", target_path.display())
-                })?;
         }
     } else if target_path.is_dir() {
         registry

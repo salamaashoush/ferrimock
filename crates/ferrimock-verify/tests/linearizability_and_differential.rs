@@ -22,14 +22,13 @@ use ferrimock_verify::linearizability::{
     IdempotencyResp, IdempotencySpec, LinearizabilityConfig, LinearizabilityOutcome, McpSessionOp,
     McpSessionResp, McpSessionSpec, McpTaskStatus, OptimisticCasSpec, PaginationOp, PaginationResp,
     PaginationSpec, TimedOp, check_linearizability, run_concurrent_protocol_checks,
+    run_concurrent_protocol_checks_with_context,
 };
 use ferrimock_verify::shrink::{
-    SymbolicStep, is_dependency_valid, shrink_json_value, shrink_sequence_async, shrink_step_async,
+    SymbolicStep, is_dependency_valid, shrink_json_value, shrink_sequence_async,
+    shrink_sequence_async_with_budget, shrink_step_async, shrink_step_async_with_budget,
 };
-use ferrimock_verify::smt::{
-    SmtResult, build_regex_intersection_smt, parse_smt_output, run_smt_query_with_binary,
-};
-use ferrimock_verify::verdict::{CheckConfig, DiagnosticSeverity};
+use ferrimock_verify::verdict::{CheckConfig, DiagnosticSeverity, FindingVerdict};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio::sync::Mutex;
@@ -853,8 +852,8 @@ async fn live_http_concurrent_cas_catches_buggy_server_and_passes_fixed_server()
     let cas_finding = buggy_report
         .findings
         .iter()
-        .find(|f| f.code == "V061")
-        .expect("expected V061 linearizability-cas-race finding");
+        .find(|f| f.code == "V080" && f.rule == "cas-linearizability")
+        .expect("expected V080 cas-linearizability finding");
     assert!(
         cas_finding
             .counterexample
@@ -1387,50 +1386,6 @@ async fn differential_catches_cross_tenant_bola_when_auth_tokens_supplied() {
     );
 }
 
-// ============================================================================
-// 4. SMT-LIB2 Builder & Subprocess Escape Hatch Tests
-// ============================================================================
-
-#[tokio::test]
-async fn smt_regex_intersection_builder_and_graceful_unavailable_handling() {
-    let query = build_regex_intersection_smt("^[a-z]{2,4}$", "^[a-c]+$");
-    let script = query.to_smtlib2();
-
-    assert!(script.contains("(set-logic QF_SLIA)"));
-    assert!(script.contains("(declare-const s String)"));
-    assert!(script.contains("(assert (str.in_re s (re.inter "));
-    assert!(script.contains("(re.range \"a\" \"z\")"));
-    assert!(script.contains("(_ re.loop 2 4)"));
-    assert!(script.contains("(re.+ (re.range \"a\" \"c\"))"));
-    assert!(script.contains("(check-sat)"));
-    assert!(script.contains("(get-model)"));
-
-    // Verify model output parser.
-    let sat_out = "sat\n(\n  (define-fun s () String \"abc\")\n)\n";
-    match parse_smt_output(sat_out, "") {
-        SmtResult::Sat(model) => assert_eq!(model.get("s").map(String::as_str), Some("abc")),
-        other => panic!("expected Sat(s=abc), got: {other:?}"),
-    }
-    assert_eq!(parse_smt_output("unsat\n", ""), SmtResult::Unsat);
-    assert!(matches!(
-        parse_smt_output("unknown\n", ""),
-        SmtResult::Unknown(_)
-    ));
-
-    // Verify graceful SolverUnavailable when binary is not on $PATH.
-    let res = run_smt_query_with_binary(
-        "__ferrimock_nonexistent_smt_solver_xyz__",
-        &[],
-        &query,
-        500,
-    )
-    .await;
-    assert!(
-        matches!(res, SmtResult::SolverUnavailable(_)),
-        "expected SolverUnavailable for missing binary, got: {res:?}"
-    );
-}
-
 #[tokio::test]
 async fn differential_supports_post_endpoint_only_smoke() {
     let router = Router::new().route(
@@ -1446,4 +1401,752 @@ async fn differential_supports_post_endpoint_only_smoke() {
     };
     let report = check_against_live(&registry, &[], &cfg, &CheckConfig::default()).await;
     assert!(report.is_ok());
+}
+
+// ============================================================================
+// 5. Hardening Regression Tests (H1C)
+// ============================================================================
+
+#[tokio::test]
+async fn differential_safe_mode_with_concurrency_never_mutates_live_server() {
+    let write_hits = Arc::new(AtomicU64::new(0));
+    let w1 = Arc::clone(&write_hits);
+    let w2 = Arc::clone(&write_hits);
+    let w3 = Arc::clone(&write_hits);
+
+    let router = Router::new()
+        .route(
+            "/items",
+            get(|| async {
+                (
+                    StatusCode::OK,
+                    Json(json!({ "items": [{ "id": "1", "name": "a", "price": 5 }] })),
+                )
+            })
+            .post(move || {
+                let w = Arc::clone(&w1);
+                async move {
+                    w.fetch_add(1, Ordering::SeqCst);
+                    (StatusCode::CREATED, Json(json!({ "id": "2", "name": "b", "price": 6 })))
+                }
+            }),
+        )
+        .route(
+            "/items/{id}",
+            get(|| async {
+                let mut h = HeaderMap::new();
+                h.insert("etag", HeaderValue::from_static("\"v1\""));
+                (StatusCode::OK, h, Json(json!({ "id": "1", "name": "a", "price": 5 })))
+            })
+            .put(move || {
+                let w = Arc::clone(&w2);
+                async move {
+                    w.fetch_add(1, Ordering::SeqCst);
+                    (StatusCode::OK, Json(json!({ "id": "1" })))
+                }
+            })
+            .delete(move || {
+                let w = Arc::clone(&w3);
+                async move {
+                    w.fetch_add(1, Ordering::SeqCst);
+                    StatusCode::NO_CONTENT
+                }
+            }),
+        );
+
+    let base_url = spawn_axum(router).await;
+    let (table, _) = parse_openapi(ITEMS_OPENAPI).expect("parse openapi");
+    let registry = MockRegistry::new();
+
+    let cfg = DifferentialConfig {
+        target_url: base_url,
+        mode: DiffMode::Safe,
+        concurrency: Some(4),
+        ..DifferentialConfig::default()
+    };
+    let report = check_against_live(&registry, &[Arc::new(table)], &cfg, &CheckConfig::default()).await;
+
+    assert_eq!(
+        write_hits.load(Ordering::SeqCst),
+        0,
+        "Safe mode with concurrency > 1 MUST NEVER issue mutating POST/PUT/DELETE requests!"
+    );
+    assert!(
+        report.findings.iter().any(|f| {
+            f.rule == "concurrency-requires-sandbox"
+                && f.verdict == FindingVerdict::Unchecked
+                && f.severity == DiagnosticSeverity::Info
+        }),
+        "expected Info/Unchecked note explaining concurrency requires --mode sandbox, got: {:?}",
+        report.findings
+    );
+    assert!(report.is_ok());
+}
+
+#[tokio::test]
+async fn differential_never_sends_limit_query_to_unpaginated_endpoint() {
+    let saw_limit_param = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&saw_limit_param);
+
+    let unpaginated_openapi = r#"
+openapi: "3.1.0"
+info: { title: Unpaginated API, version: "1.0" }
+paths:
+  /catalog:
+    get:
+      operationId: getCatalog
+      responses:
+        "200":
+          description: ok
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: { type: string }
+"#;
+    let router = Router::new().route(
+        "/catalog",
+        get(move |Query(q): Query<BTreeMap<String, String>>| {
+            let f = Arc::clone(&flag);
+            async move {
+                if q.contains_key("limit") {
+                    f.store(true, Ordering::SeqCst);
+                }
+                (
+                    StatusCode::OK,
+                    Json(json!({
+                        "items": [
+                            { "id": "1" }, { "id": "2" }, { "id": "3" }, { "id": "4" }
+                        ]
+                    })),
+                )
+            }
+        }),
+    );
+
+    let base_url = spawn_axum(router).await;
+    let (table, _) = parse_openapi(unpaginated_openapi).expect("parse");
+    let registry = MockRegistry::new();
+    let cfg = DifferentialConfig {
+        target_url: base_url,
+        mode: DiffMode::Safe,
+        ..DifferentialConfig::default()
+    };
+    let report =
+        check_against_live(&registry, &[Arc::new(table)], &cfg, &CheckConfig::default()).await;
+
+    assert!(
+        !saw_limit_param.load(Ordering::SeqCst),
+        "MR-Limit must NEVER send `?limit=2` to an endpoint without a declared limit query param!"
+    );
+    assert!(
+        report.is_ok(),
+        "unpaginated endpoint should pass without false MR-Limit error: {}",
+        report.render_text()
+    );
+}
+
+#[tokio::test]
+async fn differential_supports_nested_rest_resources_orgs_projects() {
+    let nested_openapi = r#"
+openapi: "3.1.0"
+info: { title: Nested Org Projects API, version: "1.0" }
+paths:
+  /orgs/{orgId}/projects:
+    get:
+      operationId: listOrgProjects
+      parameters:
+        - name: orgId
+          in: path
+          required: true
+          schema: { type: string, example: "acme" }
+      responses:
+        "200":
+          description: ok
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, name]
+                      properties:
+                        id: { type: string }
+                        name: { type: string }
+    post:
+      operationId: createOrgProject
+      parameters:
+        - name: orgId
+          in: path
+          required: true
+          schema: { type: string, example: "acme" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string }
+      responses:
+        "201":
+          description: created
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, name]
+                properties:
+                  id: { type: string }
+                  name: { type: string }
+  /orgs/{orgId}/projects/{projectId}:
+    get:
+      operationId: getOrgProject
+      parameters:
+        - name: orgId
+          in: path
+          required: true
+          schema: { type: string, example: "acme" }
+        - name: projectId
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: ok
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, name]
+                properties:
+                  id: { type: string }
+                  name: { type: string }
+        "404":
+          description: not found
+    delete:
+      operationId: deleteOrgProject
+      parameters:
+        - name: orgId
+          in: path
+          required: true
+          schema: { type: string, example: "acme" }
+        - name: projectId
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "204":
+          description: deleted
+"#;
+
+    let store: Arc<Mutex<BTreeMap<String, Value>>> = Arc::new(Mutex::new(BTreeMap::new()));
+    let hit_nested_post = Arc::new(AtomicBool::new(false));
+    let s1 = Arc::clone(&store);
+    let s2 = Arc::clone(&store);
+    let s3 = Arc::clone(&store);
+    let s4 = Arc::clone(&store);
+    let hit_flag = Arc::clone(&hit_nested_post);
+
+    let router = Router::new()
+        .route(
+            "/orgs/{orgId}/projects",
+            get(move |Path(_org): Path<String>| {
+                let st = Arc::clone(&s1);
+                async move {
+                    let vals: Vec<Value> = st.lock().await.values().cloned().collect();
+                    (StatusCode::OK, Json(json!({ "items": vals })))
+                }
+            })
+            .post(move |Path(_org): Path<String>, Json(body): Json<Value>| {
+                let st = Arc::clone(&s2);
+                let hf = Arc::clone(&hit_flag);
+                async move {
+                    hf.store(true, Ordering::SeqCst);
+                    let Some(name) = body.get("name").and_then(Value::as_str) else {
+                        return (
+                            StatusCode::BAD_REQUEST,
+                            Json(json!({ "error": "missing name" })),
+                        );
+                    };
+                    let id = format!("proj-{}", uuid::Uuid::new_v4());
+                    let rec = json!({ "id": id, "name": name });
+                    st.lock().await.insert(id, rec.clone());
+                    (StatusCode::CREATED, Json(rec))
+                }
+            }),
+        )
+        .route(
+            "/orgs/{orgId}/projects/{projectId}",
+            get(move |Path((_org, pid)): Path<(String, String)>| {
+                let st = Arc::clone(&s3);
+                async move {
+                    match st.lock().await.get(&pid) {
+                        Some(v) => (StatusCode::OK, Json(v.clone())),
+                        None => (StatusCode::NOT_FOUND, Json(json!({ "error": "not found" }))),
+                    }
+                }
+            })
+            .delete(move |Path((_org, pid)): Path<(String, String)>| {
+                let st = Arc::clone(&s4);
+                async move {
+                    let _ = st.lock().await.remove(&pid);
+                    StatusCode::NO_CONTENT
+                }
+            }),
+        );
+
+    let base_url = spawn_axum(router).await;
+    let (table, _) = parse_openapi(nested_openapi).expect("parse nested openapi");
+    let registry = MockRegistry::new();
+    let cfg = DifferentialConfig {
+        target_url: base_url,
+        mode: DiffMode::Sandbox,
+        ..DifferentialConfig::default()
+    };
+    let report =
+        check_against_live(&registry, &[Arc::new(table)], &cfg, &CheckConfig::default()).await;
+
+    assert!(
+        hit_nested_post.load(Ordering::SeqCst),
+        "expected nested POST /orgs/{{orgId}}/projects to be executed!"
+    );
+    assert!(
+        report.is_ok(),
+        "conformant nested REST resource should pass cleanly, got:\n{}",
+        report.render_text()
+    );
+    assert!(
+        store.lock().await.is_empty(),
+        "LIFO cleanup must remove created nested projects"
+    );
+}
+
+#[tokio::test]
+async fn differential_masks_volatile_uuid_and_timestamps_without_false_positives() {
+    let mock_yaml = r#"
+mocks:
+  - id: status-endpoint
+    match:
+      methods: ["GET"]
+      url: "exact:/status"
+    response:
+      status: 200
+      headers:
+        content-type: application/json
+      json:
+        id: "11111111-1111-4111-8111-111111111111"
+        request_id: "req-mock-001"
+        created_at: "2026-01-01T00:00:00Z"
+        updated_at: "2026-01-01T00:00:00Z"
+        service: "billing"
+        version: "1.0"
+"#;
+    let registry = MockRegistry::new();
+    registry.load_yaml_str(mock_yaml).await.expect("load yaml");
+
+    let router = Router::new().route(
+        "/status",
+        get(|| async {
+            (
+                StatusCode::OK,
+                Json(json!({
+                    "id": uuid::Uuid::new_v4().to_string(),
+                    "request_id": format!("req-live-{}", uuid::Uuid::new_v4()),
+                    "created_at": "2026-06-15T14:22:33Z",
+                    "updated_at": "2026-06-15T14:22:34Z",
+                    "service": "billing",
+                    "version": "1.0"
+                })),
+            )
+        }),
+    );
+    let base_url = spawn_axum(router).await;
+    let cfg = DifferentialConfig {
+        target_url: base_url,
+        mode: DiffMode::Safe,
+        ..DifferentialConfig::default()
+    };
+    let report = check_against_live(&registry, &[], &cfg, &CheckConfig::default()).await;
+    assert!(
+        report.findings.is_empty(),
+        "volatile UUID/timestamp differences must produce ZERO findings, got: {:?}",
+        report.findings
+    );
+    assert!(report.is_ok());
+
+    // Now return a non-volatile constant change (`version: "2.0"`) -> caught as V079!
+    let router_drift = Router::new().route(
+        "/status",
+        get(|| async {
+            (
+                StatusCode::OK,
+                Json(json!({
+                    "id": uuid::Uuid::new_v4().to_string(),
+                    "request_id": "req-live-999",
+                    "created_at": "2026-06-15T14:22:33Z",
+                    "updated_at": "2026-06-15T14:22:34Z",
+                    "service": "billing",
+                    "version": "2.0"
+                })),
+            )
+        }),
+    );
+    let drift_url = spawn_axum(router_drift).await;
+    let drift_cfg = DifferentialConfig {
+        target_url: drift_url,
+        mode: DiffMode::Safe,
+        ..DifferentialConfig::default()
+    };
+    let drift_report = check_against_live(&registry, &[], &drift_cfg, &CheckConfig::default()).await;
+    assert!(
+        drift_report
+            .findings
+            .iter()
+            .any(|f| f.code == "V079" && f.message.contains("/version")),
+        "expected non-volatile constant drift finding at /version, got: {:?}",
+        drift_report.findings
+    );
+}
+
+#[tokio::test]
+async fn linearizability_404_target_returns_unchecked_not_vacuous_linearizable() {
+    let router = Router::new(); // 404 on every route
+    let base_url = spawn_axum(router).await;
+    let cfg = LinearizabilityConfig::default();
+
+    let report = run_concurrent_protocol_checks(&base_url, 4, &cfg).await;
+    assert_eq!(
+        report.bounded_ok_count, 0,
+        "404 target must NEVER produce vacuous bounded_ok passes"
+    );
+    assert!(
+        report.unchecked_count >= 3,
+        "expected all 3 protocol checks to emit FindingVerdict::Unchecked, got: {:?}",
+        report.findings
+    );
+    assert!(report.findings.iter().any(|f| f.code == "U080"));
+    assert!(report.findings.iter().any(|f| f.code == "U081"));
+    assert!(report.findings.iter().any(|f| f.code == "U082"));
+}
+
+#[test]
+fn bounded_staleness_failed_write_does_not_evict_lag_window() {
+    // max_lag = 1 => window holds [v0 (Absent), v1 (Present("a"))] or [v1, v2].
+    // A failed no-op write (e.g. PUT returning 404 on Absent, or DELETE returning 404 on Deleted)
+    // MUST NOT advance latest_version or evict valid snapshots!
+    let spec = BoundedStalenessSpec::new(CrudSpec, 1);
+    let ops = vec![
+        TimedOp {
+            op_id: 1,
+            client_id: 1,
+            call_ns: 0,
+            ret_ns: 10,
+            input: BoundedOp {
+                client_id: 1,
+                is_read: false,
+                inner: CrudOp::Create {
+                    entity: "doc".into(),
+                    key: "k1".into(),
+                    value: "v1".into(),
+                },
+            },
+            output: CrudResp {
+                status: 201,
+                value: Some("v1".into()),
+            },
+        },
+        TimedOp {
+            op_id: 2,
+            client_id: 1,
+            call_ns: 15,
+            ret_ns: 25,
+            input: BoundedOp {
+                client_id: 1,
+                is_read: false,
+                inner: CrudOp::Put {
+                    entity: "doc".into(),
+                    key: "k1".into(),
+                    value: "v2".into(),
+                },
+            },
+            output: CrudResp {
+                status: 200,
+                value: Some("v2".into()),
+            },
+        },
+        // Repeated no-op write (PUT identical value "v2") should NOT evict lag-1 snapshot "v1"!
+        TimedOp {
+            op_id: 3,
+            client_id: 1,
+            call_ns: 30,
+            ret_ns: 40,
+            input: BoundedOp {
+                client_id: 1,
+                is_read: false,
+                inner: CrudOp::Put {
+                    entity: "doc".into(),
+                    key: "k1".into(),
+                    value: "v2".into(),
+                },
+            },
+            output: CrudResp {
+                status: 200,
+                value: Some("v2".into()),
+            },
+        },
+        // Client 2 reads lag-1 snapshot "v1" — must STILL be Linearizable!
+        TimedOp {
+            op_id: 4,
+            client_id: 2,
+            call_ns: 45,
+            ret_ns: 55,
+            input: BoundedOp {
+                client_id: 2,
+                is_read: true,
+                inner: CrudOp::Get {
+                    entity: "doc".into(),
+                    key: "k1".into(),
+                },
+            },
+            output: CrudResp {
+                status: 200,
+                value: Some("v1".into()),
+            },
+        },
+    ];
+    let res = check_linearizability(&spec, &ops, &LinearizabilityConfig::default());
+    assert!(
+        matches!(res, LinearizabilityOutcome::Linearizable { .. }),
+        "no-op write must not evict valid lag-1 snapshot, got: {res:?}"
+    );
+}
+
+#[tokio::test]
+async fn linearizability_discovers_openapi_cas_endpoint_with_auth_and_real_requests() {
+    let docs_openapi = r#"
+openapi: "3.1.0"
+info: { title: Docs CAS API, version: "1.0" }
+paths:
+  /documents/{docId}:
+    get:
+      operationId: getDoc
+      parameters:
+        - name: docId
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200": { description: ok }
+    put:
+      operationId: updateDoc
+      parameters:
+        - name: docId
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [title]
+              properties:
+                title: { type: string }
+      responses:
+        "200": { description: ok }
+"#;
+    let (table, _) = parse_openapi(docs_openapi).expect("parse docs openapi");
+    let tables = vec![Arc::new(table)];
+
+    let version = Arc::new(AtomicU64::new(1));
+    let v_get = Arc::clone(&version);
+    let v_put = Arc::clone(&version);
+
+    // Requires Authorization: Bearer secret-token and has a buggy non-atomic CAS race!
+    let router = Router::new().route(
+        "/documents/{docId}",
+        get(move |headers: HeaderMap| {
+            let vg = Arc::clone(&v_get);
+            async move {
+                if headers.get("authorization").and_then(|v| v.to_str().ok())
+                    != Some("Bearer secret-token")
+                {
+                    return (
+                        StatusCode::UNAUTHORIZED,
+                        HeaderMap::new(),
+                        Json(json!({ "error": "unauthorized" })),
+                    );
+                }
+                let v = vg.load(Ordering::SeqCst);
+                let mut h = HeaderMap::new();
+                h.insert("etag", HeaderValue::from_str(&format!("\"d{v}\"")).unwrap());
+                (StatusCode::OK, h, Json(json!({ "title": "doc" })))
+            }
+        })
+        .put(move |headers: HeaderMap, Json(body): Json<Value>| {
+            let vp = Arc::clone(&v_put);
+            async move {
+                if headers.get("authorization").and_then(|v| v.to_str().ok())
+                    != Some("Bearer secret-token")
+                {
+                    return (
+                        StatusCode::UNAUTHORIZED,
+                        HeaderMap::new(),
+                        Json(json!({ "error": "unauthorized" })),
+                    );
+                }
+                if body.get("title").and_then(Value::as_str).is_none() {
+                    return (
+                        StatusCode::BAD_REQUEST,
+                        HeaderMap::new(),
+                        Json(json!({ "error": "missing title" })),
+                    );
+                }
+                // Buggy TOCTOU CAS check
+                let cur = vp.load(Ordering::SeqCst);
+                let expected = format!("\"d{cur}\"");
+                if headers.get("if-match").and_then(|v| v.to_str().ok()) != Some(expected.as_str())
+                {
+                    return (
+                        StatusCode::PRECONDITION_FAILED,
+                        HeaderMap::new(),
+                        Json(json!({ "error": "stale" })),
+                    );
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                let next = vp.fetch_add(1, Ordering::SeqCst) + 1;
+                let mut h = HeaderMap::new();
+                h.insert("etag", HeaderValue::from_str(&format!("\"d{next}\"")).unwrap());
+                (StatusCode::OK, h, Json(json!({ "title": "updated" })))
+            }
+        }),
+    );
+
+    let base_url = spawn_axum(router).await;
+    let report = run_concurrent_protocol_checks_with_context(
+        &base_url,
+        5,
+        &tables,
+        Some("Bearer secret-token"),
+        &LinearizabilityConfig::default(),
+    )
+    .await;
+
+    let cas_finding = report
+        .findings
+        .iter()
+        .find(|f| f.code == "V080" && f.rule == "cas-linearizability")
+        .unwrap_or_else(|| {
+            panic!(
+                "expected V080 cas-linearizability finding on OpenAPI-discovered /documents route, got:\n{}",
+                report.render_text()
+            )
+        });
+    let cx = cas_finding
+        .counterexample
+        .as_ref()
+        .expect("counterexample");
+    assert!(!cx.steps.is_empty());
+    assert_eq!(cx.steps[0].request.method, "PUT");
+    assert!(cx.steps[0].request.url.contains("/documents/"));
+    assert!(
+        cx.steps[0]
+            .request
+            .headers
+            .iter()
+            .any(|(k, _)| k.eq_ignore_ascii_case("if-match")),
+        "expected If-Match header on counterexample step"
+    );
+    assert!(cx.steps[0].request.body.is_some());
+}
+
+#[tokio::test]
+async fn shrink_respects_probe_budget_handles_duplicate_ids_and_middle_cuts_strings() {
+    // 1. Probe budget strictly caps invocations on sequence & step shrinking.
+    let mut seq = Vec::new();
+    for i in 0..16 {
+        seq.push(SymbolicStep::new(i, "GET", format!("/step/{i}")));
+    }
+    let probes = Arc::new(AtomicU64::new(0));
+    let p_c = Arc::clone(&probes);
+    let _ = shrink_sequence_async_with_budget(&seq, 5, move |_cand| {
+        let p = Arc::clone(&p_c);
+        async move {
+            p.fetch_add(1, Ordering::SeqCst);
+            false
+        }
+    })
+    .await;
+    assert!(
+        probes.load(Ordering::SeqCst) <= 5,
+        "sequence shrinker exceeded probe budget: {}",
+        probes.load(Ordering::SeqCst)
+    );
+
+    let mut big_step = SymbolicStep::new(0, "POST", "/items");
+    big_step.query = (0..10).map(|i| (format!("q{i}"), "v".into())).collect();
+    big_step.headers = (0..10).map(|i| (format!("x-h{i}"), "v".into())).collect();
+    big_step.body = Some(json!({ "a": "long-string-here", "b": 1000, "c": [1, 2, 3, 4] }));
+    let step_probes = Arc::new(AtomicU64::new(0));
+    let sp_c = Arc::clone(&step_probes);
+    let _ = shrink_step_async_with_budget(&big_step, 4, move |_cand| {
+        let p = Arc::clone(&sp_c);
+        async move {
+            p.fetch_add(1, Ordering::SeqCst);
+            false
+        }
+    })
+    .await;
+    assert!(
+        step_probes.load(Ordering::SeqCst) <= 4,
+        "step shrinker exceeded probe budget: {}",
+        step_probes.load(Ordering::SeqCst)
+    );
+
+    // 2. Duplicate `step.id`s (all `id == 0`) do NOT collide in memoization!
+    let dup_seq = vec![
+        SymbolicStep::new(0, "GET", "/noise-a"),
+        SymbolicStep::new(0, "GET", "/noise-b"),
+        SymbolicStep::new(0, "POST", "/trigger"),
+        SymbolicStep::new(0, "GET", "/noise-c"),
+    ];
+    let shrunk_dup = shrink_sequence_async(&dup_seq, |cand| async move {
+        cand.iter().any(|s| s.path_template == "/trigger")
+    })
+    .await;
+    assert_eq!(shrunk_dup.len(), 1);
+    assert_eq!(shrunk_dup[0].path_template, "/trigger");
+
+    // 3. Middle-cut shrinks `"{aaaaaaa}"` cleanly down to `"{}"`!
+    let delimited = json!("{aaaaaaa}");
+    let shrunk_str = shrink_json_value(&delimited, |cand| async move {
+        cand.as_str()
+            .is_some_and(|s| s.starts_with('{') && s.ends_with('}'))
+    })
+    .await;
+    assert_eq!(shrunk_str, json!("{}"));
+
+    // 4. u64 > i64::MAX shrinks toward 0 without truncation!
+    let big_u64 = u64::MAX - 10;
+    let big_val = json!(big_u64);
+    let min_target = (i64::MAX as u64) + 5;
+    let shrunk_u64 = shrink_json_value(&big_val, move |cand| async move {
+        cand.as_u64().is_some_and(|n| n >= min_target)
+    })
+    .await;
+    assert_eq!(shrunk_u64.as_u64(), Some(min_target));
 }

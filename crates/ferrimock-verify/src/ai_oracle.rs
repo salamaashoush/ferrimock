@@ -98,17 +98,33 @@ pub fn check_sse_stream(
         }
     };
 
-    let frames = parse_sse_frames(text);
-    match protocol {
+    let (frames, truncated_tail) = parse_sse_frames(text);
+    let mut res = match protocol {
         AiStreamProtocol::OpenAiChat => check_openai_chat(&frames, expected_tool_schemas),
         AiStreamProtocol::OpenAiResponses => check_openai_responses(&frames, expected_tool_schemas),
         AiStreamProtocol::Anthropic => check_anthropic(&frames, expected_tool_schemas),
         AiStreamProtocol::Gemini => check_gemini(&frames, expected_tool_schemas),
+    };
+    if let Some(tail) = truncated_tail {
+        res.findings.push(ai_finding(
+            "AI-00",
+            "ai-sse-truncated-frame",
+            protocol.as_str(),
+            format!(
+                "SSE stream ended with an unterminated/truncated trailing frame (missing `\\n\\n`): `{tail}`"
+            ),
+            Some("Terminate every SSE event frame with a blank line (`\\n\\n`)."),
+        ));
     }
+    res
 }
 
 /// Issue a streaming POST request against a live AI endpoint and verify the
-/// returned SSE wire stream against `protocol`'s deterministic DFA.
+/// returned SSE wire stream against `protocol`'s deterministic DFA using the
+/// default 30-second timeout.
+///
+/// If `tool_schemas` is empty, tool parameter schemas are automatically
+/// extracted from `body["tools"]` according to `protocol`.
 #[allow(clippy::implicit_hasher)]
 pub async fn check_ai_endpoint(
     url: &str,
@@ -117,15 +133,46 @@ pub async fn check_ai_endpoint(
     body: Value,
     tool_schemas: &FxHashMap<String, Value>,
 ) -> CheckReport {
+    check_ai_endpoint_with_timeout(
+        url,
+        protocol,
+        headers,
+        body,
+        tool_schemas,
+        Duration::from_secs(30),
+    )
+    .await
+}
+
+/// Issue a streaming POST request against a live AI endpoint with an explicit
+/// request timeout and verify the returned SSE wire stream against `protocol`'s
+/// deterministic DFA.
+///
+/// If `tool_schemas` is empty, tool parameter schemas are automatically
+/// extracted from `body["tools"]` according to `protocol`.
+#[allow(clippy::implicit_hasher)]
+pub async fn check_ai_endpoint_with_timeout(
+    url: &str,
+    protocol: AiStreamProtocol,
+    headers: &[(String, String)],
+    body: Value,
+    tool_schemas: &FxHashMap<String, Value>,
+    timeout: Duration,
+) -> CheckReport {
     let start = Instant::now();
     let cfg = CheckConfig::default().with_rules(vec![CheckCategory::Ai]);
     let mut findings = Vec::new();
     let mut proved_count = 0usize;
 
-    let client = match reqwest::Client::builder()
-        .timeout(Duration::from_secs(30))
-        .build()
-    {
+    let inferred_schemas;
+    let effective_schemas = if tool_schemas.is_empty() {
+        inferred_schemas = extract_tool_schemas_from_request(protocol, &body);
+        &inferred_schemas
+    } else {
+        tool_schemas
+    };
+
+    let client = match reqwest::Client::builder().timeout(timeout).build() {
         Ok(c) => c,
         Err(err) => {
             findings.push(ai_finding(
@@ -235,7 +282,7 @@ pub async fn check_ai_endpoint(
         ));
     }
 
-    let stream_res = check_sse_stream(protocol, &raw_bytes, tool_schemas);
+    let stream_res = check_sse_stream(protocol, &raw_bytes, effective_schemas);
     proved_count += stream_res.proved_count;
     for mut finding in stream_res.findings {
         if finding.counterexample.is_none() {
@@ -257,13 +304,94 @@ pub async fn check_ai_endpoint(
     CheckReport::from_parts(findings, proved_count, 0, elapsed_ms, &cfg)
 }
 
-fn parse_sse_frames(text: &str) -> Vec<SseMessage> {
+/// Extract tool parameter JSON Schemas from an LLM request payload (`body["tools"]`).
+#[must_use]
+pub fn extract_tool_schemas_from_request(
+    protocol: AiStreamProtocol,
+    body: &Value,
+) -> FxHashMap<String, Value> {
+    let mut schemas = FxHashMap::default();
+    let Some(tools) = body.get("tools").and_then(Value::as_array) else {
+        return schemas;
+    };
+
+    for tool in tools {
+        let Some(obj) = tool.as_object() else {
+            continue;
+        };
+        match protocol {
+            AiStreamProtocol::OpenAiChat => {
+                if let Some(func) = obj.get("function").and_then(Value::as_object)
+                    && let Some(name) = func.get("name").and_then(Value::as_str)
+                    && !name.is_empty()
+                    && let Some(params) = func.get("parameters")
+                    && params.is_object()
+                {
+                    schemas.insert(name.to_string(), params.clone());
+                }
+            }
+            AiStreamProtocol::OpenAiResponses => {
+                if let Some(name) = obj.get("name").and_then(Value::as_str)
+                    && !name.is_empty()
+                    && let Some(params) = obj.get("parameters")
+                    && params.is_object()
+                {
+                    schemas.insert(name.to_string(), params.clone());
+                } else if let Some(func) = obj.get("function").and_then(Value::as_object)
+                    && let Some(name) = func.get("name").and_then(Value::as_str)
+                    && !name.is_empty()
+                    && let Some(params) = func.get("parameters")
+                    && params.is_object()
+                {
+                    schemas.insert(name.to_string(), params.clone());
+                }
+            }
+            AiStreamProtocol::Anthropic => {
+                if let Some(name) = obj.get("name").and_then(Value::as_str)
+                    && !name.is_empty()
+                    && let Some(input_schema) = obj.get("input_schema")
+                    && input_schema.is_object()
+                {
+                    schemas.insert(name.to_string(), input_schema.clone());
+                }
+            }
+            AiStreamProtocol::Gemini => {
+                let decls = obj
+                    .get("functionDeclarations")
+                    .or_else(|| obj.get("function_declarations"))
+                    .and_then(Value::as_array);
+                if let Some(decls) = decls {
+                    for decl in decls {
+                        if let Some(d_obj) = decl.as_object()
+                            && let Some(name) = d_obj.get("name").and_then(Value::as_str)
+                            && !name.is_empty()
+                            && let Some(params) = d_obj.get("parameters")
+                            && params.is_object()
+                        {
+                            schemas.insert(name.to_string(), params.clone());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    schemas
+}
+
+fn parse_sse_frames(text: &str) -> (Vec<SseMessage>, Option<String>) {
     let mut parser = SseFrameParser::default();
-    let mut frames = parser.push(text);
-    // Flush a final frame if the stream ended without a trailing blank line.
-    let trailing = parser.push("\n\n");
-    frames.extend(trailing);
-    frames
+    let frames = parser.push(text);
+    let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+    let trailing = normalized
+        .rsplit_once("\n\n")
+        .map_or(normalized.as_str(), |(_, tail)| tail);
+    let has_unterminated_frame = trailing.lines().any(|line| {
+        let trimmed = line.trim();
+        !trimmed.is_empty() && !trimmed.starts_with(':')
+    });
+    let truncated_tail = has_unterminated_frame.then(|| trailing.trim().to_string());
+    (frames, truncated_tail)
 }
 
 fn ai_finding(
@@ -385,7 +513,7 @@ fn check_openai_chat(
     let mut expected_id: Option<String> = None;
     let mut expected_model: Option<String> = None;
     let mut finish_counts: BTreeMap<u64, usize> = BTreeMap::new();
-    let mut tools_by_idx: BTreeMap<u64, OpenAiChatToolState> = BTreeMap::new();
+    let mut tools_by_idx: BTreeMap<(u64, u64), OpenAiChatToolState> = BTreeMap::new();
 
     for (frame_idx, frame) in frames.iter().enumerate() {
         let data = frame.data.trim();
@@ -537,15 +665,16 @@ fn check_openai_chat(
                                 continue;
                             };
 
-                            let entry = tools_by_idx.entry(tc_idx).or_insert_with(|| {
-                                OpenAiChatToolState {
-                                    id: None,
-                                    name: None,
-                                    args: String::new(),
-                                    initialized: false,
-                                    flagged_uninitialized: false,
-                                }
-                            });
+                            let entry =
+                                tools_by_idx.entry((choice_idx, tc_idx)).or_insert_with(|| {
+                                    OpenAiChatToolState {
+                                        id: None,
+                                        name: None,
+                                        args: String::new(),
+                                        initialized: false,
+                                        flagged_uninitialized: false,
+                                    }
+                                });
 
                             let tc_id = tc
                                 .get("id")
@@ -681,14 +810,19 @@ fn check_openai_chat(
     }
 
     let mut tool_calls = Vec::with_capacity(tools_by_idx.len());
-    for (idx, state) in tools_by_idx {
+    for ((choice_idx, tc_idx), state) in tools_by_idx {
         let name = state
             .name
-            .unwrap_or_else(|| format!("<uninitialized-{idx}>"));
+            .unwrap_or_else(|| format!("<uninitialized-{choice_idx}-{tc_idx}>"));
+        let raw_arguments = if state.args.trim().is_empty() {
+            "{}".to_string()
+        } else {
+            state.args
+        };
         let mut tc = ReassembledToolCall {
             id: state.id,
             name,
-            raw_arguments: state.args,
+            raw_arguments,
             parsed_arguments: None,
         };
         if state.initialized {
@@ -721,6 +855,7 @@ fn check_openai_chat(
 enum ResponsesLifecycle {
     Start,
     Created,
+    Queued,
     InProgress,
     Terminal,
 }
@@ -884,8 +1019,28 @@ fn check_openai_responses(
                     ));
                 }
             }
+            "response.queued" => {
+                if matches!(
+                    lifecycle,
+                    ResponsesLifecycle::Created | ResponsesLifecycle::Queued
+                ) {
+                    lifecycle = ResponsesLifecycle::Queued;
+                    proved_count += 1;
+                } else {
+                    findings.push(ai_finding(
+                        "AI-02",
+                        "ai-openai-responses-invalid-queued",
+                        format!("openai_responses#frame[{frame_idx}]"),
+                        "`response.queued` is only valid after `response.created` and before `response.in_progress`",
+                        None,
+                    ));
+                }
+            }
             "response.in_progress" => {
-                if lifecycle == ResponsesLifecycle::Created {
+                if matches!(
+                    lifecycle,
+                    ResponsesLifecycle::Created | ResponsesLifecycle::Queued
+                ) {
                     lifecycle = ResponsesLifecycle::InProgress;
                     proved_count += 1;
                 } else {
@@ -893,7 +1048,7 @@ fn check_openai_responses(
                         "AI-02",
                         "ai-openai-responses-invalid-in-progress",
                         format!("openai_responses#frame[{frame_idx}]"),
-                        "`response.in_progress` must immediately follow `response.created`",
+                        "`response.in_progress` must follow `response.created` (or `response.queued`)",
                         None,
                     ));
                 }
@@ -927,13 +1082,16 @@ fn check_openai_responses(
                         None,
                     ));
                     lifecycle = ResponsesLifecycle::InProgress;
-                } else if lifecycle == ResponsesLifecycle::Created {
+                } else if matches!(
+                    lifecycle,
+                    ResponsesLifecycle::Created | ResponsesLifecycle::Queued
+                ) {
                     findings.push(ai_finding(
                         "AI-02",
                         "ai-openai-responses-missing-in-progress",
                         format!("openai_responses#frame[{frame_idx}]"),
                         format!(
-                            "Expected `response.in_progress` after `response.created`, got `{event_type}`"
+                            "Expected `response.in_progress` after `response.created`/`response.queued`, got `{event_type}`"
                         ),
                         None,
                     ));
@@ -1247,7 +1405,6 @@ struct AnthropicBlock {
     tool_id: Option<String>,
     tool_name: Option<String>,
     partial_json: String,
-    saw_json_delta: bool,
     closed: bool,
 }
 
@@ -1438,7 +1595,6 @@ fn check_anthropic(
                             tool_id,
                             tool_name,
                             partial_json: String::new(),
-                            saw_json_delta: false,
                             closed: false,
                         });
                         proved_count += 1;
@@ -1465,7 +1621,9 @@ fn check_anthropic(
                 match blocks.get_mut(&idx) {
                     Some(block) if !block.closed => {
                         let compatible = match block.block_type.as_str() {
-                            "text" => delta_type == "text_delta",
+                            "text" => {
+                                delta_type == "text_delta" || delta_type == "citations_delta"
+                            }
                             "thinking" => {
                                 delta_type == "thinking_delta" || delta_type == "signature_delta"
                             }
@@ -1498,7 +1656,6 @@ fn check_anthropic(
                                 .and_then(|d| d.get("partial_json"))
                                 .and_then(Value::as_str)
                         {
-                            block.saw_json_delta = true;
                             block.partial_json.push_str(pj);
                         }
                     }
@@ -1534,8 +1691,7 @@ fn check_anthropic(
                         block.closed = true;
                         proved_count += 1;
                         if block.block_type == "tool_use" {
-                            let raw_args = if !block.saw_json_delta && block.partial_json.is_empty()
-                            {
+                            let raw_args = if block.partial_json.trim().is_empty() {
                                 "{}".to_string()
                             } else {
                                 block.partial_json.clone()
@@ -1714,6 +1870,7 @@ fn check_gemini(
     }
 
     let mut saw_finish_reason = false;
+    let mut saw_prompt_block = false;
     let mut saw_error_frame = false;
 
     for (frame_idx, frame) in frames.iter().enumerate() {
@@ -1761,6 +1918,18 @@ fn check_gemini(
             ));
             continue;
         }
+
+        let has_prompt_block = obj
+            .get("promptFeedback")
+            .and_then(|pf| pf.get("blockReason"))
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.is_empty());
+        if has_prompt_block {
+            saw_prompt_block = true;
+            proved_count += 1;
+        }
+
+        let has_usage = obj.get("usageMetadata").is_some_and(Value::is_object);
 
         match obj.get("candidates").and_then(Value::as_array) {
             Some(candidates) if !candidates.is_empty() => {
@@ -1857,13 +2026,17 @@ fn check_gemini(
                     }
                 }
             }
+            _ if has_prompt_block || has_usage => {
+                // Valid safety-blocked response (`promptFeedback.blockReason`) or trailing
+                // usage-only chunk (`usageMetadata` without `candidates`).
+            }
             _ => {
                 findings.push(ai_finding(
                     "AI-04",
                     "ai-gemini-missing-candidates",
                     format!("gemini#frame[{frame_idx}]"),
                     "Gemini SSE chunk is missing non-empty `candidates` array",
-                    Some("Every non-error Gemini SSE chunk must include a `candidates` array."),
+                    Some("Every non-error Gemini SSE chunk must include a `candidates` array (or `promptFeedback.blockReason` / `usageMetadata`)."),
                 ));
             }
         }
@@ -1893,7 +2066,7 @@ fn check_gemini(
         }
     }
 
-    if !saw_error_frame && !saw_finish_reason {
+    if !saw_error_frame && !saw_finish_reason && !saw_prompt_block {
         findings.push(ai_finding(
             "AI-04",
             "ai-gemini-missing-finish-reason",

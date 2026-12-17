@@ -148,7 +148,7 @@ pub struct CheckSharedArgs {
     #[arg(long, global = true)]
     pub lenient: bool,
 
-    /// Comma-separated rule categories to run (routing,contract,world,machine,invariant,mcp)
+    /// Comma-separated rule categories to run (routing,contract,world,machine,invariant,mcp,ai,trace,differential,linearizability,all)
     #[arg(
         long = "rules",
         global = true,
@@ -387,6 +387,14 @@ pub struct CheckAiArgs {
     /// Streaming request JSON body string, or `@path` to load from a file
     #[arg(long, value_name = "JSON_OR_@FILE")]
     pub body: Option<String>,
+
+    /// Optional JSON file mapping tool names to JSON Schema objects for tool-call validation
+    #[arg(long = "tool-schema", value_name = "FILE", value_hint = ValueHint::FilePath)]
+    pub tool_schema: Option<PathBuf>,
+
+    /// Per-request timeout in milliseconds for live streaming verification
+    #[arg(long = "timeout-ms", value_name = "MS", default_value_t = 30_000)]
+    pub timeout_ms: u64,
 }
 
 /// Execute `ferrimock check` (or its `mcp` / `ai` subcommands).
@@ -418,6 +426,8 @@ pub async fn execute(cmd: CheckCommand, seed: Option<u64>) -> Result<()> {
                 protocol: ai_args.protocol.into(),
                 headers: ai_args.headers,
                 body: ai_args.body,
+                tool_schema: ai_args.tool_schema,
+                timeout_ms: ai_args.timeout_ms,
                 shared: shared.clone(),
             };
             let report = run_check_ai(&opts).await?;

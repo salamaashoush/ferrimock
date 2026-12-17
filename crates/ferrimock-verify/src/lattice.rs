@@ -7,7 +7,7 @@
 //! emitted (Cedar-style witness verification — zero false counterexamples).
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use ferrimock::config::ai::AiProtocol;
 use ferrimock::engine::{MockMatcher, MockRegistry};
@@ -21,7 +21,7 @@ use lean_string::LeanString;
 use rustc_hash::FxHashMap;
 use serde_json::{Map as JsonMap, Value as JsonValue, json};
 
-use crate::sfa::{ByteSet, OptionSfa, RegAst, Sfa};
+use crate::sfa::{ByteSet, DEFAULT_MAX_DFA_STATES, OptionSfa, RegAst, Sfa};
 use crate::verdict::{
     CheckCategory, CheckConfig, CheckFinding, ConcreteRequest, Counterexample, DiagnosticSeverity,
     FindingVerdict, UncheckedReason,
@@ -315,6 +315,10 @@ impl JsonTree {
             (_, Self::Any) => Ok(true),
             (Self::Exact(v), _) => Ok(other.matches_value(v)),
             (Self::StringLang(a), Self::StringLang(b)) => a.is_subset_of(b, max_states),
+            (Self::StringLang(a), Self::Exact(JsonValue::String(s))) => {
+                a.is_subset_of(&Sfa::literal(s), max_states)
+            }
+            (Self::StringLang(a), Self::Exact(_)) => Ok(a.is_empty()),
             (Self::Object(a), Self::Object(b)) => {
                 for (k, sub_b) in b {
                     let Some(sub_a) = a.get(k) else {
@@ -388,57 +392,261 @@ impl JsonTree {
 
     /// Synthesize a concrete [`JsonValue`] satisfying `self` while violating EVERY tree in `avoid`.
     ///
-    /// Used when generating concrete witnesses for `M_k \setminus M_j` or `M_a ∧ M_b ∧ ¬M_h`.
+    /// Recurses into nested objects/arrays and re-checks all `avoid` constraints so
+    /// fixing one avoided constraint never re-satisfies an earlier one.
     #[must_use]
     pub fn synthesize_avoiding(&self, avoid: &[JsonTree]) -> Option<JsonValue> {
+        if avoid.is_empty() {
+            return self.synthesize();
+        }
+        if avoid.iter().any(|a| matches!(a, Self::Any)) {
+            return None;
+        }
+
         let base = self.synthesize()?;
         if avoid.iter().all(|a| !a.matches_value(&base)) {
             return Some(base);
         }
-        // Try mutating unconstrained keys or choosing distinct string values.
-        if matches!(self, Self::Any) {
-            for candidate in [
-                json!({}),
-                json!({"__verify_other": true}),
-                json!(null),
-                json!(0),
-                json!("__verify_other"),
-            ] {
-                if avoid.iter().all(|a| !a.matches_value(&candidate)) {
-                    return Some(candidate);
+
+        match self {
+            Self::Any => {
+                let static_candidates = [
+                    json!({}),
+                    json!({"__verify_other": true}),
+                    json!(null),
+                    json!(0),
+                    json!(1),
+                    json!(false),
+                    json!(true),
+                    json!("__verify_other"),
+                    json!([]),
+                ];
+                for candidate in static_candidates {
+                    if avoid.iter().all(|a| !a.matches_value(&candidate)) {
+                        return Some(candidate);
+                    }
                 }
+                for n in 2..32 {
+                    let cand = json!(n);
+                    if avoid.iter().all(|a| !a.matches_value(&cand)) {
+                        return Some(cand);
+                    }
+                    let str_cand = json!(format!("__verify_alt_{n}"));
+                    if avoid.iter().all(|a| !a.matches_value(&str_cand)) {
+                        return Some(str_cand);
+                    }
+                }
+                None
             }
-        }
-        if let JsonValue::Object(mut obj) = base {
-            // Try perturbing keys required by `avoid` that are NOT constrained by `self`.
-            let constrained_keys: BTreeSet<&str> = match self {
-                Self::Object(m) => m.keys().map(String::as_str).collect(),
-                _ => BTreeSet::new(),
-            };
-            for av in avoid {
-                if let Self::Object(av_map) = av {
-                    for (k, av_sub) in av_map {
-                        if !constrained_keys.contains(k.as_str()) {
-                            // Omitting `k` already avoids `av`; if `k` somehow existed, change it.
-                            obj.remove(k);
-                        } else if let Self::Object(self_map) = self
-                            && let Some(Self::StringLang(sfa)) = self_map.get(k)
-                            && let Self::Exact(JsonValue::String(bad)) = av_sub
-                            && let Ok(diff) = sfa.difference(&Sfa::literal(bad), 4096)
-                            && let Some(alt) = diff.shortest_witness()
+            Self::Exact(_) => None,
+            Self::StringLang(sfa) => {
+                let mut rem = (**sfa).clone();
+                for av in avoid {
+                    match av {
+                        Self::Exact(JsonValue::String(bad)) => {
+                            rem = rem.difference(&Sfa::literal(bad), 4096).ok()?;
+                        }
+                        Self::StringLang(bad_sfa) => {
+                            rem = rem.difference(bad_sfa, 4096).ok()?;
+                        }
+                        _ => {}
+                    }
+                }
+                let cand = JsonValue::String(rem.shortest_witness()?);
+                (self.matches_value(&cand) && avoid.iter().all(|a| !a.matches_value(&cand)))
+                    .then_some(cand)
+            }
+            Self::Object(self_map) => {
+                let JsonValue::Object(mut obj) = base else {
+                    return None;
+                };
+
+                // If any avoided constraint is an exact object, adding one fresh key not in
+                // `self_map` or any avoided object breaks exact equality cleanly.
+                let has_exact_obj_avoid = avoid
+                    .iter()
+                    .any(|a| matches!(a, Self::Exact(JsonValue::Object(_))));
+                if has_exact_obj_avoid {
+                    let mut extra_key = "__verify_other".to_string();
+                    let mut suffix = 0usize;
+                    while self_map.contains_key(&extra_key)
+                        || avoid.iter().any(|a| match a {
+                            Self::Exact(JsonValue::Object(m)) => m.contains_key(&extra_key),
+                            Self::Object(m) => m.contains_key(&extra_key),
+                            _ => false,
+                        })
+                    {
+                        suffix += 1;
+                        extra_key = format!("__verify_other_{suffix}");
+                    }
+                    obj.insert(extra_key, JsonValue::Bool(true));
+                }
+
+                let cand = JsonValue::Object(obj.clone());
+                if self.matches_value(&cand) && avoid.iter().all(|a| !a.matches_value(&cand)) {
+                    return Some(cand);
+                }
+
+                // Collect active `Self::Object` avoids that still match `obj`.
+                let active_avoids: Vec<&BTreeMap<String, JsonTree>> = avoid
+                    .iter()
+                    .filter(|a| a.matches_value(&cand))
+                    .filter_map(|a| match a {
+                        Self::Object(m) => Some(m),
+                        _ => None,
+                    })
+                    .collect();
+
+                if active_avoids.is_empty() {
+                    return None;
+                }
+
+                // Fast pass: for each constrained key in `self_map`, try avoiding all active
+                // sub-constraints on that key simultaneously via recursive `synthesize_avoiding`.
+                for (k, self_sub) in self_map {
+                    let key_avoids: Vec<JsonTree> = active_avoids
+                        .iter()
+                        .filter_map(|av_map| av_map.get(k).cloned())
+                        .collect();
+                    if key_avoids.is_empty() {
+                        continue;
+                    }
+                    if let Some(alt_val) = self_sub.synthesize_avoiding(&key_avoids) {
+                        let prev = obj.insert(k.clone(), alt_val);
+                        let trial = JsonValue::Object(obj.clone());
+                        if self.matches_value(&trial)
+                            && avoid.iter().all(|a| !a.matches_value(&trial))
                         {
-                            obj.insert(k.clone(), JsonValue::String(alt));
+                            return Some(trial);
+                        }
+                        if !active_avoids
+                            .iter()
+                            .all(|av_map| Self::Object((*av_map).clone()).matches_value(&trial))
+                        {
+                            // Keep progress if it reduced matching avoids, otherwise restore.
+                            continue;
+                        }
+                        if let Some(old_v) = prev {
+                            obj.insert(k.clone(), old_v);
                         }
                     }
                 }
+
+                // Backtracking pass: assign each active avoided object to one key where we
+                // can negate it without violating previously negated constraints on that key.
+                let mut budget = 64usize;
+                let mut per_key_avoids: BTreeMap<String, Vec<JsonTree>> = BTreeMap::new();
+                if let Some(solved) = synthesize_object_avoiding_bt(
+                    self_map,
+                    avoid,
+                    &mut obj,
+                    &mut per_key_avoids,
+                    &mut budget,
+                ) && self.matches_value(&solved)
+                    && avoid.iter().all(|a| !a.matches_value(&solved))
+                {
+                    return Some(solved);
+                }
+
+                None
             }
-            let cand = JsonValue::Object(obj);
-            if avoid.iter().all(|a| !a.matches_value(&cand)) {
-                return Some(cand);
+            Self::Array(self_map) => {
+                let JsonValue::Array(mut arr) = base else {
+                    return None;
+                };
+
+                let has_exact_arr_avoid = avoid
+                    .iter()
+                    .any(|a| matches!(a, Self::Exact(JsonValue::Array(_))));
+                if has_exact_arr_avoid {
+                    arr.push(JsonValue::Null);
+                }
+
+                let cand = JsonValue::Array(arr.clone());
+                if self.matches_value(&cand) && avoid.iter().all(|a| !a.matches_value(&cand)) {
+                    return Some(cand);
+                }
+
+                for (&idx, self_sub) in self_map {
+                    let idx_avoids: Vec<JsonTree> = avoid
+                        .iter()
+                        .filter_map(|a| match a {
+                            Self::Array(m) => m.get(&idx).cloned(),
+                            _ => None,
+                        })
+                        .collect();
+                    if idx_avoids.is_empty() {
+                        continue;
+                    }
+                    if let Some(alt_val) = self_sub.synthesize_avoiding(&idx_avoids)
+                        && let Some(slot) = arr.get_mut(idx)
+                    {
+                        *slot = alt_val;
+                        let trial = JsonValue::Array(arr.clone());
+                        if self.matches_value(&trial)
+                            && avoid.iter().all(|a| !a.matches_value(&trial))
+                        {
+                            return Some(trial);
+                        }
+                    }
+                }
+
+                None
             }
         }
-        None
     }
+}
+
+fn synthesize_object_avoiding_bt(
+    self_map: &BTreeMap<String, JsonTree>,
+    all_avoids: &[JsonTree],
+    cur_obj: &mut JsonMap<String, JsonValue>,
+    per_key_avoids: &mut BTreeMap<String, Vec<JsonTree>>,
+    budget: &mut usize,
+) -> Option<JsonValue> {
+    if *budget == 0 {
+        return None;
+    }
+    *budget -= 1;
+
+    let current_val = JsonValue::Object(cur_obj.clone());
+    let next_matching = all_avoids.iter().find(|a| a.matches_value(&current_val));
+    let Some(target_avoid) = next_matching else {
+        return Some(current_val);
+    };
+
+    let JsonTree::Object(av_map) = target_avoid else {
+        return None;
+    };
+
+    for (k, av_sub) in av_map {
+        let Some(self_sub) = self_map.get(k) else {
+            continue;
+        };
+        let entry = per_key_avoids.entry(k.clone()).or_default();
+        entry.push(av_sub.clone());
+        let attempt = self_sub.synthesize_avoiding(entry);
+        if let Some(new_val) = attempt {
+            let prev = cur_obj.insert(k.clone(), new_val);
+            if let Some(found) = synthesize_object_avoiding_bt(
+                self_map,
+                all_avoids,
+                cur_obj,
+                per_key_avoids,
+                budget,
+            ) {
+                return Some(found);
+            }
+            if let Some(old_v) = prev {
+                cur_obj.insert(k.clone(), old_v);
+            }
+        }
+        if let Some(vec_ref) = per_key_avoids.get_mut(k) {
+            vec_ref.pop();
+        }
+    }
+
+    None
 }
 
 // ============================================================================
@@ -763,6 +971,8 @@ pub struct McpDomain {
     pub prompt: Option<Sfa>,
     pub arguments: JsonTree,
     pub params: JsonTree,
+    pub avoid_arguments: Vec<JsonTree>,
+    pub avoid_params: Vec<JsonTree>,
 }
 
 impl McpDomain {
@@ -811,6 +1021,20 @@ impl McpDomain {
         let Ok(params) = self.params.unify(&other.params, max_states)? else {
             return Ok(None);
         };
+        let mut avoid_arguments = self.avoid_arguments.clone();
+        avoid_arguments.extend(other.avoid_arguments.iter().cloned());
+        for av in &avoid_arguments {
+            if arguments.is_subset_of(av, max_states)? {
+                return Ok(None);
+            }
+        }
+        let mut avoid_params = self.avoid_params.clone();
+        avoid_params.extend(other.avoid_params.iter().cloned());
+        for av in &avoid_params {
+            if params.is_subset_of(av, max_states)? {
+                return Ok(None);
+            }
+        }
         Ok(Some(Self {
             match_any: false,
             rpc_method,
@@ -819,6 +1043,8 @@ impl McpDomain {
             prompt,
             arguments,
             params,
+            avoid_arguments,
+            avoid_params,
         }))
     }
 }
@@ -903,6 +1129,8 @@ pub struct GraphQLDomain {
     pub op_name: Option<Sfa>,
     pub variables: JsonTree,
     pub introspection: Option<IntrospectionMatcher>,
+    pub avoid_variables: Vec<JsonTree>,
+    pub avoid_introspection: Vec<IntrospectionMatcher>,
 }
 
 impl GraphQLDomain {
@@ -936,12 +1164,30 @@ impl GraphQLDomain {
             (Some(a), Some(b)) if a == b => Some(a.clone()),
             _ => return Ok(None),
         };
+        let mut avoid_variables = self.avoid_variables.clone();
+        avoid_variables.extend(other.avoid_variables.iter().cloned());
+        for av in &avoid_variables {
+            if variables.is_subset_of(av, max_states)? {
+                return Ok(None);
+            }
+        }
+        let mut avoid_introspection = self.avoid_introspection.clone();
+        avoid_introspection.extend(other.avoid_introspection.iter().cloned());
+        if let Some(ref req_intro) = introspection
+            && avoid_introspection
+                .iter()
+                .any(|av| *av == IntrospectionMatcher::Any || av == req_intro)
+        {
+            return Ok(None);
+        }
         Ok(Some(Self {
             match_any: false,
             op_types,
             op_name,
             variables,
             introspection,
+            avoid_variables,
+            avoid_introspection,
         }))
     }
 }
@@ -991,8 +1237,11 @@ pub struct RequestDomain {
     pub schemes: Option<BTreeSet<String>>,
     /// Exact path language (without `?query` for exact patterns that embed query).
     pub path: Sfa,
-    /// If `Some(q)`, all URL patterns require this exact raw query string (e.g. `exact:/items?role=admin`).
+    /// If `Some(q)`, all URL patterns require this single exact raw query string (e.g. `exact:/items?role=admin`).
     pub exact_embedded_query: Option<String>,
+    /// Exact set of allowed raw query strings when all URL patterns share a path and embed queries
+    /// (e.g. `["/a?x=1", "/a?x=2"]`). `None` means no exact embedded query restriction.
+    pub exact_embedded_queries: Option<BTreeSet<String>>,
     /// Header constraints keyed by lowercase header name.
     pub headers: BTreeMap<String, OptionSfa>,
     /// Query parameter constraints keyed by parameter name.
@@ -1055,12 +1304,14 @@ impl RequestDomain {
 
         // --- URL Patterns & Embedded Query ---
         let mut exact_embedded_query: Option<String> = None;
+        let mut exact_embedded_queries: Option<BTreeSet<String>> = None;
         let path = if req.url_patterns.is_empty() {
             Sfa::all_utf8()
         } else {
             let mut union_path = Sfa::empty();
-            let mut all_exact_with_same_query = true;
-            let mut common_q: Option<String> = None;
+            let mut all_exact_with_query = true;
+            let mut distinct_paths: BTreeSet<String> = BTreeSet::new();
+            let mut embedded_queries: BTreeSet<String> = BTreeSet::new();
             let mut saw_any_embedded_q = false;
 
             for pat in &req.url_patterns {
@@ -1068,26 +1319,38 @@ impl RequestDomain {
                     UrlPattern::Exact(s) => {
                         if let Some((p, q)) = s.split_once('?') {
                             saw_any_embedded_q = true;
-                            match &common_q {
-                                None => common_q = Some(q.to_string()),
-                                Some(prev) if prev != q => all_exact_with_same_query = false,
-                                Some(_) => {}
-                            }
+                            distinct_paths.insert(p.to_string());
+                            embedded_queries.insert(q.to_string());
                             union_path = union_path.union(&Sfa::literal(p), max_states)?;
                         } else {
-                            all_exact_with_same_query = false;
+                            all_exact_with_query = false;
+                            distinct_paths.insert(s.clone());
                             union_path = union_path.union(&Sfa::literal(s), max_states)?;
                         }
                     }
                     other => {
-                        all_exact_with_same_query = false;
+                        all_exact_with_query = false;
                         let sfa = Sfa::from_url_pattern(other, max_states)?;
                         union_path = union_path.union(&sfa, max_states)?;
                     }
                 }
             }
-            if saw_any_embedded_q && all_exact_with_same_query {
-                exact_embedded_query = common_q;
+            if saw_any_embedded_q {
+                if all_exact_with_query && embedded_queries.len() == 1 {
+                    let only = embedded_queries.iter().next().cloned();
+                    exact_embedded_query = only;
+                    exact_embedded_queries = Some(embedded_queries);
+                } else if all_exact_with_query && distinct_paths.len() == 1 {
+                    // Exact Cartesian product: single path × finite set of exact query strings
+                    // (e.g. `["/a?x=1", "/a?x=2"]`). Never silently widen to `None`!
+                    exact_embedded_queries = Some(embedded_queries);
+                } else {
+                    // Mixed distinct paths/patterns with embedded queries cannot be represented
+                    // as a single product `path × query` without unsound over-approximation.
+                    return Err(UncheckedReason::BudgetExhausted {
+                        detail: "mock combines multiple URL patterns with heterogeneous embedded query strings".to_string(),
+                    });
+                }
             }
             if union_path.is_empty() {
                 return Ok(Err("URL pattern accepts no paths".to_string()));
@@ -1231,16 +1494,24 @@ impl RequestDomain {
         }
 
         // Axiom 4: Exact URL embedded `?query` vs `query_matchers`
-        if let Some(ref embedded_q) = exact_embedded_query {
-            let parsed_embedded = QueryMatcher::parse_query(Some(embedded_q));
-            for qm in &req.query_matchers {
-                if !qm.matches_parsed(&parsed_embedded) {
-                    return Ok(Err(format!(
-                        "URL pattern embedded query `?{embedded_q}` contradicts query matcher on `{}`",
-                        qm.name
-                    )));
-                }
+        if let Some(ref mut embedded_qs) = exact_embedded_queries {
+            let original_first = embedded_qs.iter().next().cloned().unwrap_or_default();
+            embedded_qs.retain(|eq| {
+                let parsed_embedded = QueryMatcher::parse_query(Some(eq));
+                req.query_matchers
+                    .iter()
+                    .all(|qm| qm.matches_parsed(&parsed_embedded))
+            });
+            if embedded_qs.is_empty() {
+                return Ok(Err(format!(
+                    "URL pattern embedded query `?{original_first}` contradicts query matchers"
+                )));
             }
+            exact_embedded_query = if embedded_qs.len() == 1 {
+                embedded_qs.iter().next().cloned()
+            } else {
+                None
+            };
         }
 
         // --- Body Matcher (Axiom 5: BodyMatcher::All / JSON Path-Tree / byte regex conflicts) ---
@@ -1249,6 +1520,12 @@ impl RequestDomain {
         if let Some(ref bm) = req.body_matcher
             && let Err(reason) =
                 lower_body_matcher(bm, &mut body_bytes, &mut body_json, max_states)?
+        {
+            return Ok(Err(reason));
+        }
+        // Cross-domain JSON + raw byte constraint check (never silently drop `body_bytes`!)
+        if let (Some(jt), Some(bb)) = (&body_json, &body_bytes)
+            && let Err(reason) = check_json_byte_compatibility(jt, bb, max_states)?
         {
             return Ok(Err(reason));
         }
@@ -1369,6 +1646,8 @@ impl RequestDomain {
                 prompt,
                 arguments,
                 params,
+                avoid_arguments: Vec::new(),
+                avoid_params: Vec::new(),
             })
         } else {
             None
@@ -1507,6 +1786,8 @@ impl RequestDomain {
                 op_name,
                 variables,
                 introspection: gm.introspection_matcher.clone(),
+                avoid_variables: Vec::new(),
+                avoid_introspection: Vec::new(),
             })
         } else {
             None
@@ -1518,6 +1799,7 @@ impl RequestDomain {
             schemes,
             path,
             exact_embedded_query,
+            exact_embedded_queries,
             headers,
             query,
             body_bytes,
@@ -1563,17 +1845,19 @@ impl RequestDomain {
             return Ok(None);
         }
 
-        let exact_embedded_query =
-            match (&self.exact_embedded_query, &other.exact_embedded_query) {
-                (None, x) | (x, None) => x.clone(),
-                (Some(a), Some(b)) => {
-                    if a == b {
-                        Some(a.clone())
-                    } else {
-                        return Ok(None);
-                    }
+        let mut exact_embedded_queries = match (
+            &self.exact_embedded_queries,
+            &other.exact_embedded_queries,
+        ) {
+            (None, x) | (x, None) => x.clone(),
+            (Some(a), Some(b)) => {
+                let inter: BTreeSet<String> = a.intersection(b).cloned().collect();
+                if inter.is_empty() {
+                    return Ok(None);
                 }
-            };
+                Some(inter)
+            }
+        };
 
         // Headers
         let mut headers = self.headers.clone();
@@ -1603,23 +1887,21 @@ impl RequestDomain {
             }
         }
         // Check embedded query consistency against merged query constraints
-        if let Some(ref eq) = exact_embedded_query {
-            let parsed = QueryMatcher::parse_query(Some(eq));
-            for (k, opt) in &query {
-                match parsed.get(k) {
-                    Some(v) => {
-                        if !opt.present_lang.accepts(v) {
-                            return Ok(None);
-                        }
-                    }
-                    None => {
-                        if !opt.allows_absent {
-                            return Ok(None);
-                        }
-                    }
-                }
+        if let Some(ref mut eqs) = exact_embedded_queries {
+            eqs.retain(|eq| {
+                let parsed = QueryMatcher::parse_query(Some(eq));
+                query.iter().all(|(k, opt)| match parsed.get(k) {
+                    Some(v) => opt.present_lang.accepts(v),
+                    None => opt.allows_absent,
+                })
+            });
+            if eqs.is_empty() {
+                return Ok(None);
             }
         }
+        let exact_embedded_query = exact_embedded_queries
+            .as_ref()
+            .and_then(|eqs| (eqs.len() == 1).then(|| eqs.iter().next().cloned()).flatten());
 
         // Raw body bytes
         let body_bytes = match intersect_opt_sfa(
@@ -1640,6 +1922,13 @@ impl RequestDomain {
                 Err(_) => return Ok(None),
             },
         };
+
+        // Cross-domain JSON + raw byte compatibility check
+        if let (Some(jt), Some(bb)) = (&body_json, &body_bytes)
+            && check_json_byte_compatibility(jt, bb, max_states)?.is_err()
+        {
+            return Ok(None);
+        }
 
         // MCP
         let mcp = match (&self.mcp, &other.mcp) {
@@ -1681,6 +1970,13 @@ impl RequestDomain {
 
         let mut avoid_body_json = self.avoid_body_json.clone();
         avoid_body_json.extend(other.avoid_body_json.iter().cloned());
+        if let Some(ref jt) = body_json {
+            for av in &avoid_body_json {
+                if jt.is_subset_of(av, max_states)? {
+                    return Ok(None);
+                }
+            }
+        }
 
         Ok(Some(Self {
             methods,
@@ -1688,6 +1984,7 @@ impl RequestDomain {
             schemes,
             path,
             exact_embedded_query,
+            exact_embedded_queries,
             headers,
             query,
             body_bytes,
@@ -1712,6 +2009,25 @@ impl RequestDomain {
         // Fast path: if completely disjoint, `self \ other == self`.
         if self.intersect(other, max_states)?.is_none() {
             return Ok(vec![self.clone()]);
+        }
+
+        // If `other` matches a union of multiple distinct exact embedded queries
+        // (e.g. `["/a?x=1", "/a?x=2"]`), decompose `self \ (A ∪ B) = (self \ A) \ B`.
+        if let Some(ref other_qs) = other.exact_embedded_queries
+            && other_qs.len() > 1
+        {
+            let mut work = vec![self.clone()];
+            for oq in other_qs {
+                let mut single_other = other.clone();
+                single_other.exact_embedded_query = Some(oq.clone());
+                single_other.exact_embedded_queries = Some(BTreeSet::from([oq.clone()]));
+                let (next, _) = subtract_one_from_list(&work, &single_other, max_states)?;
+                work = next;
+                if work.is_empty() {
+                    break;
+                }
+            }
+            return Ok(work);
         }
 
         let mut residuals: Vec<Self> = Vec::new();
@@ -1797,25 +2113,72 @@ impl RequestDomain {
         }
         narrowed.path = p_inter;
 
-        // 5. Embedded query string
-        if let Some(ref oq) = other.exact_embedded_query
-            && narrowed.exact_embedded_query.as_deref() != Some(oq.as_str())
-        {
-            // A request with no query string (or different query string) escapes `other`
-            let mut r = narrowed.clone();
-            // Mark a synthetic query mismatch if needed; request without `oq` escapes
-            let parsed = QueryMatcher::parse_query(Some(oq));
-            if let Some((k, _)) = parsed.iter().next() {
-                let cur_q = r.query.get(k).cloned().unwrap_or_else(OptionSfa::any);
-                let q_diff = cur_q.intersect(&OptionSfa::absent(), max_states)?;
-                if !q_diff.is_empty() {
-                    r.query.insert(k.clone(), q_diff);
-                    residuals.push(r);
+        // 5. Embedded query string (sound per-key + extra-key subtraction)
+        if let Some(ref other_qs) = other.exact_embedded_queries {
+            match &narrowed.exact_embedded_queries {
+                Some(cur_qs) => {
+                    let q_diff: BTreeSet<String> = cur_qs.difference(other_qs).cloned().collect();
+                    if !q_diff.is_empty() {
+                        let mut r = narrowed.clone();
+                        r.exact_embedded_query =
+                            (q_diff.len() == 1).then(|| q_diff.iter().next().cloned()).flatten();
+                        r.exact_embedded_queries = Some(q_diff);
+                        residuals.push(r);
+                    }
+                    let q_inter: BTreeSet<String> =
+                        cur_qs.intersection(other_qs).cloned().collect();
+                    if q_inter.is_empty() {
+                        return Ok(residuals);
+                    }
+                    narrowed.exact_embedded_query =
+                        (q_inter.len() == 1).then(|| q_inter.iter().next().cloned()).flatten();
+                    narrowed.exact_embedded_queries = Some(q_inter);
                 }
-            } else {
-                residuals.push(r);
+                None => {
+                    if let Some(oq) = other_qs.iter().next() {
+                        // Parse into deterministic `BTreeMap` and split on EVERY key in `oq`:
+                        // any request where ANY key in `oq` is absent OR has a value != `v` escapes `other`!
+                        let parsed: BTreeMap<String, String> =
+                            QueryMatcher::parse_query(Some(oq)).into_iter().collect();
+                        for (k, v) in &parsed {
+                            let cur_q = narrowed
+                                .query
+                                .get(k)
+                                .cloned()
+                                .unwrap_or_else(OptionSfa::any);
+                            let exact_v = OptionSfa::exact(v);
+                            let diff = cur_q.difference(&exact_v, max_states)?;
+                            if !diff.is_empty() {
+                                let mut r = narrowed.clone();
+                                r.query.insert(k.clone(), diff);
+                                residuals.push(r);
+                            }
+                            let inter = cur_q.intersect(&exact_v, max_states)?;
+                            if inter.is_empty() {
+                                return Ok(residuals);
+                            }
+                            narrowed.query.insert(k.clone(), inter);
+                        }
+                        // Even if all keys in `oq` match, `UrlPattern::Exact("/p?a=1")` rejects
+                        // requests carrying an additional query key whereas `UrlPattern::Exact("/p")`
+                        // with `query(a=1)` accepts them.
+                        let mut extra_key = "_extra".to_string();
+                        let mut suffix = 0usize;
+                        while parsed.contains_key(&extra_key)
+                            || narrowed.query.contains_key(&extra_key)
+                        {
+                            suffix += 1;
+                            extra_key = format!("_extra_{suffix}");
+                        }
+                        let mut r_extra = narrowed.clone();
+                        r_extra.query.insert(extra_key, OptionSfa::exact("1"));
+                        residuals.push(r_extra);
+
+                        narrowed.exact_embedded_query = Some(oq.clone());
+                        narrowed.exact_embedded_queries = Some(BTreeSet::from([oq.clone()]));
+                    }
+                }
             }
-            narrowed.exact_embedded_query = Some(oq.clone());
         }
 
         // 6. Headers constrained by `other`
@@ -2041,6 +2404,8 @@ impl RequestDomain {
                 prompt: None,
                 arguments: JsonTree::Any,
                 params: JsonTree::Any,
+                avoid_arguments: Vec::new(),
+                avoid_params: Vec::new(),
             });
 
             // RPC method split
@@ -2119,19 +2484,35 @@ impl RequestDomain {
                 cur_mcp.prompt = Some(inter);
             }
 
-            // Arguments / params JSON tree check
-            if !cur_mcp
-                .arguments
-                .is_subset_of(&other_mcp.arguments, max_states)?
-            {
-                let mut r = narrowed.clone();
-                r.mcp = Some(cur_mcp.clone());
-                residuals.push(r);
+            // Arguments / params JSON tree subtraction with explicit avoidance & narrowing
+            if !matches!(other_mcp.arguments, JsonTree::Any) {
+                if !cur_mcp
+                    .arguments
+                    .is_subset_of(&other_mcp.arguments, max_states)?
+                {
+                    let mut r = narrowed.clone();
+                    let mut r_mcp = cur_mcp.clone();
+                    r_mcp.avoid_arguments.push(other_mcp.arguments.clone());
+                    r.mcp = Some(r_mcp);
+                    residuals.push(r);
+                }
+                match cur_mcp.arguments.unify(&other_mcp.arguments, max_states)? {
+                    Ok(merged) => cur_mcp.arguments = merged,
+                    Err(_) => return Ok(residuals),
+                }
             }
-            if !cur_mcp.params.is_subset_of(&other_mcp.params, max_states)? {
-                let mut r = narrowed.clone();
-                r.mcp = Some(cur_mcp.clone());
-                residuals.push(r);
+            if !matches!(other_mcp.params, JsonTree::Any) {
+                if !cur_mcp.params.is_subset_of(&other_mcp.params, max_states)? {
+                    let mut r = narrowed.clone();
+                    let mut r_mcp = cur_mcp.clone();
+                    r_mcp.avoid_params.push(other_mcp.params.clone());
+                    r.mcp = Some(r_mcp);
+                    residuals.push(r);
+                }
+                match cur_mcp.params.unify(&other_mcp.params, max_states)? {
+                    Ok(merged) => cur_mcp.params = merged,
+                    Err(_) => return Ok(residuals),
+                }
             }
             narrowed.mcp = Some(cur_mcp);
         }
@@ -2146,6 +2527,8 @@ impl RequestDomain {
                 op_name: None,
                 variables: JsonTree::Any,
                 introspection: None,
+                avoid_variables: Vec::new(),
+                avoid_introspection: Vec::new(),
             });
             let ot_diff = cur_gql.op_types & !other_gql.op_types;
             if ot_diff != 0 {
@@ -2177,19 +2560,42 @@ impl RequestDomain {
                 }
                 cur_gql.op_name = Some(inter);
             }
-            if !cur_gql
-                .variables
-                .is_subset_of(&other_gql.variables, max_states)?
-            {
-                let mut r = narrowed.clone();
-                r.graphql = Some(cur_gql.clone());
-                residuals.push(r);
+            if !matches!(other_gql.variables, JsonTree::Any) {
+                if !cur_gql
+                    .variables
+                    .is_subset_of(&other_gql.variables, max_states)?
+                {
+                    let mut r = narrowed.clone();
+                    let mut r_gql = cur_gql.clone();
+                    r_gql.avoid_variables.push(other_gql.variables.clone());
+                    r.graphql = Some(r_gql);
+                    residuals.push(r);
+                }
+                match cur_gql.variables.unify(&other_gql.variables, max_states)? {
+                    Ok(merged) => cur_gql.variables = merged,
+                    Err(_) => return Ok(residuals),
+                }
             }
-            if other_gql.introspection.is_some() && cur_gql.introspection != other_gql.introspection
-            {
-                let mut r = narrowed.clone();
-                r.graphql = Some(cur_gql.clone());
-                residuals.push(r);
+            if let Some(ref other_intro) = other_gql.introspection {
+                let covered = match &cur_gql.introspection {
+                    Some(cur_i) => cur_i == other_intro || *other_intro == IntrospectionMatcher::Any,
+                    None => false,
+                };
+                if !covered {
+                    let mut r = narrowed.clone();
+                    let mut r_gql = cur_gql.clone();
+                    r_gql.avoid_introspection.push(other_intro.clone());
+                    r.graphql = Some(r_gql);
+                    residuals.push(r);
+                }
+                match (&cur_gql.introspection, other_intro) {
+                    (None | Some(IntrospectionMatcher::Any), x) => {
+                        cur_gql.introspection = Some(x.clone());
+                    }
+                    (Some(_), IntrospectionMatcher::Any) => {}
+                    (Some(a), b) if a == b => {}
+                    _ => return Ok(residuals),
+                }
             }
             narrowed.graphql = Some(cur_gql);
         }
@@ -2256,6 +2662,8 @@ impl RequestDomain {
         // Query string
         let query_str = if let Some(ref eq) = self.exact_embedded_query {
             Some(eq.clone())
+        } else if let Some(ref eqs) = self.exact_embedded_queries {
+            eqs.iter().next().cloned()
         } else {
             let mut pairs = Vec::new();
             for (k, opt) in &self.query {
@@ -2277,9 +2685,21 @@ impl RequestDomain {
             }
         };
 
-        let url = match query_str {
+        let path_and_query = match query_str {
             Some(ref q) => format!("{path}?{q}"),
             None => path,
+        };
+        let url = if let Some(ref schemes) = self.schemes
+            && let Some(scheme) = schemes.iter().next()
+        {
+            let authority = host.as_deref().unwrap_or("127.0.0.1");
+            if path_and_query.starts_with('/') {
+                format!("{scheme}://{authority}{path_and_query}")
+            } else {
+                format!("{scheme}://{authority}/{path_and_query}")
+            }
+        } else {
+            path_and_query
         };
 
         // Headers
@@ -2304,11 +2724,20 @@ impl RequestDomain {
             } else {
                 jt.synthesize_avoiding(&self.avoid_body_json)?
             };
-            Some(val.to_string())
+            let serialized = val.to_string();
+            if let Some(ref bb) = self.body_bytes
+                && !bb.accepts(&serialized)
+            {
+                return None;
+            }
+            Some(serialized)
         } else if let Some(ref bb) = self.body_bytes {
             let mut avoid = ByteSet::range(0x00, 0x1F);
             avoid.insert(0x7F);
             Some(bb.shortest_witness_avoiding(avoid)?)
+        } else if !self.avoid_body_json.is_empty() {
+            let val = JsonTree::Any.synthesize_avoiding(&self.avoid_body_json)?;
+            Some(val.to_string())
         } else {
             None
         };
@@ -2336,7 +2765,12 @@ fn synthesize_mcp_body(mcp: &McpDomain) -> Option<String> {
         Some(sfa) => sfa.shortest_witness()?,
         None => "tools/call".to_string(),
     };
-    let mut params_obj = match mcp.params.synthesize()? {
+    let params_val = if mcp.avoid_params.is_empty() {
+        mcp.params.synthesize()?
+    } else {
+        mcp.params.synthesize_avoiding(&mcp.avoid_params)?
+    };
+    let mut params_obj = match params_val {
         JsonValue::Object(map) => map,
         _ => JsonMap::new(),
     };
@@ -2353,8 +2787,13 @@ fn synthesize_mcp_body(mcp: &McpDomain) -> Option<String> {
     if let Some(ref res) = mcp.resource {
         params_obj.insert("uri".to_string(), JsonValue::String(res.shortest_witness()?));
     }
-    if !matches!(mcp.arguments, JsonTree::Any) {
-        params_obj.insert("arguments".to_string(), mcp.arguments.synthesize()?);
+    if !matches!(mcp.arguments, JsonTree::Any) || !mcp.avoid_arguments.is_empty() {
+        let args_val = if mcp.avoid_arguments.is_empty() {
+            mcp.arguments.synthesize()?
+        } else {
+            mcp.arguments.synthesize_avoiding(&mcp.avoid_arguments)?
+        };
+        params_obj.insert("arguments".to_string(), args_val);
     }
 
     let envelope = json!({
@@ -2509,12 +2948,22 @@ fn synthesize_graphql_body(gql: &GraphQLDomain) -> Option<String> {
         Some(sfa) => sfa.shortest_witness()?,
         None => "Op".to_string(),
     };
-    let query = format!("{op_keyword} {op_name} {{ __typename }}");
+    let selection = if gql.avoid_introspection.is_empty() {
+        "__typename"
+    } else {
+        "id"
+    };
+    let query = format!("{op_keyword} {op_name} {{ {selection} }}");
     let mut obj = JsonMap::new();
     obj.insert("query".to_string(), json!(query));
     obj.insert("operationName".to_string(), json!(op_name));
-    if !matches!(gql.variables, JsonTree::Any) {
-        obj.insert("variables".to_string(), gql.variables.synthesize()?);
+    if !matches!(gql.variables, JsonTree::Any) || !gql.avoid_variables.is_empty() {
+        let vars_val = if gql.avoid_variables.is_empty() {
+            gql.variables.synthesize()?
+        } else {
+            gql.variables.synthesize_avoiding(&gql.avoid_variables)?
+        };
+        obj.insert("variables".to_string(), vars_val);
     }
     Some(JsonValue::Object(obj).to_string())
 }
@@ -2589,7 +3038,24 @@ fn raw_host_spellings_sfa(
             ]);
             Sfa::compile(&ast, max_states)
         }
-        HostMatcher::Regex(_) => Ok(normalized_sfa.clone()),
+        HostMatcher::Regex(re) => {
+            // `HostMatcher::Regex` matches against `normalize_host(raw)` (lowercase,
+            // optional trailing FQDN dot and default `:80`/`:443` stripped). Build
+            // the exact case-insensitive preimage so `Host: API.EXAMPLE.COM` is never
+            // falsely proved UNSAT.
+            let _ = normalized_sfa;
+            let preimage = RegAst::from_regex(re.as_str())?.preimage_ascii_lowercase();
+            let ast = RegAst::Concat(vec![
+                preimage,
+                RegAst::Alt(vec![RegAst::Epsilon, RegAst::literal(".")]),
+                RegAst::Alt(vec![
+                    RegAst::Epsilon,
+                    RegAst::literal(":80"),
+                    RegAst::literal(":443"),
+                ]),
+            ]);
+            Sfa::compile(&ast, max_states)
+        }
     }
 }
 
@@ -2614,6 +3080,41 @@ fn host_matcher_ast_for_href(hm: &HostMatcher) -> Result<RegAst, UncheckedReason
     }
 }
 
+struct AiPathSfas {
+    chat: Sfa,
+    responses: Sfa,
+    messages: Sfa,
+    gemini: Sfa,
+}
+
+fn cached_ai_path_sfas() -> &'static AiPathSfas {
+    static AI_PATH_SFAS: OnceLock<AiPathSfas> = OnceLock::new();
+    AI_PATH_SFAS.get_or_init(|| {
+        let compile_ci = |needle: &str| -> Sfa {
+            let ast = RegAst::Concat(vec![
+                RegAst::any_utf8_star(),
+                RegAst::ci_ascii_literal(needle),
+                RegAst::any_utf8_star(),
+            ]);
+            Sfa::compile(&ast, DEFAULT_MAX_DFA_STATES).unwrap_or_else(|_| Sfa::empty())
+        };
+        let chat = compile_ci("/chat/completions");
+        let responses = compile_ci("/responses");
+        let messages = compile_ci("/messages");
+        let gem1 = compile_ci(":generatecontent");
+        let gem2 = compile_ci(":streamgeneratecontent");
+        let gemini = gem1
+            .union(&gem2, DEFAULT_MAX_DFA_STATES)
+            .unwrap_or_else(|_| Sfa::empty());
+        AiPathSfas {
+            chat,
+            responses,
+            messages,
+            gemini,
+        }
+    })
+}
+
 /// Determine whether EVERY path in `path_sfa` forces a single [`AiProtocol`]
 /// under `ferrimock::ai::request::infer_protocol`'s exact precedence:
 /// 1. `/chat/completions` -> `OpenaiChat`
@@ -2624,47 +3125,75 @@ fn path_forced_ai_protocol(
     path_sfa: &Sfa,
     max_states: usize,
 ) -> Result<Option<AiProtocol>, UncheckedReason> {
-    let contains_ci = |needle: &str| -> Result<Sfa, UncheckedReason> {
-        let ast = RegAst::Concat(vec![
-            RegAst::any_utf8_star(),
-            RegAst::ci_ascii_literal(needle),
-            RegAst::any_utf8_star(),
-        ]);
-        Sfa::compile(&ast, max_states)
-    };
+    let sfas = cached_ai_path_sfas();
 
-    let chat_sfa = contains_ci("/chat/completions")?;
-    if path_sfa.is_subset_of(&chat_sfa, max_states)? {
+    if path_sfa.is_subset_of(&sfas.chat, max_states)? {
         return Ok(Some(AiProtocol::OpenaiChat));
     }
 
-    let resp_sfa = contains_ci("/responses")?;
-    if path_sfa.intersect(&chat_sfa, max_states)?.is_empty()
-        && path_sfa.is_subset_of(&resp_sfa, max_states)?
+    if path_sfa.intersect(&sfas.chat, max_states)?.is_empty()
+        && path_sfa.is_subset_of(&sfas.responses, max_states)?
     {
         return Ok(Some(AiProtocol::OpenaiResponses));
     }
 
-    let msg_sfa = contains_ci("/messages")?;
-    if path_sfa.intersect(&chat_sfa, max_states)?.is_empty()
-        && path_sfa.intersect(&resp_sfa, max_states)?.is_empty()
-        && path_sfa.is_subset_of(&msg_sfa, max_states)?
+    if path_sfa.intersect(&sfas.chat, max_states)?.is_empty()
+        && path_sfa.intersect(&sfas.responses, max_states)?.is_empty()
+        && path_sfa.is_subset_of(&sfas.messages, max_states)?
     {
         return Ok(Some(AiProtocol::Anthropic));
     }
 
-    let gem1 = contains_ci(":generatecontent")?;
-    let gem2 = contains_ci(":streamgeneratecontent")?;
-    let gem_sfa = gem1.union(&gem2, max_states)?;
-    if path_sfa.intersect(&chat_sfa, max_states)?.is_empty()
-        && path_sfa.intersect(&resp_sfa, max_states)?.is_empty()
-        && path_sfa.intersect(&msg_sfa, max_states)?.is_empty()
-        && path_sfa.is_subset_of(&gem_sfa, max_states)?
+    if path_sfa.intersect(&sfas.chat, max_states)?.is_empty()
+        && path_sfa.intersect(&sfas.responses, max_states)?.is_empty()
+        && path_sfa.intersect(&sfas.messages, max_states)?.is_empty()
+        && path_sfa.is_subset_of(&sfas.gemini, max_states)?
     {
         return Ok(Some(AiProtocol::Gemini));
     }
 
     Ok(None)
+}
+
+fn check_json_byte_compatibility(
+    body_json: &JsonTree,
+    body_bytes: &Sfa,
+    max_states: usize,
+) -> Result<Result<(), String>, UncheckedReason> {
+    if let JsonTree::Exact(val) = body_json {
+        // Exact JSON token superset SFA for JSON primitives (`null`, `bool`, `number`),
+        // accounting for arbitrary JSON whitespace and numeric spellings.
+        let primitive_sfa = match val {
+            JsonValue::Null => Some(Sfa::from_anchored_regex(
+                r"[ \t\r\n]*null[ \t\r\n]*",
+                max_states,
+            )?),
+            JsonValue::Bool(true) => Some(Sfa::from_anchored_regex(
+                r"[ \t\r\n]*true[ \t\r\n]*",
+                max_states,
+            )?),
+            JsonValue::Bool(false) => Some(Sfa::from_anchored_regex(
+                r"[ \t\r\n]*false[ \t\r\n]*",
+                max_states,
+            )?),
+            JsonValue::Number(_) => Some(Sfa::from_anchored_regex(
+                r"[ \t\r\n]*-?[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?[ \t\r\n]*",
+                max_states,
+            )?),
+            JsonValue::String(_) | JsonValue::Array(_) | JsonValue::Object(_) => None,
+        };
+        if let Some(prim_sfa) = primitive_sfa
+            && prim_sfa.intersect(body_bytes, max_states)?.is_empty()
+        {
+            return Ok(Err(format!(
+                "JSON body `{val}` contradicts raw byte body constraint"
+            )));
+        }
+        if body_bytes.accepts(&val.to_string()) {
+            return Ok(Ok(()));
+        }
+    }
+    Err(UncheckedReason::CrossDomainJsonByteRegex)
 }
 
 fn lower_body_matcher(
@@ -2762,6 +3291,54 @@ fn lower_body_matcher(
 // Cedar-Style Witness Self-Verification (Zero False Counterexamples)
 // ============================================================================
 
+/// Build an isolated [`MockMatcher`] from `mocks` (disabling `once`/`times`
+/// counters so the matcher can be queried repeatedly across witnesses without
+/// mutation side effects).
+#[must_use]
+fn build_reusable_matcher(mocks: &[Arc<MockDefinition>]) -> MockMatcher {
+    let reg = MockRegistry::isolated();
+    for m in mocks {
+        let mut cloned = (**m).clone();
+        cloned.enabled = true;
+        cloned.once = false;
+        cloned.times = None;
+        reg.add_mock(cloned);
+    }
+    MockMatcher::new(reg)
+}
+
+/// Execute `witness` against a pre-built [`MockMatcher`] and return `(id, priority)`
+/// of the winning mock, passing explicit `host` and `scheme` when present.
+#[must_use]
+fn run_witness_against_matcher_full(
+    matcher: &MockMatcher,
+    witness: &ConcreteRequest,
+) -> Option<(LeanString, u32)> {
+    let method = witness.http_method()?;
+    let (path, query) = witness.path_and_query();
+    let headers: HeaderMap = witness.to_header_map();
+    let body_bytes = witness.body.as_deref().map(str::as_bytes);
+
+    let mut req = MockRequest::new(&method, path, query, &headers, body_bytes);
+    if let Some(ref host) = witness.host {
+        req = req.with_host(host.as_str());
+    }
+    if let Some(scheme) = witness.scheme() {
+        req = req.with_scheme(scheme);
+    }
+    matcher
+        .find_match_request(&req, &[])
+        .map(|matched| (matched.mock.id.clone(), matched.mock.priority))
+}
+
+#[must_use]
+fn run_witness_against_matcher(
+    matcher: &MockMatcher,
+    witness: &ConcreteRequest,
+) -> Option<LeanString> {
+    run_witness_against_matcher_full(matcher, witness).map(|(id, _)| id)
+}
+
 /// Execute `witness` against an isolated [`MockMatcher`] containing `mocks` and
 /// return the ID of the winning mock (if any), with zero mutation of the
 /// caller's registry.
@@ -2770,26 +3347,8 @@ pub fn run_witness_against_mocks(
     mocks: &[Arc<MockDefinition>],
     witness: &ConcreteRequest,
 ) -> Option<LeanString> {
-    let method = witness.http_method()?;
-    let (path, query) = witness.path_and_query();
-    let headers: HeaderMap = witness.to_header_map();
-    let body_bytes = witness.body.as_deref().map(str::as_bytes);
-
-    let reg = MockRegistry::isolated();
-    for m in mocks {
-        // Clone without `once`/`times` mutation effects on caller
-        let mut cloned = (**m).clone();
-        cloned.enabled = true;
-        reg.add_mock(cloned);
-    }
-    let matcher = MockMatcher::new(reg);
-    let mut req = MockRequest::new(&method, path, query, &headers, body_bytes);
-    if let Some(ref host) = witness.host {
-        req = req.with_host(host.as_str());
-    }
-    matcher
-        .find_match_request(&req, &[])
-        .map(|matched| matched.mock.id.clone())
+    let matcher = build_reusable_matcher(mocks);
+    run_witness_against_matcher(&matcher, witness)
 }
 
 /// Check whether a single `mock` matches `witness` under `ferrimock`'s live runtime matcher.
@@ -2917,6 +3476,31 @@ fn verify_scope(
         }
     }
 
+    // Build scope-level matchers ONCE per scope (eliminating O(N^2) registry clones).
+    let all_scope_mocks: Vec<Arc<MockDefinition>> =
+        lowered.iter().map(|l| Arc::clone(&l.mock)).collect();
+    let scope_matcher = build_reusable_matcher(&all_scope_mocks);
+    let perm_scope_mocks: Vec<Arc<MockDefinition>> = lowered
+        .iter()
+        .filter(|l| l.permanent)
+        .map(|l| Arc::clone(&l.mock))
+        .collect();
+    let perm_matcher = build_reusable_matcher(&perm_scope_mocks);
+    let mut single_matchers: Vec<Option<MockMatcher>> = vec![None; lowered.len()];
+
+    let check_single_mock = |cache: &mut Vec<Option<MockMatcher>>,
+                             idx: usize,
+                             mock: &Arc<MockDefinition>,
+                             witness: &ConcreteRequest|
+     -> bool {
+        if let Some(slot) = cache.get_mut(idx) {
+            let m = slot.get_or_insert_with(|| build_reusable_matcher(std::slice::from_ref(mock)));
+            run_witness_against_matcher(m, witness).is_some()
+        } else {
+            mock_matches_witness(mock, witness)
+        }
+    };
+
     // 2. Exact & Collective Shadowing (Dead Mocks vs Conditionally Shadowed)
     for k in 0..lowered.len() {
         let Some(target) = lowered.get(k) else {
@@ -2937,7 +3521,8 @@ fn verify_scope(
         match subtract_predecessors(target_dom, &perm_preds, max_states) {
             Ok((remaining_perm, covering_perm_ids)) => {
                 if remaining_perm.is_empty() && !covering_perm_ids.is_empty() {
-                    // PROVED DEAD MOCK (single or collective shadowing!)
+                    // Candidate dead mock (single or collective shadowing):
+                    // self-verify against the live `MockMatcher` before emitting `V002`!
                     let blockers_str = covering_perm_ids.join(", ");
                     let collective = covering_perm_ids.len() > 1;
                     let kind_label = if collective {
@@ -2946,47 +3531,87 @@ fn verify_scope(
                         "shadowed"
                     };
 
-                    // Synthesize a concrete request from target_dom and self-verify that a blocker catches it
-                    let cx = target_dom.synthesize_witness().map(|witness| {
-                        let scope_slice: Vec<Arc<MockDefinition>> =
-                            lowered.iter().map(|l| Arc::clone(&l.mock)).collect();
-                        let actual_winner = run_witness_against_mocks(&scope_slice, &witness);
-                        let verified = mock_matches_witness(&target.mock, &witness)
-                            && actual_winner
-                                .as_deref()
-                                .is_some_and(|w| w != target.mock.id.as_str());
-                        let actual_note = actual_winner
-                            .map(|w| format!("matched higher-precedence mock `{w}` instead"));
-                        Counterexample::single(
-                            format!(
-                                "Request {} {} matches `{}` but is intercepted by [{}]",
-                                witness.method, witness.url, target.mock.id, blockers_str
-                            ),
-                            witness,
-                            Some(format!("intended to reach mock `{}`", target.mock.id)),
-                            actual_note,
-                            verified,
-                        )
-                    });
+                    if let Some(witness) = target_dom.synthesize_witness() {
+                        let hits_target =
+                            check_single_mock(&mut single_matchers, k, &target.mock, &witness);
+                        let actual_winner = run_witness_against_matcher(&perm_matcher, &witness);
+                        let winner_is_blocker = actual_winner.as_deref().is_some_and(|w| {
+                            w != target.mock.id.as_str()
+                                && perm_preds.iter().any(|p| p.mock.id.as_str() == w)
+                        });
+                        let verified = hits_target && winner_is_blocker;
 
-                    output.findings.push(CheckFinding {
-                        code: "V002".to_string(),
-                        rule: "shadowed-mock".to_string(),
-                        category: CheckCategory::Routing,
-                        severity: DiagnosticSeverity::Error,
-                        verdict: FindingVerdict::Violated,
-                        subject: target.mock.id.to_string(),
-                        message: format!(
-                            "mock `{}` (priority {}) is {kind_label} and unreachable; every matching request is intercepted by [{}]",
-                            target.mock.id, target.mock.priority, blockers_str
-                        ),
-                        location: target.mock.source_file.clone(),
-                        fix_hint: Some(format!(
-                            "Increase priority of `{}` above its blocker(s) or narrow [{}].",
-                            target.mock.id, blockers_str
-                        )),
-                        counterexample: cx,
-                    });
+                        if verified {
+                            let actual_note = actual_winner
+                                .map(|w| format!("matched higher-precedence mock `{w}` instead"));
+                            let cx = Counterexample::single(
+                                format!(
+                                    "Request {} {} matches `{}` but is intercepted by [{}]",
+                                    witness.method, witness.url, target.mock.id, blockers_str
+                                ),
+                                witness,
+                                Some(format!("intended to reach mock `{}`", target.mock.id)),
+                                actual_note,
+                                true,
+                            );
+                            output.findings.push(CheckFinding {
+                                code: "V002".to_string(),
+                                rule: "shadowed-mock".to_string(),
+                                category: CheckCategory::Routing,
+                                severity: DiagnosticSeverity::Error,
+                                verdict: FindingVerdict::Violated,
+                                subject: target.mock.id.to_string(),
+                                message: format!(
+                                    "mock `{}` (priority {}) is {kind_label} and unreachable; every matching request is intercepted by [{}]",
+                                    target.mock.id, target.mock.priority, blockers_str
+                                ),
+                                location: target.mock.source_file.clone(),
+                                fix_hint: Some(format!(
+                                    "Increase priority of `{}` above its blocker(s) or narrow [{}].",
+                                    target.mock.id, blockers_str
+                                )),
+                                counterexample: Some(cx),
+                            });
+                        } else {
+                            let reason = UncheckedReason::WitnessVerificationMismatch {
+                                detail: format!(
+                                    "synthesized witness `{} {}` for shadowing of `{}` by [{}] did not confirm under runtime MockMatcher",
+                                    witness.method, witness.url, target.mock.id, blockers_str
+                                ),
+                            };
+                            output.findings.push(CheckFinding {
+                                code: "U002".to_string(),
+                                rule: "witness-verification-mismatch".to_string(),
+                                category: CheckCategory::Routing,
+                                severity: DiagnosticSeverity::Info,
+                                verdict: FindingVerdict::Unchecked,
+                                subject: target.mock.id.to_string(),
+                                message: reason.to_string(),
+                                location: target.mock.source_file.clone(),
+                                fix_hint: None,
+                                counterexample: None,
+                            });
+                        }
+                    } else {
+                        let reason = UncheckedReason::WitnessVerificationMismatch {
+                            detail: format!(
+                                "could not synthesize a concrete witness to confirm shadowing of `{}` by [{}]",
+                                target.mock.id, blockers_str
+                            ),
+                        };
+                        output.findings.push(CheckFinding {
+                            code: "U002".to_string(),
+                            rule: "witness-verification-mismatch".to_string(),
+                            category: CheckCategory::Routing,
+                            severity: DiagnosticSeverity::Info,
+                            verdict: FindingVerdict::Unchecked,
+                            subject: target.mock.id.to_string(),
+                            message: reason.to_string(),
+                            location: target.mock.source_file.clone(),
+                            fix_hint: None,
+                            counterexample: None,
+                        });
+                    }
                     continue;
                 }
 
@@ -3067,9 +3692,6 @@ fn verify_scope(
     }
 
     // 3. Reachable Equal-Priority Ambiguity (with Cedar-style self-verification)
-    let all_scope_mocks: Vec<Arc<MockDefinition>> =
-        lowered.iter().map(|l| Arc::clone(&l.mock)).collect();
-
     for a in 0..lowered.len() {
         let Some(la) = lowered.get(a) else {
             continue;
@@ -3085,7 +3707,7 @@ fn verify_scope(
             let Some(lb) = lowered.get(b) else {
                 continue;
             };
-            if la.mock.priority != lb.mock.priority {
+            if !lb.permanent || la.mock.priority != lb.mock.priority {
                 continue;
             }
             let Some(ref dom_b) = lb.domain else {
@@ -3134,17 +3756,15 @@ fn verify_scope(
                     let mut verified_witness: Option<ConcreteRequest> = None;
                     let mut unverified_candidate: Option<ConcreteRequest> = None;
 
-                    let higher_mocks: Vec<Arc<MockDefinition>> = higher_preds
-                        .iter()
-                        .map(|h| Arc::clone(&h.mock))
-                        .collect();
-
                     for frag in &reachable_overlap {
                         if let Some(cand) = frag.synthesize_witness() {
-                            let hits_a = mock_matches_witness(&la.mock, &cand);
-                            let hits_b = mock_matches_witness(&lb.mock, &cand);
+                            let hits_a =
+                                check_single_mock(&mut single_matchers, a, &la.mock, &cand);
+                            let hits_b =
+                                check_single_mock(&mut single_matchers, b, &lb.mock, &cand);
                             let blocked_by_higher =
-                                run_witness_against_mocks(&higher_mocks, &cand).is_some();
+                                run_witness_against_matcher_full(&perm_matcher, &cand)
+                                    .is_some_and(|(_, prio)| prio > la.mock.priority);
 
                             if hits_a && hits_b && !blocked_by_higher {
                                 verified_witness = Some(cand);
@@ -3157,7 +3777,7 @@ fn verify_scope(
                     }
 
                     if let Some(witness) = verified_witness {
-                        let winner = run_witness_against_mocks(&all_scope_mocks, &witness)
+                        let winner = run_witness_against_matcher(&scope_matcher, &witness)
                             .unwrap_or_else(|| la.mock.id.clone());
                         let cx = Counterexample::single(
                             format!(

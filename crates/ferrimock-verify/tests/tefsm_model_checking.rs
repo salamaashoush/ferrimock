@@ -318,16 +318,13 @@ invariants:
 
 #[tokio::test]
 async fn test_eventually_liveness_proved_with_weak_fairness_timer_escape() {
-    // State `pending` has a self-loop `poll -> pending` AND an urgent `after: 5s -> settled` timer.
-    // Under weak fairness of urgent timers, staying in `pending` forever starves the 5s timer,
-    // so liveness `pending -> eventually settled` is PROVED!
+    // Pure idle-wait state `pending` with urgent `after: 5s -> settled` timer and NO
+    // clock-resetting event cycle MUST be PROVED under weak fairness of urgent timers!
     let yaml = r"
 machines:
   settlement:
     states:
       - name: pending
-        on:
-          poll: pending
         after:
           5s: settled
       - name: settled
@@ -347,7 +344,7 @@ invariants:
         !out.findings
             .iter()
             .any(|f| f.subject == "pending-eventually-settled" && f.verdict == FindingVerdict::Violated),
-        "weak fairness timer escape should prove liveness: {:#?}",
+        "pure idle-wait urgent timer should prove liveness: {:#?}",
         out.findings
     );
     assert!(out.proved_count >= 1);
@@ -392,7 +389,9 @@ invariants:
     let ce = finding.counterexample.as_ref().unwrap();
     assert_eq!(ce.steps.len(), 1);
     assert_eq!(ce.steps[0].advance_clock_ms, Some(30_000));
-    assert!(ce.self_verified);
+    // Pure machine-only YAML has no HTTP route bindings (uses synthetic `/__machine/...` URL),
+    // so `self_verified` MUST honestly be `false`!
+    assert!(!ce.self_verified);
 
     // Now verify a 5s timer satisfies the 10s SLA and is PROVED
     let fast_yaml = r"
@@ -826,14 +825,15 @@ invariants:
 
     assert!(quint.contains("module FerrimockMachines {"));
     assert!(
-        quint.contains(r#"type OrderState = "draft" | "paid" | "shipped" | "cancelled""#),
-        "unexpected quint:\n{quint}"
+        quint.contains("type OrderState = Draft | Paid | Shipped | Cancelled"),
+        "expected valid Quint PascalCase ADT constructors:\n{quint}"
     );
     assert!(quint.contains("var order_state: OrderState"));
     assert!(quint.contains("var order_clock_ms: int"));
     assert!(quint.contains("var order_seen_shipped: bool"));
     assert!(quint.contains("var order_seen_paid: bool"));
     assert!(quint.contains("action init = all {"));
+    assert!(quint.contains("order_state' = Draft,"));
     assert!(quint.contains("action order_draft_pay = all {"));
     assert!(quint.contains("action order_paid_after_5000ms_0 = all {"));
     assert!(quint.contains("action step = any {"));
@@ -1035,5 +1035,380 @@ invariants:
     assert_eq!(ce.steps.len(), 2);
     assert_eq!(ce.steps[0].advance_clock_ms, Some(6_000));
     assert_eq!(ce.steps[1].advance_clock_ms, Some(6_000));
-    assert!(ce.self_verified);
+    // Pure machine-only YAML uses synthetic `/__machine/...` URLs -> `self_verified: false`
+    assert!(!ce.self_verified);
+}
+
+// ============================================================================
+// 9. Hardening Track H1B Soundness Regression Tests
+// ============================================================================
+
+#[tokio::test]
+async fn test_timer_reset_semantics_catches_retry_starving_liveness_and_bounded_sla() {
+    // At runtime (`machine.rs:876`), `retry` resets `since = now_millis()`.
+    // Therefore `pending (after 30s -> expired) --retry--> pending` MUST violate BOTH
+    // unbounded `eventually: pending -> expired` AND bounded `within: 10s`!
+    let yaml = r"
+machines:
+  job:
+    states:
+      - name: pending
+        on:
+          retry: pending
+        after:
+          30s: expired
+      - name: expired
+invariants:
+  - id: eventually-expires
+    machine: job
+    eventually:
+      trigger: pending
+      target: expired
+  - id: expires-within-10s
+    machine: job
+    eventually:
+      trigger: pending
+      target: expired
+      within: 10s
+";
+
+    let reg = MockRegistry::isolated();
+    reg.load_yaml_str(yaml).await.unwrap();
+    let out = check_machines_and_invariants(&reg, &[], &CheckConfig::default());
+
+    assert!(
+        out.findings.iter().any(|f| f.subject == "eventually-expires"
+            && f.rule == "invariant-eventually"
+            && f.verdict == FindingVerdict::Violated),
+        "retry self-loop resets timer and MUST violate unbounded liveness: {:#?}",
+        out.findings
+    );
+    assert!(
+        out.findings.iter().any(|f| f.subject == "expires-within-10s"
+            && f.rule == "invariant-bounded-response"
+            && f.verdict == FindingVerdict::Violated),
+        "retry self-loop MUST violate bounded response within 10s: {:#?}",
+        out.findings
+    );
+
+    // Also verify `A (after 5s -> expired) --retry--> A` violates `within: 10s`
+    // AND `A (after 5s -> expired) --ev--> B (after 5s -> done)` violates `within: 6s`!
+    let multi_hop_yaml = r"
+machines:
+  flow:
+    states:
+      - name: a
+        on:
+          ev: b
+        after:
+          5s: c
+      - name: b
+        after:
+          5s: c
+      - name: c
+invariants:
+  - id: a-to-c-within-6s
+    machine: flow
+    eventually:
+      trigger: a
+      target: c
+      within: 6s
+";
+    let reg2 = MockRegistry::isolated();
+    reg2.load_yaml_str(multi_hop_yaml).await.unwrap();
+    let out2 = check_machines_and_invariants(&reg2, &[], &CheckConfig::default());
+    assert!(
+        out2.findings.iter().any(|f| f.subject == "a-to-c-within-6s"
+            && f.rule == "invariant-bounded-response"
+            && f.verdict == FindingVerdict::Violated),
+        "waiting 4999ms in A before firing ev -> B (5000ms) = 9999ms MUST violate 6s SLA: {:#?}",
+        out2.findings
+    );
+}
+
+#[test]
+fn test_guard_solver_float_midpoint_multivar_chain_arrays_undefined_and_non_tera() {
+    // 1. Float midpoint between integer thresholds: `ratio > 0 and ratio < 1` MUST be SAT!
+    let g_ratio = analyze_guard_expr(
+        "unit_interval",
+        "body_json.ratio > 0 and body_json.ratio < 1",
+    );
+    let GuardStatus::Satisfiable(w_ratio) = g_ratio.status else {
+        panic!("expected `ratio > 0 and ratio < 1` to be Satisfiable, got {:?}", g_ratio.status);
+    };
+    let mut req = ferrimock_verify::verdict::ConcreteRequest::new("POST", "/test");
+    w_ratio.apply_to_request(&mut req);
+    let body: serde_json::Value = serde_json::from_str(req.body.as_deref().unwrap()).unwrap();
+    let ratio = body["ratio"].as_f64().unwrap();
+    assert!(ratio > 0.0 && ratio < 1.0, "expected 0 < ratio < 1, got {ratio}");
+
+    // 2. Multi-variable chain: `a > 0 and b > a and c > b and d > c and d < 5` MUST be SAT!
+    let g_chain = analyze_guard_expr(
+        "chain4",
+        "body_json.a > 0 and body_json.b > body_json.a and body_json.c > body_json.b and body_json.d > body_json.c and body_json.d < 5",
+    );
+    assert!(
+        matches!(g_chain.status, GuardStatus::Satisfiable(_)),
+        "expected 4-variable chain to be Satisfiable, got {:?}",
+        g_chain.status
+    );
+
+    // 3. Narrow float chain: `a > 0 and b > a and c > b and d > c and d < 1` MUST also be SAT!
+    let g_narrow_chain = analyze_guard_expr(
+        "narrow_chain4",
+        "body_json.a > 0 and body_json.b > body_json.a and body_json.c > body_json.b and body_json.d > body_json.c and body_json.d < 1",
+    );
+    assert!(
+        matches!(g_narrow_chain.status, GuardStatus::Satisfiable(_)),
+        "expected 4-variable chain in (0, 1) to be Satisfiable, got {:?}",
+        g_narrow_chain.status
+    );
+
+    // 4. Reject non-Tera operators (`&&`, `||`, `!`, `null`, `None`) as Opaque!
+    for bad in [
+        "body_json.a > 0 && body_json.b > 0",
+        "body_json.a > 0 || body_json.b > 0",
+        "!body_json.flag",
+        "body_json.x == null",
+        "body_json.x == None",
+    ] {
+        let g = analyze_guard_expr("non_tera", bad);
+        assert!(
+            matches!(g.status, GuardStatus::Opaque { .. }),
+            "non-Tera guard `{bad}` must be rejected as Opaque, got {:?}",
+            g.status
+        );
+    }
+
+    // 5. Array index `[0]` builds a real JSON array `Value::Array` (NOT `{"0": ...}`)
+    let g_arr = analyze_guard_expr("arr_guard", "body_json.items[0].price > 0");
+    let GuardStatus::Satisfiable(w_arr) = g_arr.status else {
+        panic!("expected array guard Satisfiable, got {:?}", g_arr.status);
+    };
+    let mut arr_req = ferrimock_verify::verdict::ConcreteRequest::new("POST", "/cart");
+    w_arr.apply_to_request(&mut arr_req);
+    let arr_body: serde_json::Value =
+        serde_json::from_str(arr_req.body.as_deref().unwrap()).unwrap();
+    assert!(
+        arr_body["items"].is_array(),
+        "expected JSON array for items[0], got {arr_body}"
+    );
+    assert!(arr_body["items"][0]["price"].as_i64().unwrap() > 0);
+
+    // 6. `is undefined` omits the key instead of inserting `null`!
+    let g_undef = analyze_guard_expr(
+        "undef_guard",
+        "body_json.total > 0 and body_json.coupon is undefined",
+    );
+    let GuardStatus::Satisfiable(w_undef) = g_undef.status else {
+        panic!("expected undefined guard Satisfiable, got {:?}", g_undef.status);
+    };
+    let mut undef_req = ferrimock_verify::verdict::ConcreteRequest::new("POST", "/checkout");
+    w_undef.apply_to_request(&mut undef_req);
+    let undef_body: serde_json::Value =
+        serde_json::from_str(undef_req.body.as_deref().unwrap()).unwrap();
+    assert!(undef_body.get("total").is_some());
+    assert!(
+        undef_body.get("coupon").is_none(),
+        "`is undefined` witness must OMIT `coupon` instead of inserting null: {undef_body}"
+    );
+}
+
+#[tokio::test]
+async fn test_unchecked_invariants_for_on_mcp_scope_ambiguous_machine_and_opaque_handlers() {
+    let yaml = r#"
+machines:
+  m1:
+    states:
+      - name: a
+        on: { go: b }
+      - name: b
+  m2:
+    states:
+      - name: x
+        on: { go: y }
+      - name: y
+invariants:
+  - id: route-inv
+    on: "POST /api/orders/:id/refund"
+    never: "status == 500"
+  - id: mcp-inv
+    mcp: true
+    never: "tool == 'drop_db'"
+  - id: scoped-inv
+    machine: m1
+    scope: tenant_id
+    never: "state == 'b'"
+  - id: ambiguous-inv
+    never: "state == 'b'"
+"#;
+
+    let reg = MockRegistry::isolated();
+    reg.load_yaml_str(yaml).await.unwrap();
+    let out = check_machines_and_invariants(&reg, &[], &CheckConfig::default());
+
+    for inv_id in ["route-inv", "mcp-inv", "scoped-inv", "ambiguous-inv"] {
+        assert!(
+            out.findings.iter().any(|f| f.subject == inv_id
+                && f.code == "U030"
+                && f.verdict == FindingVerdict::Unchecked),
+            "invariant `{inv_id}` must emit U030 Unchecked instead of being silently dropped: {:#?}",
+            out.findings
+        );
+    }
+
+    // Opaque handler mock alongside a machine must NOT falsely report V030/V031 on unrouted events
+    let opaque_yaml = r#"
+machines:
+  invoice:
+    states:
+      - name: open
+        on: { pay: paid }
+      - name: paid
+        on: { archive: archived }
+      - name: archived
+mocks:
+  - id: pay-invoice
+    match:
+      method: POST
+      url: /api/invoices/:id/pay
+    fire:
+      machine: invoice
+      event: pay
+      key: "{{ captures.id }}"
+    response:
+      status: 200
+      json: { ok: true }
+"#;
+    let reg_op = MockRegistry::isolated();
+    reg_op.load_yaml_str(opaque_yaml).await.unwrap();
+    // Register an opaque closure handler mock in the same registry
+    reg_op.add_mock(ferrimock::types::MockDefinition {
+        id: "opaque-archiver".into(),
+        priority: 100,
+        request: ferrimock::types::RequestMatcher {
+            methods: ferrimock::types::SmallVec::from_vec(vec![http::Method::POST]),
+            url_patterns: ferrimock::types::SmallVec::from_vec(vec![
+                ferrimock::types::UrlPattern::exact("/api/admin/archive"),
+            ]),
+            ..ferrimock::types::RequestMatcher::default()
+        },
+        response: ferrimock::types::ResponseGenerator::new(
+            http::StatusCode::OK,
+            ferrimock::types::BodySource::handler(std::sync::Arc::new(|_ctx| {
+                Box::pin(async {
+                    Ok(ferrimock::types::DynamicResponse::body_only(
+                        bytes::Bytes::from_static(b"{}"),
+                    ))
+                })
+            })),
+        ),
+        enabled: true,
+        once: false,
+        times: None,
+        chaos: None,
+        scope: None,
+        source_file: None,
+        request_transforms: None,
+        vars: None,
+        streaming: None,
+    });
+
+    let out_op = check_machines_and_invariants(&reg_op, &[], &CheckConfig::default());
+    assert!(
+        !out_op
+            .findings
+            .iter()
+            .any(|f| (f.code == "V030" || f.code == "V031") && f.verdict == FindingVerdict::Violated),
+        "opaque handler mock must prevent false V030/V031 violations: {:#?}",
+        out_op.findings
+    );
+    assert!(
+        out_op
+            .findings
+            .iter()
+            .any(|f| f.code == "U030" && f.verdict == FindingVerdict::Unchecked),
+        "expected U030 Unchecked when opaque handler could fire unrouted events: {:#?}",
+        out_op.findings
+    );
+}
+
+#[tokio::test]
+async fn test_route_valid_numeric_key_and_quint_event_monitors_and_guard_comments() {
+    let yaml = r#"
+machines:
+  order:
+    guards:
+      positive: "body_json.total > 0"
+    states:
+      - name: draft
+        on:
+          pay: { target: paid, guard: positive }
+      - name: paid
+        on:
+          ship: shipped
+      - name: shipped
+mocks:
+  - id: pay-num
+    match:
+      method: POST
+      url: "regex:^/api/orders/(?P<id>[0-9]+)/pay$"
+    fire:
+      machine: order
+      event: pay
+      key: "{{ captures.id }}"
+    response:
+      status: 200
+      json: { ok: true }
+  - id: ship-num
+    match:
+      method: POST
+      url: "regex:^/api/orders/(?P<id>[0-9]+)/ship$"
+    fire:
+      machine: order
+      event: ship
+      key: "{{ captures.id }}"
+    response:
+      status: 200
+      json: { ok: true }
+invariants:
+  - id: never-shipped
+    machine: order
+    never: "state == 'shipped'"
+  - id: pay-event-precedes-shipped
+    machine: order
+    precedes:
+      before: pay
+      target: shipped
+"#;
+
+    let reg = MockRegistry::isolated();
+    reg.load_yaml_str(yaml).await.unwrap();
+    let out = check_machines_and_invariants(&reg, &[], &CheckConfig::default());
+    let finding = out
+        .findings
+        .iter()
+        .find(|f| f.subject == "never-shipped")
+        .expect("expected never-shipped violation");
+    let ce = finding.counterexample.as_ref().unwrap();
+    assert!(
+        ce.self_verified,
+        "counterexample with `[0-9]+` capture route must synthesize numeric key and pass MockMatcher: {ce:#?}"
+    );
+    assert_eq!(ce.steps[0].request.url, "/api/orders/1/pay");
+    assert_eq!(ce.steps[1].request.url, "/api/orders/1/ship");
+
+    let quint = export_quint(&reg);
+    assert!(
+        quint.contains("type OrderState = Draft | Paid | Shipped"),
+        "expected PascalCase ADT type:\n{quint}"
+    );
+    assert!(
+        quint.contains("var order_seen_pay: bool"),
+        "event-based precedes monitor must declare var order_seen_pay:\n{quint}"
+    );
+    assert!(
+        quint.contains("// Guard `positive`"),
+        "dropped guard must emit clean comment:\n{quint}"
+    );
 }

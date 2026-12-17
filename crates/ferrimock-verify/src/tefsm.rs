@@ -39,6 +39,8 @@ use ferrimock::types::{
 use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
 use serde_json::{Map as JsonMap, Value as JsonValue};
 
+use crate::lattice::run_witness_against_mocks;
+use crate::sfa::{ByteSet, Sfa, extract_named_capture_patterns};
 use crate::verdict::{
     CheckCategory, CheckConfig, CheckFinding, ConcreteRequest, Counterexample, DiagnosticSeverity,
     FindingVerdict, TraceStep,
@@ -78,6 +80,13 @@ pub fn check_machines_and_invariants(
     // Collect explicit terminal declarations per machine (used by V031)
     let explicit_terminals = collect_explicit_terminals(&model);
 
+    let has_opaque_handlers = registry.get_enabled_mocks().iter().any(|m| {
+        matches!(
+            m.response.body,
+            BodySource::Handler { .. } | BodySource::ForeignHandler(_)
+        )
+    });
+
     if run_machines {
         for machine in &model.machines {
             // 1. Guard satisfiability & tautology analysis (V035 / V036)
@@ -85,10 +94,10 @@ pub fn check_machines_and_invariants(
 
             // 2. Semantic reachability from initial state (V030)
             let reachable = compute_semantic_reachability(machine);
-            check_semantic_unreachability(machine, &reachable, &mut output);
+            check_semantic_unreachability(machine, &reachable, has_opaque_handlers, &mut output);
 
             // 3. Timer anomalies: shadowed timers & timer/Zeno cycles (V032)
-            check_timer_anomalies(&model, machine, &reachable, registry, &mut output);
+            check_timer_anomalies(&model, machine, &reachable, config, registry, &mut output);
 
             // 4. Non-terminal deadlock freedom (V031)
             let terminals = explicit_terminals.get(&machine.name);
@@ -97,6 +106,7 @@ pub fn check_machines_and_invariants(
                 machine,
                 &reachable,
                 terminals,
+                has_opaque_handlers,
                 config,
                 registry,
                 &mut output,
@@ -136,7 +146,18 @@ pub struct FieldPath(pub Vec<String>);
 impl FieldPath {
     #[must_use]
     pub fn display_dotted(&self) -> String {
-        self.0.join(".")
+        let mut out = String::new();
+        for (i, seg) in self.0.iter().enumerate() {
+            if seg.starts_with('[') && seg.ends_with(']') {
+                out.push_str(seg);
+            } else {
+                if i > 0 {
+                    out.push('.');
+                }
+                out.push_str(seg);
+            }
+        }
+        out
     }
 
     #[must_use]
@@ -298,10 +319,16 @@ impl GuardWitnesses {
     /// Materialize this witness onto a [`ConcreteRequest`], populating JSON body,
     /// headers, query params, path captures, or method constraints as needed.
     pub fn apply_to_request(&self, req: &mut ConcreteRequest) {
-        let mut body_root = JsonMap::new();
+        let mut body_root = JsonValue::Null;
+        let mut has_body_field = false;
         let mut extra_query: Vec<(String, String)> = Vec::new();
 
         for (path, val) in &self.assignments {
+            // `GuardVal::Null` represents `is undefined` in Tera guards: omit the key completely
+            // instead of inserting a JSON `null` or empty string!
+            if matches!(val, GuardVal::Null) {
+                continue;
+            }
             let Some(root) = path.0.first().map(String::as_str) else {
                 continue;
             };
@@ -310,7 +337,8 @@ impl GuardWitnesses {
                     if let Some(rest) = path.0.get(1..)
                         && !rest.is_empty()
                     {
-                        insert_nested_json(&mut body_root, rest, val.to_json());
+                        has_body_field = true;
+                        insert_nested_json_value(&mut body_root, rest, val.to_json());
                     }
                 }
                 "headers" => {
@@ -341,8 +369,8 @@ impl GuardWitnesses {
             }
         }
 
-        if !body_root.is_empty()
-            && let Ok(serialized) = serde_json::to_string(&JsonValue::Object(body_root))
+        if has_body_field
+            && let Ok(serialized) = serde_json::to_string(&body_root)
         {
             req.body = Some(serialized);
             if !req
@@ -373,22 +401,45 @@ impl GuardWitnesses {
     }
 }
 
-fn insert_nested_json(root: &mut JsonMap<String, JsonValue>, path: &[String], value: JsonValue) {
+fn parse_array_index_segment(seg: &str) -> Option<usize> {
+    seg.strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .and_then(|s| s.parse::<usize>().ok())
+}
+
+fn insert_nested_json_value(slot: &mut JsonValue, path: &[String], value: JsonValue) {
     let Some((first, rest)) = path.split_first() else {
+        *slot = value;
         return;
     };
-    if rest.is_empty() {
-        root.insert(first.clone(), value);
-        return;
-    }
-    let entry = root
-        .entry(first.clone())
-        .or_insert_with(|| JsonValue::Object(JsonMap::new()));
-    if !entry.is_object() {
-        *entry = JsonValue::Object(JsonMap::new());
-    }
-    if let Some(child_map) = entry.as_object_mut() {
-        insert_nested_json(child_map, rest, value);
+    if let Some(idx) = parse_array_index_segment(first) {
+        if !slot.is_array() {
+            *slot = JsonValue::Array(Vec::new());
+        }
+        if let Some(arr) = slot.as_array_mut() {
+            while arr.len() <= idx {
+                arr.push(JsonValue::Null);
+            }
+            if let Some(elem) = arr.get_mut(idx) {
+                if rest.is_empty() {
+                    *elem = value;
+                } else {
+                    insert_nested_json_value(elem, rest, value);
+                }
+            }
+        }
+    } else {
+        if !slot.is_object() {
+            *slot = JsonValue::Object(JsonMap::new());
+        }
+        if let Some(map) = slot.as_object_mut() {
+            if rest.is_empty() {
+                map.insert(first.clone(), value);
+            } else {
+                let child = map.entry(first.clone()).or_insert(JsonValue::Null);
+                insert_nested_json_value(child, rest, value);
+            }
+        }
     }
 }
 
@@ -478,7 +529,6 @@ enum Token {
     Is,
     True,
     False,
-    Null,
 }
 
 fn tokenize_guard(input: &str) -> Result<Vec<Token>, String> {
@@ -529,8 +579,9 @@ fn tokenize_guard(input: &str) -> Result<Vec<Token>, String> {
                     tokens.push(Token::NotEq);
                     i += 2;
                 } else {
-                    tokens.push(Token::Not);
-                    i += 1;
+                    return Err(
+                        "unsupported non-Tera operator `!` in guard (use `not`)".to_string()
+                    );
                 }
             }
             '<' => {
@@ -552,12 +603,14 @@ fn tokenize_guard(input: &str) -> Result<Vec<Token>, String> {
                 }
             }
             '&' if chars.get(i + 1) == Some(&'&') => {
-                tokens.push(Token::And);
-                i += 2;
+                return Err(
+                    "unsupported non-Tera operator `&&` in guard (use `and`)".to_string()
+                );
             }
             '|' if chars.get(i + 1) == Some(&'|') => {
-                tokens.push(Token::Or);
-                i += 2;
+                return Err(
+                    "unsupported non-Tera operator `||` in guard (use `or`)".to_string()
+                );
             }
             '\'' | '"' => {
                 let quote = ch;
@@ -646,7 +699,11 @@ fn tokenize_guard(input: &str) -> Result<Vec<Token>, String> {
                     "is" => Token::Is,
                     "true" => Token::True,
                     "false" => Token::False,
-                    "null" | "none" | "None" => Token::Null,
+                    "null" | "none" | "None" => {
+                        return Err(format!(
+                            "unsupported non-Tera literal `{word}` in guard (use `is defined` / `is undefined`)"
+                        ));
+                    }
                     _ => Token::Ident(word),
                 };
                 tokens.push(tok);
@@ -799,7 +856,6 @@ impl GuardParser {
             Some(Token::Str(s)) => Ok(GuardAtom::Lit(GuardVal::Str(s))),
             Some(Token::True) => Ok(GuardAtom::Lit(GuardVal::Bool(true))),
             Some(Token::False) => Ok(GuardAtom::Lit(GuardVal::Bool(false))),
-            Some(Token::Null) => Ok(GuardAtom::Lit(GuardVal::Null)),
             Some(Token::Ident(first)) => {
                 // Reject function calls like `now()` or `length(...)` as opaque
                 if matches!(self.peek(), Some(Token::LParen)) {
@@ -817,10 +873,13 @@ impl GuardParser {
                         self.bump();
                         match self.bump() {
                             Some(Token::Str(key)) => segments.push(key),
-                            Some(Token::Int(idx)) => segments.push(idx.to_string()),
+                            Some(Token::Int(idx)) if idx >= 0 => {
+                                segments.push(format!("[{idx}]"));
+                            }
                             _ => {
                                 return Err(
-                                    "expected string or integer index inside `[...]`".to_string()
+                                    "expected string or non-negative integer index inside `[...]`"
+                                        .to_string(),
                                 );
                             }
                         }
@@ -977,9 +1036,11 @@ fn build_partitioned_domains(
     let mut linked_pairs: Vec<(FieldPath, FieldPath)> = Vec::new();
     collect_domain_hints(expr, &mut hints, &mut linked_pairs);
 
-    // Propagate constants across variable-to-variable comparisons (e.g. `a < b`)
+    // Propagate constants across variable-to-variable comparisons until fixpoint
+    // (e.g. `a > 0 and b > a and c > b and d > c and d < 5`)
     if !linked_pairs.is_empty() {
-        for _ in 0..linked_pairs.len().min(8) {
+        for _ in 0..=linked_pairs.len() {
+            let mut changed = false;
             for (p1, p2) in &linked_pairs {
                 let (ints1, floats1, strs1, bools1, ord1) = hints.get(p1).map_or_else(
                     || (Vec::new(), Vec::new(), Vec::new(), false, false),
@@ -1006,22 +1067,46 @@ fn build_partitioned_domains(
                     },
                 );
                 if let Some(h1) = hints.get_mut(p1) {
+                    let prev_len = h1.ints.len() + h1.floats.len() + h1.strings.len();
+                    let prev_flags = (h1.bools, h1.numeric_ordered);
                     h1.ints.extend(ints2);
                     h1.floats.extend(floats2);
                     h1.strings.extend(strs2);
                     h1.bools |= bools2;
                     h1.numeric_ordered |= ord2;
+                    if h1.ints.len() + h1.floats.len() + h1.strings.len() != prev_len
+                        || (h1.bools, h1.numeric_ordered) != prev_flags
+                    {
+                        changed = true;
+                    }
                 }
                 if let Some(h2) = hints.get_mut(p2) {
+                    let prev_len = h2.ints.len() + h2.floats.len() + h2.strings.len();
+                    let prev_flags = (h2.bools, h2.numeric_ordered);
                     h2.ints.extend(ints1);
                     h2.floats.extend(floats1);
                     h2.strings.extend(strs1);
                     h2.bools |= bools1;
                     h2.numeric_ordered |= ord1;
+                    if h2.ints.len() + h2.floats.len() + h2.strings.len() != prev_len
+                        || (h2.bools, h2.numeric_ordered) != prev_flags
+                    {
+                        changed = true;
+                    }
                 }
+            }
+            if !changed {
+                break;
             }
         }
     }
+
+    let num_numeric_vars = hints
+        .values()
+        .filter(|h| !h.floats.is_empty() || !h.ints.is_empty() || h.numeric_ordered)
+        .count()
+        .max(1);
+    let subdivisions = num_numeric_vars + 2;
 
     let mut domains = Vec::with_capacity(hints.len());
     for (path, h) in hints {
@@ -1038,53 +1123,87 @@ fn build_partitioned_domains(
         let has_ints = !h.ints.is_empty();
         let has_strings = !h.strings.is_empty();
 
-        if has_floats {
+        if has_floats || has_ints || h.numeric_ordered {
+            // Collect all numeric thresholds (both int and float)
             let mut boundaries: Vec<f64> = h.floats.iter().map(|f| f.0).collect();
             for &n in &h.ints {
                 #[allow(clippy::cast_precision_loss)]
                 boundaries.push(n as f64);
             }
+            if boundaries.is_empty() {
+                boundaries.push(0.0);
+            }
             boundaries.sort_by(f64::total_cmp);
             boundaries.dedup();
-            let mut candidates: BTreeSet<OrderedFloat> = BTreeSet::new();
+
+            let mut int_cands: BTreeSet<i64> = BTreeSet::new();
+            let mut float_cands: BTreeSet<OrderedFloat> = BTreeSet::new();
+
+            // Generate enough distinct points below the minimum and above the maximum
+            // to satisfy arbitrary multi-variable chains (`a < b < c < d`).
+            if let Some(&min_b) = boundaries.first() {
+                for step in 1..=subdivisions {
+                    #[allow(clippy::cast_precision_loss)]
+                    let v = min_b - (step as f64);
+                    push_numeric_candidate(v, &mut int_cands, &mut float_cands);
+                }
+            }
+            if let Some(&max_b) = boundaries.last() {
+                for step in 1..=subdivisions {
+                    #[allow(clippy::cast_precision_loss)]
+                    let v = max_b + (step as f64);
+                    push_numeric_candidate(v, &mut int_cands, &mut float_cands);
+                }
+            }
+
+            // Include every boundary itself AND `(num_vars + 2)` interior points + exact midpoint
+            // between every adjacent pair of thresholds!
             for (idx, &c) in boundaries.iter().enumerate() {
-                candidates.insert(OrderedFloat(c - 1.0));
-                candidates.insert(OrderedFloat(c));
-                candidates.insert(OrderedFloat(c + 1.0));
+                push_numeric_candidate(c, &mut int_cands, &mut float_cands);
                 if let Some(&next) = boundaries.get(idx + 1)
                     && (next - c) > f64::EPSILON
                 {
-                    candidates.insert(OrderedFloat(f64::midpoint(c, next)));
+                    // Exact midpoint (fixes e.g. `ratio > 0 and ratio < 1` -> 0.5)
+                    let mid = f64::midpoint(c, next);
+                    push_numeric_candidate(mid, &mut int_cands, &mut float_cands);
+
+                    // `num_vars + 2` interior subdivisions (fixes multi-variable chains inside narrow intervals!)
+                    #[allow(clippy::cast_precision_loss)]
+                    let denom = (subdivisions + 1) as f64;
+                    for step in 1..=subdivisions {
+                        #[allow(clippy::cast_precision_loss)]
+                        let pt = c + (next - c) * (step as f64) / denom;
+                        push_numeric_candidate(pt, &mut int_cands, &mut float_cands);
+                    }
+
+                    // Also include up to `subdivisions` clean integers inside `(c, next)`
+                    let first_int = c.floor() + 1.0;
+                    for offset in 0..subdivisions {
+                        #[allow(clippy::cast_precision_loss)]
+                        let cand = first_int + (offset as f64);
+                        if cand < next - f64::EPSILON {
+                            push_numeric_candidate(cand, &mut int_cands, &mut float_cands);
+                        } else {
+                            break;
+                        }
+                    }
                 }
             }
-            // Prefer positive values first for cleaner witnesses
-            let mut ordered: Vec<OrderedFloat> = candidates.into_iter().collect();
-            ordered.sort_by(|a, b| {
+
+            // Prefer clean positive integers first (e.g. `1` for `total > 0`), then floats
+            let mut ordered_ints: Vec<i64> = int_cands.into_iter().collect();
+            ordered_ints.sort_by_key(|&n| (witness_int_rank(n), n));
+            for n in ordered_ints {
+                vals.push(GuardVal::Int(n));
+            }
+            let mut ordered_floats: Vec<OrderedFloat> = float_cands.into_iter().collect();
+            ordered_floats.sort_by(|a, b| {
                 witness_float_rank(a.0)
                     .cmp(&witness_float_rank(b.0))
                     .then_with(|| a.cmp(b))
             });
-            for f in ordered {
+            for f in ordered_floats {
                 vals.push(GuardVal::Float(f));
-            }
-        } else if has_ints || h.numeric_ordered {
-            let mut candidates: BTreeSet<i64> = BTreeSet::new();
-            if h.ints.is_empty() {
-                candidates.insert(0);
-                candidates.insert(1);
-                candidates.insert(2);
-            } else {
-                for &c in &h.ints {
-                    candidates.insert(c.saturating_sub(1));
-                    candidates.insert(c);
-                    candidates.insert(c.saturating_add(1));
-                }
-            }
-            // Prefer small positive integers (e.g. `1` for `total > 0`), then `0`, then negative
-            let mut ordered: Vec<i64> = candidates.into_iter().collect();
-            ordered.sort_by_key(|&n| (witness_int_rank(n), n));
-            for n in ordered {
-                vals.push(GuardVal::Int(n));
             }
         }
 
@@ -1122,6 +1241,22 @@ fn build_partitioned_domains(
     }
 
     domains
+}
+
+fn push_numeric_candidate(
+    v: f64,
+    int_cands: &mut BTreeSet<i64>,
+    float_cands: &mut BTreeSet<OrderedFloat>,
+) {
+    if !v.is_finite() {
+        return;
+    }
+    if v.fract() == 0.0 && (-9_223_372_036_854_775_808.0..9_223_372_036_854_775_808.0).contains(&v) {
+        #[allow(clippy::cast_possible_truncation)]
+        int_cands.insert(v as i64);
+    } else {
+        float_cands.insert(OrderedFloat(v));
+    }
 }
 
 const fn witness_int_rank(n: i64) -> u8 {
@@ -1246,7 +1381,47 @@ fn eval_cmp(a: &GuardVal, op: CmpOp, b: &GuardVal) -> bool {
     }
 }
 
-const MAX_GUARD_SEARCH_EVALS: usize = 16_384;
+const MAX_GUARD_SEARCH_EVALS: usize = 65_536;
+
+/// Three-valued partial evaluation under an incomplete assignment `env`:
+/// returns `Some(b)` only when the truth value is already forced regardless of
+/// unassigned variables, enabling exponential pruning in `backtrack_guard_search`.
+fn eval_guard_partial(expr: &GuardExpr, env: &BTreeMap<FieldPath, GuardVal>) -> Option<bool> {
+    match expr {
+        GuardExpr::BoolLit(b) => Some(*b),
+        GuardExpr::Truthy(path) => env.get(path).map(GuardVal::is_truthy),
+        GuardExpr::Defined { path, negated } => {
+            let v = env.get(path)?;
+            let is_def = !matches!(v, GuardVal::Null);
+            Some(if *negated { !is_def } else { is_def })
+        }
+        GuardExpr::Compare { lhs, op, rhs } => {
+            let lv = resolve_atom(lhs, env)?;
+            let rv = resolve_atom(rhs, env)?;
+            Some(eval_cmp(&lv, *op, &rv))
+        }
+        GuardExpr::In {
+            lhs,
+            items,
+            negated,
+        } => {
+            let lv = resolve_atom(lhs, env)?;
+            let found = items.iter().any(|item| vals_equal(&lv, item));
+            Some(if *negated { !found } else { found })
+        }
+        GuardExpr::Not(inner) => eval_guard_partial(inner, env).map(|b| !b),
+        GuardExpr::And(a, b) => match (eval_guard_partial(a, env), eval_guard_partial(b, env)) {
+            (Some(false), _) | (_, Some(false)) => Some(false),
+            (Some(true), Some(true)) => Some(true),
+            _ => None,
+        },
+        GuardExpr::Or(a, b) => match (eval_guard_partial(a, env), eval_guard_partial(b, env)) {
+            (Some(true), _) | (_, Some(true)) => Some(true),
+            (Some(false), Some(false)) => Some(false),
+            _ => None,
+        },
+    }
+}
 
 /// Search partitioned variable domains for an assignment where `expr` evaluates to `want`.
 fn find_assignment_for(
@@ -1303,6 +1478,28 @@ fn backtrack_guard_search(
 
     for val in vals {
         env.insert(path.clone(), val.clone());
+        // Prune immediately when partial assignment already falsifies `want`
+        if depth + 1 < domains.len()
+            && let Some(forced) = eval_guard_partial(expr, env)
+        {
+            *evals += 1;
+            if forced != want {
+                continue;
+            }
+            // Forced to `want`: complete remaining unassigned vars with their first domain value
+            let mut completed = env.clone();
+            for (rem_path, rem_vals) in domains.get(depth + 1..).unwrap_or(&[]) {
+                if let Some(first_v) = rem_vals.first() {
+                    completed.insert(rem_path.clone(), first_v.clone());
+                }
+            }
+            if eval_guard_expr(expr, &completed) == Some(want) {
+                *found = Some(GuardWitnesses {
+                    assignments: completed,
+                });
+                return false;
+            }
+        }
         let hit_cap = backtrack_guard_search(expr, domains, depth + 1, want, env, evals, found);
         if found.is_some() {
             return false;
@@ -1414,6 +1611,8 @@ pub struct FireRouteBinding {
     pub key_expr: Option<String>,
     pub method: String,
     pub path_template: String,
+    pub url_regex: Option<String>,
+    pub capture_patterns: BTreeMap<String, String>,
     pub required_headers: Vec<(String, String)>,
     pub required_query: Vec<(String, String)>,
     pub has_on_conflict: bool,
@@ -1428,6 +1627,8 @@ pub struct StateBranchBinding {
     pub key_expr: Option<String>,
     pub method: String,
     pub path_template: String,
+    pub url_regex: Option<String>,
+    pub capture_patterns: BTreeMap<String, String>,
     pub covered_states: BTreeSet<String>,
     pub has_wildcard_else: bool,
 }
@@ -1793,6 +1994,8 @@ fn extract_from_mock_config(
                 key_expr: fire.key.clone(),
                 method: desc.method.clone(),
                 path_template: desc.path_template.clone(),
+                url_regex: desc.url_regex.clone(),
+                capture_patterns: desc.capture_patterns.clone(),
                 required_headers: desc.required_headers,
                 required_query: desc.required_query,
                 has_on_conflict: mock.on_conflict.is_some(),
@@ -1810,6 +2013,8 @@ fn extract_from_mock_config(
                 key_expr: when.key.clone(),
                 method: desc.method,
                 path_template: desc.path_template,
+                url_regex: desc.url_regex,
+                capture_patterns: desc.capture_patterns,
                 covered_states: states.keys().cloned().collect(),
                 has_wildcard_else: false,
             });
@@ -1841,6 +2046,8 @@ fn extract_from_mock_definition(
                 key_expr: call.key_expr,
                 method: desc.method.clone(),
                 path_template: desc.path_template.clone(),
+                url_regex: desc.url_regex.clone(),
+                capture_patterns: desc.capture_patterns.clone(),
                 required_headers: desc.required_headers.clone(),
                 required_query: desc.required_query.clone(),
                 has_on_conflict: source.contains("_fire_result"),
@@ -1859,6 +2066,8 @@ fn extract_from_mock_definition(
                 key_expr: branch.key_expr,
                 method: desc.method.clone(),
                 path_template: desc.path_template.clone(),
+                url_regex: desc.url_regex.clone(),
+                capture_patterns: desc.capture_patterns.clone(),
                 covered_states: branch.covered_states,
                 has_wildcard_else: branch.has_wildcard_else,
             });
@@ -2063,6 +2272,8 @@ fn extract_state_equality_arms(template: &str, var_name: &str) -> BTreeSet<Strin
 struct RouteDescriptor {
     method: String,
     path_template: String,
+    url_regex: Option<String>,
+    capture_patterns: BTreeMap<String, String>,
     required_headers: Vec<(String, String)>,
     required_query: Vec<(String, String)>,
     is_mcp: bool,
@@ -2073,6 +2284,8 @@ fn describe_match_config(mc: Option<&ferrimock::config::MatchConfig>) -> RouteDe
         return RouteDescriptor {
             method: "POST".to_string(),
             path_template: "/".to_string(),
+            url_regex: None,
+            capture_patterns: BTreeMap::new(),
             required_headers: Vec::new(),
             required_query: Vec::new(),
             is_mcp: false,
@@ -2089,6 +2302,17 @@ fn describe_match_config(mc: Option<&ferrimock::config::MatchConfig>) -> RouteDe
         .clone()
         .or_else(|| mc.urls.first().cloned())
         .unwrap_or_else(|| "/".to_string());
+    let (url_regex, capture_patterns) = if let Some(re_src) = path_template
+        .strip_prefix("regex:")
+        .or_else(|| path_template.strip_prefix('~'))
+    {
+        (
+            Some(re_src.to_string()),
+            extract_named_capture_patterns(re_src),
+        )
+    } else {
+        (None, BTreeMap::new())
+    };
     let required_headers = mc
         .headers
         .iter()
@@ -2113,6 +2337,8 @@ fn describe_match_config(mc: Option<&ferrimock::config::MatchConfig>) -> RouteDe
     RouteDescriptor {
         method,
         path_template,
+        url_regex,
+        capture_patterns,
         required_headers,
         required_query,
         is_mcp,
@@ -2125,11 +2351,15 @@ fn describe_request_matcher(def: &MockDefinition) -> RouteDescriptor {
         .methods
         .first()
         .map_or_else(|| "POST".to_string(), ToString::to_string);
-    let path_template = def
-        .request
-        .url_patterns
-        .first()
-        .map_or_else(|| "/".to_string(), synthesize_path_from_pattern);
+    let first_pat = def.request.url_patterns.first();
+    let (url_regex, capture_patterns) = match first_pat {
+        Some(UrlPattern::Regex(re) | UrlPattern::HrefRegex(re)) => (
+            Some(re.as_str().to_string()),
+            extract_named_capture_patterns(re.as_str()),
+        ),
+        _ => (None, BTreeMap::new()),
+    };
+    let path_template = first_pat.map_or_else(|| "/".to_string(), synthesize_path_from_pattern);
 
     let required_headers = def
         .request
@@ -2157,6 +2387,8 @@ fn describe_request_matcher(def: &MockDefinition) -> RouteDescriptor {
     RouteDescriptor {
         method,
         path_template,
+        url_regex,
+        capture_patterns,
         required_headers,
         required_query,
         is_mcp,
@@ -2171,6 +2403,78 @@ fn synthesize_path_from_pattern(pat: &UrlPattern) -> String {
         }
         UrlPattern::Glob(_) => "/item".to_string(),
     }
+}
+
+fn synthesize_instance_key_for_machine(machine: &CompiledMachine) -> String {
+    let mut key_sfa: Option<Sfa> = None;
+    let extract_cap_name = |key_expr: Option<&str>| -> Option<String> {
+        let raw = key_expr?;
+        let idx = raw.find("captures.")?;
+        let rest = raw.get(idx + "captures.".len()..)?;
+        let name: String = rest
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+            .collect();
+        (!name.is_empty()).then_some(name)
+    };
+
+    let mut add_cap_regex = |re_src: &str| {
+        if let Ok(sfa) = Sfa::from_regex(re_src, 4096) {
+            key_sfa = Some(match key_sfa.take() {
+                None => sfa,
+                Some(prev) => prev.intersect(&sfa, 4096).unwrap_or(prev),
+            });
+        }
+    };
+
+    for r in &machine.fire_routes {
+        if let Some(cap_name) = extract_cap_name(r.key_expr.as_deref()) {
+            if let Some(re_src) = r.capture_patterns.get(&cap_name) {
+                add_cap_regex(re_src);
+            }
+        } else if let Some((_, re_src)) = r.capture_patterns.iter().next() {
+            add_cap_regex(re_src);
+        }
+    }
+    for r in &machine.branch_routes {
+        if let Some(cap_name) = extract_cap_name(r.key_expr.as_deref()) {
+            if let Some(re_src) = r.capture_patterns.get(&cap_name) {
+                add_cap_regex(re_src);
+            }
+        } else if let Some((_, re_src)) = r.capture_patterns.iter().next() {
+            add_cap_regex(re_src);
+        }
+    }
+
+    if let Some(sfa) = key_sfa {
+        if sfa.accepts("ord-1") {
+            return "ord-1".to_string();
+        }
+        if sfa.accepts("1") {
+            return "1".to_string();
+        }
+        let mut avoid = ByteSet::range(0x00, 0x20);
+        avoid.insert(b'/');
+        avoid.insert(b'?');
+        avoid.insert(b'#');
+        if let Some(w) = sfa.shortest_witness_avoiding(avoid)
+            && !w.is_empty()
+        {
+            return w;
+        }
+    }
+    "ord-1".to_string()
+}
+
+fn materialize_route_path(
+    path_template: &str,
+    url_regex: Option<&str>,
+    instance_key: &str,
+) -> String {
+    if let Some(re_src) = url_regex {
+        return materialize_regex_path(re_src, instance_key);
+    }
+    materialize_path_template(path_template, instance_key)
 }
 
 fn materialize_regex_path(regex_src: &str, default_param: &str) -> String {
@@ -2339,6 +2643,7 @@ fn check_machine_guards(machine: &CompiledMachine, output: &mut TefsmOutput) {
                 output.proved_count += 1;
             }
             GuardStatus::Opaque { reason } => {
+                all_ok = false;
                 output.findings.push(CheckFinding {
                     code: "U035".to_string(),
                     rule: "opaque-guard".to_string(),
@@ -2360,6 +2665,45 @@ fn check_machine_guards(machine: &CompiledMachine, output: &mut TefsmOutput) {
     if all_ok {
         output.proved_count += 1;
     }
+}
+
+fn compute_reachability_ignoring_routes(machine: &CompiledMachine) -> BTreeSet<usize> {
+    let mut visited = BTreeSet::new();
+    if machine.states.is_empty() {
+        return visited;
+    }
+    if !machine.is_drawn {
+        for idx in 0..machine.states.len() {
+            visited.insert(idx);
+        }
+        return visited;
+    }
+    let mut queue = VecDeque::new();
+    visited.insert(machine.initial_state);
+    queue.push_back(machine.initial_state);
+
+    while let Some(u) = queue.pop_front() {
+        let Some(st) = machine.states.get(u) else {
+            continue;
+        };
+        for edge in &st.edges {
+            let guard_unsat = edge.guard.as_ref().is_some_and(|g| {
+                machine
+                    .guards
+                    .get(g)
+                    .is_some_and(GuardAnalysis::is_unsatisfiable)
+            });
+            if !guard_unsat && visited.insert(edge.target) {
+                queue.push_back(edge.target);
+            }
+        }
+        for timer in st.active_timers() {
+            if visited.insert(timer.target) {
+                queue.push_back(timer.target);
+            }
+        }
+    }
+    visited
 }
 
 /// Compute the set of semantically reachable state indices from `machine.initial_state`.
@@ -2402,15 +2746,49 @@ pub fn compute_semantic_reachability(machine: &CompiledMachine) -> BTreeSet<usiz
 fn check_semantic_unreachability(
     machine: &CompiledMachine,
     reachable: &BTreeSet<usize>,
+    has_opaque_handlers: bool,
     output: &mut TefsmOutput,
 ) {
     if !machine.is_drawn || machine.states.is_empty() {
         return;
     }
 
+    let reachable_with_opaque = if has_opaque_handlers {
+        Some(compute_reachability_ignoring_routes(machine))
+    } else {
+        None
+    };
+
     let mut any_unreachable = false;
+    let mut any_unchecked = false;
     for st in &machine.states {
         if reachable.contains(&st.idx) {
+            continue;
+        }
+        // If an opaque Rust/JS closure handler exists alongside this machine and could fire
+        // unrouted events leading to `st`, emit Unchecked instead of a false V030!
+        if let Some(ref opq_reach) = reachable_with_opaque
+            && opq_reach.contains(&st.idx)
+        {
+            any_unchecked = true;
+            output.findings.push(CheckFinding {
+                code: "U030".to_string(),
+                rule: "opaque-handler-machine-reachability".to_string(),
+                category: CheckCategory::Machine,
+                severity: DiagnosticSeverity::Info,
+                verdict: FindingVerdict::Unchecked,
+                subject: format!("{}.{}", machine.name, st.name),
+                message: format!(
+                    "reachability of `{}.{}` could not be proved/refuted because opaque handler mock(s) may fire unrouted events at runtime",
+                    machine.name, st.name
+                ),
+                location: None,
+                fix_hint: Some(
+                    "Replace opaque closure handlers with declarative `fire:` mocks for exact static reachability proofs."
+                        .to_string(),
+                ),
+                counterexample: None,
+            });
             continue;
         }
         any_unreachable = true;
@@ -2501,16 +2879,18 @@ fn check_semantic_unreachability(
         });
     }
 
-    if !any_unreachable {
+    if !any_unreachable && !any_unchecked {
         output.proved_count += 1;
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn check_non_terminal_deadlocks(
     model: &TefsmModel,
     machine: &CompiledMachine,
     reachable: &BTreeSet<usize>,
     explicit_terminals: Option<&BTreeSet<String>>,
+    has_opaque_handlers: bool,
     config: &CheckConfig,
     registry: &MockRegistry,
     output: &mut TefsmOutput,
@@ -2543,6 +2923,7 @@ fn check_non_terminal_deadlocks(
     }
 
     let mut any_deadlock = false;
+    let mut any_unchecked = false;
     for &idx in reachable {
         let Some(st) = machine.states.get(idx) else {
             continue;
@@ -2564,6 +2945,40 @@ fn check_non_terminal_deadlocks(
         };
 
         if !is_deadlock_violation {
+            continue;
+        }
+
+        // If opaque handler mocks exist alongside this machine and `st` has a declared outgoing
+        // edge whose guard is NOT unsatisfiable, an opaque handler could fire that event!
+        if has_opaque_handlers
+            && st.edges.iter().any(|e| {
+                !e.guard.as_ref().is_some_and(|g| {
+                    machine
+                        .guards
+                        .get(g)
+                        .is_some_and(GuardAnalysis::is_unsatisfiable)
+                })
+            })
+        {
+            any_unchecked = true;
+            output.findings.push(CheckFinding {
+                code: "U030".to_string(),
+                rule: "opaque-handler-machine-deadlock".to_string(),
+                category: CheckCategory::Machine,
+                severity: DiagnosticSeverity::Info,
+                verdict: FindingVerdict::Unchecked,
+                subject: format!("{}.{}", machine.name, st.name),
+                message: format!(
+                    "deadlock check on `{}.{}` is unchecked because opaque handler mock(s) may fire unrouted outgoing events at runtime",
+                    machine.name, st.name
+                ),
+                location: None,
+                fix_hint: Some(
+                    "Replace opaque closure handlers with declarative `fire:` mocks for exact deadlock proofs."
+                        .to_string(),
+                ),
+                counterexample: None,
+            });
             continue;
         }
 
@@ -2610,7 +3025,7 @@ fn check_non_terminal_deadlocks(
         });
     }
 
-    if !any_deadlock && (explicit_terminals.is_some() || machine.is_drawn) {
+    if !any_deadlock && !any_unchecked && (explicit_terminals.is_some() || machine.is_drawn) {
         output.proved_count += 1;
     }
 }
@@ -2619,6 +3034,7 @@ fn check_timer_anomalies(
     model: &TefsmModel,
     machine: &CompiledMachine,
     reachable: &BTreeSet<usize>,
+    config: &CheckConfig,
     registry: &MockRegistry,
     output: &mut TefsmOutput,
 ) {
@@ -2719,7 +3135,9 @@ fn check_timer_anomalies(
             .get(entry_idx)
             .map_or("unknown", |s| s.name.as_str());
 
-        let ce = build_timer_cycle_lasso(model, machine, entry_idx, &scc_set, &timer_adj, registry);
+        let ce = build_timer_cycle_lasso(
+            model, machine, entry_idx, &scc_set, &timer_adj, config, registry,
+        );
 
         let kind_desc = if is_zeno {
             "zero-duration Zeno timer loop"
@@ -2830,9 +3248,14 @@ fn check_missing_state_handlers(
                     format!("route `{}` handles state `{}`", route.mock_id, st.name),
                 );
                 if let Some(ref mut counterexample) = ce {
+                    let instance_key = synthesize_instance_key_for_machine(machine);
                     let req = ConcreteRequest::new(
                         route.method.clone(),
-                        materialize_path_template(&route.path_template, "ord-1"),
+                        materialize_route_path(
+                            &route.path_template,
+                            route.url_regex.as_deref(),
+                            &instance_key,
+                        ),
                     );
                     counterexample.steps.push(TraceStep {
                         request: req,
@@ -3151,6 +3574,8 @@ enum StepAction {
         guard: Option<String>,
         from_global: bool,
         witness: Option<GuardWitnesses>,
+        /// Optional simulated pre-event idle wait in ms (up to `d_min - 1` before firing an event).
+        wait_before_ms: Option<u64>,
     },
     Timer {
         from_idx: usize,
@@ -3276,8 +3701,76 @@ fn check_invariant(
     registry: &MockRegistry,
     output: &mut TefsmOutput,
 ) {
+    // Route (`on:`) and MCP (`mcp: true`) invariants require live/trace verification (`--trace`),
+    // never silently drop them in static single-machine TEFSM mode!
+    if inv.on.is_some() || inv.mcp {
+        let kind = if inv.mcp && inv.on.is_some() {
+            "`mcp: true` and `on:`"
+        } else if inv.mcp {
+            "`mcp: true`"
+        } else {
+            "`on:` route"
+        };
+        output.findings.push(CheckFinding {
+            code: "U030".to_string(),
+            rule: "trace-only-invariant".to_string(),
+            category: CheckCategory::Invariant,
+            severity: DiagnosticSeverity::Info,
+            verdict: FindingVerdict::Unchecked,
+            subject: inv.id.to_string(),
+            message: format!(
+                "invariant `{}` uses {kind} targeting which is verified in `--trace` mode rather than static TEFSM model checking",
+                inv.id
+            ),
+            location: None,
+            fix_hint: Some("Run `ferrimock verify --trace <har-or-jsonl>` to check route/MCP invariants.".to_string()),
+            counterexample: None,
+        });
+        return;
+    }
+
+    // Non-default `scope:` tracking is verified in `--trace` mode, not single-instance TEFSM!
+    if !inv.scope.is_default() {
+        output.findings.push(CheckFinding {
+            code: "U030".to_string(),
+            rule: "scoped-invariant-unchecked".to_string(),
+            category: CheckCategory::Invariant,
+            severity: DiagnosticSeverity::Info,
+            verdict: FindingVerdict::Unchecked,
+            subject: inv.id.to_string(),
+            message: format!(
+                "invariant `{}` specifies custom `scope:` ({:?}) which is verified in `--trace` mode rather than single-machine TEFSM model checking",
+                inv.id, inv.scope
+            ),
+            location: None,
+            fix_hint: Some("Run `ferrimock verify --trace <har-or-jsonl>` to verify multi-key scoped invariants.".to_string()),
+            counterexample: None,
+        });
+        return;
+    }
+
+    // When `machine:` is omitted and `>= 2` machines are registered, emit Unchecked instead of silently dropping!
+    if inv.machine.is_none() && model.machines.len() >= 2 {
+        output.findings.push(CheckFinding {
+            code: "U030".to_string(),
+            rule: "ambiguous-invariant-machine".to_string(),
+            category: CheckCategory::Invariant,
+            severity: DiagnosticSeverity::Info,
+            verdict: FindingVerdict::Unchecked,
+            subject: inv.id.to_string(),
+            message: format!(
+                "invariant `{}` omits `machine:` while {} machines are registered; cannot uniquely bind in static single-machine TEFSM mode",
+                inv.id,
+                model.machines.len()
+            ),
+            location: None,
+            fix_hint: Some("Set `machine: <name>` explicitly on the invariant or verify with `--trace`.".to_string()),
+            counterexample: None,
+        });
+        return;
+    }
+
     let Some(machine) = resolve_target_machine(model, inv) else {
-        // If `machine:` was explicitly named but not found, surface an Unchecked finding
         if let Some(ref m_name) = inv.machine {
             output.findings.push(CheckFinding {
                 code: "U034".to_string(),
@@ -3292,6 +3785,22 @@ fn check_invariant(
                 ),
                 location: None,
                 fix_hint: Some(format!("declare machine `{m_name}` under `machines:`")),
+                counterexample: None,
+            });
+        } else {
+            output.findings.push(CheckFinding {
+                code: "U030".to_string(),
+                rule: "unchecked-invariant".to_string(),
+                category: CheckCategory::Invariant,
+                severity: DiagnosticSeverity::Info,
+                verdict: FindingVerdict::Unchecked,
+                subject: inv.id.to_string(),
+                message: format!(
+                    "invariant `{}` has no target machine registered in static TEFSM mode (verified in `--trace` mode)",
+                    inv.id
+                ),
+                location: None,
+                fix_hint: Some("Declare a target `machine:` or verify in `--trace` mode.".to_string()),
                 counterexample: None,
             });
         }
@@ -3514,6 +4023,7 @@ fn active_transitions_from(machine: &CompiledMachine, state_idx: usize) -> Vec<S
                     guard: None,
                     from_global: false,
                     witness: None,
+                    wait_before_ms: None,
                 });
             }
         }
@@ -3537,6 +4047,7 @@ fn active_transitions_from(machine: &CompiledMachine, state_idx: usize) -> Vec<S
             guard: edge.guard.clone(),
             from_global: edge.from_global,
             witness,
+            wait_before_ms: None,
         });
     }
 
@@ -3808,11 +4319,24 @@ fn check_precedes_invariant(
             let mut seen = (prev_mon & 1) != 0;
             let mut elapsed = prev_mon >> 1;
 
-            if let Some(StepAction::Event { event, .. }) = action
-                && before_m.matches_event(event)
+            if let Some(StepAction::Event {
+                from_idx, event, ..
+            }) = action
             {
-                seen = true;
-                elapsed = 0;
+                if seen
+                    && let Some(limit) = within_ms
+                {
+                    let wait_ms = machine
+                        .states
+                        .get(*from_idx)
+                        .and_then(CompiledState::min_timer_delay_ms)
+                        .map_or_else(|| limit.saturating_add(1), |d| d.saturating_sub(1));
+                    elapsed = elapsed.saturating_add(wait_ms).min(limit.saturating_add(1));
+                }
+                if before_m.matches_event(event) {
+                    seen = true;
+                    elapsed = 0;
+                }
             }
             if let Some(StepAction::Timer { delay_ms, .. }) = action
                 && seen
@@ -3845,11 +4369,24 @@ fn check_precedes_invariant(
             let mut elapsed = prev_mon >> 1;
             let edge_guard = action_guard_expr(machine, Some(action));
 
-            if let StepAction::Event { event, .. } = action
-                && before_m.matches_event(event)
+            if let StepAction::Event {
+                from_idx, event, ..
+            } = action
             {
-                seen = true;
-                elapsed = 0;
+                if seen
+                    && let Some(limit) = within_ms
+                {
+                    let wait_ms = machine
+                        .states
+                        .get(*from_idx)
+                        .and_then(CompiledState::min_timer_delay_ms)
+                        .map_or_else(|| limit.saturating_add(1), |d| d.saturating_sub(1));
+                    elapsed = elapsed.saturating_add(wait_ms).min(limit.saturating_add(1));
+                }
+                if before_m.matches_event(event) {
+                    seen = true;
+                    elapsed = 0;
+                }
             }
             if before_m.matches_state(machine, to_idx, edge_guard).is_some() {
                 seen = true;
@@ -4111,15 +4648,16 @@ fn check_bounded_response(
             continue;
         }
 
+        let curr_min_timer = machine
+            .states
+            .get(curr_state)
+            .and_then(CompiledState::min_timer_delay_ms);
+
         // If obligation is active and current state has NO urgent `after:` timer that fires
         // within remaining deadline, time can elapse past the deadline without any event!
         if curr_active {
-            let min_timer = machine
-                .states
-                .get(curr_state)
-                .and_then(CompiledState::min_timer_delay_ms);
             let remaining_budget = limit_ms.saturating_sub(curr_elapsed);
-            if min_timer.is_none() {
+            if curr_min_timer.is_none() {
                 let wait_step = StepAction::DeadlineExpired {
                     at_idx: curr_state,
                     waited_ms: remaining_budget.saturating_add(1),
@@ -4166,7 +4704,7 @@ fn check_bounded_response(
         }
 
         let transitions = active_transitions_from(machine, curr_state);
-        for action in transitions {
+        for mut action in transitions {
             let to_idx = action_target(&action);
             let edge_guard = action_guard_expr(machine, Some(&action));
             let hit_target = matches!(
@@ -4179,9 +4717,20 @@ fn check_bounded_response(
                 StepAction::Event { event, .. } if trigger_m.matches_event(event)
             ) || trigger_m.matches_state(machine, to_idx, edge_guard).is_some();
 
-            let new_elapsed = match &action {
+            // Timer-reset worst-case semantics:
+            // At runtime (`machine.rs:876`), EVERY event resets `since = now_millis()`.
+            // In state `s` with earliest timer `d_min`, an event can wait up to `d_min - 1` ms
+            // before firing and resetting the clock in the target state!
+            let new_elapsed = match &mut action {
                 StepAction::Timer { delay_ms, .. } if curr_active => {
                     curr_elapsed.saturating_add(*delay_ms)
+                }
+                StepAction::Event { wait_before_ms, .. } if curr_active => {
+                    let wait_ms = curr_min_timer.map_or(0, |d| d.saturating_sub(1));
+                    if wait_ms > 0 {
+                        *wait_before_ms = Some(wait_ms);
+                    }
+                    curr_elapsed.saturating_add(wait_ms)
                 }
                 _ if curr_active => curr_elapsed,
                 _ => 0,
@@ -4215,7 +4764,7 @@ fn check_bounded_response(
                     ),
                     location: None,
                     fix_hint: Some(format!(
-                        "reduce `after:` timer duration(s) so total latency stays <= `{within_label}`"
+                        "reduce `after:` timer duration(s) or prevent clock-resetting event loops so total latency stays <= `{within_label}`"
                     )),
                     counterexample: Some(ce),
                 });
@@ -4231,6 +4780,66 @@ fn check_bounded_response(
             } else {
                 (false, 0)
             };
+
+            // Positive-time cycle detection while obligation is active:
+            // If `(to_idx, true)` already appears on the ancestor path with strictly smaller
+            // `elapsed_ms`, repeating that clock-resetting cycle pushes elapsed time past ANY
+            // finite `limit_ms`! Emit a concrete lasso counterexample immediately.
+            if next_active {
+                let mut anc = Some(node_idx);
+                let mut ancestor_cycle_node: Option<usize> = None;
+                while let Some(a_idx) = anc {
+                    let Some(a_node) = nodes.get(a_idx) else {
+                        break;
+                    };
+                    if !a_node.active {
+                        break;
+                    }
+                    if a_node.state_idx == to_idx && next_elapsed > a_node.elapsed_ms {
+                        ancestor_cycle_node = Some(a_idx);
+                        break;
+                    }
+                    anc = a_node.parent;
+                }
+                if let Some(cycle_start_node) = ancestor_cycle_node {
+                    let prefix_len = nodes.get(cycle_start_node).map_or(0, |n| n.depth);
+                    let mut trace = reconstruct(&nodes, node_idx);
+                    trace.push(action);
+                    let delta_per_loop = next_elapsed.saturating_sub(
+                        nodes.get(cycle_start_node).map_or(0, |n| n.elapsed_ms),
+                    );
+                    let ce = materialize_counterexample(
+                        model,
+                        machine,
+                        &trace,
+                        Some(prefix_len),
+                        registry,
+                        format!(
+                            "bounded response `{}` violated: clock-resetting cycle adds +{delta_per_loop}ms per iteration and exceeds `{within_label}` ({limit_ms}ms)",
+                            inv.id
+                        ),
+                        format!("reach target within `{within_label}` ({limit_ms}ms)"),
+                    );
+                    output.findings.push(CheckFinding {
+                        code: "V034".to_string(),
+                        rule: "invariant-bounded-response".to_string(),
+                        category: CheckCategory::Invariant,
+                        severity: invariant_severity(inv),
+                        verdict: FindingVerdict::Violated,
+                        subject: inv.id.to_string(),
+                        message: format!(
+                            "bounded response invariant `{}` violated on `{}`: clock-resetting cycle adds +{delta_per_loop}ms per loop, exceeding `{within_label}` ({limit_ms}ms)",
+                            inv.id, machine.name
+                        ),
+                        location: None,
+                        fix_hint: Some(format!(
+                            "remove or bound clock-resetting event cycle so target is guaranteed within `{within_label}`"
+                        )),
+                        counterexample: Some(ce),
+                    });
+                    return;
+                }
+            }
 
             if visited.insert((to_idx, next_active, next_elapsed)) {
                 if visited.len() > config.max_states {
@@ -4477,23 +5086,32 @@ fn check_unbounded_liveness(
 
         let scc_set: FxHashSet<usize> = scc.iter().copied().collect();
 
-        // Weak Fairness of Urgent `after:` Timers:
-        // If EVERY state in the SCC has an active `after:` timer escaping the SCC (and no
-        // timer stays inside the SCC), then staying inside the SCC forever starves a
-        // continuously-enabled urgent timer — so the cycle is UNFAIR and ruled out!
-        let starves_urgent_timer = scc.iter().all(|&u| {
+        // Weak Fairness of Urgent `after:` Timers with Runtime Timer-Reset Semantics:
+        // At runtime (`ferrimock/src/core/machine.rs:876`), EVERY event transition resets
+        // `since = now_millis()`. Therefore, ANY SCC containing an internal event transition
+        // (such as `A --retry--> A` or `A --e1--> B --e2--> A`) CAN reset the clock forever
+        // and starve an escaping `after:` timer indefinitely!
+        // Only treat an SCC as unfair (escaped by urgent timer) when it has ZERO internal
+        // event transitions AND every state has an escaping timer with no internal timer.
+        let has_internal_event = scc.iter().any(|&u| {
             nodes.get(u).is_some_and(|n| {
-                let has_escaping_timer = n
-                    .outgoing
+                n.outgoing
                     .iter()
-                    .any(|(v, act)| matches!(act, StepAction::Timer { .. }) && !scc_set.contains(v));
-                let has_internal_timer = n
-                    .outgoing
-                    .iter()
-                    .any(|(v, act)| matches!(act, StepAction::Timer { .. }) && scc_set.contains(v));
-                has_escaping_timer && !has_internal_timer
+                    .any(|(v, act)| matches!(act, StepAction::Event { .. }) && scc_set.contains(v))
             })
         });
+        let starves_urgent_timer = !has_internal_event
+            && scc.iter().all(|&u| {
+                nodes.get(u).is_some_and(|n| {
+                    let has_escaping_timer = n.outgoing.iter().any(|(v, act)| {
+                        matches!(act, StepAction::Timer { .. }) && !scc_set.contains(v)
+                    });
+                    let has_internal_timer = n.outgoing.iter().any(|(v, act)| {
+                        matches!(act, StepAction::Timer { .. }) && scc_set.contains(v)
+                    });
+                    has_escaping_timer && !has_internal_timer
+                })
+            });
         if starves_urgent_timer {
             continue;
         }
@@ -4861,12 +5479,13 @@ fn build_timer_cycle_lasso(
     entry_idx: usize,
     scc_set: &FxHashSet<usize>,
     timer_adj: &[Vec<(usize, u64)>],
+    config: &CheckConfig,
     registry: &MockRegistry,
 ) -> Option<Counterexample> {
     // 1. Shortest stem from initial to `entry_idx`
     let mut trace = match run_bfs_safety(
         machine,
-        &CheckConfig::default(),
+        config,
         |init| (0, init == entry_idx),
         |to_idx, _, _| if to_idx == entry_idx { Some(None) } else { None },
         |_, _, _| 0,
@@ -4967,11 +5586,12 @@ fn materialize_counterexample(
     summary: String,
     expected_note: String,
 ) -> Counterexample {
-    let instance_key = "ord-1";
+    let instance_key = synthesize_instance_key_for_machine(machine);
     let mut steps = Vec::with_capacity(trace.len());
     let mut all_verified = true;
 
     let runtime_machine = registry.machines().get(&machine.name);
+    let enabled_mocks = registry.get_enabled_mocks();
 
     for (idx, act) in trace.iter().enumerate() {
         let is_last = idx + 1 == trace.len();
@@ -4983,6 +5603,7 @@ fn materialize_counterexample(
                 guard,
                 from_global,
                 witness,
+                wait_before_ms,
             } => {
                 let from_name = machine
                     .states
@@ -4993,10 +5614,15 @@ fn materialize_counterexample(
                     .get(*to_idx)
                     .map_or("?", |s| s.name.as_str());
 
-                let mut req = if let Some(route) = machine.fire_route_for(event) {
+                let (mut req, has_route_binding) = if let Some(route) = machine.fire_route_for(event)
+                {
                     let mut r = ConcreteRequest::new(
                         route.method.clone(),
-                        materialize_path_template(&route.path_template, instance_key),
+                        materialize_route_path(
+                            &route.path_template,
+                            route.url_regex.as_deref(),
+                            &instance_key,
+                        ),
                     );
                     r.headers.extend(route.required_headers.clone());
                     if !route.required_query.is_empty() {
@@ -5010,11 +5636,14 @@ fn materialize_counterexample(
                         r.url.push('?');
                         r.url.push_str(&q.join("&"));
                     }
-                    r
+                    (r, true)
                 } else {
-                    ConcreteRequest::new(
-                        "POST",
-                        format!("/__machine/{}/{instance_key}/{event}", machine.name),
+                    (
+                        ConcreteRequest::new(
+                            "POST",
+                            format!("/__machine/{}/{instance_key}/{event}", machine.name),
+                        ),
+                        false,
                     )
                 };
 
@@ -5022,7 +5651,18 @@ fn materialize_counterexample(
                     w.apply_to_request(&mut req);
                 }
 
-                // Self-verify transition & guard against real `ferrimock::core::machine`
+                // Honest self-verification:
+                // 1. Synthetic `/__machine/...` URLs without route bindings cannot be HTTP-verified!
+                // 2. Real route bindings MUST match via live `MockMatcher` (`run_witness_against_mocks`)!
+                if has_route_binding {
+                    if run_witness_against_mocks(&enabled_mocks, &req).is_none() {
+                        all_verified = false;
+                    }
+                } else {
+                    all_verified = false;
+                }
+
+                // 3. Self-verify transition & guard against real `ferrimock::core::machine`
                 if let Some(ref rm) = runtime_machine
                     && machine.is_drawn
                 {
@@ -5032,12 +5672,7 @@ fn materialize_counterexample(
                     if !edge_ok {
                         all_verified = false;
                     }
-                    if let Some(g_name) = guard
-                        && machine
-                            .guards
-                            .get(g_name)
-                            .is_some_and(|ga| ga.expr_source.is_some())
-                    {
+                    if let Some(g_name) = guard {
                         let (path, query) = req.path_and_query();
                         let hdrs = req.to_header_map();
                         let ctx = RequestContext::from_request(
@@ -5050,7 +5685,7 @@ fn materialize_counterexample(
                         if !registry.machines().evaluate_guard(
                             &machine.name,
                             g_name,
-                            instance_key,
+                            &instance_key,
                             Some(&ctx),
                         ) {
                             all_verified = false;
@@ -5059,6 +5694,9 @@ fn materialize_counterexample(
                 }
 
                 let mut actual = format!("{}: {from_name} --{event}--> {to_name}", machine.name);
+                if let Some(wait_ms) = wait_before_ms {
+                    let _ = write!(actual, " (after waiting {wait_ms}ms, resetting timer)");
+                }
                 if let Some(g) = guard {
                     let _ = write!(actual, " [guard: {g}]");
                 }
@@ -5068,7 +5706,7 @@ fn materialize_counterexample(
 
                 steps.push(TraceStep {
                     request: req,
-                    advance_clock_ms: None,
+                    advance_clock_ms: *wait_before_ms,
                     expected_note: is_last.then(|| expected_note.clone()),
                     actual_note: Some(actual),
                 });
@@ -5087,17 +5725,35 @@ fn materialize_counterexample(
                     .get(*to_idx)
                     .map_or("?", |s| s.name.as_str());
 
-                let req = if let Some(branch) = machine.branch_routes.first() {
-                    ConcreteRequest::new(
-                        branch.method.clone(),
-                        materialize_path_template(&branch.path_template, instance_key),
+                let (req, has_route_binding) = if let Some(branch) = machine.branch_routes.first() {
+                    (
+                        ConcreteRequest::new(
+                            branch.method.clone(),
+                            materialize_route_path(
+                                &branch.path_template,
+                                branch.url_regex.as_deref(),
+                                &instance_key,
+                            ),
+                        ),
+                        true,
                     )
                 } else {
-                    ConcreteRequest::new(
-                        "GET",
-                        format!("/__machine/{}/{instance_key}", machine.name),
+                    (
+                        ConcreteRequest::new(
+                            "GET",
+                            format!("/__machine/{}/{instance_key}", machine.name),
+                        ),
+                        false,
                     )
                 };
+
+                if has_route_binding {
+                    if run_witness_against_mocks(&enabled_mocks, &req).is_none() {
+                        all_verified = false;
+                    }
+                } else {
+                    all_verified = false;
+                }
 
                 if let Some(ref rm) = runtime_machine {
                     let timer_ok = rm.get(from_name).is_some_and(|st| {
@@ -5127,6 +5783,7 @@ fn materialize_counterexample(
                 waited_ms,
                 limit_ms,
             } => {
+                all_verified = false;
                 let at_name = machine
                     .states
                     .get(*at_idx)
@@ -5150,6 +5807,7 @@ fn materialize_counterexample(
 
     // If initial state itself violated the invariant (0-step trace), emit an initial observation step
     if steps.is_empty() {
+        all_verified = false;
         let init_name = machine
             .states
             .get(machine.initial_state)
@@ -5234,6 +5892,36 @@ fn find_shortest_cycle_in_scc_edges(
 // Quint (.qnt) Spec Emitter
 // ============================================================================
 
+fn build_state_constructors(m: &CompiledMachine) -> BTreeMap<String, String> {
+    let mut map = BTreeMap::new();
+    let mut used = BTreeSet::new();
+    for st in &m.states {
+        let mut base = to_pascal_case(&st.name);
+        if base.chars().next().is_none_or(|c| !c.is_ascii_uppercase()) {
+            base = format!("S{base}");
+        }
+        let mut cand = base.clone();
+        let mut suffix = 2usize;
+        while !used.insert(cand.clone()) {
+            cand = format!("{base}_{suffix}");
+            suffix += 1;
+        }
+        map.insert(st.name.clone(), cand);
+    }
+    map
+}
+
+fn state_ctor(ctors: &BTreeMap<String, String>, state_name: &str) -> String {
+    ctors.get(state_name).cloned().unwrap_or_else(|| {
+        let base = to_pascal_case(state_name);
+        if base.chars().next().is_some_and(|c| c.is_ascii_uppercase()) {
+            base
+        } else {
+            format!("S{base}")
+        }
+    })
+}
+
 /// Emit a valid Quint (`.qnt`) module representing all machines and invariants in `model`.
 #[must_use]
 pub fn export_quint_model(model: &TefsmModel) -> String {
@@ -5249,38 +5937,69 @@ pub fn export_quint_model(model: &TefsmModel) -> String {
         return out;
     }
 
-    // Track Past-LTL history monitor booleans needed per machine: (machine_name, state_name)
-    let mut history_monitors: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    // Build per-machine ADT sum-type constructor maps (`draft` -> `Draft`, etc.)
+    let ctor_maps: BTreeMap<String, BTreeMap<String, String>> = model
+        .machines
+        .iter()
+        .map(|m| (m.name.clone(), build_state_constructors(m)))
+        .collect();
+
+    // Track ALL history monitor booleans needed per machine (both states AND events!)
+    // Value: `(raw_name, is_state)`
+    let mut history_monitors: BTreeMap<String, BTreeMap<String, (String, bool)>> = BTreeMap::new();
     for inv in &model.invariants {
         let Some(m) = resolve_target_machine(model, inv) else {
             continue;
         };
         if let Some(ref never_raw) = inv.never
             && let Some((_, anchor)) = split_past_ltl_after(never_raw.as_str())
-            && let Some(st) = extract_state_literal(anchor)
         {
-            history_monitors
-                .entry(m.name.clone())
-                .or_default()
-                .insert(st);
+            if let Some(st) = extract_state_literal(anchor) {
+                let id = to_snake_case(&st);
+                history_monitors
+                    .entry(m.name.clone())
+                    .or_default()
+                    .insert(id, (st, true));
+            } else {
+                let trimmed = anchor.trim();
+                let is_state = m.state_index.contains_key(trimmed);
+                let is_event = m
+                    .states
+                    .iter()
+                    .any(|s| s.edges.iter().any(|e| e.event == trimmed));
+                if is_state || is_event {
+                    let id = to_snake_case(trimmed);
+                    history_monitors
+                        .entry(m.name.clone())
+                        .or_default()
+                        .insert(id, (trimmed.to_string(), is_state));
+                }
+            }
         }
-        if let Some(ref prec) = inv.precedes
-            && m.state_index.contains_key(prec.before.as_str())
-        {
+        if let Some(ref prec) = inv.precedes {
+            let before = prec.before.as_str();
+            let is_state = m.state_index.contains_key(before);
+            let id = to_snake_case(before);
             history_monitors
                 .entry(m.name.clone())
                 .or_default()
-                .insert(prec.before.to_string());
+                .insert(id, (before.to_string(), is_state));
         }
     }
 
-    // 1. State sum types
+    // 1. State ADT sum types (`type OrderState = Draft | Paid | Shipped`)
     for m in &model.machines {
         let type_name = format!("{}State", to_pascal_case(&m.name));
+        let ctors = ctor_maps.get(&m.name);
         let variants: Vec<String> = m
             .states
             .iter()
-            .map(|s| format!("\"{}\"", escape_quint_str(&s.name)))
+            .map(|s| {
+                ctors.map_or_else(
+                    || to_pascal_case(&s.name),
+                    |cm| state_ctor(cm, &s.name),
+                )
+            })
             .collect();
         let _ = writeln!(out, "  type {type_name} = {}", variants.join(" | "));
     }
@@ -5293,9 +6012,8 @@ pub fn export_quint_model(model: &TefsmModel) -> String {
         let _ = writeln!(out, "  var {m_id}_state: {type_name}");
         let _ = writeln!(out, "  var {m_id}_clock_ms: int");
         if let Some(monitors) = history_monitors.get(&m.name) {
-            for st in monitors {
-                let st_id = to_snake_case(st);
-                let _ = writeln!(out, "  var {m_id}_seen_{st_id}: bool");
+            for mon_id in monitors.keys() {
+                let _ = writeln!(out, "  var {m_id}_seen_{mon_id}: bool");
             }
         }
     }
@@ -5309,17 +6027,15 @@ pub fn export_quint_model(model: &TefsmModel) -> String {
             .states
             .get(m.initial_state)
             .map_or("", |s| s.name.as_str());
-        let _ = writeln!(
-            out,
-            "    {m_id}_state' = \"{}\",",
-            escape_quint_str(init_name)
-        );
+        let init_ctor = ctor_maps
+            .get(&m.name)
+            .map_or_else(|| to_pascal_case(init_name), |cm| state_ctor(cm, init_name));
+        let _ = writeln!(out, "    {m_id}_state' = {init_ctor},");
         let _ = writeln!(out, "    {m_id}_clock_ms' = 0,");
         if let Some(monitors) = history_monitors.get(&m.name) {
-            for st in monitors {
-                let st_id = to_snake_case(st);
-                let init_seen = init_name == st.as_str();
-                let _ = writeln!(out, "    {m_id}_seen_{st_id}' = {init_seen},");
+            for (mon_id, (raw_name, is_state)) in monitors {
+                let init_seen = *is_state && init_name == raw_name.as_str();
+                let _ = writeln!(out, "    {m_id}_seen_{mon_id}' = {init_seen},");
             }
         }
     }
@@ -5330,6 +6046,7 @@ pub fn export_quint_model(model: &TefsmModel) -> String {
     let mut action_names: Vec<String> = Vec::new();
     for m in &model.machines {
         let m_id = to_snake_case(&m.name);
+        let ctors = ctor_maps.get(&m.name);
         let frame_others = |out: &mut String, cur_name: &str| {
             for other in &model.machines {
                 if other.name == cur_name {
@@ -5339,9 +6056,8 @@ pub fn export_quint_model(model: &TefsmModel) -> String {
                 let _ = writeln!(out, "    {o_id}_state' = {o_id}_state,");
                 let _ = writeln!(out, "    {o_id}_clock_ms' = {o_id}_clock_ms,");
                 if let Some(mons) = history_monitors.get(&other.name) {
-                    for st in mons {
-                        let st_id = to_snake_case(st);
-                        let _ = writeln!(out, "    {o_id}_seen_{st_id}' = {o_id}_seen_{st_id},");
+                    for mon_id in mons.keys() {
+                        let _ = writeln!(out, "    {o_id}_seen_{mon_id}' = {o_id}_seen_{mon_id},");
                     }
                 }
             }
@@ -5349,30 +6065,45 @@ pub fn export_quint_model(model: &TefsmModel) -> String {
 
         for st in &m.states {
             let from_id = to_snake_case(&st.name);
+            let from_ctor = ctors.map_or_else(
+                || to_pascal_case(&st.name),
+                |cm| state_ctor(cm, &st.name),
+            );
             for edge in &st.edges {
                 if !m.is_edge_active(edge) {
                     continue;
                 }
                 let ev_id = to_snake_case(&edge.event);
                 let act_name = format!("{m_id}_{from_id}_{ev_id}");
+                let to_ctor = ctors.map_or_else(
+                    || to_pascal_case(&edge.target_name),
+                    |cm| state_ctor(cm, &edge.target_name),
+                );
                 action_names.push(act_name.clone());
 
+                if let Some(ref g_name) = edge.guard {
+                    let expr_detail = m
+                        .guards
+                        .get(g_name)
+                        .and_then(|ga| ga.expr_source.as_deref())
+                        .map_or_else(String::new, |src| format!(" (`{src}`)"));
+                    let _ = writeln!(
+                        out,
+                        "  // Guard `{g_name}`{expr_detail} abstracted as nondeterministic in state-only Quint model"
+                    );
+                }
                 let _ = writeln!(out, "  action {act_name} = all {{");
-                let _ = writeln!(
-                    out,
-                    "    {m_id}_state == \"{}\",",
-                    escape_quint_str(&st.name)
-                );
-                let _ = writeln!(
-                    out,
-                    "    {m_id}_state' = \"{}\",",
-                    escape_quint_str(&edge.target_name)
-                );
+                let _ = writeln!(out, "    {m_id}_state == {from_ctor},");
+                let _ = writeln!(out, "    {m_id}_state' = {to_ctor},");
                 let _ = writeln!(out, "    {m_id}_clock_ms' = 0,");
                 if let Some(mons) = history_monitors.get(&m.name) {
-                    for mon_st in mons {
-                        let mon_id = to_snake_case(mon_st);
-                        let update = if edge.target_name == *mon_st {
+                    for (mon_id, (raw_name, is_state)) in mons {
+                        let triggered = if *is_state {
+                            edge.target_name == *raw_name
+                        } else {
+                            edge.event == *raw_name
+                        };
+                        let update = if triggered {
                             "true".to_string()
                         } else {
                             format!("{m_id}_seen_{mon_id}")
@@ -5387,28 +6118,24 @@ pub fn export_quint_model(model: &TefsmModel) -> String {
 
             for (t_idx, timer) in st.active_timers().enumerate() {
                 let act_name = format!("{m_id}_{from_id}_after_{}ms_{t_idx}", timer.delay_ms);
+                let to_ctor = ctors.map_or_else(
+                    || to_pascal_case(&timer.target_name),
+                    |cm| state_ctor(cm, &timer.target_name),
+                );
                 action_names.push(act_name.clone());
 
                 let _ = writeln!(out, "  action {act_name} = all {{");
-                let _ = writeln!(
-                    out,
-                    "    {m_id}_state == \"{}\",",
-                    escape_quint_str(&st.name)
-                );
-                let _ = writeln!(
-                    out,
-                    "    {m_id}_state' = \"{}\",",
-                    escape_quint_str(&timer.target_name)
-                );
+                let _ = writeln!(out, "    {m_id}_state == {from_ctor},");
+                let _ = writeln!(out, "    {m_id}_state' = {to_ctor},");
                 let _ = writeln!(
                     out,
                     "    {m_id}_clock_ms' = {m_id}_clock_ms + {},",
                     timer.delay_ms
                 );
                 if let Some(mons) = history_monitors.get(&m.name) {
-                    for mon_st in mons {
-                        let mon_id = to_snake_case(mon_st);
-                        let update = if timer.target_name == *mon_st {
+                    for (mon_id, (raw_name, is_state)) in mons {
+                        let triggered = *is_state && timer.target_name == *raw_name;
+                        let update = if triggered {
                             "true".to_string()
                         } else {
                             format!("{m_id}_seen_{mon_id}")
@@ -5438,49 +6165,81 @@ pub fn export_quint_model(model: &TefsmModel) -> String {
     // 6. Compiled invariants (`val inv_...` and `temporal prop_...`)
     for inv in &model.invariants {
         let Some(m) = resolve_target_machine(model, inv) else {
+            let _ = writeln!(
+                out,
+                "  // Invariant `{}` skipped in static Quint export (route/MCP/unmatched machine)",
+                inv.id
+            );
             continue;
         };
         let m_id = to_snake_case(&m.name);
         let inv_id = to_snake_case(inv.id.as_str());
+        let empty_ctors = BTreeMap::new();
+        let ctors = ctor_maps.get(&m.name).unwrap_or(&empty_ctors);
 
         if let Some(ref never_raw) = inv.never {
             if let Some((forb, anchor)) = split_past_ltl_after(never_raw.as_str()) {
-                let forb_q = quint_state_expr(&m_id, forb);
-                let anchor_cond = extract_state_literal(anchor).map_or_else(
-                    || quint_state_expr(&m_id, anchor),
-                    |st| format!("{m_id}_seen_{}", to_snake_case(&st)),
-                );
+                let forb_q = quint_state_expr(&m_id, ctors, forb);
+                let anchor_cond = extract_state_literal(anchor)
+                    .map(|st| format!("{m_id}_seen_{}", to_snake_case(&st)))
+                    .or_else(|| {
+                        let trimmed = anchor.trim();
+                        let id = to_snake_case(trimmed);
+                        history_monitors
+                            .get(&m.name)
+                            .is_some_and(|mons| mons.contains_key(&id))
+                            .then(|| format!("{m_id}_seen_{id}"))
+                    })
+                    .unwrap_or_else(|| quint_state_expr(&m_id, ctors, anchor));
                 let _ = writeln!(
                     out,
                     "  val inv_{inv_id} = not ({anchor_cond} and ({forb_q}))"
                 );
             } else {
-                let forb_q = quint_state_expr(&m_id, never_raw.as_str());
+                let forb_q = quint_state_expr(&m_id, ctors, never_raw.as_str());
                 let _ = writeln!(out, "  val inv_{inv_id} = not ({forb_q})");
             }
         }
 
         if let Some(ref always_raw) = inv.always {
-            let expr_q = quint_state_expr(&m_id, always_raw.as_str());
+            let expr_q = quint_state_expr(&m_id, ctors, always_raw.as_str());
             let _ = writeln!(out, "  val inv_{inv_id} = {expr_q}");
         }
 
         if let Some(ref prec) = inv.precedes {
             let before_id = to_snake_case(prec.before.as_str());
-            let target_str = escape_quint_str(prec.target.as_str());
-            let _ = writeln!(
-                out,
-                "  val inv_{inv_id} = ({m_id}_state == \"{target_str}\") implies {m_id}_seen_{before_id}"
-            );
+            if m.state_index.contains_key(prec.target.as_str()) {
+                let target_ctor = state_ctor(ctors, prec.target.as_str());
+                let _ = writeln!(
+                    out,
+                    "  val inv_{inv_id} = ({m_id}_state == {target_ctor}) implies {m_id}_seen_{before_id}"
+                );
+            } else {
+                let _ = writeln!(
+                    out,
+                    "  // Invariant `{}` (`precedes` with event target `{}`) requires action-level monitor in Quint",
+                    inv.id, prec.target
+                );
+            }
         }
 
         if let Some(ref ev) = inv.eventually {
-            let trig = escape_quint_str(ev.trigger.as_str());
-            let targ = escape_quint_str(ev.target.as_str());
-            let _ = writeln!(
-                out,
-                "  temporal prop_{inv_id} = always(({m_id}_state == \"{trig}\") implies eventually({m_id}_state == \"{targ}\"))"
-            );
+            if m.state_index.contains_key(ev.trigger.as_str())
+                && m.state_index.contains_key(ev.target.as_str())
+            {
+                let trig_ctor = state_ctor(ctors, ev.trigger.as_str());
+                let targ_ctor = state_ctor(ctors, ev.target.as_str());
+                let _ = writeln!(
+                    out,
+                    "  temporal prop_{inv_id} = always(({m_id}_state == {trig_ctor}) implies eventually({m_id}_state == {targ_ctor}))"
+                );
+            } else {
+                let _ = writeln!(
+                    out,
+                    "  // Temporal invariant `{}` (`{} -> {}`) uses non-state predicate/event",
+                    inv.id, ev.trigger, ev.target
+                );
+            }
         }
     }
 
@@ -5505,14 +6264,18 @@ fn extract_state_literal(expr: &str) -> Option<String> {
     }
 }
 
-fn quint_state_expr(m_id: &str, raw: &str) -> String {
+fn quint_state_expr(m_id: &str, ctors: &BTreeMap<String, String>, raw: &str) -> String {
     match parse_guard_expr(raw) {
-        Ok(ast) => format_quint_expr(m_id, &ast),
+        Ok(ast) => format_quint_expr(m_id, ctors, &ast),
         Err(_) => "true".to_string(),
     }
 }
 
-fn format_quint_expr(m_id: &str, expr: &GuardExpr) -> String {
+fn format_quint_expr(
+    m_id: &str,
+    ctors: &BTreeMap<String, String>,
+    expr: &GuardExpr,
+) -> String {
     match expr {
         GuardExpr::BoolLit(b) => b.to_string(),
         GuardExpr::Compare { lhs, op, rhs } => {
@@ -5524,10 +6287,12 @@ fn format_quint_expr(m_id: &str, expr: &GuardExpr) -> String {
                 CmpOp::Gt => ">",
                 CmpOp::Ge => ">=",
             };
+            let is_state_cmp = matches!(lhs, GuardAtom::Field(p) if p.is_state())
+                || matches!(rhs, GuardAtom::Field(p) if p.is_state());
             format!(
                 "({} {op_s} {})",
-                format_quint_atom(m_id, lhs),
-                format_quint_atom(m_id, rhs)
+                format_quint_atom(m_id, ctors, lhs, is_state_cmp),
+                format_quint_atom(m_id, ctors, rhs, is_state_cmp)
             )
         }
         GuardExpr::In {
@@ -5535,8 +6300,18 @@ fn format_quint_expr(m_id: &str, expr: &GuardExpr) -> String {
             items,
             negated,
         } => {
-            let lhs_s = format_quint_atom(m_id, lhs);
-            let set_items: Vec<String> = items.iter().map(format_quint_val).collect();
+            let is_state_lhs = matches!(lhs, GuardAtom::Field(p) if p.is_state());
+            let lhs_s = format_quint_atom(m_id, ctors, lhs, is_state_lhs);
+            let set_items: Vec<String> = items
+                .iter()
+                .map(|v| {
+                    if is_state_lhs && let GuardVal::Str(s) = v {
+                        state_ctor(ctors, s)
+                    } else {
+                        format_quint_val(v)
+                    }
+                })
+                .collect();
             let base = format!("Set({}).contains({lhs_s})", set_items.join(", "));
             if *negated {
                 format!("not ({base})")
@@ -5545,24 +6320,30 @@ fn format_quint_expr(m_id: &str, expr: &GuardExpr) -> String {
             }
         }
         GuardExpr::Defined { .. } | GuardExpr::Truthy(_) => "true".to_string(),
-        GuardExpr::Not(inner) => format!("not ({})", format_quint_expr(m_id, inner)),
+        GuardExpr::Not(inner) => format!("not ({})", format_quint_expr(m_id, ctors, inner)),
         GuardExpr::And(a, b) => format!(
             "({} and {})",
-            format_quint_expr(m_id, a),
-            format_quint_expr(m_id, b)
+            format_quint_expr(m_id, ctors, a),
+            format_quint_expr(m_id, ctors, b)
         ),
         GuardExpr::Or(a, b) => format!(
             "({} or {})",
-            format_quint_expr(m_id, a),
-            format_quint_expr(m_id, b)
+            format_quint_expr(m_id, ctors, a),
+            format_quint_expr(m_id, ctors, b)
         ),
     }
 }
 
-fn format_quint_atom(m_id: &str, atom: &GuardAtom) -> String {
+fn format_quint_atom(
+    m_id: &str,
+    ctors: &BTreeMap<String, String>,
+    atom: &GuardAtom,
+    as_state_ctor: bool,
+) -> String {
     match atom {
         GuardAtom::Field(p) if p.is_state() => format!("{m_id}_state"),
         GuardAtom::Field(p) => to_snake_case(&p.display_dotted()),
+        GuardAtom::Lit(GuardVal::Str(s)) if as_state_ctor => state_ctor(ctors, s),
         GuardAtom::Lit(v) => format_quint_val(v),
     }
 }

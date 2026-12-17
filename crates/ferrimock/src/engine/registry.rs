@@ -871,6 +871,18 @@ impl MockRegistry {
             .await
             .map_err(|e| crate::mp_err!("Failed to parse {}: {}", path.display(), e))?;
 
+        self.load_collection(collection, path).await
+    }
+
+    /// Load an already-parsed [`MockCollectionConfig`] associated with `path`.
+    ///
+    /// Avoids double-parsing when a caller needs to inspect the unlowered
+    /// collection configuration before registering it into this registry.
+    pub async fn load_collection(
+        &self,
+        collection: crate::config::MockCollectionConfig,
+        path: &std::path::Path,
+    ) -> crate::Result<usize> {
         // Only load if collection is enabled
         if !collection.enabled {
             return Ok(0);

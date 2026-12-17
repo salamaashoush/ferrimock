@@ -13,16 +13,19 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{Debug, Write as _};
-use std::hash::{DefaultHasher, Hash, Hasher};
+use std::hash::Hash;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use ferrimock::spec::infer::openapi::document::{Operation, OperationTable, Segment};
+use http::Method;
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as JsonValue, json};
 use tokio::sync::Barrier;
 
 use crate::report::CheckReport;
+use crate::schema_witness::{SchemaExpr, generate_witness};
 use crate::verdict::{
     CheckCategory, CheckConfig, CheckFinding, ConcreteRequest, Counterexample, DiagnosticSeverity,
     FindingVerdict, TraceStep,
@@ -193,12 +196,6 @@ enum PartitionSearchResult {
     Unknown { explored_states: usize },
 }
 
-fn hash_state<St: Hash>(state: &St) -> u64 {
-    let mut hasher = DefaultHasher::new();
-    state.hash(&mut hasher);
-    hasher.finish()
-}
-
 fn build_event_arena<I, O>(ops: &[&TimedOp<I, O>]) -> Vec<ArenaNode> {
     let m = ops.len();
     // (timestamp, kind: 0 = Call, 1 = Return, op_id, local_op_idx)
@@ -322,7 +319,7 @@ fn search_partition_wgl<S: SequentialSpec>(
     let mut arena = build_event_arena(ops);
     let mut current_state = spec.init();
     let mut linearized = LinearizedBits::new(ops.len());
-    let mut visited: FxHashSet<(LinearizedBits, u64)> = FxHashSet::default();
+    let mut visited: FxHashSet<(LinearizedBits, S::State)> = FxHashSet::default();
     let mut stack: Vec<SearchFrame<S::State>> = Vec::with_capacity(ops.len());
 
     let mut entry = arena.first().map_or(NONE_IDX, |n| n.next);
@@ -352,8 +349,7 @@ fn search_partition_wgl<S: SequentialSpec>(
             {
                 let mut next_bits = linearized.clone();
                 next_bits.set(node.op_idx);
-                let next_hash = hash_state(&next_state);
-                if visited.insert((next_bits.clone(), next_hash)) {
+                if visited.insert((next_bits.clone(), next_state.clone())) {
                     stack.push(SearchFrame {
                         call_node: entry,
                         saved_state: current_state,
@@ -392,19 +388,32 @@ fn search_partition_wgl<S: SequentialSpec>(
 /// 1. `candidate` (with `H[f]` kept) is `NonLinearizable`, AND
 /// 2. `candidate` without `H[f]` remains `Linearizable` (preventing spurious 1-op
 ///    "missing prerequisite" witnesses when dropping an essential setup write).
+///
+/// Respects a shared wall-clock `deadline` and treats `Unknown` conservatively
+/// (never skipping past a potentially failing prefix).
 fn minimize_failing_partition<S: SequentialSpec>(
     spec: &S,
     partition_ops: &[&TimedOp<S::Input, S::Output>],
     cfg: &LinearizabilityConfig,
+    deadline: Instant,
 ) -> Vec<usize> {
     if partition_ops.len() <= 1 {
         return (0..partition_ops.len()).collect();
     }
 
     let probe_budget = (cfg.step_budget / 4).clamp(10_000, 100_000);
-    let probe_timeout = (cfg.timeout_ms / 4).clamp(250, 1_500);
+    let probe_timeout_cap = (cfg.timeout_ms / 4).clamp(250, 1_500);
 
     let check_subset = |indices: &[usize]| -> PartitionSearchResult {
+        let now = Instant::now();
+        if now >= deadline {
+            return PartitionSearchResult::Unknown { explored_states: 0 };
+        }
+        let remaining_ms = u64::try_from(deadline.saturating_duration_since(now).as_millis())
+            .unwrap_or(u64::MAX);
+        if remaining_ms == 0 {
+            return PartitionSearchResult::Unknown { explored_states: 0 };
+        }
         let sub: Vec<&TimedOp<S::Input, S::Output>> = indices
             .iter()
             .filter_map(|&i| partition_ops.get(i).copied())
@@ -414,8 +423,8 @@ fn minimize_failing_partition<S: SequentialSpec>(
             spec,
             &sub,
             probe_budget,
-            probe_timeout,
-            Instant::now(),
+            remaining_ms.min(probe_timeout_cap),
+            now,
             &mut explored,
         )
     };
@@ -429,37 +438,47 @@ fn minimize_failing_partition<S: SequentialSpec>(
     });
 
     // Binary search for the smallest prefix `0..=fail_pos` that is NonLinearizable.
+    // On `Unknown`, stop conservatively and keep `hi` (guaranteed NonLinearizable).
     let mut lo = 0usize;
     let mut hi = time_order.len().saturating_sub(1);
     while lo < hi {
+        if Instant::now() >= deadline {
+            break;
+        }
         let mid = lo + (hi - lo) / 2;
-        if let Some(prefix) = time_order.get(..=mid)
-            && matches!(check_subset(prefix), PartitionSearchResult::NonLinearizable)
-        {
-            hi = mid;
+        if let Some(prefix) = time_order.get(..=mid) {
+            match check_subset(prefix) {
+                PartitionSearchResult::NonLinearizable => hi = mid,
+                PartitionSearchResult::Linearizable(_) => lo = mid + 1,
+                PartitionSearchResult::Unknown { .. } => break,
+            }
         } else {
-            lo = mid + 1;
+            break;
         }
     }
 
-    let Some(&trigger_idx) = time_order.get(lo) else {
+    let fail_pos = hi;
+    let Some(&trigger_idx) = time_order.get(fail_pos) else {
         return time_order;
     };
-    if lo == 0 {
+    if fail_pos == 0 {
         return vec![trigger_idx];
     }
 
-    // Run ddmin over `prefix_ops = time_order[..lo]` while keeping `trigger_idx` fixed
-    // and preserving that `prefix_ops` alone stays Linearizable.
-    // Furthermore, if removing some single culprit op from `prefix_ops` makes `trigger_idx`
-    // linearizable (e.g. removing an overwriting write or a conflicting monotonic read),
-    // preserve that property so we never drop prerequisite setup ops and manufacture a
-    // spurious "read from empty initial state" 1-op conflict.
-    let mut prefix_ops: Vec<usize> = time_order.get(..lo).unwrap_or(&[]).to_vec();
+    let mut prefix_ops: Vec<usize> = time_order.get(..fail_pos).unwrap_or(&[]).to_vec();
+
+    if Instant::now() >= deadline {
+        prefix_ops.push(trigger_idx);
+        prefix_ops.sort_unstable();
+        return prefix_ops;
+    }
 
     let has_single_culprit = |cand_prefix: &[usize]| -> bool {
         let mut without_one = Vec::with_capacity(cand_prefix.len());
         for skip in 0..cand_prefix.len() {
+            if Instant::now() >= deadline {
+                return false;
+            }
             without_one.clear();
             for (i, &op_idx) in cand_prefix.iter().enumerate() {
                 if i != skip {
@@ -480,6 +499,9 @@ fn minimize_failing_partition<S: SequentialSpec>(
     let require_culprit = has_single_culprit(&prefix_ops);
 
     let is_valid_minimal_candidate = |cand_prefix: &[usize]| -> bool {
+        if Instant::now() >= deadline {
+            return false;
+        }
         if !matches!(
             check_subset(cand_prefix),
             PartitionSearchResult::Linearizable(_)
@@ -508,7 +530,7 @@ fn minimize_failing_partition<S: SequentialSpec>(
     }
 
     let mut n = 2usize;
-    while prefix_ops.len() > 1 {
+    while prefix_ops.len() > 1 && Instant::now() < deadline {
         let parts = n.min(prefix_ops.len());
         let base = prefix_ops.len() / parts;
         let rem = prefix_ops.len() % parts;
@@ -526,6 +548,9 @@ fn minimize_failing_partition<S: SequentialSpec>(
 
         // Try keeping a single chunk of the prefix.
         for &(start, end) in &ranges {
+            if Instant::now() >= deadline {
+                break;
+            }
             if let Some(chunk) = prefix_ops.get(start..end)
                 && !chunk.is_empty()
                 && chunk.len() < prefix_ops.len()
@@ -537,12 +562,15 @@ fn minimize_failing_partition<S: SequentialSpec>(
                 break;
             }
         }
-        if reduced {
+        if reduced || Instant::now() >= deadline {
             continue;
         }
 
         // Try dropping a chunk of the prefix (complement).
         for &(start, end) in &ranges {
+            if Instant::now() >= deadline {
+                break;
+            }
             let mut comp = Vec::with_capacity(prefix_ops.len().saturating_sub(end - start));
             for (idx, &val) in prefix_ops.iter().enumerate() {
                 if idx < start || idx >= end {
@@ -716,7 +744,8 @@ pub fn check_linearizability<S: SequentialSpec>(
             }
             PartitionSearchResult::NonLinearizable => {
                 let part_label = spec.describe_partition(key);
-                let minimal_local = minimize_failing_partition(spec, part_ops, cfg);
+                let deadline = Instant::now() + Duration::from_millis(cfg.timeout_ms.max(250));
+                let minimal_local = minimize_failing_partition(spec, part_ops, cfg, deadline);
                 let minimal_refs: Vec<&TimedOp<S::Input, S::Output>> = minimal_local
                     .iter()
                     .filter_map(|&idx| part_ops.get(idx).copied())
@@ -1304,6 +1333,11 @@ impl<S: SequentialSpec> SequentialSpec for BoundedStalenessSpec<S> {
         } else {
             let (_, latest_snap) = state.history.last()?;
             let next_inner = self.inner.step(latest_snap, &input.inner, output)?;
+            // Only push a new snapshot / bump version when the underlying state actually changed,
+            // so failed/no-op writes (e.g. `PUT -> 404`) never evict valid lag snapshots!
+            if next_inner == *latest_snap {
+                return Some(state.clone());
+            }
             let next_ver = state.latest_version.saturating_add(1);
             let mut next = state.clone();
             next.history.push((next_ver, next_inner));
@@ -1689,31 +1723,282 @@ impl SequentialSpec for McpSessionSpec {
 // Active Concurrent HTTP Workload Driver
 // ============================================================================
 
-/// Drive concurrent `If-Match`/`ETag` CAS writers against `resource_url` and check
-/// linearizability against [`OptimisticCasSpec`].
-pub async fn check_cas_race_http(
+const DEFAULT_WITNESS_MAX_STATES: usize = 4_096;
+
+enum HttpProbeStatus {
+    Checked {
+        outcome: LinearizabilityOutcome,
+        requests: FxHashMap<u32, ConcreteRequest>,
+    },
+    Unusable(String),
+}
+
+struct DiscoveredCasTarget {
+    resource_url: String,
+    create_url: Option<String>,
+    create_payload: Option<JsonValue>,
+    update_payload: JsonValue,
+    item_template: Option<String>,
+}
+
+struct DiscoveredCollectionTarget {
+    collection_url: String,
+    create_payload: JsonValue,
+    update_payload: JsonValue,
+}
+
+fn synthesize_op_payload(
+    op: &Operation,
+    table: &OperationTable,
+    fallback: JsonValue,
+) -> JsonValue {
+    let schema_ref = op
+        .request_content_types
+        .iter()
+        .find_map(|m| m.schema.as_ref())
+        .or(op.request_body.as_ref());
+    if let Some(sref) = schema_ref
+        && let Ok(expr) = SchemaExpr::from_schema_ref(sref, &table.schemas)
+        && let Ok(Some(witness)) = generate_witness(&expr, DEFAULT_WITNESS_MAX_STATES)
+    {
+        return witness;
+    }
+    fallback
+}
+
+fn synthesize_path_for_op(op: &Operation, table: &OperationTable) -> String {
+    let mut parts = Vec::with_capacity(op.segments.len());
+    for seg in &op.segments {
+        match seg {
+            Segment::Literal(lit) => parts.push(lit.to_string()),
+            Segment::Param(name) => {
+                let sample = op
+                    .parameter(name.as_str())
+                    .and_then(|p| p.schema.as_ref())
+                    .and_then(|sref| SchemaExpr::from_schema_ref(sref, &table.schemas).ok())
+                    .and_then(|expr| generate_witness(&expr, DEFAULT_WITNESS_MAX_STATES).ok())
+                    .flatten()
+                    .and_then(|v| match v {
+                        JsonValue::String(s) if !s.is_empty() && !s.contains('/') => Some(s),
+                        JsonValue::Number(n) => Some(n.to_string()),
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| "1".to_string());
+                parts.push(sample);
+            }
+        }
+    }
+    format!("/{}", parts.join("/"))
+}
+
+fn parent_collection_path(op: &Operation) -> Option<String> {
+    if !op.addresses_item() || op.segments.is_empty() {
+        return None;
+    }
+    let parent_segs: Vec<String> = op
+        .segments
+        .iter()
+        .take(op.segments.len().saturating_sub(1))
+        .map(|seg| match seg {
+            Segment::Literal(l) => l.to_string(),
+            Segment::Param(p) => format!("{{{p}}}"),
+        })
+        .collect();
+    Some(format!("/{}", parent_segs.join("/")))
+}
+
+fn discover_http_targets(
+    base_url: &str,
+    openapi_tables: &[Arc<OperationTable>],
+) -> (
+    Vec<DiscoveredCasTarget>,
+    Vec<DiscoveredCollectionTarget>,
+    Vec<DiscoveredCollectionTarget>,
+) {
+    let trimmed = base_url.trim_end_matches('/');
+    let mut cas_targets: Vec<DiscoveredCasTarget> = Vec::new();
+    let mut idem_targets: Vec<DiscoveredCollectionTarget> = Vec::new();
+    let mut crud_targets: Vec<DiscoveredCollectionTarget> = Vec::new();
+
+    // Index operations across OpenAPI tables by normalized path template.
+    let mut posts_by_path: BTreeMap<String, (&Operation, &OperationTable)> = BTreeMap::new();
+    let mut gets_by_path: BTreeMap<String, (&Operation, &OperationTable)> = BTreeMap::new();
+    let mut puts_by_path: BTreeMap<String, (&Operation, &OperationTable)> = BTreeMap::new();
+
+    for table in openapi_tables {
+        for op in &table.operations {
+            let path = if op.path.starts_with('/') {
+                op.path.to_string()
+            } else {
+                format!("/{}", op.path)
+            };
+            if op.method == Method::POST {
+                posts_by_path.entry(path).or_insert((op, table.as_ref()));
+            } else if op.method == Method::GET {
+                gets_by_path.entry(path).or_insert((op, table.as_ref()));
+            } else if op.method == Method::PUT || op.method == Method::PATCH {
+                puts_by_path.entry(path).or_insert((op, table.as_ref()));
+            }
+        }
+    }
+
+    // 1. Discover CAS targets: any PUT/PATCH route (preferring those with matching GET).
+    for (put_path, (put_op, put_table)) in &puts_by_path {
+        let update_payload =
+            synthesize_op_payload(put_op, put_table, json!({ "value": "cas-probe" }));
+        let parent = parent_collection_path(put_op);
+        let (create_url, create_payload) = parent
+            .as_ref()
+            .and_then(|p| posts_by_path.get(p))
+            .map_or((None, None), |(post_op, post_table)| {
+                let col_path = synthesize_path_for_op(post_op, post_table);
+                let payload =
+                    synthesize_op_payload(post_op, post_table, json!({ "value": "cas-init" }));
+                (Some(format!("{trimmed}{col_path}")), Some(payload))
+            });
+        let concrete_path = synthesize_path_for_op(put_op, put_table);
+        let item_template = if put_op.addresses_item() {
+            Some(put_path.clone())
+        } else {
+            None
+        };
+        cas_targets.push(DiscoveredCasTarget {
+            resource_url: format!("{trimmed}{concrete_path}"),
+            create_url,
+            create_payload,
+            update_payload,
+            item_template,
+        });
+    }
+
+    // 2. Discover Idempotency & CRUD targets from POST operations.
+    for (post_path, (post_op, post_table)) in &posts_by_path {
+        let col_path = synthesize_path_for_op(post_op, post_table);
+        let collection_url = format!("{trimmed}{col_path}");
+        let create_payload = synthesize_op_payload(
+            post_op,
+            post_table,
+            json!({ "name": "idempotency-probe", "value": "init" }),
+        );
+        let matching_put = puts_by_path.iter().find_map(|(_, (put_op, put_table))| {
+            (parent_collection_path(put_op).as_deref() == Some(post_path.as_str()))
+                .then(|| synthesize_op_payload(put_op, put_table, create_payload.clone()))
+        });
+        let update_payload = matching_put.unwrap_or_else(|| create_payload.clone());
+
+        idem_targets.push(DiscoveredCollectionTarget {
+            collection_url: collection_url.clone(),
+            create_payload: create_payload.clone(),
+            update_payload: update_payload.clone(),
+        });
+
+        let has_item_get = gets_by_path.values().any(|(get_op, _)| {
+            parent_collection_path(get_op).as_deref() == Some(post_path.as_str())
+        });
+        if has_item_get || !post_op.addresses_item() {
+            crud_targets.push(DiscoveredCollectionTarget {
+                collection_url,
+                create_payload,
+                update_payload,
+            });
+        }
+    }
+
+    // Fallback routes when no OpenAPI operations were provided.
+    if openapi_tables.is_empty() {
+        for url in [trimmed.to_string(), format!("{trimmed}/items/1")] {
+            cas_targets.push(DiscoveredCasTarget {
+                resource_url: url,
+                create_url: None,
+                create_payload: None,
+                update_payload: json!({ "value": "v-0", "writer": 0 }),
+                item_template: None,
+            });
+        }
+        for url in [
+            trimmed.to_string(),
+            format!("{trimmed}/orders"),
+            format!("{trimmed}/items"),
+        ] {
+            idem_targets.push(DiscoveredCollectionTarget {
+                collection_url: url,
+                create_payload: json!({ "name": "idempotency-probe", "amount": 42 }),
+                update_payload: json!({ "value": "v-0" }),
+            });
+        }
+        for url in [trimmed.to_string(), format!("{trimmed}/items")] {
+            crud_targets.push(DiscoveredCollectionTarget {
+                collection_url: url,
+                create_payload: json!({ "value": "init" }),
+                update_payload: json!({ "value": "v-0" }),
+            });
+        }
+    }
+
+    (cas_targets, idem_targets, crud_targets)
+}
+
+fn mutate_payload_for_worker(base: &JsonValue, idx: usize) -> JsonValue {
+    let mut next = base.clone();
+    if let Some(obj) = next.as_object_mut() {
+        if let Some(v) = obj.get_mut("value")
+            && v.is_string()
+        {
+            *v = JsonValue::String(format!("v-{idx}"));
+            return next;
+        }
+        if let Some(v) = obj.get_mut("name")
+            && v.is_string()
+        {
+            *v = JsonValue::String(format!("v-{idx}"));
+            return next;
+        }
+        // Mutate first string field if present, else add writer marker if base is generic.
+        for (_, val) in obj.iter_mut() {
+            if val.is_string() {
+                *val = JsonValue::String(format!("v-{idx}"));
+                return next;
+            }
+        }
+    }
+    next
+}
+
+fn extract_tracked_value(body: &JsonValue) -> Option<String> {
+    let obj = body.as_object()?;
+    for key in ["value", "name", "title", "status"] {
+        if let Some(s) = obj.get(key).and_then(JsonValue::as_str) {
+            return Some(s.to_string());
+        }
+    }
+    None
+}
+
+async fn check_cas_race_http_detailed(
     resource_url: &str,
+    base_payload: &JsonValue,
+    auth_header: Option<&str>,
     concurrency: usize,
     cfg: &LinearizabilityConfig,
-) -> LinearizabilityOutcome {
+) -> HttpProbeStatus {
     let workers = concurrency.max(2);
     let timeout = Duration::from_millis(cfg.timeout_ms.clamp(500, 10_000));
     let Ok(client) = reqwest::Client::builder().timeout(timeout).build() else {
-        return LinearizabilityOutcome::Unknown {
-            explored_states: 0,
-            elapsed_ms: 0,
-        };
+        return HttpProbeStatus::Unusable("failed to build HTTP client".to_string());
     };
 
-    let Ok(initial_resp) = client.get(resource_url).send().await else {
-        return LinearizabilityOutcome::Linearizable {
-            witness_order: Vec::new(),
-        };
+    let mut init_req = client.get(resource_url);
+    if let Some(auth) = auth_header {
+        init_req = init_req.header(http::header::AUTHORIZATION, auth);
+    }
+    let Ok(initial_resp) = init_req.send().await else {
+        return HttpProbeStatus::Unusable(format!("GET {resource_url} transport failed"));
     };
-    if !initial_resp.status().is_success() {
-        return LinearizabilityOutcome::Linearizable {
-            witness_order: Vec::new(),
-        };
+    let init_status = initial_resp.status().as_u16();
+    if !(200..300).contains(&init_status) {
+        return HttpProbeStatus::Unusable(format!(
+            "GET {resource_url} returned HTTP {init_status}"
+        ));
     }
     let Some(initial_etag) = initial_resp
         .headers()
@@ -1721,9 +2006,7 @@ pub async fn check_cas_race_http(
         .and_then(|v| v.to_str().ok())
         .map(str::to_string)
     else {
-        return LinearizabilityOutcome::Linearizable {
-            witness_order: Vec::new(),
-        };
+        return HttpProbeStatus::Unusable(format!("GET {resource_url} did not return an ETag"));
     };
 
     let origin = Instant::now();
@@ -1734,17 +2017,26 @@ pub async fn check_cas_race_http(
         let client_c = client.clone();
         let url_c = resource_url.to_string();
         let etag_c = initial_etag.clone();
+        let auth_c = auth_header.map(str::to_string);
+        let body = mutate_payload_for_worker(base_payload, idx);
         let barrier_c = Arc::clone(&barrier);
         handles.push(tokio::spawn(async move {
             barrier_c.wait().await;
             let call_ns = u64::try_from(origin.elapsed().as_nanos()).unwrap_or(u64::MAX);
-            let body = json!({ "value": format!("v-{idx}"), "writer": idx });
-            let resp = client_c
+            let body_str = body.to_string();
+            let mut req_builder = client_c
                 .put(&url_c)
                 .header(http::header::IF_MATCH, &etag_c)
-                .json(&body)
-                .send()
-                .await;
+                .header(http::header::CONTENT_TYPE, "application/json");
+            let mut req_headers = vec![
+                ("if-match".to_string(), etag_c.clone()),
+                ("content-type".to_string(), "application/json".to_string()),
+            ];
+            if let Some(ref auth) = auth_c {
+                req_builder = req_builder.header(http::header::AUTHORIZATION, auth);
+                req_headers.push(("authorization".to_string(), auth.clone()));
+            }
+            let resp = req_builder.body(body_str.clone()).send().await;
             let ret_ns = u64::try_from(origin.elapsed().as_nanos()).unwrap_or(u64::MAX);
 
             let (status, resp_etag) = match resp {
@@ -1762,7 +2054,14 @@ pub async fn check_cas_race_http(
 
             let op_id = u32::try_from(idx + 1).unwrap_or(u32::MAX);
             let client_id = u16::try_from(idx + 1).unwrap_or(u16::MAX);
-            TimedOp {
+            let concrete = ConcreteRequest {
+                method: "PUT".to_string(),
+                url: url_c.clone(),
+                host: None,
+                headers: req_headers,
+                body: Some(body_str),
+            };
+            let timed = TimedOp {
                 op_id,
                 client_id,
                 call_ns,
@@ -1777,39 +2076,65 @@ pub async fn check_cas_race_http(
                     status,
                     etag: resp_etag,
                 },
-            }
+            };
+            (timed, concrete)
         }));
     }
 
     let mut ops = Vec::with_capacity(workers);
+    let mut requests = FxHashMap::default();
     for handle in handles {
-        if let Ok(op) = handle.await {
+        if let Ok((op, req)) = handle.await {
+            if matches!(op.output.status, 401 | 404 | 405) {
+                continue;
+            }
+            requests.insert(op.op_id, req);
             ops.push(op);
         }
     }
 
+    if ops.is_empty() {
+        return HttpProbeStatus::Unusable(format!(
+            "all concurrent PUT requests to {resource_url} returned 401/404/405"
+        ));
+    }
+
     let spec = OptimisticCasSpec::with_initial_etag(initial_etag);
-    check_linearizability(&spec, &ops, cfg)
+    let outcome = check_linearizability(&spec, &ops, cfg);
+    HttpProbeStatus::Checked { outcome, requests }
 }
 
-/// Drive concurrent `POST` requests sharing the same `Idempotency-Key` and payload
-/// against `collection_url` and check linearizability against [`IdempotencySpec`].
-pub async fn check_idempotency_race_http(
-    collection_url: &str,
+/// Drive concurrent `If-Match`/`ETag` CAS writers against `resource_url` and check
+/// linearizability against [`OptimisticCasSpec`].
+pub async fn check_cas_race_http(
+    resource_url: &str,
     concurrency: usize,
     cfg: &LinearizabilityConfig,
 ) -> LinearizabilityOutcome {
+    let base_payload = json!({ "value": "v-0", "writer": 0 });
+    match check_cas_race_http_detailed(resource_url, &base_payload, None, concurrency, cfg).await {
+        HttpProbeStatus::Checked { outcome, .. } => outcome,
+        HttpProbeStatus::Unusable(_) => LinearizabilityOutcome::Unknown {
+            explored_states: 0,
+            elapsed_ms: 0,
+        },
+    }
+}
+
+async fn check_idempotency_race_http_detailed(
+    collection_url: &str,
+    payload: &JsonValue,
+    auth_header: Option<&str>,
+    concurrency: usize,
+    cfg: &LinearizabilityConfig,
+) -> HttpProbeStatus {
     let workers = concurrency.max(2);
     let timeout = Duration::from_millis(cfg.timeout_ms.clamp(500, 10_000));
     let Ok(client) = reqwest::Client::builder().timeout(timeout).build() else {
-        return LinearizabilityOutcome::Unknown {
-            explored_states: 0,
-            elapsed_ms: 0,
-        };
+        return HttpProbeStatus::Unusable("failed to build HTTP client".to_string());
     };
 
     let idem_key = format!("ferrimock-lin-{}", uuid::Uuid::new_v4());
-    let payload = json!({ "name": "idempotency-probe", "amount": 42 });
     let payload_hash = 0x1DE0_C0DEu64;
 
     let origin = Instant::now();
@@ -1821,17 +2146,26 @@ pub async fn check_idempotency_race_http(
         let url_c = collection_url.to_string();
         let key_c = idem_key.clone();
         let payload_c = payload.clone();
+        let auth_c = auth_header.map(str::to_string);
         let barrier_c = Arc::clone(&barrier);
 
         handles.push(tokio::spawn(async move {
             barrier_c.wait().await;
             let call_ns = u64::try_from(origin.elapsed().as_nanos()).unwrap_or(u64::MAX);
-            let resp = client_c
+            let body_str = payload_c.to_string();
+            let mut req_builder = client_c
                 .post(&url_c)
                 .header("Idempotency-Key", &key_c)
-                .json(&payload_c)
-                .send()
-                .await;
+                .header(http::header::CONTENT_TYPE, "application/json");
+            let mut req_headers = vec![
+                ("idempotency-key".to_string(), key_c.clone()),
+                ("content-type".to_string(), "application/json".to_string()),
+            ];
+            if let Some(ref auth) = auth_c {
+                req_builder = req_builder.header(http::header::AUTHORIZATION, auth);
+                req_headers.push(("authorization".to_string(), auth.clone()));
+            }
+            let resp = req_builder.body(body_str.clone()).send().await;
             let ret_ns = u64::try_from(origin.elapsed().as_nanos()).unwrap_or(u64::MAX);
 
             let (status, resource_id) = match resp {
@@ -1846,7 +2180,14 @@ pub async fn check_idempotency_race_http(
 
             let op_id = u32::try_from(idx + 1).unwrap_or(u32::MAX);
             let client_id = u16::try_from(idx + 1).unwrap_or(u16::MAX);
-            TimedOp {
+            let concrete = ConcreteRequest {
+                method: "POST".to_string(),
+                url: url_c.clone(),
+                host: None,
+                headers: req_headers,
+                body: Some(body_str),
+            };
+            let timed = TimedOp {
                 op_id,
                 client_id,
                 call_ns,
@@ -1860,68 +2201,129 @@ pub async fn check_idempotency_race_http(
                     status,
                     resource_id,
                 },
-            }
+            };
+            (timed, concrete)
         }));
     }
 
     let mut ops = Vec::with_capacity(workers);
+    let mut requests = FxHashMap::default();
+    let mut created_ids: BTreeSet<String> = BTreeSet::new();
+
     for handle in handles {
-        if let Ok(op) = handle.await {
-            // Skip endpoint if server does not implement POST (404/405).
-            if op.output.status == 404 || op.output.status == 405 {
-                return LinearizabilityOutcome::Linearizable {
-                    witness_order: Vec::new(),
-                };
+        if let Ok((op, req)) = handle.await {
+            if (200..300).contains(&op.output.status)
+                && let Some(ref id) = op.output.resource_id
+            {
+                created_ids.insert(id.clone());
             }
+            if matches!(op.output.status, 401 | 404 | 405) {
+                continue;
+            }
+            requests.insert(op.op_id, req);
             ops.push(op);
         }
     }
 
-    check_linearizability(&IdempotencySpec, &ops, cfg)
+    // Best-effort cleanup of resources created during the idempotency race.
+    let col_base = collection_url.trim_end_matches('/');
+    for id in created_ids {
+        let del_url = format!("{col_base}/{id}");
+        let mut del_req = client.delete(&del_url);
+        if let Some(auth) = auth_header {
+            del_req = del_req.header(http::header::AUTHORIZATION, auth);
+        }
+        let _ = del_req.send().await;
+    }
+
+    if ops.is_empty() {
+        return HttpProbeStatus::Unusable(format!(
+            "POST {collection_url} returned 401/404/405 for all concurrent requests"
+        ));
+    }
+
+    let outcome = check_linearizability(&IdempotencySpec, &ops, cfg);
+    HttpProbeStatus::Checked { outcome, requests }
 }
 
-/// Drive concurrent `CREATE -> (PUT / GET / DELETE)` operations on `collection_url`
-/// and check linearizability against [`CrudSpec`].
-pub async fn check_crud_race_http(
+/// Drive concurrent `POST` requests sharing the same `Idempotency-Key` and payload
+/// against `collection_url` and check linearizability against [`IdempotencySpec`].
+pub async fn check_idempotency_race_http(
     collection_url: &str,
     concurrency: usize,
     cfg: &LinearizabilityConfig,
 ) -> LinearizabilityOutcome {
+    let payload = json!({ "name": "idempotency-probe", "amount": 42 });
+    match check_idempotency_race_http_detailed(collection_url, &payload, None, concurrency, cfg)
+        .await
+    {
+        HttpProbeStatus::Checked { outcome, .. } => outcome,
+        HttpProbeStatus::Unusable(_) => LinearizabilityOutcome::Unknown {
+            explored_states: 0,
+            elapsed_ms: 0,
+        },
+    }
+}
+
+async fn check_crud_race_http_detailed(
+    collection_url: &str,
+    create_payload: &JsonValue,
+    update_payload: &JsonValue,
+    auth_header: Option<&str>,
+    concurrency: usize,
+    cfg: &LinearizabilityConfig,
+) -> HttpProbeStatus {
     let workers = concurrency.max(2);
     let timeout = Duration::from_millis(cfg.timeout_ms.clamp(500, 10_000));
     let Ok(client) = reqwest::Client::builder().timeout(timeout).build() else {
-        return LinearizabilityOutcome::Unknown {
-            explored_states: 0,
-            elapsed_ms: 0,
-        };
+        return HttpProbeStatus::Unusable("failed to build HTTP client".to_string());
     };
 
     let origin = Instant::now();
     let create_call = u64::try_from(origin.elapsed().as_nanos()).unwrap_or(u64::MAX);
-    let Ok(create_resp) = client
+    let create_body_str = create_payload.to_string();
+    let mut create_builder = client
         .post(collection_url)
-        .json(&json!({ "value": "init" }))
-        .send()
-        .await
-    else {
-        return LinearizabilityOutcome::Linearizable {
-            witness_order: Vec::new(),
-        };
+        .header(http::header::CONTENT_TYPE, "application/json");
+    let mut create_headers = vec![("content-type".to_string(), "application/json".to_string())];
+    if let Some(auth) = auth_header {
+        create_builder = create_builder.header(http::header::AUTHORIZATION, auth);
+        create_headers.push(("authorization".to_string(), auth.to_string()));
+    }
+    let Ok(create_resp) = create_builder.body(create_body_str.clone()).send().await else {
+        return HttpProbeStatus::Unusable(format!("POST {collection_url} transport failed"));
     };
     let create_ret = u64::try_from(origin.elapsed().as_nanos()).unwrap_or(u64::MAX);
     let create_status = create_resp.status().as_u16();
     if !(200..300).contains(&create_status) {
-        return LinearizabilityOutcome::Linearizable {
-            witness_order: Vec::new(),
-        };
+        return HttpProbeStatus::Unusable(format!(
+            "POST {collection_url} returned HTTP {create_status}"
+        ));
     }
     let body_json = create_resp.json::<JsonValue>().await.ok();
     let Some(res_id) = body_json.as_ref().and_then(extract_json_id) else {
-        return LinearizabilityOutcome::Linearizable {
-            witness_order: Vec::new(),
-        };
+        return HttpProbeStatus::Unusable(format!(
+            "POST {collection_url} response did not contain an identifiable resource ID"
+        ));
     };
     let item_url = format!("{}/{res_id}", collection_url.trim_end_matches('/'));
+    let initial_val = body_json
+        .as_ref()
+        .and_then(extract_tracked_value)
+        .or_else(|| extract_tracked_value(create_payload))
+        .unwrap_or_else(|| "init".to_string());
+
+    let mut requests: FxHashMap<u32, ConcreteRequest> = FxHashMap::default();
+    requests.insert(
+        1,
+        ConcreteRequest {
+            method: "POST".to_string(),
+            url: collection_url.to_string(),
+            host: None,
+            headers: create_headers,
+            body: Some(create_body_str),
+        },
+    );
 
     let mut ops: Vec<TimedOp<CrudOp, CrudResp>> = vec![TimedOp {
         op_id: 1,
@@ -1931,15 +2333,11 @@ pub async fn check_crud_race_http(
         input: CrudOp::Create {
             entity: "item".to_string(),
             key: res_id.clone(),
-            value: "init".to_string(),
+            value: initial_val.clone(),
         },
         output: CrudResp {
             status: create_status,
-            value: body_json
-                .as_ref()
-                .and_then(|v| v.get("value"))
-                .and_then(JsonValue::as_str)
-                .map(str::to_string),
+            value: body_json.as_ref().and_then(extract_tracked_value),
         },
     }];
 
@@ -1950,21 +2348,51 @@ pub async fn check_crud_race_http(
         let client_c = client.clone();
         let url_c = item_url.clone();
         let key_c = res_id.clone();
+        let auth_c = auth_header.map(str::to_string);
+        let upd_body = mutate_payload_for_worker(update_payload, idx);
         let barrier_c = Arc::clone(&barrier);
 
         handles.push(tokio::spawn(async move {
             barrier_c.wait().await;
             let call_ns = u64::try_from(origin.elapsed().as_nanos()).unwrap_or(u64::MAX);
             let is_write = idx % 2 == 0;
-            let new_val = format!("v-{idx}");
-            let resp = if is_write {
-                client_c
+            let new_val = extract_tracked_value(&upd_body)
+                .unwrap_or_else(|| format!("v-{idx}"));
+            let (resp, concrete) = if is_write {
+                let body_str = upd_body.to_string();
+                let mut builder = client_c
                     .put(&url_c)
-                    .json(&json!({ "value": &new_val }))
-                    .send()
-                    .await
+                    .header(http::header::CONTENT_TYPE, "application/json");
+                let mut hdrs = vec![("content-type".to_string(), "application/json".to_string())];
+                if let Some(ref auth) = auth_c {
+                    builder = builder.header(http::header::AUTHORIZATION, auth);
+                    hdrs.push(("authorization".to_string(), auth.clone()));
+                }
+                let r = builder.body(body_str.clone()).send().await;
+                let c = ConcreteRequest {
+                    method: "PUT".to_string(),
+                    url: url_c.clone(),
+                    host: None,
+                    headers: hdrs,
+                    body: Some(body_str),
+                };
+                (r, c)
             } else {
-                client_c.get(&url_c).send().await
+                let mut builder = client_c.get(&url_c);
+                let mut hdrs = Vec::new();
+                if let Some(ref auth) = auth_c {
+                    builder = builder.header(http::header::AUTHORIZATION, auth);
+                    hdrs.push(("authorization".to_string(), auth.clone()));
+                }
+                let r = builder.send().await;
+                let c = ConcreteRequest {
+                    method: "GET".to_string(),
+                    url: url_c.clone(),
+                    host: None,
+                    headers: hdrs,
+                    body: None,
+                };
+                (r, c)
             };
             let ret_ns = u64::try_from(origin.elapsed().as_nanos()).unwrap_or(u64::MAX);
 
@@ -1975,7 +2403,7 @@ pub async fn check_crud_race_http(
                         .json::<JsonValue>()
                         .await
                         .ok()
-                        .and_then(|j| j.get("value").and_then(JsonValue::as_str).map(str::to_string));
+                        .and_then(|j| extract_tracked_value(&j));
                     (st, val)
                 }
                 Err(_) => (599, None),
@@ -1995,7 +2423,7 @@ pub async fn check_crud_race_http(
             };
             let op_id = u32::try_from(idx + 2).unwrap_or(u32::MAX);
             let client_id = u16::try_from(idx + 1).unwrap_or(u16::MAX);
-            TimedOp {
+            let timed = TimedOp {
                 op_id,
                 client_id,
                 call_ns,
@@ -2005,25 +2433,43 @@ pub async fn check_crud_race_http(
                     status,
                     value: observed_val,
                 },
-            }
+            };
+            (timed, concrete)
         }));
     }
 
     for handle in handles {
-        if let Ok(op) = handle.await
+        if let Ok((op, req)) = handle.await
             && op.output.status != 405
         {
+            requests.insert(op.op_id, req);
             ops.push(op);
         }
     }
 
     // Delete and follow with a read to verify no Use-After-Free resurrection.
     let del_call = u64::try_from(origin.elapsed().as_nanos()).unwrap_or(u64::MAX);
-    if let Ok(del_resp) = client.delete(&item_url).send().await {
+    let mut del_builder = client.delete(&item_url);
+    let mut del_hdrs = Vec::new();
+    if let Some(auth) = auth_header {
+        del_builder = del_builder.header(http::header::AUTHORIZATION, auth);
+        del_hdrs.push(("authorization".to_string(), auth.to_string()));
+    }
+    if let Ok(del_resp) = del_builder.send().await {
         let del_ret = u64::try_from(origin.elapsed().as_nanos()).unwrap_or(u64::MAX);
         let del_status = del_resp.status().as_u16();
         if del_status != 405 {
             let next_id = u32::try_from(ops.len() + 1).unwrap_or(u32::MAX);
+            requests.insert(
+                next_id,
+                ConcreteRequest {
+                    method: "DELETE".to_string(),
+                    url: item_url.clone(),
+                    host: None,
+                    headers: del_hdrs.clone(),
+                    body: None,
+                },
+            );
             ops.push(TimedOp {
                 op_id: next_id,
                 client_id: 0,
@@ -2041,15 +2487,29 @@ pub async fn check_crud_race_http(
 
             if (200..300).contains(&del_status) {
                 let get_call = u64::try_from(origin.elapsed().as_nanos()).unwrap_or(u64::MAX);
-                if let Ok(get_resp) = client.get(&item_url).send().await {
+                let mut get_builder = client.get(&item_url);
+                if let Some(auth) = auth_header {
+                    get_builder = get_builder.header(http::header::AUTHORIZATION, auth);
+                }
+                if let Ok(get_resp) = get_builder.send().await {
                     let get_ret = u64::try_from(origin.elapsed().as_nanos()).unwrap_or(u64::MAX);
                     let get_status = get_resp.status().as_u16();
                     let observed_val = get_resp
                         .json::<JsonValue>()
                         .await
                         .ok()
-                        .and_then(|j| j.get("value").and_then(JsonValue::as_str).map(str::to_string));
+                        .and_then(|j| extract_tracked_value(&j));
                     let next_id2 = u32::try_from(ops.len() + 1).unwrap_or(u32::MAX);
+                    requests.insert(
+                        next_id2,
+                        ConcreteRequest {
+                            method: "GET".to_string(),
+                            url: item_url,
+                            host: None,
+                            headers: del_hdrs,
+                            body: None,
+                        },
+                    );
                     ops.push(TimedOp {
                         op_id: next_id2,
                         client_id: 0,
@@ -2069,17 +2529,63 @@ pub async fn check_crud_race_http(
         }
     }
 
-    check_linearizability(&CrudSpec, &ops, cfg)
+    let outcome = check_linearizability(&CrudSpec, &ops, cfg);
+    HttpProbeStatus::Checked { outcome, requests }
+}
+
+/// Drive concurrent `CREATE -> (PUT / GET / DELETE)` operations on `collection_url`
+/// and check linearizability against [`CrudSpec`].
+pub async fn check_crud_race_http(
+    collection_url: &str,
+    concurrency: usize,
+    cfg: &LinearizabilityConfig,
+) -> LinearizabilityOutcome {
+    let create_payload = json!({ "value": "init" });
+    let update_payload = json!({ "value": "v-0" });
+    match check_crud_race_http_detailed(
+        collection_url,
+        &create_payload,
+        &update_payload,
+        None,
+        concurrency,
+        cfg,
+    )
+    .await
+    {
+        HttpProbeStatus::Checked { outcome, .. } => outcome,
+        HttpProbeStatus::Unusable(_) => LinearizabilityOutcome::Unknown {
+            explored_states: 0,
+            elapsed_ms: 0,
+        },
+    }
 }
 
 /// Active concurrent HTTP protocol-law driver.
 ///
-/// Drives concurrent `If-Match`/`ETag` CAS races, `Idempotency-Key` creation races,
-/// and concurrent CRUD read/write/delete histories against `base_url` and checks
-/// every recorded timed history with [`check_linearizability`].
+/// Drives concurrent `If-Match`/`ETag` CAS races (`V080`), `Idempotency-Key`
+/// creation races (`V081`), and concurrent CRUD read/write/delete histories
+/// (`V082`) against `base_url`. Delegates to
+/// [`run_concurrent_protocol_checks_with_context`] with no OpenAPI tables or
+/// `Authorization` header.
 pub async fn run_concurrent_protocol_checks(
     base_url: &str,
     concurrency: usize,
+    cfg: &LinearizabilityConfig,
+) -> CheckReport {
+    run_concurrent_protocol_checks_with_context(base_url, concurrency, &[], None, cfg).await
+}
+
+/// OpenAPI- and auth-aware active concurrent HTTP protocol-law driver.
+///
+/// Discovers real CRUD/PUT/POST endpoints and request schemas from
+/// `openapi_tables`, passes `auth_header` as `Authorization` when present,
+/// cleans up created resources, and emits `FindingVerdict::Unchecked` when a
+/// protocol probe receives zero usable responses.
+pub async fn run_concurrent_protocol_checks_with_context(
+    base_url: &str,
+    concurrency: usize,
+    openapi_tables: &[Arc<OperationTable>],
+    auth_header: Option<&str>,
     cfg: &LinearizabilityConfig,
 ) -> CheckReport {
     let start = Instant::now();
@@ -2087,143 +2593,270 @@ pub async fn run_concurrent_protocol_checks(
     let mut findings: Vec<CheckFinding> = Vec::new();
     let mut bounded_ok_count = 0usize;
 
-    // 1. Optimistic CAS (`If-Match` / `ETag`) race on `base_url` (or `{base_url}/items/1`).
-    let cas_candidates = [trimmed.to_string(), format!("{trimmed}/items/1")];
-    for candidate in &cas_candidates {
-        let outcome = check_cas_race_http(candidate, concurrency, cfg).await;
-        match outcome {
-            LinearizabilityOutcome::Linearizable { ref witness_order } if !witness_order.is_empty() => {
-                bounded_ok_count += 1;
+    let (cas_targets, idem_targets, crud_targets) = discover_http_targets(trimmed, openapi_tables);
+    let timeout = Duration::from_millis(cfg.timeout_ms.clamp(500, 10_000));
+    let cleanup_client = reqwest::Client::builder().timeout(timeout).build().ok();
+
+    // 1. Optimistic CAS (`If-Match` / `ETag`) race -> V080 / cas-linearizability
+    let mut cas_checked = false;
+    let mut cas_last_reason = String::from("no candidate CAS endpoint discovered");
+    for target in &cas_targets {
+        // Optionally create a fresh resource when OpenAPI specifies a parent POST collection.
+        let mut target_url = target.resource_url.clone();
+        let mut created_for_cas: Option<String> = None;
+
+        if let (Some(create_url), Some(create_payload), Some(client)) = (
+            target.create_url.as_deref(),
+            target.create_payload.as_ref(),
+            cleanup_client.as_ref(),
+        ) {
+            let mut req = client.post(create_url).json(create_payload);
+            if let Some(auth) = auth_header {
+                req = req.header(http::header::AUTHORIZATION, auth);
+            }
+            if let Ok(resp) = req.send().await
+                && resp.status().is_success()
+                && let Ok(body_json) = resp.json::<JsonValue>().await
+                && let Some(id) = extract_json_id(&body_json)
+            {
+                let item_url = if let Some(ref tmpl) = target.item_template {
+                    let prefix = create_url.trim_end_matches('/');
+                    let _ = tmpl;
+                    format!("{prefix}/{id}")
+                } else {
+                    format!("{}/{id}", create_url.trim_end_matches('/'))
+                };
+                target_url.clone_from(&item_url);
+                created_for_cas = Some(item_url);
+            }
+        }
+
+        let probe = check_cas_race_http_detailed(
+            &target_url,
+            &target.update_payload,
+            auth_header,
+            concurrency,
+            cfg,
+        )
+        .await;
+
+        if let (Some(del_url), Some(client)) = (created_for_cas, cleanup_client.as_ref()) {
+            let mut del_req = client.delete(&del_url);
+            if let Some(auth) = auth_header {
+                del_req = del_req.header(http::header::AUTHORIZATION, auth);
+            }
+            let _ = del_req.send().await;
+        }
+
+        match probe {
+            HttpProbeStatus::Checked { outcome, requests } => {
+                cas_checked = true;
+                match outcome {
+                    LinearizabilityOutcome::Linearizable { ref witness_order }
+                        if !witness_order.is_empty() =>
+                    {
+                        bounded_ok_count += 1;
+                    }
+                    LinearizabilityOutcome::NonLinearizable {
+                        partition,
+                        minimal_ops,
+                        explanation,
+                        timeline_ascii,
+                    } => {
+                        findings.push(linearizability_violation_finding(
+                            "V080",
+                            "cas-linearizability",
+                            &partition,
+                            &explanation,
+                            &timeline_ascii,
+                            "PUT",
+                            &target_url,
+                            &minimal_ops,
+                            &requests,
+                            "Enforce atomic ETag/version compare-and-swap on writes carrying `If-Match` and return `412 Precondition Failed` to losing concurrent writers.",
+                        ));
+                    }
+                    LinearizabilityOutcome::Unknown {
+                        explored_states,
+                        elapsed_ms,
+                    } => {
+                        findings.push(linearizability_unknown_finding(
+                            "U080",
+                            "cas-linearizability",
+                            &target_url,
+                            explored_states,
+                            elapsed_ms,
+                        ));
+                    }
+                    LinearizabilityOutcome::Linearizable { .. } => {
+                        cas_checked = false;
+                        cas_last_reason = "CAS history was empty".to_string();
+                        continue;
+                    }
+                }
                 break;
             }
-            LinearizabilityOutcome::NonLinearizable {
-                partition,
-                minimal_ops,
-                explanation,
-                timeline_ascii,
-            } => {
-                findings.push(linearizability_violation_finding(
-                    "V061",
-                    "linearizability-cas-race",
-                    &partition,
-                    &explanation,
-                    &timeline_ascii,
-                    "PUT",
-                    candidate,
-                    &minimal_ops,
-                    "Enforce atomic ETag/version compare-and-swap on writes carrying `If-Match` and return `412 Precondition Failed` to losing concurrent writers.",
-                ));
-                break;
+            HttpProbeStatus::Unusable(reason) => {
+                cas_last_reason = reason;
             }
-            LinearizabilityOutcome::Unknown {
-                explored_states,
-                elapsed_ms,
-            } => {
-                findings.push(linearizability_unknown_finding(
-                    "U061",
-                    "linearizability-cas-race",
-                    candidate,
-                    explored_states,
-                    elapsed_ms,
-                ));
-                break;
-            }
-            LinearizabilityOutcome::Linearizable { .. } => {}
         }
     }
-
-    // 2. Idempotency-Key creation race on `base_url` (or `{base_url}/orders` / `{base_url}/items`).
-    let idem_candidates = [
-        trimmed.to_string(),
-        format!("{trimmed}/orders"),
-        format!("{trimmed}/items"),
-    ];
-    for candidate in &idem_candidates {
-        let outcome = check_idempotency_race_http(candidate, concurrency, cfg).await;
-        match outcome {
-            LinearizabilityOutcome::Linearizable { ref witness_order } if !witness_order.is_empty() => {
-                bounded_ok_count += 1;
-                break;
-            }
-            LinearizabilityOutcome::NonLinearizable {
-                partition,
-                minimal_ops,
-                explanation,
-                timeline_ascii,
-            } => {
-                findings.push(linearizability_violation_finding(
-                    "V062",
-                    "linearizability-idempotency-race",
-                    &partition,
-                    &explanation,
-                    &timeline_ascii,
-                    "POST",
-                    candidate,
-                    &minimal_ops,
-                    "Atomically lock/deduplicate concurrent requests sharing the same `Idempotency-Key` so at most one resource is created and replays return the identical ID.",
-                ));
-                break;
-            }
-            LinearizabilityOutcome::Unknown {
-                explored_states,
-                elapsed_ms,
-            } => {
-                findings.push(linearizability_unknown_finding(
-                    "U062",
-                    "linearizability-idempotency-race",
-                    candidate,
-                    explored_states,
-                    elapsed_ms,
-                ));
-                break;
-            }
-            LinearizabilityOutcome::Linearizable { .. } => {}
-        }
+    if !cas_checked {
+        findings.push(linearizability_unchecked_finding(
+            "U080",
+            "cas-linearizability",
+            trimmed,
+            &format!("CAS linearizability unchecked: {cas_last_reason}"),
+        ));
     }
 
-    // 3. Concurrent CRUD history on `base_url` / `{base_url}/items`.
-    let crud_candidates = [trimmed.to_string(), format!("{trimmed}/items")];
-    for candidate in &crud_candidates {
-        let outcome = check_crud_race_http(candidate, concurrency, cfg).await;
-        match outcome {
-            LinearizabilityOutcome::Linearizable { ref witness_order } if !witness_order.is_empty() => {
-                bounded_ok_count += 1;
+    // 2. Idempotency-Key creation race -> V081 / idempotency-linearizability
+    let mut idem_checked = false;
+    let mut idem_last_reason = String::from("no candidate POST collection endpoint discovered");
+    for target in &idem_targets {
+        match check_idempotency_race_http_detailed(
+            &target.collection_url,
+            &target.create_payload,
+            auth_header,
+            concurrency,
+            cfg,
+        )
+        .await
+        {
+            HttpProbeStatus::Checked { outcome, requests } => {
+                idem_checked = true;
+                match outcome {
+                    LinearizabilityOutcome::Linearizable { ref witness_order }
+                        if !witness_order.is_empty() =>
+                    {
+                        bounded_ok_count += 1;
+                    }
+                    LinearizabilityOutcome::NonLinearizable {
+                        partition,
+                        minimal_ops,
+                        explanation,
+                        timeline_ascii,
+                    } => {
+                        findings.push(linearizability_violation_finding(
+                            "V081",
+                            "idempotency-linearizability",
+                            &partition,
+                            &explanation,
+                            &timeline_ascii,
+                            "POST",
+                            &target.collection_url,
+                            &minimal_ops,
+                            &requests,
+                            "Atomically lock/deduplicate concurrent requests sharing the same `Idempotency-Key` so at most one resource is created and replays return the identical ID.",
+                        ));
+                    }
+                    LinearizabilityOutcome::Unknown {
+                        explored_states,
+                        elapsed_ms,
+                    } => {
+                        findings.push(linearizability_unknown_finding(
+                            "U081",
+                            "idempotency-linearizability",
+                            &target.collection_url,
+                            explored_states,
+                            elapsed_ms,
+                        ));
+                    }
+                    LinearizabilityOutcome::Linearizable { .. } => {
+                        idem_checked = false;
+                        idem_last_reason = "idempotency history was empty".to_string();
+                        continue;
+                    }
+                }
                 break;
             }
-            LinearizabilityOutcome::NonLinearizable {
-                partition,
-                minimal_ops,
-                explanation,
-                timeline_ascii,
-            } => {
-                findings.push(linearizability_violation_finding(
-                    "V063",
-                    "linearizability-crud-race",
-                    &partition,
-                    &explanation,
-                    &timeline_ascii,
-                    "GET",
-                    candidate,
-                    &minimal_ops,
-                    "Ensure concurrent CRUD operations provide linearizable read-your-writes and prevent deleted resources from returning 200.",
-                ));
-                break;
+            HttpProbeStatus::Unusable(reason) => {
+                idem_last_reason = reason;
             }
-            LinearizabilityOutcome::Unknown {
-                explored_states,
-                elapsed_ms,
-            } => {
-                findings.push(linearizability_unknown_finding(
-                    "U063",
-                    "linearizability-crud-race",
-                    candidate,
-                    explored_states,
-                    elapsed_ms,
-                ));
-                break;
-            }
-            LinearizabilityOutcome::Linearizable { .. } => {}
         }
+    }
+    if !idem_checked {
+        findings.push(linearizability_unchecked_finding(
+            "U081",
+            "idempotency-linearizability",
+            trimmed,
+            &format!("Idempotency linearizability unchecked: {idem_last_reason}"),
+        ));
+    }
+
+    // 3. Concurrent CRUD history -> V082 / crud-linearizability
+    let mut crud_checked = false;
+    let mut crud_last_reason = String::from("no candidate CRUD collection endpoint discovered");
+    for target in &crud_targets {
+        match check_crud_race_http_detailed(
+            &target.collection_url,
+            &target.create_payload,
+            &target.update_payload,
+            auth_header,
+            concurrency,
+            cfg,
+        )
+        .await
+        {
+            HttpProbeStatus::Checked { outcome, requests } => {
+                crud_checked = true;
+                match outcome {
+                    LinearizabilityOutcome::Linearizable { ref witness_order }
+                        if !witness_order.is_empty() =>
+                    {
+                        bounded_ok_count += 1;
+                    }
+                    LinearizabilityOutcome::NonLinearizable {
+                        partition,
+                        minimal_ops,
+                        explanation,
+                        timeline_ascii,
+                    } => {
+                        findings.push(linearizability_violation_finding(
+                            "V082",
+                            "crud-linearizability",
+                            &partition,
+                            &explanation,
+                            &timeline_ascii,
+                            "POST",
+                            &target.collection_url,
+                            &minimal_ops,
+                            &requests,
+                            "Ensure concurrent CRUD operations provide linearizable read-your-writes and prevent deleted resources from returning 200.",
+                        ));
+                    }
+                    LinearizabilityOutcome::Unknown {
+                        explored_states,
+                        elapsed_ms,
+                    } => {
+                        findings.push(linearizability_unknown_finding(
+                            "U082",
+                            "crud-linearizability",
+                            &target.collection_url,
+                            explored_states,
+                            elapsed_ms,
+                        ));
+                    }
+                    LinearizabilityOutcome::Linearizable { .. } => {
+                        crud_checked = false;
+                        crud_last_reason = "CRUD history was empty".to_string();
+                        continue;
+                    }
+                }
+                break;
+            }
+            HttpProbeStatus::Unusable(reason) => {
+                crud_last_reason = reason;
+            }
+        }
+    }
+    if !crud_checked {
+        findings.push(linearizability_unchecked_finding(
+            "U082",
+            "crud-linearizability",
+            trimmed,
+            &format!("CRUD linearizability unchecked: {crud_last_reason}"),
+        ));
     }
 
     let elapsed_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -2231,24 +2864,32 @@ pub async fn run_concurrent_protocol_checks(
     CheckReport::from_parts(findings, 0, bounded_ok_count, elapsed_ms, &check_cfg)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn linearizability_violation_finding(
     code: &str,
     rule: &str,
     partition: &str,
     explanation: &str,
     timeline_ascii: &str,
-    method: &str,
-    url: &str,
+    fallback_method: &str,
+    fallback_url: &str,
     minimal_ops: &[u32],
+    requests: &FxHashMap<u32, ConcreteRequest>,
     fix_hint: &str,
 ) -> CheckFinding {
     let steps = minimal_ops
         .iter()
-        .map(|op_id| TraceStep {
-            request: ConcreteRequest::new(method, url),
-            advance_clock_ms: None,
-            expected_note: Some("linearizable response".to_string()),
-            actual_note: Some(format!("conflicting op #{op_id}")),
+        .map(|op_id| {
+            let request = requests
+                .get(op_id)
+                .cloned()
+                .unwrap_or_else(|| ConcreteRequest::new(fallback_method, fallback_url));
+            TraceStep {
+                request,
+                advance_clock_ms: None,
+                expected_note: Some("linearizable response".to_string()),
+                actual_note: Some(format!("conflicting op #{op_id}")),
+            }
         })
         .collect();
 
@@ -2260,7 +2901,7 @@ fn linearizability_violation_finding(
         verdict: FindingVerdict::Violated,
         subject: partition.to_string(),
         message: explanation.to_string(),
-        location: Some(url.to_string()),
+        location: Some(fallback_url.to_string()),
         fix_hint: Some(fix_hint.to_string()),
         counterexample: Some(Counterexample {
             summary: format!("non-linearizable concurrent history on `{partition}`"),
@@ -2291,6 +2932,26 @@ fn linearizability_unknown_finding(
         ),
         location: Some(subject.to_string()),
         fix_hint: Some("Increase `step_budget` or `timeout_ms` in LinearizabilityConfig.".to_string()),
+        counterexample: None,
+    }
+}
+
+fn linearizability_unchecked_finding(
+    code: &str,
+    rule: &str,
+    subject: &str,
+    message: &str,
+) -> CheckFinding {
+    CheckFinding {
+        code: code.to_string(),
+        rule: rule.to_string(),
+        category: CheckCategory::Linearizability,
+        severity: DiagnosticSeverity::Info,
+        verdict: FindingVerdict::Unchecked,
+        subject: subject.to_string(),
+        message: message.to_string(),
+        location: Some(subject.to_string()),
+        fix_hint: Some("Provide an OpenAPI specification or responsive endpoint supporting this protocol law.".to_string()),
         counterexample: None,
     }
 }

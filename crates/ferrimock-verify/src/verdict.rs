@@ -234,6 +234,39 @@ impl ConcreteRequest {
         }
     }
 
+    /// Extract the URL scheme (`http`, `https`, `ws`, `wss`) when `url` is absolute.
+    #[must_use]
+    pub fn scheme(&self) -> Option<&str> {
+        let (scheme, _) = self.url.split_once("://")?;
+        if scheme.eq_ignore_ascii_case("http")
+            || scheme.eq_ignore_ascii_case("https")
+            || scheme.eq_ignore_ascii_case("ws")
+            || scheme.eq_ignore_ascii_case("wss")
+        {
+            Some(scheme)
+        } else {
+            None
+        }
+    }
+
+    /// Return this request with an explicit scheme embedded into `url`
+    /// (e.g. `https://api.example.com:443/v1/items`).
+    #[must_use]
+    pub fn with_scheme(mut self, scheme: &str) -> Self {
+        let scheme_lower = scheme.trim().to_ascii_lowercase();
+        if let Some((_, rest)) = self.url.split_once("://") {
+            self.url = format!("{scheme_lower}://{rest}");
+        } else {
+            let authority = self.host.as_deref().unwrap_or("127.0.0.1");
+            if self.url.starts_with('/') {
+                self.url = format!("{scheme_lower}://{authority}{}", self.url);
+            } else {
+                self.url = format!("{scheme_lower}://{authority}/{}", self.url);
+            }
+        }
+        self
+    }
+
     /// Split `url` into `(path, Option<query>)`, stripping any scheme+host prefix.
     #[must_use]
     pub fn path_and_query(&self) -> (&str, Option<&str>) {
@@ -266,8 +299,9 @@ impl ConcreteRequest {
     pub fn to_header_map(&self) -> HeaderMap {
         let mut map = HeaderMap::new();
         for (name, value) in &self.headers {
+            let lower = name.to_ascii_lowercase();
             if let (Ok(hn), Ok(hv)) = (
-                HeaderName::from_bytes(name.as_bytes()),
+                HeaderName::from_bytes(lower.as_bytes()),
                 HeaderValue::from_str(value),
             ) {
                 map.append(hn, hv);

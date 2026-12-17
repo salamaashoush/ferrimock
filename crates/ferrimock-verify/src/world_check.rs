@@ -13,6 +13,7 @@ use ferrimock::core::world::overrides::{FieldRule, FieldRules, RuleKey};
 use ferrimock::spec::infer::openapi::document::{OperationTable, StatusPattern};
 use serde_json::Value as JsonValue;
 
+use crate::sfa::{DEFAULT_MAX_DFA_STATES, Sfa};
 use crate::verdict::{
     CheckCategory, CheckFinding, DiagnosticSeverity, FindingVerdict,
 };
@@ -310,6 +311,26 @@ fn check_field_constraints(
                     counterexample: None,
                 });
             }
+            FieldRule::Number {
+                float: false,
+                min: Some(lo),
+                max: Some(hi),
+            } if lo.ceil() > hi.floor() => {
+                output.findings.push(CheckFinding {
+                    code: "V022".to_string(),
+                    rule: "world-field-constraint-conflict".to_string(),
+                    category: CheckCategory::World,
+                    severity: DiagnosticSeverity::Error,
+                    verdict: FindingVerdict::Violated,
+                    subject: key_label.clone(),
+                    message: format!(
+                        "`world.fields` integer rule `{key_label}` has empty integer range [{lo}, {hi}]"
+                    ),
+                    location: None,
+                    fix_hint: Some("Widen `[min, max]` so at least one integer falls in the range.".to_string()),
+                    counterexample: None,
+                });
+            }
             FieldRule::OneOf(vals) if vals.is_empty() => {
                 output.findings.push(CheckFinding {
                     code: "V022".to_string(),
@@ -390,6 +411,25 @@ fn check_value_spec_constraints(
                     ),
                     location: None,
                     fix_hint: Some("Set `min <= max`.".to_string()),
+                    counterexample: None,
+                });
+            } else if matches!(scalar.kind, ScalarKind::Int)
+                && let (Some(lo), Some(hi)) = (c.min, c.max)
+                && lo.ceil() > hi.floor()
+            {
+                ok = false;
+                output.findings.push(CheckFinding {
+                    code: "V022".to_string(),
+                    rule: "world-field-constraint-conflict".to_string(),
+                    category: CheckCategory::World,
+                    severity: DiagnosticSeverity::Error,
+                    verdict: FindingVerdict::Violated,
+                    subject: subject.clone(),
+                    message: format!(
+                        "integer field `{subject}` has empty integer range [{lo}, {hi}]"
+                    ),
+                    location: None,
+                    fix_hint: Some("Ensure at least one integer exists between `min` and `max`.".to_string()),
                     counterexample: None,
                 });
             }
@@ -522,7 +562,9 @@ fn check_override_vs_schema_field(
         }
         (FieldRule::Constant(val), ValueSpec::Scalar(scalar)) => {
             let ok = match (&scalar.kind, val) {
-                (ScalarKind::Int, JsonValue::Number(n)) => n.is_i64() || n.is_u64(),
+                (ScalarKind::Int, JsonValue::Number(n)) => {
+                    n.is_i64() || n.is_u64() || n.as_f64().is_some_and(|f| f.fract() == 0.0)
+                }
                 (
                     ScalarKind::String | ScalarKind::Id | ScalarKind::Custom(_),
                     JsonValue::String(_),
@@ -531,7 +573,105 @@ fn check_override_vs_schema_field(
                 | (ScalarKind::Float, JsonValue::Number(_)) => true,
                 _ => false,
             };
-            if !ok {
+            if ok {
+                // Also verify numeric bounds and string length/pattern constraints on the constant!
+                if let Some(num) = val.as_f64() {
+                    if let Some(lo) = scalar.constraints.min
+                        && num < lo
+                    {
+                        output.findings.push(CheckFinding {
+                            code: "V022".to_string(),
+                            rule: "world-field-constraint-conflict".to_string(),
+                            category: CheckCategory::World,
+                            severity: DiagnosticSeverity::Error,
+                            verdict: FindingVerdict::Violated,
+                            subject: subject.to_string(),
+                            message: format!(
+                                "`world.fields` constant `{val}` for `{subject}` violates schema minimum ({lo})"
+                            ),
+                            location: None,
+                            fix_hint: Some(format!("Choose a constant >= {lo}.")),
+                            counterexample: None,
+                        });
+                    }
+                    if let Some(hi) = scalar.constraints.max
+                        && num > hi
+                    {
+                        output.findings.push(CheckFinding {
+                            code: "V022".to_string(),
+                            rule: "world-field-constraint-conflict".to_string(),
+                            category: CheckCategory::World,
+                            severity: DiagnosticSeverity::Error,
+                            verdict: FindingVerdict::Violated,
+                            subject: subject.to_string(),
+                            message: format!(
+                                "`world.fields` constant `{val}` for `{subject}` violates schema maximum ({hi})"
+                            ),
+                            location: None,
+                            fix_hint: Some(format!("Choose a constant <= {hi}.")),
+                            counterexample: None,
+                        });
+                    }
+                }
+                if let Some(s) = val.as_str() {
+                    let len = s.chars().count();
+                    if let Some(min_l) = scalar.constraints.min_length
+                        && len < min_l
+                    {
+                        output.findings.push(CheckFinding {
+                            code: "V022".to_string(),
+                            rule: "world-field-constraint-conflict".to_string(),
+                            category: CheckCategory::World,
+                            severity: DiagnosticSeverity::Error,
+                            verdict: FindingVerdict::Violated,
+                            subject: subject.to_string(),
+                            message: format!(
+                                "`world.fields` constant `{val}` for `{subject}` has length {len} < schema minLength ({min_l})"
+                            ),
+                            location: None,
+                            fix_hint: Some(format!("Use a constant of at least {min_l} characters.")),
+                            counterexample: None,
+                        });
+                    }
+                    if let Some(max_l) = scalar.constraints.max_length
+                        && len > max_l
+                    {
+                        output.findings.push(CheckFinding {
+                            code: "V022".to_string(),
+                            rule: "world-field-constraint-conflict".to_string(),
+                            category: CheckCategory::World,
+                            severity: DiagnosticSeverity::Error,
+                            verdict: FindingVerdict::Violated,
+                            subject: subject.to_string(),
+                            message: format!(
+                                "`world.fields` constant `{val}` for `{subject}` has length {len} > schema maxLength ({max_l})"
+                            ),
+                            location: None,
+                            fix_hint: Some(format!("Use a constant of at most {max_l} characters.")),
+                            counterexample: None,
+                        });
+                    }
+                    if let Some(ref pat) = scalar.constraints.pattern
+                        && let Ok(re) = regex::Regex::new(pat.as_str())
+                        && !re.is_match(s)
+                    {
+                        output.findings.push(CheckFinding {
+                            code: "V022".to_string(),
+                            rule: "world-field-constraint-conflict".to_string(),
+                            category: CheckCategory::World,
+                            severity: DiagnosticSeverity::Error,
+                            verdict: FindingVerdict::Violated,
+                            subject: subject.to_string(),
+                            message: format!(
+                                "`world.fields` constant `{val}` for `{subject}` does not match schema pattern `{pat}`"
+                            ),
+                            location: None,
+                            fix_hint: Some(format!("Choose a constant matching `{pat}`.")),
+                            counterexample: None,
+                        });
+                    }
+                }
+            } else {
                 output.findings.push(CheckFinding {
                     code: "V022".to_string(),
                     rule: "world-field-constraint-conflict".to_string(),
@@ -569,14 +709,146 @@ fn check_override_vs_schema_field(
                 });
             }
         }
+        (FieldRule::Pattern(pat), ValueSpec::Scalar(scalar)) => {
+            if !matches!(
+                scalar.kind,
+                ScalarKind::String | ScalarKind::Id | ScalarKind::Custom(_)
+            ) {
+                output.findings.push(CheckFinding {
+                    code: "V022".to_string(),
+                    rule: "world-field-constraint-conflict".to_string(),
+                    category: CheckCategory::World,
+                    severity: DiagnosticSeverity::Error,
+                    verdict: FindingVerdict::Violated,
+                    subject: subject.to_string(),
+                    message: format!(
+                        "`world.fields` string pattern `{pat}` for `{subject}` conflicts with non-string schema type `{:?}`",
+                        scalar.kind
+                    ),
+                    location: None,
+                    fix_hint: Some("Use a rule compatible with the schema field's scalar type.".to_string()),
+                    counterexample: None,
+                });
+            } else if (scalar.constraints.pattern.is_some()
+                || scalar.constraints.min_length.is_some()
+                || scalar.constraints.max_length.is_some())
+                && let Ok(ov_sfa) = Sfa::from_regex(pat.as_str(), DEFAULT_MAX_DFA_STATES)
+            {
+                let mut schema_sfa = Sfa::all_utf8();
+                let mut schema_ok = true;
+                if scalar.constraints.min_length.is_some() || scalar.constraints.max_length.is_some()
+                {
+                    if let Ok(len_sfa) = Sfa::from_length_bounds(
+                        scalar.constraints.min_length,
+                        scalar.constraints.max_length,
+                        DEFAULT_MAX_DFA_STATES,
+                    ) && let Ok(inter) = schema_sfa.intersect(&len_sfa, DEFAULT_MAX_DFA_STATES)
+                    {
+                        schema_sfa = inter;
+                    } else {
+                        schema_ok = false;
+                    }
+                }
+                if schema_ok
+                    && let Some(ref s_pat) = scalar.constraints.pattern
+                {
+                    if let Ok(pat_sfa) = Sfa::from_regex(s_pat.as_str(), DEFAULT_MAX_DFA_STATES)
+                        && let Ok(inter) = schema_sfa.intersect(&pat_sfa, DEFAULT_MAX_DFA_STATES)
+                    {
+                        schema_sfa = inter;
+                    } else {
+                        schema_ok = false;
+                    }
+                }
+                if schema_ok {
+                    if let Ok(inter) = ov_sfa.intersect(&schema_sfa, DEFAULT_MAX_DFA_STATES)
+                        && inter.is_empty()
+                    {
+                        output.findings.push(CheckFinding {
+                            code: "V022".to_string(),
+                            rule: "world-field-constraint-conflict".to_string(),
+                            category: CheckCategory::World,
+                            severity: DiagnosticSeverity::Error,
+                            verdict: FindingVerdict::Violated,
+                            subject: subject.to_string(),
+                            message: format!(
+                                "`world.fields` pattern `{pat}` for `{subject}` is disjoint from schema string constraints (pattern/length)"
+                            ),
+                            location: None,
+                            fix_hint: Some(
+                                "Align the `world.fields` regex with the schema's `pattern`, `minLength`, and `maxLength`."
+                                    .to_string(),
+                            ),
+                            counterexample: None,
+                        });
+                    } else if let Ok(diff) = ov_sfa.difference(&schema_sfa, DEFAULT_MAX_DFA_STATES)
+                        && !diff.is_empty()
+                    {
+                        let sample = diff
+                            .shortest_witness()
+                            .map_or_else(String::new, |w| format!(" (e.g. `{w}`)"));
+                        output.findings.push(CheckFinding {
+                            code: "V022".to_string(),
+                            rule: "world-field-constraint-conflict".to_string(),
+                            category: CheckCategory::World,
+                            severity: DiagnosticSeverity::Error,
+                            verdict: FindingVerdict::Violated,
+                            subject: subject.to_string(),
+                            message: format!(
+                                "`world.fields` pattern `{pat}` for `{subject}` can generate values{sample} violating schema pattern/length constraints"
+                            ),
+                            location: None,
+                            fix_hint: Some(
+                                "Tighten the `world.fields` regex so every generated string satisfies the schema."
+                                    .to_string(),
+                            ),
+                            counterexample: None,
+                        });
+                    }
+                }
+            }
+        }
         (
             FieldRule::Number {
+                float,
                 min: ov_min,
                 max: ov_max,
-                ..
             },
             ValueSpec::Scalar(scalar),
         ) => {
+            if !matches!(scalar.kind, ScalarKind::Int | ScalarKind::Float) {
+                output.findings.push(CheckFinding {
+                    code: "V022".to_string(),
+                    rule: "world-field-constraint-conflict".to_string(),
+                    category: CheckCategory::World,
+                    severity: DiagnosticSeverity::Error,
+                    verdict: FindingVerdict::Violated,
+                    subject: subject.to_string(),
+                    message: format!(
+                        "`world.fields` numeric rule for `{subject}` conflicts with non-numeric schema type `{:?}`",
+                        scalar.kind
+                    ),
+                    location: None,
+                    fix_hint: Some("Match the `world.fields` rule type to the schema field.".to_string()),
+                    counterexample: None,
+                });
+            }
+            if *float && matches!(scalar.kind, ScalarKind::Int) {
+                output.findings.push(CheckFinding {
+                    code: "V022".to_string(),
+                    rule: "world-field-constraint-conflict".to_string(),
+                    category: CheckCategory::World,
+                    severity: DiagnosticSeverity::Error,
+                    verdict: FindingVerdict::Violated,
+                    subject: subject.to_string(),
+                    message: format!(
+                        "`world.fields` rule for `{subject}` specifies `float: true`, which conflicts with integer schema field"
+                    ),
+                    location: None,
+                    fix_hint: Some("Set `float: false` (integer generator) to match the schema's `integer` type.".to_string()),
+                    counterexample: None,
+                });
+            }
             // Check override range vs schema numeric range
             let eff_min = match (*ov_min, scalar.constraints.min) {
                 (Some(a), Some(b)) => Some(a.max(b)),
@@ -586,26 +858,46 @@ fn check_override_vs_schema_field(
                 (Some(a), Some(b)) => Some(a.min(b)),
                 (a, b) => a.or(b),
             };
-            if let (Some(lo), Some(hi)) = (eff_min, eff_max)
-                && lo > hi
-            {
-                output.findings.push(CheckFinding {
-                    code: "V022".to_string(),
-                    rule: "world-field-constraint-conflict".to_string(),
-                    category: CheckCategory::World,
-                    severity: DiagnosticSeverity::Error,
-                    verdict: FindingVerdict::Violated,
-                    subject: subject.to_string(),
-                    message: format!(
-                        "`world.fields` numeric range for `{subject}` contradicts schema bounds (effective min {lo} > effective max {hi})"
-                    ),
-                    location: None,
-                    fix_hint: Some(
-                        "Keep `world.fields` numeric bounds within the schema's `[minimum, maximum]`."
-                            .to_string(),
-                    ),
-                    counterexample: None,
-                });
+            if let (Some(lo), Some(hi)) = (eff_min, eff_max) {
+                if lo > hi {
+                    output.findings.push(CheckFinding {
+                        code: "V022".to_string(),
+                        rule: "world-field-constraint-conflict".to_string(),
+                        category: CheckCategory::World,
+                        severity: DiagnosticSeverity::Error,
+                        verdict: FindingVerdict::Violated,
+                        subject: subject.to_string(),
+                        message: format!(
+                            "`world.fields` numeric range for `{subject}` contradicts schema bounds (effective min {lo} > effective max {hi})"
+                        ),
+                        location: None,
+                        fix_hint: Some(
+                            "Keep `world.fields` numeric bounds within the schema's `[minimum, maximum]`."
+                                .to_string(),
+                        ),
+                        counterexample: None,
+                    });
+                } else if (matches!(scalar.kind, ScalarKind::Int) || !*float)
+                    && lo.ceil() > hi.floor()
+                {
+                    output.findings.push(CheckFinding {
+                        code: "V022".to_string(),
+                        rule: "world-field-constraint-conflict".to_string(),
+                        category: CheckCategory::World,
+                        severity: DiagnosticSeverity::Error,
+                        verdict: FindingVerdict::Violated,
+                        subject: subject.to_string(),
+                        message: format!(
+                            "`world.fields` effective integer range [{lo}, {hi}] for `{subject}` contains no integers"
+                        ),
+                        location: None,
+                        fix_hint: Some(
+                            "Ensure at least one integer lies within the effective `[min, max]` bounds."
+                                .to_string(),
+                        ),
+                        counterexample: None,
+                    });
+                }
             }
         }
         _ => {}
@@ -657,12 +949,14 @@ fn check_serve_behaviour_contradictions(
         }
 
         for table in openapi_tables {
-            // 1. `soft_delete: true` produces HTTP 410 Gone on deleted items;
+            // 1. `soft_delete: true` produces HTTP 410 Gone on deleted items (item GET & DELETE);
             //    if OpenAPI doesn't declare 410 (or 4XX / default), `validate: strict` turns it into 500!
             if behaviour.soft_delete {
                 let mut offending_ops = Vec::new();
                 for op in &table.operations {
-                    if op.addresses_item()
+                    let is_soft_delete_op = op.addresses_item()
+                        && matches!(op.method, http::Method::GET | http::Method::DELETE);
+                    if is_soft_delete_op
                         && !op.responses.is_empty()
                         && op.response_for_status(410).is_none()
                     {
@@ -746,19 +1040,28 @@ fn check_serve_behaviour_contradictions(
                 }
             }
 
-            // 3. `conditional: true` emits 304 Not Modified / 412 Precondition Failed
+            // 3. `conditional: true` emits 304 Not Modified on GET and 412 Precondition Failed on PUT/PATCH/DELETE
             if behaviour.conditional {
-                let mut offending_ops = Vec::new();
+                let mut offending_304 = Vec::new();
+                let mut offending_412 = Vec::new();
                 for op in &table.operations {
-                    if op.addresses_item()
-                        && op.method == http::Method::GET
-                        && !op.responses.is_empty()
-                        && op.response_for_status(304).is_none()
+                    if !op.addresses_item() || op.responses.is_empty() {
+                        continue;
+                    }
+                    if op.method == http::Method::GET && op.response_for_status(304).is_none() {
+                        offending_304.push(format!("{} {}", op.method, op.path));
+                    } else if matches!(
+                        op.method,
+                        http::Method::PUT | http::Method::PATCH | http::Method::DELETE
+                    ) && op.response_for_status(412).is_none()
                     {
-                        offending_ops.push(format!("{} {}", op.method, op.path));
+                        offending_412.push(format!("{} {}", op.method, op.path));
                     }
                 }
-                if !offending_ops.is_empty() {
+                if offending_304.is_empty() && offending_412.is_empty() {
+                    output.proved_count += 1;
+                }
+                if !offending_304.is_empty() {
                     output.findings.push(CheckFinding {
                         code: "V023".to_string(),
                         rule: "world-behaviour-conflict".to_string(),
@@ -770,11 +1073,33 @@ fn check_serve_behaviour_contradictions(
                             "`serve.behaviour.conditional: true` can return HTTP 304 Not Modified, which is not declared by OpenAPI `{}` under `validate: {:?}` on [{}]",
                             table.title,
                             behaviour.validate,
-                            offending_ops.join(", ")
+                            offending_304.join(", ")
                         ),
                         location: None,
                         fix_hint: Some(
                             "Declare a `304` response on conditional GET operations or disable `conditional`."
+                                .to_string(),
+                        ),
+                        counterexample: None,
+                    });
+                }
+                if !offending_412.is_empty() {
+                    output.findings.push(CheckFinding {
+                        code: "V023".to_string(),
+                        rule: "world-behaviour-conflict".to_string(),
+                        category: CheckCategory::World,
+                        severity: DiagnosticSeverity::Warning,
+                        verdict: FindingVerdict::Violated,
+                        subject: format!("serve.behaviour.conditional ({})", table.title),
+                        message: format!(
+                            "`serve.behaviour.conditional: true` can return HTTP 412 Precondition Failed on `If-Match` mismatches, which is not declared by OpenAPI `{}` under `validate: {:?}` on [{}]",
+                            table.title,
+                            behaviour.validate,
+                            offending_412.join(", ")
+                        ),
+                        location: None,
+                        fix_hint: Some(
+                            "Declare a `412` response on conditional PUT/PATCH/DELETE operations or disable `conditional`."
                                 .to_string(),
                         ),
                         counterexample: None,
@@ -900,15 +1225,15 @@ fn dfs_cascade_cycles(
                         code: "V024".to_string(),
                         rule: "world-relation-cycle".to_string(),
                         category: CheckCategory::World,
-                        severity: DiagnosticSeverity::Error,
+                        severity: DiagnosticSeverity::Info,
                         verdict: FindingVerdict::Violated,
                         subject: format!("{node}.{field} -> {target}"),
                         message: format!(
-                            "`world.cascade_delete: true` has a relation cycle ({cycle_desc}) through `{node}.{field}`"
+                            "`world.cascade_delete: true` traverses a nullable relation cycle ({cycle_desc}) through `{node}.{field}` (`EntityStore` terminates safely via a fixpoint `seen` set)"
                         ),
                         location: None,
                         fix_hint: Some(
-                            "Break the cyclic relation or disable `world.cascade_delete`."
+                            "Informational: `EntityStore` handles cyclic cascades safely; break the cycle only if cyclic deletion is unintended."
                                 .to_string(),
                         ),
                         counterexample: None,
@@ -922,4 +1247,265 @@ fn dfs_cascade_cycles(
 
     path_stack.pop();
     color.insert(node.to_string(), 2);
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    use ferrimock::config::serve::ValidationMode;
+    use ferrimock::core::world::WorldSettings;
+    use ferrimock::core::world::model::{
+        Cardinality, Carrier, CompositeKey, Confidence, Constraints, Provenance, Relation, Rule,
+        Scalar,
+    };
+    use ferrimock::spec::infer::openapi::parse_openapi;
+    use ferrimock::spec::source::load_schema;
+    use serde_json::json;
+
+    #[test]
+    fn nullable_cascade_delete_self_relation_is_info_not_error() {
+        let world = World::new();
+        let mut graph = EntityGraph::new();
+        let folder = EntityType::new(
+            "Folder",
+            CompositeKey::single("id"),
+            Provenance::new(Rule::Explicit, "test"),
+        )
+        .with_field(FieldDef::new(
+            "parent",
+            ValueSpec::Relation(Box::new(Relation::new(
+                "Folder",
+                Cardinality::One,
+                Carrier::ForeignKey("parent_id".into()),
+                Confidence::DECLARED,
+                Provenance::new(Rule::Explicit, "parent"),
+            ))),
+            true, // nullable!
+        ));
+        graph.insert(folder);
+        world.add_entities(&graph).unwrap();
+        world
+            .configure(
+                &WorldSettings {
+                    cascade_delete: Some(true),
+                    ..WorldSettings::default()
+                },
+                Path::new("world.yaml"),
+            )
+            .unwrap();
+
+        let out = check_world_consistency(&world, &[], &[]);
+        assert!(
+            !out.findings
+                .iter()
+                .any(|f| f.code == "V024" && f.severity == DiagnosticSeverity::Error),
+            "nullable cascade_delete self-relation must NOT emit V024 Error: {:?}",
+            out.findings
+        );
+        assert!(
+            out.findings
+                .iter()
+                .any(|f| f.code == "V024" && f.severity == DiagnosticSeverity::Info),
+            "expected V024 Info note for nullable cascade_delete cycle: {:?}",
+            out.findings
+        );
+    }
+
+    #[test]
+    fn v022_catches_float_vs_int_empty_int_range_pattern_and_constant_bounds() {
+        let world = Arc::new(World::new());
+        let spec = r#"
+openapi: 3.1.0
+info: { title: Catalog }
+paths:
+  /items/{id}:
+    get:
+      operationId: getItem
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Item' }
+components:
+  schemas:
+    Item:
+      type: object
+      required: [id, qty, sku, score]
+      properties:
+        id: { type: string }
+        qty: { type: integer, minimum: 0, maximum: 100 }
+        sku: { type: string, pattern: "^[A-Z]{3}$", minLength: 3, maxLength: 3 }
+        score: { type: integer, minimum: 10, maximum: 50 }
+"#;
+        load_schema(spec, Path::new("catalog.yaml"), &world, false).unwrap();
+
+        let mut rules = FieldRules::default();
+        // 1. Float generator on integer field `Item.qty` + empty int range `[0.2, 0.8]`
+        rules.insert(
+            RuleKey::Field {
+                entity: "Item".into(),
+                field: "qty".into(),
+            },
+            FieldRule::Number {
+                float: true,
+                min: Some(0.2),
+                max: Some(0.8),
+            },
+        );
+        // 2. Disjoint regex pattern on `Item.sku`
+        rules.insert(
+            RuleKey::Field {
+                entity: "Item".into(),
+                field: "sku".into(),
+            },
+            FieldRule::Pattern("^[0-9]{4}$".into()),
+        );
+        // 3. Constant violating numeric minimum on `Item.score`
+        rules.insert(
+            RuleKey::Field {
+                entity: "Item".into(),
+                field: "score".into(),
+            },
+            FieldRule::Constant(json!(5)),
+        );
+
+        world
+            .configure(
+                &WorldSettings {
+                    overrides: rules,
+                    ..WorldSettings::default()
+                },
+                Path::new("world.yaml"),
+            )
+            .unwrap();
+
+        let out = check_world_consistency(&world, &[], &[]);
+        assert!(
+            out.findings
+                .iter()
+                .any(|f| f.code == "V022" && f.subject == "Item.qty" && f.message.contains("float: true")),
+            "expected V022 for float:true on Int field: {:?}",
+            out.findings
+        );
+        assert!(
+            out.findings
+                .iter()
+                .any(|f| f.code == "V022" && f.subject == "Item.qty" && f.message.contains("no integers")),
+            "expected V022 for empty integer range [0.2, 0.8]: {:?}",
+            out.findings
+        );
+        assert!(
+            out.findings
+                .iter()
+                .any(|f| f.code == "V022" && f.subject == "Item.sku"),
+            "expected V022 for disjoint FieldRule::Pattern: {:?}",
+            out.findings
+        );
+        assert!(
+            out.findings
+                .iter()
+                .any(|f| f.code == "V022" && f.subject == "Item.score" && f.message.contains("minimum")),
+            "expected V022 for FieldRule::Constant violating minimum: {:?}",
+            out.findings
+        );
+    }
+
+    #[test]
+    fn v023_conditional_checks_412_and_soft_delete_ignores_post() {
+        let spec = r#"
+openapi: 3.1.0
+info: { title: Docs }
+paths:
+  /docs/{id}:
+    post:
+      operationId: postDocAction
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          content:
+            application/json:
+              schema: { type: object }
+    put:
+      operationId: updateDoc
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          content:
+            application/json:
+              schema: { type: object }
+"#;
+        let (table, _) = parse_openapi(spec).unwrap();
+        let world = World::new();
+        let behaviour = Behaviour {
+            soft_delete: true,
+            conditional: true,
+            validate: ValidationMode::Strict,
+            ..Behaviour::none()
+        };
+
+        let out = check_world_consistency(&world, &[Arc::new(table)], &[behaviour]);
+        // `soft_delete` must NOT complain about `POST /docs/{id}` or `PUT /docs/{id}`
+        assert!(
+            !out.findings
+                .iter()
+                .any(|f| f.code == "V023" && f.subject.contains("soft_delete")),
+            "soft_delete should only check item GET and DELETE, not POST/PUT: {:?}",
+            out.findings
+        );
+        // `conditional` MUST complain about missing `412` on `PUT /docs/{id}`
+        assert!(
+            out.findings
+                .iter()
+                .any(|f| f.code == "V023" && f.message.contains("412") && f.message.contains("PUT /docs/{id}")),
+            "expected V023 for missing 412 on conditional PUT: {:?}",
+            out.findings
+        );
+    }
+
+    #[test]
+    fn v022_intrinsic_empty_integer_scalar_range() {
+        let world = World::new();
+        let mut graph = EntityGraph::new();
+        let item = EntityType::new(
+            "Widget",
+            CompositeKey::single("id"),
+            Provenance::new(Rule::Explicit, "test"),
+        )
+        .with_field(FieldDef::new(
+            "count",
+            ValueSpec::Scalar(Scalar::new(ScalarKind::Int).with_constraints(Constraints {
+                min: Some(0.2),
+                max: Some(0.8),
+                ..Constraints::default()
+            })),
+            false,
+        ));
+        graph.insert(item);
+        world.add_entities(&graph).unwrap();
+
+        let out = check_world_consistency(&world, &[], &[]);
+        assert!(
+            out.findings
+                .iter()
+                .any(|f| f.code == "V022" && f.subject == "Widget.count"),
+            "expected V022 for intrinsic empty integer range [0.2, 0.8]: {:?}",
+            out.findings
+        );
+    }
 }
