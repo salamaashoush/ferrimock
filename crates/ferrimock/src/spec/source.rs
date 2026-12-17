@@ -34,17 +34,27 @@ pub const SCHEMA_EXTENSIONS: [&str; 2] = ["graphql", "gql"];
 /// still loadable by being named under `world.schemas`, whatever it is called.
 pub const OPENAPI_SUFFIXES: [&str; 3] = [".openapi.yaml", ".openapi.yml", ".openapi.json"];
 
+/// Names that mark an MCP manifest written in JSON or YAML.
+///
+/// Official MCP Registry `server.json` files are also recognized automatically
+/// by [`is_mcp_file`].
+pub const MCP_SUFFIXES: [&str; 3] = [".mcp.json", ".mcp.yaml", ".mcp.yml"];
+
+/// Official MCP Registry manifest filename.
+pub const MCP_REGISTRY_FILENAME: &str = "server.json";
+
 /// How a schema file is read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SchemaFormat {
     GraphQL,
     OpenApi,
+    Mcp,
 }
 
 /// Whether a path names a schema the loader picks up on its own.
 #[must_use]
 pub fn is_schema_file(path: &Path) -> bool {
-    is_graphql_file(path) || is_openapi_file(path)
+    is_graphql_file(path) || is_openapi_file(path) || is_mcp_file(path)
 }
 
 #[must_use]
@@ -63,19 +73,35 @@ pub fn is_openapi_file(path: &Path) -> bool {
         .is_some_and(|name| OPENAPI_SUFFIXES.iter().any(|suffix| name.ends_with(suffix)))
 }
 
+/// Whether a path names an MCP manifest (`.mcp.json` / `.mcp.yaml` / `.mcp.yml`
+/// or official MCP Registry `server.json`).
+#[must_use]
+pub fn is_mcp_file(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .map(str::to_ascii_lowercase)
+        .is_some_and(|name| {
+            name == MCP_REGISTRY_FILENAME || MCP_SUFFIXES.iter().any(|suffix| name.ends_with(suffix))
+        })
+}
+
 /// The format a path is read as.
 ///
-/// Decided by extension, never by contents: a file that has to be opened before
-/// anyone can say what it is fails differently every time its contents change.
+/// Decided by extension and well-known suffixes (`.mcp.json`, `server.json`,
+/// `.graphql`), never by contents on its own.
 pub fn format_of(path: &Path) -> crate::Result<SchemaFormat> {
     if is_graphql_file(path) {
         return Ok(SchemaFormat::GraphQL);
+    }
+    if is_mcp_file(path) {
+        return Ok(SchemaFormat::Mcp);
     }
     match path.extension().and_then(|ext| ext.to_str()) {
         Some("yaml" | "yml" | "json") => Ok(SchemaFormat::OpenApi),
         Some(other) => Err(crate::mp_err!(
             "{}: `.{other}` is not a schema this reads; \
-             `.graphql`/`.gql` are GraphQL, `.yaml`/`.yml`/`.json` are OpenAPI",
+             `.graphql`/`.gql` are GraphQL, `.mcp.json`/`.mcp.yaml`/`server.json` are MCP, \
+             and `.yaml`/`.yml`/`.json` are OpenAPI",
             path.display()
         )),
         None => Err(crate::mp_err!(
@@ -143,8 +169,81 @@ pub fn load_schema_with(
 ) -> crate::Result<SchemaLoad> {
     match format_of(path)? {
         SchemaFormat::GraphQL => load_graphql(source, path, world, lenient),
-        SchemaFormat::OpenApi => load_openapi(source, path, world, profile),
+        SchemaFormat::Mcp => load_mcp(source, path, world),
+        SchemaFormat::OpenApi => {
+            if !is_openapi_file(path) && looks_like_mcp_content(source) {
+                load_mcp(source, path, world)
+            } else {
+                load_openapi(source, path, world, profile)
+            }
+        }
     }
+}
+
+/// Detect MCP manifest shapes (introspection snapshot, MCP Registry
+/// `server.json`, or tool-list JSON/YAML) when a generic `.json`/`.yaml` file
+/// is explicitly listed under `world.schemas`.
+fn looks_like_mcp_content(source: &str) -> bool {
+    let trimmed = source.trim();
+    let parsed: serde_json::Value = if trimmed.starts_with('{') || trimmed.starts_with('[') {
+        let Ok(v) = serde_json::from_str(trimmed) else {
+            return false;
+        };
+        v
+    } else {
+        let Ok(v) = serde_yaml_ng::from_str(trimmed) else {
+            return false;
+        };
+        v
+    };
+
+    if let Some(arr) = parsed.as_array() {
+        return arr.first().is_some_and(|item| {
+            item.get("name").and_then(serde_json::Value::as_str).is_some()
+                && (item.get("inputSchema").is_some()
+                    || item.get("input_schema").is_some()
+                    || item.get("description").is_some())
+        });
+    }
+
+    let Some(root) = parsed.as_object() else {
+        return false;
+    };
+    if root.contains_key("openapi") || root.contains_key("swagger") || root.contains_key("mocks") {
+        return false;
+    }
+
+    let effective = root
+        .get("server")
+        .and_then(serde_json::Value::as_object)
+        .unwrap_or(root);
+
+    effective.contains_key("tools")
+        || effective.contains_key("serverInfo")
+        || effective.contains_key("server_info")
+        || effective.contains_key("resourceTemplates")
+        || effective.contains_key("resource_templates")
+        || effective.contains_key("prompts")
+        || effective.contains_key("packages")
+        || effective.contains_key("remotes")
+}
+
+/// Parse an MCP manifest (introspection snapshot, MCP Registry `server.json`,
+/// or tool-list JSON/YAML), infer its entity graph, and load it into [`World`].
+pub fn load_mcp(source: &str, path: &Path, world: &Arc<World>) -> crate::Result<SchemaLoad> {
+    let manifest = crate::mcp::manifest::McpManifest::parse_str(source)
+        .map_err(|e| crate::mp_err!("{}: {e}", path.display()))?;
+
+    let inference = super::infer::mcp::to_entity_graph(&manifest);
+    let entities = inference.graph.len();
+
+    let conflicts = world.add_schema(path, Binding::Mcp(Arc::new(manifest)), &inference.graph)?;
+
+    Ok(SchemaLoad {
+        entities,
+        conflicts,
+        ..SchemaLoad::default()
+    })
 }
 
 fn load_graphql(
@@ -291,6 +390,48 @@ components:
             crate::engine::registry::OPENAPI_SUFFIXES,
             "spec::source and the registry must recognise the same names"
         );
+    }
+
+    #[test]
+    fn the_loaders_agree_on_what_an_mcp_manifest_is_called() {
+        assert_eq!(
+            MCP_SUFFIXES,
+            crate::engine::registry::MCP_SUFFIXES,
+            "spec::source and the registry must recognise the same MCP suffixes"
+        );
+        assert!(is_mcp_file(Path::new("ops.mcp.json")));
+        assert!(is_mcp_file(Path::new("a/b/ops.mcp.yaml")));
+        assert!(is_mcp_file(Path::new("ops.mcp.yml")));
+        assert!(is_mcp_file(Path::new("dir/server.json")));
+        assert!(is_schema_file(Path::new("ops.mcp.json")));
+        assert!(is_schema_file(Path::new("server.json")));
+        assert!(!is_mcp_file(Path::new("mocks.yaml")));
+    }
+
+    #[test]
+    fn tool_list_json_auto_detects_as_mcp() {
+        let world = world();
+        let tool_list = r#"[{
+            "name": "list_widgets",
+            "inputSchema": { "type": "object", "properties": {} },
+            "outputSchema": {
+                "type": "object",
+                "properties": {
+                    "items": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "title": "Widget",
+                            "properties": { "id": { "type": "string" }, "label": { "type": "string" } }
+                        }
+                    }
+                }
+            }
+        }]"#;
+        let loaded = load_schema(tool_list, Path::new("widgets-tools.json"), &world, false).unwrap();
+        assert_eq!(loaded.entities, 1);
+        assert_eq!(world.schemas().len(), 1);
+        assert_eq!(world.schemas()[0].binding.protocol(), "mcp");
     }
 
     #[test]

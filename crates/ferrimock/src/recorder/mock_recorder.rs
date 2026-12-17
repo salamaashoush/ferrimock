@@ -670,6 +670,335 @@ impl MockRecorder {
         }
     }
 
+    /// Detect if a request is an MCP JSON-RPC 2.0 invocation and build a structured `match.mcp`.
+    #[must_use]
+    pub fn detect_mcp_request(
+        method: &str,
+        request_body: Option<&str>,
+    ) -> Option<crate::config::mcp::McpMatchConfig> {
+        use crate::config::mcp::{McpMatchConfig, McpMatchStructured};
+        use rustc_hash::FxHashMap;
+        use serde_json::Value;
+
+        if !method.eq_ignore_ascii_case("POST") {
+            return None;
+        }
+        let body_json: Value = serde_json::from_str(request_body?).ok()?;
+        let obj = body_json.as_object()?;
+        if obj.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
+            return None;
+        }
+        let rpc_method = obj.get("method").and_then(Value::as_str)?;
+        let params = obj.get("params");
+
+        match rpc_method {
+            "tools/call" => {
+                let tool = params
+                    .and_then(|p| p.get("name"))
+                    .and_then(Value::as_str)?
+                    .to_string();
+                let arguments: FxHashMap<String, Value> = params
+                    .and_then(|p| p.get("arguments"))
+                    .and_then(Value::as_object)
+                    .map_or_default(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect());
+                Some(McpMatchConfig::Structured(Box::new(McpMatchStructured {
+                    tool: Some(tool),
+                    arguments,
+                    ..McpMatchStructured::default()
+                })))
+            }
+            "resources/read" => {
+                let resource = params
+                    .and_then(|p| p.get("uri"))
+                    .and_then(Value::as_str)?
+                    .to_string();
+                Some(McpMatchConfig::Structured(Box::new(McpMatchStructured {
+                    resource: Some(resource),
+                    ..McpMatchStructured::default()
+                })))
+            }
+            "prompts/get" => {
+                let prompt = params
+                    .and_then(|p| p.get("name"))
+                    .and_then(Value::as_str)?
+                    .to_string();
+                let arguments: FxHashMap<String, Value> = params
+                    .and_then(|p| p.get("arguments"))
+                    .and_then(Value::as_object)
+                    .map_or_default(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect());
+                Some(McpMatchConfig::Structured(Box::new(McpMatchStructured {
+                    prompt: Some(prompt),
+                    arguments,
+                    ..McpMatchStructured::default()
+                })))
+            }
+            "initialize"
+            | "ping"
+            | "tools/list"
+            | "resources/list"
+            | "resources/templates/list"
+            | "resources/subscribe"
+            | "resources/unsubscribe"
+            | "prompts/list"
+            | "logging/setLevel"
+            | "completion/complete"
+            | "tasks/list"
+            | "tasks/get"
+            | "tasks/result"
+            | "tasks/cancel" => Some(McpMatchConfig::Simple(rpc_method.to_string())),
+            other if other.starts_with("notifications/") => {
+                Some(McpMatchConfig::Simple(other.to_string()))
+            }
+            _ => None,
+        }
+    }
+
+    /// Parse recorded MCP JSON or SSE frames into a structured [`crate::config::mcp::McpResponseConfig`].
+    fn extract_mcp_response_config(
+        mcp_match: &crate::config::mcp::McpMatchConfig,
+        response_body: &str,
+        sse_events: Option<&[RecordedSseEvent]>,
+        strip_delay: bool,
+    ) -> Option<crate::config::mcp::McpResponseConfig> {
+        use crate::config::ai::DurationSpec;
+        use crate::config::mcp::{
+            McpLogConfig, McpMatchConfig, McpProgressStepConfig, McpResponseConfig,
+            McpRpcErrorConfig,
+        };
+        use serde_json::Value;
+
+        #[derive(Clone, Copy)]
+        enum Kind {
+            ToolCall,
+            ResourceRead,
+            PromptGet,
+            Lifecycle,
+        }
+
+        let kind = match mcp_match {
+            McpMatchConfig::Structured(s) if s.tool.is_some() => Kind::ToolCall,
+            McpMatchConfig::Structured(s) if s.resource.is_some() => Kind::ResourceRead,
+            McpMatchConfig::Structured(s) if s.prompt.is_some() => Kind::PromptGet,
+            _ => Kind::Lifecycle,
+        };
+
+        let apply_rpc_payload = |cfg: &mut McpResponseConfig, rpc: &Value| -> bool {
+            if let Some(err) = rpc.get("error").and_then(Value::as_object) {
+                let code = err.get("code").and_then(Value::as_i64).unwrap_or(-32000);
+                let message = err
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .unwrap_or("MCP error")
+                    .to_string();
+                let data = err.get("data").cloned();
+                cfg.error = Some(McpRpcErrorConfig {
+                    code,
+                    message,
+                    data,
+                });
+                return true;
+            }
+
+            let Some(res) = rpc.get("result") else {
+                return false;
+            };
+
+            match kind {
+                Kind::ToolCall => {
+                    cfg.is_error = res
+                        .get("isError")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    cfg.structured_content = res.get("structuredContent").cloned();
+                    if let Some(blocks) = res.get("content").and_then(Value::as_array) {
+                        if blocks.len() == 1
+                            && let Some(first) = blocks.first()
+                            && first.as_object().is_some_and(|o| o.len() == 2)
+                            && first.get("type").and_then(Value::as_str) == Some("text")
+                            && let Some(text) = first.get("text").and_then(Value::as_str)
+                        {
+                            cfg.text = Some(text.to_string());
+                        } else if !blocks.is_empty() {
+                            cfg.content = Some(blocks.clone());
+                        }
+                    }
+                }
+                Kind::ResourceRead => {
+                    if let Some(item) = res
+                        .get("contents")
+                        .and_then(Value::as_array)
+                        .and_then(|arr| arr.first())
+                    {
+                        cfg.uri = item.get("uri").and_then(Value::as_str).map(str::to_string);
+                        cfg.mime_type = item
+                            .get("mimeType")
+                            .and_then(Value::as_str)
+                            .map(str::to_string);
+                        cfg.resource_text =
+                            item.get("text").and_then(Value::as_str).map(str::to_string);
+                        cfg.resource_blob =
+                            item.get("blob").and_then(Value::as_str).map(str::to_string);
+                    } else {
+                        cfg.raw_result = Some(res.clone());
+                    }
+                }
+                Kind::PromptGet => {
+                    cfg.description = res
+                        .get("description")
+                        .and_then(Value::as_str)
+                        .map(str::to_string);
+                    cfg.messages = res.get("messages").and_then(Value::as_array).cloned();
+                }
+                Kind::Lifecycle => {
+                    cfg.raw_result = Some(res.clone());
+                }
+            }
+            true
+        };
+
+        if let Some(events) = sse_events.filter(|e| !e.is_empty()) {
+            let mut cfg = McpResponseConfig::default();
+            let mut saw_any = false;
+
+            for ev in events {
+                let Ok(val) = serde_json::from_str::<Value>(ev.data.trim()) else {
+                    continue;
+                };
+                let delay = (!strip_delay && ev.delay_ms > 0)
+                    .then(|| DurationSpec::from(Duration::from_millis(ev.delay_ms)));
+
+                match val.get("method").and_then(Value::as_str) {
+                    Some("notifications/message") => {
+                        let params = val.get("params");
+                        let level = params
+                            .and_then(|p| p.get("level"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("info")
+                            .to_string();
+                        let logger = params
+                            .and_then(|p| p.get("logger"))
+                            .and_then(Value::as_str)
+                            .map(str::to_string);
+                        let data = params
+                            .and_then(|p| p.get("data"))
+                            .cloned()
+                            .unwrap_or(Value::Null);
+                        cfg.logs.push(McpLogConfig {
+                            level,
+                            logger,
+                            data,
+                            delay,
+                        });
+                        saw_any = true;
+                    }
+                    Some("notifications/progress") => {
+                        if let Some(params) = val.get("params")
+                            && let Some(progress) = params.get("progress").and_then(Value::as_f64)
+                        {
+                            let total = params.get("total").and_then(Value::as_f64);
+                            let message = params
+                                .get("message")
+                                .and_then(Value::as_str)
+                                .map(str::to_string);
+                            cfg.progress.push(McpProgressStepConfig {
+                                progress,
+                                total,
+                                message,
+                                delay,
+                            });
+                            saw_any = true;
+                        }
+                    }
+                    None => {
+                        if apply_rpc_payload(&mut cfg, &val) {
+                            saw_any = true;
+                        }
+                    }
+                    Some(_) => {}
+                }
+            }
+
+            return saw_any.then_some(cfg);
+        }
+
+        let parsed: Value = serde_json::from_str(response_body.trim()).ok()?;
+        let mut cfg = McpResponseConfig::default();
+        apply_rpc_payload(&mut cfg, &parsed).then_some(cfg)
+    }
+
+    /// Filter out framing and volatile MCP session headers (such as `mcp-session-id`).
+    fn mcp_extra_headers(headers: &[(String, String)]) -> rustc_hash::FxHashMap<String, String> {
+        headers
+            .iter()
+            .filter(|(k, _)| {
+                let lower = k.to_ascii_lowercase();
+                !matches!(
+                    lower.as_str(),
+                    "content-type"
+                        | "content-length"
+                        | "transfer-encoding"
+                        | "connection"
+                        | "cache-control"
+                        | "keep-alive"
+                        | "content-encoding"
+                        | "date"
+                        | "mcp-session-id"
+                )
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// Detect OpenAI Chat, OpenAI Responses, Anthropic Messages, or Google Gemini LLM
+    /// requests and build a structured `match.ai` matcher.
+    #[must_use]
+    pub fn detect_ai_request(
+        uri: &str,
+        query: Option<&str>,
+        method: &str,
+        request_body: Option<&str>,
+    ) -> Option<crate::config::ai::AiMatchConfig> {
+        use crate::ai::request::AiRequestInfo;
+        use crate::config::ai::AiMatchConfig;
+        use serde_json::Value;
+
+        if !method.eq_ignore_ascii_case("POST") {
+            return None;
+        }
+        let body_json: Value = serde_json::from_str(request_body?).ok()?;
+        if !body_json.is_object() {
+            return None;
+        }
+
+        let info = AiRequestInfo::extract(uri, query, Some(&body_json));
+        let protocol = info.inferred_protocol?;
+
+        let lower_uri = uri.to_ascii_lowercase();
+        let has_known_ai_path = lower_uri.contains("/chat/completions")
+            || lower_uri.contains("/responses")
+            || lower_uri.contains("/messages")
+            || lower_uri.contains(":generatecontent")
+            || lower_uri.contains(":streamgeneratecontent");
+        if !has_known_ai_path && info.model.is_none() {
+            return None;
+        }
+
+        let tool_result = info
+            .tool_results
+            .first()
+            .and_then(|tr| tr.name.clone().or_else(|| tr.call_id.clone()));
+
+        Some(AiMatchConfig {
+            protocol: Some(protocol),
+            model: info.model,
+            prompt: info.prompt,
+            system: None,
+            tool_result,
+            has_tool_result: info.has_tool_result.then_some(true),
+            stream: Some(info.stream),
+        })
+    }
+
     /// Build a declarative `SseConfig` from recorded SSE events.
     fn build_sse_config(
         events: &[RecordedSseEvent],
@@ -759,14 +1088,58 @@ impl MockRecorder {
                 interaction.request.uri.clone()
             };
 
-            // Detect if this is a GraphQL request
+            // Detect if this is a GraphQL, MCP, or AI/LLM request
             let graphql_config = Self::detect_graphql_request(
                 &interaction.request.uri,
                 &interaction.request.method,
                 interaction.request.body.as_deref(),
             );
+            let mcp_config = if graphql_config.is_none() {
+                Self::detect_mcp_request(
+                    &interaction.request.method,
+                    interaction.request.body.as_deref(),
+                )
+            } else {
+                None
+            };
+            let ai_config = if graphql_config.is_none() && mcp_config.is_none() {
+                Self::detect_ai_request(
+                    &interaction.request.uri,
+                    interaction.request.query.as_deref(),
+                    &interaction.request.method,
+                    interaction.request.body.as_deref(),
+                )
+            } else {
+                None
+            };
 
-            let (response_config, sse_config, delay) = if let Some(events) = sse_events {
+            let (response_config, sse_config, delay) = if let Some(ref mcp_match) = mcp_config
+                && let Some(mcp_resp) = Self::extract_mcp_response_config(
+                    mcp_match,
+                    &interaction.response.body,
+                    sse_events,
+                    strip_delay,
+                )
+            {
+                let extra_headers = Self::mcp_extra_headers(&interaction.response.headers);
+                let resp = Some(ReturnConfig::Structured {
+                    status: None,
+                    headers: extra_headers,
+                    body: None,
+                    template: None,
+                    file: None,
+                    template_file: None,
+                    json: Box::new(serde_json::Value::Null),
+                    mcp: Some(Box::new(mcp_resp)),
+                    ai: None,
+                });
+                let delay = if strip_delay || sse_events.is_some() {
+                    None
+                } else {
+                    Some(format!("{}ms", interaction.duration.as_millis()))
+                };
+                (resp, None, delay)
+            } else if let Some(events) = sse_events {
                 let extra_headers = Self::sse_extra_headers(&interaction.response.headers);
                 let resp = (!extra_headers.is_empty()).then(|| ReturnConfig::Structured {
                     status: None,
@@ -810,9 +1183,20 @@ impl MockRecorder {
                     Some(interaction.response.body.clone())
                 };
                 let file_ref = if use_file_field { Some(body_str) } else { None };
+                let resp_headers: FxHashMap<String, String> = if mcp_config.is_some() {
+                    interaction
+                        .response
+                        .headers
+                        .iter()
+                        .filter(|(k, _)| !k.eq_ignore_ascii_case("mcp-session-id"))
+                        .cloned()
+                        .collect()
+                } else {
+                    interaction.response.headers.iter().cloned().collect()
+                };
                 let resp = Some(ReturnConfig::Structured {
                     status: Some(interaction.response.status),
-                    headers: interaction.response.headers.iter().cloned().collect(),
+                    headers: resp_headers,
                     body: inline_body,
                     template: None,
                     file: file_ref,
@@ -850,8 +1234,8 @@ impl MockRecorder {
                     query: FxHashMap::default(),
                     body: FxHashMap::default(),
                     graphql: graphql_config,
-                    mcp: None,
-                    ai: None,
+                    mcp: mcp_config,
+                    ai: ai_config,
                 }),
                 request: None,
                 response_config,
@@ -1049,6 +1433,12 @@ impl MockRecorder {
         Ok(())
     }
 
+    /// Build a [`crate::config::MockCollectionConfig`] from all recorded interactions in memory.
+    #[must_use]
+    pub fn to_mock_collection(&self) -> crate::config::MockCollectionConfig {
+        self.create_mock_collection()
+    }
+
     /// Create a mock collection from recorded interactions
     fn create_mock_collection(&self) -> crate::config::MockCollectionConfig {
         use crate::config::{MatchConfig, MockCollectionConfig, MockConfig, ReturnConfig};
@@ -1072,14 +1462,58 @@ impl MockRecorder {
                 interaction.request.uri.clone()
             };
 
-            // Detect if this is a GraphQL request
+            // Detect if this is a GraphQL, MCP, or AI/LLM request
             let graphql_config = Self::detect_graphql_request(
                 &interaction.request.uri,
                 &interaction.request.method,
                 interaction.request.body.as_deref(),
             );
+            let mcp_config = if graphql_config.is_none() {
+                Self::detect_mcp_request(
+                    &interaction.request.method,
+                    interaction.request.body.as_deref(),
+                )
+            } else {
+                None
+            };
+            let ai_config = if graphql_config.is_none() && mcp_config.is_none() {
+                Self::detect_ai_request(
+                    &interaction.request.uri,
+                    interaction.request.query.as_deref(),
+                    &interaction.request.method,
+                    interaction.request.body.as_deref(),
+                )
+            } else {
+                None
+            };
 
-            let (response_config, sse_config, delay) = if let Some(events) = sse_events {
+            let (response_config, sse_config, delay) = if let Some(ref mcp_match) = mcp_config
+                && let Some(mcp_resp) = Self::extract_mcp_response_config(
+                    mcp_match,
+                    &interaction.response.body,
+                    sse_events,
+                    self.filter_options.strip_delay,
+                )
+            {
+                let extra_headers = Self::mcp_extra_headers(&interaction.response.headers);
+                let resp = Some(ReturnConfig::Structured {
+                    status: None,
+                    headers: extra_headers,
+                    body: None,
+                    template: None,
+                    file: None,
+                    template_file: None,
+                    json: Box::new(serde_json::Value::Null),
+                    mcp: Some(Box::new(mcp_resp)),
+                    ai: None,
+                });
+                let delay = if self.filter_options.strip_delay || sse_events.is_some() {
+                    None
+                } else {
+                    Some(format!("{}ms", interaction.duration.as_millis()))
+                };
+                (resp, None, delay)
+            } else if let Some(events) = sse_events {
                 let extra_headers = Self::sse_extra_headers(&interaction.response.headers);
                 let resp = (!extra_headers.is_empty()).then(|| ReturnConfig::Structured {
                     status: None,
@@ -1114,9 +1548,21 @@ impl MockRecorder {
                     (Some(interaction.response.body.clone()), None)
                 };
 
+                let resp_headers: FxHashMap<String, String> = if mcp_config.is_some() {
+                    interaction
+                        .response
+                        .headers
+                        .iter()
+                        .filter(|(k, _)| !k.eq_ignore_ascii_case("mcp-session-id"))
+                        .cloned()
+                        .collect()
+                } else {
+                    interaction.response.headers.iter().cloned().collect()
+                };
+
                 let resp = Some(ReturnConfig::Structured {
                     status: Some(interaction.response.status),
-                    headers: interaction.response.headers.iter().cloned().collect(),
+                    headers: resp_headers,
                     body: inline_body,
                     template: None,
                     file: file_ref,
@@ -1151,8 +1597,8 @@ impl MockRecorder {
                     query: FxHashMap::default(),
                     body: FxHashMap::default(),
                     graphql: graphql_config,
-                    mcp: None,
-                    ai: None,
+                    mcp: mcp_config,
+                    ai: ai_config,
                 }),
                 request: None,
                 response_config,
@@ -1167,15 +1613,32 @@ impl MockRecorder {
 
         // Recordings that share a request line but not a request body -- three
         // different searches POSTed to one URL -- are indistinguishable to the
-        // matcher until something from the body is pinned.
-        let request_bodies: Vec<Option<String>> = interactions
-            .iter()
-            .map(|interaction| interaction.request.body.clone())
-            .collect();
+        // matcher until something from the body is pinned. Mocks that already
+        // carry structured MCP or AI matchers discriminate on protocol fields
+        // instead, so leave them untouched.
+        let mut plain_indices = Vec::new();
+        let mut plain_mocks = Vec::new();
+        let mut plain_bodies = Vec::new();
+        for (idx, (mock, interaction)) in mocks.iter().zip(interactions.iter()).enumerate() {
+            let has_structured_protocol = mock
+                .match_config
+                .as_ref()
+                .is_some_and(|m| m.mcp.is_some() || m.ai.is_some());
+            if !has_structured_protocol {
+                plain_indices.push(idx);
+                plain_mocks.push(mock.clone());
+                plain_bodies.push(interaction.request.body.clone());
+            }
+        }
         crate::config::request_body_match::discriminate_by_request_body(
-            &mut mocks,
-            &request_bodies,
+            &mut plain_mocks,
+            &plain_bodies,
         );
+        for (idx, updated) in plain_indices.into_iter().zip(plain_mocks) {
+            if let Some(slot) = mocks.get_mut(idx) {
+                *slot = updated;
+            }
+        }
 
         MockCollectionConfig {
             name: Some(format!("Recording: {}", self.session_name)),

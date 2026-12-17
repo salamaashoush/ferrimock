@@ -27,11 +27,27 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering}
 /// warning instead of being parsed as a mock collection and failing.
 pub(crate) const OPENAPI_SUFFIXES: [&str; 3] = [".openapi.yaml", ".openapi.yml", ".openapi.json"];
 
+/// Suffixes marking an MCP manifest written in JSON or YAML.
+///
+/// Duplicated from `spec::source` so directory loading routes `.mcp.json` /
+/// `.mcp.yaml` / `.mcp.yml` and official MCP Registry `server.json` files
+/// consistently whether or not the `spec` feature is enabled.
+pub(crate) const MCP_SUFFIXES: [&str; 3] = [".mcp.json", ".mcp.yaml", ".mcp.yml"];
+
 fn is_openapi_document(path: &std::path::Path) -> bool {
     path.file_name()
         .and_then(|name| name.to_str())
         .map(str::to_ascii_lowercase)
         .is_some_and(|name| OPENAPI_SUFFIXES.iter().any(|suffix| name.ends_with(suffix)))
+}
+
+fn is_mcp_document(path: &std::path::Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .map(str::to_ascii_lowercase)
+        .is_some_and(|name| {
+            name == "server.json" || MCP_SUFFIXES.iter().any(|suffix| name.ends_with(suffix))
+        })
 }
 
 /// Options for [`MockRegistry::load_from_directory_with`].
@@ -568,7 +584,7 @@ impl MockRegistry {
         {
             let entry_path = entry.path();
             if let Some(ext) = entry_path.extension().and_then(|s| s.to_str()) {
-                if is_openapi_document(&entry_path) {
+                if is_openapi_document(&entry_path) || is_mcp_document(&entry_path) {
                     spec_files.push(entry_path);
                 } else if matches!(ext, "json" | "yaml" | "yml") {
                     collection_files.push(entry_path);
@@ -2075,7 +2091,7 @@ impl MockRegistry {
         // An OpenAPI document carries an ordinary data extension, so it has to
         // be recognised by name before `.yaml` is read as a mock collection.
         #[cfg(feature = "spec")]
-        if is_openapi_document(path) {
+        if is_openapi_document(path) || is_mcp_document(path) {
             return self.reload_schema_file(path).await;
         }
 

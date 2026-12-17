@@ -291,11 +291,307 @@ impl GraphQLRequestInfo {
     }
 }
 
+/// MCP resolver info passed to `mcp.tool`, `mcp.resource`, `mcp.prompt`, and
+/// `mcp.method` handlers.
+#[napi]
+pub struct McpRequestInfo {
+    inner: Arc<RequestData>,
+    request_id: RequestId,
+}
+
+impl McpRequestInfo {
+    pub(crate) fn new(ctx: RequestContext, request_id: Option<String>) -> Self {
+        Self {
+            inner: Arc::new(RequestData {
+                ctx,
+                body_json: OnceLock::new(),
+            }),
+            request_id: RequestId::new(request_id),
+        }
+    }
+
+    fn header_ci(&self, name: &str) -> Option<String> {
+        if let Some(v) = self.inner.ctx.headers.get(name) {
+            return Some(v.clone());
+        }
+        self.inner
+            .ctx
+            .headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.clone())
+    }
+}
+
+#[napi]
+impl McpRequestInfo {
+    /// Unique request identifier.
+    #[napi(getter)]
+    pub fn request_id(&self) -> String {
+        self.request_id.as_string()
+    }
+
+    /// JSON-RPC request `id` (number, string, or null).
+    #[napi(getter)]
+    pub fn id(&self) -> serde_json::Value {
+        self.inner
+            .body_json()
+            .and_then(|v| v.get("id"))
+            .cloned()
+            .unwrap_or(serde_json::Value::Null)
+    }
+
+    /// JSON-RPC `method` (`tools/call`, `resources/read`, `prompts/get`, ...).
+    #[napi(getter)]
+    pub fn method(&self) -> Option<String> {
+        self.inner
+            .body_json()?
+            .get("method")
+            .and_then(|v| v.as_str())
+            .map(str::to_string)
+    }
+
+    /// Tool name when `method === "tools/call"`.
+    #[napi(getter)]
+    pub fn tool(&self) -> Option<String> {
+        let body = self.inner.body_json()?;
+        if body.get("method").and_then(|v| v.as_str()) != Some("tools/call") {
+            return None;
+        }
+        body.get("params")?
+            .get("name")
+            .and_then(|v| v.as_str())
+            .map(str::to_string)
+    }
+
+    /// `params.name` (for `tools/call` or `prompts/get`).
+    #[napi(getter)]
+    pub fn name(&self) -> Option<String> {
+        self.inner
+            .body_json()?
+            .get("params")?
+            .get("name")
+            .and_then(|v| v.as_str())
+            .map(str::to_string)
+    }
+
+    /// Resource URI (`params.uri` for `resources/read`).
+    #[napi(getter)]
+    pub fn uri(&self) -> Option<String> {
+        self.inner
+            .body_json()?
+            .get("params")?
+            .get("uri")
+            .and_then(|v| v.as_str())
+            .map(str::to_string)
+    }
+
+    /// Prompt name when `method === "prompts/get"`.
+    #[napi(getter)]
+    pub fn prompt(&self) -> Option<String> {
+        let body = self.inner.body_json()?;
+        if body.get("method").and_then(|v| v.as_str()) != Some("prompts/get") {
+            return None;
+        }
+        body.get("params")?
+            .get("name")
+            .and_then(|v| v.as_str())
+            .map(str::to_string)
+    }
+
+    /// Tool or prompt arguments (`params.arguments`, defaulting to `{}`).
+    #[napi(getter)]
+    pub fn arguments(&self) -> serde_json::Value {
+        self.inner
+            .body_json()
+            .and_then(|v| v.get("params"))
+            .and_then(|p| p.get("arguments"))
+            .cloned()
+            .unwrap_or_else(|| serde_json::Value::Object(serde_json::Map::new()))
+    }
+
+    /// URI template / URL path captures (e.g. `logs://service/{name}` -> `{ name }`).
+    #[napi(getter)]
+    pub fn params(&self) -> HashMap<String, Either<String, Vec<String>>> {
+        msw_params_map(&self.inner.ctx.captures)
+    }
+
+    /// Raw JSON-RPC `params` object (defaulting to `{}`).
+    #[napi(getter)]
+    pub fn rpc_params(&self) -> serde_json::Value {
+        self.inner
+            .body_json()
+            .and_then(|v| v.get("params"))
+            .cloned()
+            .unwrap_or_else(|| serde_json::Value::Object(serde_json::Map::new()))
+    }
+
+    /// Optional `_meta.progressToken` passed by the MCP client.
+    #[napi(getter)]
+    pub fn progress_token(&self) -> Option<serde_json::Value> {
+        self.inner
+            .body_json()?
+            .get("params")?
+            .get("_meta")?
+            .get("progressToken")
+            .cloned()
+    }
+
+    /// Incoming `Mcp-Session-Id` header if present.
+    #[napi(getter)]
+    pub fn session_id(&self) -> Option<String> {
+        self.header_ci("mcp-session-id")
+    }
+
+    /// Incoming `MCP-Protocol-Version` header if present.
+    #[napi(getter)]
+    pub fn protocol_version(&self) -> Option<String> {
+        self.header_ci("mcp-protocol-version")
+    }
+
+    /// A real Fetch API `Request` for this request.
+    #[napi(getter, ts_return_type = "Request")]
+    pub fn request<'env>(&self, env: &'env Env) -> Result<Object<'env>> {
+        build_fetch_request(env, &self.inner)
+    }
+
+    /// Parsed cookies from the Cookie request header.
+    #[napi(getter)]
+    pub fn cookies(&self) -> HashMap<String, String> {
+        self.inner.cookies()
+    }
+}
+
+/// Normalized tool result item exposed on `AiRequestInfo.toolResults`.
+#[napi(object)]
+#[derive(Clone)]
+pub struct AiToolResultJs {
+    pub name: Option<String>,
+    pub call_id: Option<String>,
+    pub content: String,
+}
+
+/// AI / LLM resolver info passed to `ai.openaiChat`, `ai.openaiResponses`,
+/// `ai.anthropicMessages`, and `ai.geminiGenerate` handlers.
+#[napi]
+pub struct AiRequestInfo {
+    inner: Arc<RequestData>,
+    info: ferrimock::ai::request::AiRequestInfo,
+    request_id: RequestId,
+}
+
+impl AiRequestInfo {
+    pub(crate) fn new(ctx: RequestContext, request_id: Option<String>) -> Self {
+        let data = Arc::new(RequestData {
+            ctx,
+            body_json: OnceLock::new(),
+        });
+        let query_str = data.ctx.uri.split_once('?').map(|(_, q)| q);
+        let info = ferrimock::ai::request::AiRequestInfo::extract(
+            &data.ctx.path,
+            query_str,
+            data.body_json(),
+        );
+        Self {
+            inner: data,
+            info,
+            request_id: RequestId::new(request_id),
+        }
+    }
+}
+
+#[napi]
+impl AiRequestInfo {
+    /// Unique request identifier.
+    #[napi(getter)]
+    pub fn request_id(&self) -> String {
+        self.request_id.as_string()
+    }
+
+    /// Inferred LLM wire protocol (`openai_chat`, `openai_responses`, `anthropic`, `gemini`).
+    #[napi(getter)]
+    pub fn protocol(&self) -> Option<String> {
+        self.info.inferred_protocol.map(|p| {
+            match p {
+                ferrimock::config::ai::AiProtocol::OpenaiChat => "openai_chat",
+                ferrimock::config::ai::AiProtocol::OpenaiResponses => "openai_responses",
+                ferrimock::config::ai::AiProtocol::Anthropic => "anthropic",
+                ferrimock::config::ai::AiProtocol::Gemini => "gemini",
+            }
+            .to_string()
+        })
+    }
+
+    /// Requested model identifier.
+    #[napi(getter)]
+    pub fn model(&self) -> Option<String> {
+        self.info.model.clone()
+    }
+
+    /// Latest user prompt text across all 4 LLM wire formats.
+    #[napi(getter)]
+    pub fn prompt(&self) -> Option<String> {
+        self.info.prompt.clone()
+    }
+
+    /// System / developer instruction text.
+    #[napi(getter)]
+    pub fn system(&self) -> Option<String> {
+        self.info.system.clone()
+    }
+
+    /// Tool/function results present in the multi-turn conversation.
+    #[napi(getter)]
+    pub fn tool_results(&self) -> Vec<AiToolResultJs> {
+        self.info
+            .tool_results
+            .iter()
+            .map(|tr| AiToolResultJs {
+                name: tr.name.clone(),
+                call_id: tr.call_id.clone(),
+                content: tr.content.clone(),
+            })
+            .collect()
+    }
+
+    /// Whether the conversation carries at least one tool result.
+    #[napi(getter)]
+    pub fn has_tool_result(&self) -> bool {
+        self.info.has_tool_result
+    }
+
+    /// Whether the client requested streaming (`stream: true`, `alt=sse`, or `:streamGenerateContent`).
+    #[napi(getter)]
+    pub fn stream(&self) -> bool {
+        self.info.stream
+    }
+
+    /// Number of messages/contents/input items in the conversation.
+    #[napi(getter)]
+    pub fn message_count(&self) -> u32 {
+        self.info.message_count as u32
+    }
+
+    /// A real Fetch API `Request` for this request.
+    #[napi(getter, ts_return_type = "Request")]
+    pub fn request<'env>(&self, env: &'env Env) -> Result<Object<'env>> {
+        build_fetch_request(env, &self.inner)
+    }
+
+    /// Parsed cookies from the Cookie request header.
+    #[napi(getter)]
+    pub fn cookies(&self) -> HashMap<String, String> {
+        self.inner.cookies()
+    }
+}
+
 /// Which resolver info class the handler receives.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum HandlerKind {
     Http,
     GraphQL,
+    Mcp,
+    Ai,
 }
 
 /// Type-erased resolver argument: converts to the class matching the
@@ -303,6 +599,8 @@ pub enum HandlerKind {
 pub enum ResolverArg {
     Http(RequestInfo),
     GraphQL(GraphQLRequestInfo),
+    Mcp(McpRequestInfo),
+    Ai(AiRequestInfo),
 }
 
 impl ResolverArg {
@@ -310,6 +608,8 @@ impl ResolverArg {
         match kind {
             HandlerKind::Http => Self::Http(RequestInfo::new(ctx, request_id)),
             HandlerKind::GraphQL => Self::GraphQL(GraphQLRequestInfo::new(ctx, request_id)),
+            HandlerKind::Mcp => Self::Mcp(McpRequestInfo::new(ctx, request_id)),
+            HandlerKind::Ai => Self::Ai(AiRequestInfo::new(ctx, request_id)),
         }
     }
 }
@@ -322,6 +622,8 @@ impl ToNapiValue for ResolverArg {
             match val {
                 ResolverArg::Http(req) => RequestInfo::to_napi_value(env, req),
                 ResolverArg::GraphQL(info) => GraphQLRequestInfo::to_napi_value(env, info),
+                ResolverArg::Mcp(info) => McpRequestInfo::to_napi_value(env, info),
+                ResolverArg::Ai(info) => AiRequestInfo::to_napi_value(env, info),
             }
         }
     }

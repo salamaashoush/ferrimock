@@ -36,6 +36,8 @@ export interface MatchedResult {
   headers: Record<string, string>;
   body: Uint8Array;
   mockId: string;
+  /** Live SSE stream handle ID for `StreamingResponse::DynamicStream` SSE outcomes. */
+  sseStreamId?: string;
 }
 
 /** One mock's entry in a {@link CoverageReport}. */
@@ -269,7 +271,10 @@ function isThenable(v: unknown): v is PromiseLike<unknown> {
  * newline-joined Set-Cookie values back into separate headers.
  * @internal
  */
-export function toResponse(match: MatchedResult): Response {
+export function toResponse(
+  match: MatchedResult,
+  server?: FerrimockServer
+): Response {
   // Interceptor lane: the handler's original Response was stashed whole
   // (live streams included) — deliver it instead of a byte-copy rebuild.
   const stashed = takeResponse(match.headers[STREAM_ID_HEADER]);
@@ -286,6 +291,31 @@ export function toResponse(match: MatchedResult): Response {
     } else {
       headers.set(key, value);
     }
+  }
+  if (match.sseStreamId && server) {
+    const streamId = match.sseStreamId;
+    const stream = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        try {
+          const chunk = await server.readSseChunk(streamId);
+          if (chunk === null) {
+            controller.close();
+          } else {
+            controller.enqueue(chunk);
+          }
+        } catch (err) {
+          controller.error(err);
+        }
+      },
+      cancel() {
+        server.closeSseStream(streamId);
+      },
+    });
+    return new Response(stream, {
+      status: match.status,
+      statusText: match.statusText ?? "",
+      headers,
+    });
   }
   const nullBodyStatus =
     match.status === 204 || match.status === 205 || match.status === 304;
@@ -499,6 +529,24 @@ export class FerrimockInterceptor {
       });
       match.body = new Uint8Array(await stashed.arrayBuffer());
       match.statusText ??= stashed.statusText || undefined;
+    } else if (match.sseStreamId) {
+      const streamId = match.sseStreamId;
+      delete match.sseStreamId;
+      const chunks: Uint8Array[] = [];
+      let total = 0;
+      while (true) {
+        const chunk = await this.server.readSseChunk(streamId);
+        if (chunk === null) break;
+        chunks.push(chunk);
+        total += chunk.byteLength;
+      }
+      const merged = new Uint8Array(total);
+      let offset = 0;
+      for (const c of chunks) {
+        merged.set(c, offset);
+        offset += c.byteLength;
+      }
+      match.body = merged;
     }
     return match;
   }
@@ -752,7 +800,7 @@ export class FerrimockInterceptor {
               if (match.headers[NETWORK_ERROR_HEADER] === "1") {
                 throw new TypeError("Failed to fetch");
               }
-              const response = toResponse(match);
+              const response = toResponse(match, self.server);
               const location = REDIRECT_STATUSES.has(match.status)
                 ? response.headers.get("location")
                 : null;
@@ -937,7 +985,7 @@ export class FerrimockInterceptor {
           throw new TypeError("Failed to fetch");
         }
 
-        const response = toResponse(match);
+        const response = toResponse(match, self.server);
 
         const location = response.headers.get("location");
         if (REDIRECT_STATUSES.has(match.status) && location) {
@@ -1082,7 +1130,7 @@ export class FerrimockInterceptor {
         controller.errorWith(new TypeError("Failed to fetch"));
         return;
       }
-      controller.respondWith(toResponse(match));
+      controller.respondWith(toResponse(match, self.server));
     });
     // Response hook fires for both mocked and passthrough responses —
     // the single place response:mocked/response:bypass + request:end can

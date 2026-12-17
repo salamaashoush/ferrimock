@@ -131,6 +131,27 @@ impl GraphQLVariableAnalysis {
     }
 }
 
+/// Analysis of MCP `tools/call` or `prompts/get` arguments across a group of mocks.
+#[derive(Debug, Clone, Default)]
+pub struct McpArgumentAnalysis {
+    /// Argument keys whose values vary across mocks (e.g. `["target", "version"]`), sorted.
+    pub varying_arguments: Vec<String>,
+    /// Argument keys whose values are identical across every mock in the group, sorted.
+    pub constant_arguments: Vec<(String, JsonValue)>,
+    /// Whether any mock in the group carried arguments.
+    pub has_arguments: bool,
+    /// Whether at least one argument varied across the group.
+    pub has_varying_arguments: bool,
+}
+
+impl McpArgumentAnalysis {
+    /// Empty analysis when no MCP arguments are present.
+    #[must_use]
+    pub fn empty() -> Self {
+        Self::default()
+    }
+}
+
 // Type conversions to codegen types
 
 impl From<&PaginationPattern> for crate::codegen::PaginationInfo {
@@ -1340,6 +1361,436 @@ impl ResponseAnalyzer {
             _ => FxHashMap::default(),
         }
     }
+
+    /// Analyze MCP `tools/call` or `prompts/get` arguments across a group of mocks
+    /// to detect varying vs constant argument keys for `{{ args.<key> }}` templating.
+    #[must_use]
+    pub fn analyze_mcp_arguments(group: &[MockConfig]) -> McpArgumentAnalysis {
+        if group.is_empty() {
+            return McpArgumentAnalysis::empty();
+        }
+
+        let per_mock: Vec<FxHashMap<String, JsonValue>> =
+            group.iter().map(extract_mcp_arguments).collect();
+
+        let mut all_keys: FxHashSet<String> = FxHashSet::default();
+        for map in &per_mock {
+            for k in map.keys() {
+                all_keys.insert(k.clone());
+            }
+        }
+
+        if all_keys.is_empty() {
+            return McpArgumentAnalysis::empty();
+        }
+
+        let mut sorted_keys: Vec<String> = all_keys.into_iter().collect();
+        sorted_keys.sort_unstable();
+
+        let mut varying_arguments = Vec::new();
+        let mut constant_arguments = Vec::new();
+
+        for key in sorted_keys {
+            let first_val = per_mock.first().and_then(|m| m.get(&key));
+            let all_equal = first_val.is_some()
+                && per_mock.iter().all(|m| m.get(&key) == first_val);
+            if all_equal && let Some(val) = first_val {
+                constant_arguments.push((key, val.clone()));
+            } else {
+                varying_arguments.push(key);
+            }
+        }
+
+        let has_varying_arguments = !varying_arguments.is_empty();
+        McpArgumentAnalysis {
+            varying_arguments,
+            constant_arguments,
+            has_arguments: true,
+            has_varying_arguments,
+        }
+    }
+}
+
+/// Extract flattened scalar/value argument entries from a mock's `match.mcp`.
+#[must_use]
+pub fn extract_mcp_arguments(mock: &MockConfig) -> FxHashMap<String, JsonValue> {
+    use crate::config::mcp::McpMatchConfig;
+
+    let mut out = FxHashMap::default();
+    let Some(McpMatchConfig::Structured(structured)) =
+        mock.match_config.as_ref().and_then(|m| m.mcp.as_ref())
+    else {
+        return out;
+    };
+
+    for (key, val) in &structured.arguments {
+        flatten_mcp_arg(key, val, 0, &mut out);
+    }
+    out
+}
+
+fn flatten_mcp_arg(
+    prefix: &str,
+    value: &JsonValue,
+    depth: usize,
+    out: &mut FxHashMap<String, JsonValue>,
+) {
+    if depth >= 4 {
+        out.insert(prefix.to_string(), value.clone());
+        return;
+    }
+    if let Some(obj) = value.as_object() {
+        for (k, v) in obj {
+            let path = format!("{prefix}.{k}");
+            flatten_mcp_arg(&path, v, depth + 1, out);
+        }
+    } else {
+        out.insert(prefix.to_string(), value.clone());
+    }
+}
+
+fn is_valid_tera_path(key: &str) -> bool {
+    !key.is_empty()
+        && key.split('.').all(|seg| {
+            !seg.is_empty()
+                && seg
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        })
+}
+
+/// Synthesize a Tera template string (using `{{ <var_prefix>.<key> }}`) that
+/// reproduces every recorded sample string from its corresponding request arguments
+/// or URI template captures.
+///
+/// Returns `Some(template)` when at least one placeholder was substituted AND
+/// the resulting template reproduces every sample verbatim.
+#[must_use]
+#[allow(clippy::implicit_hasher)]
+pub fn template_mcp_string_with_args(
+    samples: &[(&str, &FxHashMap<String, JsonValue>)],
+    varying_keys: &[String],
+    var_prefix: &str,
+) -> Option<String> {
+    let (first_text, first_args) = *samples.first()?;
+    if samples.len() < 2 || varying_keys.is_empty() {
+        return None;
+    }
+    // If every sample already has the exact same literal string, keep it constant.
+    if samples.iter().all(|(text, _)| *text == first_text) {
+        return None;
+    }
+
+    // 1. Direct whole-string match against a single varying key.
+    for key in varying_keys {
+        if !is_valid_tera_path(key) {
+            continue;
+        }
+        let all_match = samples.iter().all(|(text, args)| {
+            args.get(key)
+                .and_then(scalar_text)
+                .is_some_and(|val| val == *text)
+        });
+        if all_match {
+            return Some(format!("{{{{ {var_prefix}.{key} }}}}"));
+        }
+    }
+
+    // 2. Multi-argument substring interpolation: replace non-overlapping occurrences
+    //    in sample[0] (longest argument value first), then verify against all samples.
+    let mut key_vals: Vec<(&String, String)> = varying_keys
+        .iter()
+        .filter(|k| is_valid_tera_path(k))
+        .filter_map(|k| {
+            let text = first_args.get(k).and_then(scalar_text)?;
+            (!text.is_empty()).then_some((k, text))
+        })
+        .collect();
+    // Longest first prevents a short arg value from eating part of a longer one.
+    key_vals.sort_by(|a, b| b.1.len().cmp(&a.1.len()).then_with(|| a.0.cmp(b.0)));
+
+    // Find non-overlapping byte spans in `first_text` to substitute.
+    let mut occupied = vec![false; first_text.len()];
+    let mut replacements: Vec<(usize, usize, String)> = Vec::new();
+
+    for (key, val) in &key_vals {
+        let mut search_from = 0usize;
+        while let Some(slice) = first_text.get(search_from..) {
+            let Some(rel_pos) = slice.find(val.as_str()) else {
+                break;
+            };
+            let start = search_from + rel_pos;
+            let end = start + val.len();
+            let overlaps = occupied
+                .get(start..end)
+                .is_none_or(|span| span.iter().any(|&used| used));
+            if !overlaps {
+                if let Some(span) = occupied.get_mut(start..end) {
+                    span.fill(true);
+                }
+                replacements.push((start, end, (*key).clone()));
+            }
+            search_from = end.max(search_from + 1);
+        }
+    }
+
+    if replacements.is_empty() {
+        return None;
+    }
+
+    replacements.sort_by_key(|(start, _, _)| *start);
+
+    // Build literal/placeholder segments and verify every sample reproduces verbatim.
+    let mut segments: Vec<(&str, Option<&str>)> = Vec::with_capacity(replacements.len() + 1);
+    let mut cursor = 0usize;
+    for (start, end, key) in &replacements {
+        let lit = first_text.get(cursor..*start)?;
+        segments.push((lit, Some(key.as_str())));
+        cursor = *end;
+    }
+    let tail = first_text.get(cursor..)?;
+    segments.push((tail, None));
+
+    let verified = samples.iter().all(|(expected_text, args)| {
+        let mut rendered = String::with_capacity(expected_text.len());
+        for (lit, key_opt) in &segments {
+            rendered.push_str(lit);
+            if let Some(key) = key_opt {
+                let Some(val) = args.get(*key).and_then(scalar_text) else {
+                    return false;
+                };
+                rendered.push_str(&val);
+            }
+        }
+        rendered == *expected_text
+    });
+
+    if !verified {
+        return None;
+    }
+
+    let mut template = String::new();
+    for (lit, key_opt) in &segments {
+        template.push_str(lit);
+        if let Some(key) = key_opt {
+            template.push_str("{{ ");
+            template.push_str(var_prefix);
+            template.push('.');
+            template.push_str(key);
+            template.push_str(" }}");
+        }
+    }
+    Some(template)
+}
+
+/// Recursively template a JSON value (e.g. MCP `structuredContent`, `content`,
+/// or `messages`) across multiple samples using `{{ <var_prefix>.<key> }}`.
+#[must_use]
+#[allow(clippy::implicit_hasher)]
+pub fn template_mcp_value_with_args(
+    samples: &[(&JsonValue, &FxHashMap<String, JsonValue>)],
+    varying_keys: &[String],
+    var_prefix: &str,
+) -> JsonValue {
+    let Some((first_val, _)) = samples.first() else {
+        return JsonValue::Null;
+    };
+
+    if samples.iter().all(|(v, _)| *v == *first_val) {
+        return (*first_val).clone();
+    }
+
+    match first_val {
+        JsonValue::Object(first_map) => {
+            if samples.iter().all(|(v, _)| v.is_object()) {
+                let mut out = serde_json::Map::new();
+                for (k, _) in first_map {
+                    let child_samples: Vec<(&JsonValue, &FxHashMap<String, JsonValue>)> = samples
+                        .iter()
+                        .filter_map(|(v, args)| v.get(k).map(|child| (child, *args)))
+                        .collect();
+                    if child_samples.len() == samples.len() {
+                        out.insert(
+                            k.clone(),
+                            template_mcp_value_with_args(&child_samples, varying_keys, var_prefix),
+                        );
+                    } else if let Some(first_child) = first_map.get(k) {
+                        out.insert(k.clone(), first_child.clone());
+                    }
+                }
+                return JsonValue::Object(out);
+            }
+            (*first_val).clone()
+        }
+        JsonValue::Array(first_arr) => {
+            let same_len = samples
+                .iter()
+                .all(|(v, _)| v.as_array().is_some_and(|a| a.len() == first_arr.len()));
+            if same_len {
+                let mut out = Vec::with_capacity(first_arr.len());
+                for idx in 0..first_arr.len() {
+                    let elem_samples: Vec<(&JsonValue, &FxHashMap<String, JsonValue>)> = samples
+                        .iter()
+                        .filter_map(|(v, args)| {
+                            v.as_array()
+                                .and_then(|arr| arr.get(idx))
+                                .map(|el| (el, *args))
+                        })
+                        .collect();
+                    out.push(template_mcp_value_with_args(
+                        &elem_samples,
+                        varying_keys,
+                        var_prefix,
+                    ));
+                }
+                return JsonValue::Array(out);
+            }
+            (*first_val).clone()
+        }
+        JsonValue::String(_) => {
+            let str_samples: Vec<(&str, &FxHashMap<String, JsonValue>)> = samples
+                .iter()
+                .filter_map(|(v, args)| v.as_str().map(|s| (s, *args)))
+                .collect();
+            if str_samples.len() == samples.len()
+                && let Some(tmpl) =
+                    template_mcp_string_with_args(&str_samples, varying_keys, var_prefix)
+            {
+                return JsonValue::String(tmpl);
+            }
+            (*first_val).clone()
+        }
+        JsonValue::Number(_) | JsonValue::Bool(_) => {
+            for key in varying_keys {
+                if !is_valid_tera_path(key) {
+                    continue;
+                }
+                let all_match = samples.iter().all(|(v, args)| args.get(key) == Some(*v));
+                if all_match {
+                    return JsonValue::String(format!("{{{{ {var_prefix}.{key} }}}}"));
+                }
+            }
+            (*first_val).clone()
+        }
+        JsonValue::Null => JsonValue::Null,
+    }
+}
+
+/// Infer an RFC 6570 URI template (such as `logs://service/{name}`) from a group
+/// of recorded MCP `resources/read` URIs.
+///
+/// Returns `Some((template, capture_names))` when at least two distinct URIs share
+/// a scheme and segment structure with at least one constant segment and one varying segment.
+#[must_use]
+pub fn infer_mcp_uri_template(uris: &[&str]) -> Option<(String, Vec<String>)> {
+    if uris.len() < 2 {
+        return None;
+    }
+
+    let first = *uris.first()?;
+    let (scheme, _) = first.split_once("://")?;
+    let prefix = format!("{scheme}://");
+
+    let mut split_segments: Vec<Vec<&str>> = Vec::with_capacity(uris.len());
+    let mut distinct_uris: FxHashSet<&str> = FxHashSet::default();
+    for uri in uris {
+        let rest = uri.strip_prefix(&prefix)?;
+        distinct_uris.insert(*uri);
+        split_segments.push(rest.split('/').collect());
+    }
+
+    if distinct_uris.len() < 2 {
+        return None;
+    }
+
+    let seg_count = split_segments.first()?.len();
+    if seg_count == 0 || !split_segments.iter().all(|s| s.len() == seg_count) {
+        return None;
+    }
+
+    let mut template_segments: Vec<String> = Vec::with_capacity(seg_count);
+    let mut capture_names: Vec<String> = Vec::new();
+    let mut used_names: FxHashSet<String> = FxHashSet::default();
+    let mut constant_count = 0usize;
+
+    for pos in 0..seg_count {
+        let first_seg = *split_segments.first()?.get(pos)?;
+        let all_same = split_segments
+            .iter()
+            .all(|segs| segs.get(pos) == Some(&first_seg));
+        if all_same {
+            constant_count += 1;
+            template_segments.push(first_seg.to_string());
+        } else {
+            let values: Vec<&str> = split_segments
+                .iter()
+                .filter_map(|segs| segs.get(pos).copied())
+                .collect();
+            let prev_literal = pos
+                .checked_sub(1)
+                .and_then(|p| template_segments.get(p))
+                .filter(|s| !s.is_empty() && !s.starts_with('{'))
+                .map(String::as_str);
+
+            let base_name = choose_uri_param_name(&values, prev_literal);
+            let mut param_name = base_name.clone();
+            let mut suffix = 2usize;
+            while !used_names.insert(param_name.clone()) {
+                param_name = format!("{base_name}{suffix}");
+                suffix += 1;
+            }
+            capture_names.push(param_name.clone());
+            template_segments.push(format!("{{{param_name}}}"));
+        }
+    }
+
+    if capture_names.is_empty() || (constant_count == 0 && seg_count > 1) {
+        return None;
+    }
+
+    let template = format!("{prefix}{}", template_segments.join("/"));
+    Some((template, capture_names))
+}
+
+fn choose_uri_param_name(values: &[&str], prev_literal: Option<&str>) -> String {
+    let all_numeric = !values.is_empty()
+        && values
+            .iter()
+            .all(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()));
+    if all_numeric {
+        return "id".to_string();
+    }
+    let all_uuid = !values.is_empty()
+        && values
+            .iter()
+            .all(|v| v.len() == 36 && v.bytes().filter(|&b| b == b'-').count() == 4);
+    if all_uuid {
+        return "id".to_string();
+    }
+
+    if let Some(prev) = prev_literal {
+        let lower = prev.to_ascii_lowercase();
+        if matches!(
+            lower.as_str(),
+            "service" | "services" | "app" | "apps" | "file" | "files" | "env" | "cluster"
+        ) {
+            return "name".to_string();
+        }
+        let cleaned: String = lower
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
+            .collect();
+        if let Some(singular) = cleaned.strip_suffix('s')
+            && singular.len() >= 2
+        {
+            return singular.to_string();
+        }
+        if !cleaned.is_empty() {
+            return "name".to_string();
+        }
+    }
+
+    "name".to_string()
 }
 
 #[cfg(test)]

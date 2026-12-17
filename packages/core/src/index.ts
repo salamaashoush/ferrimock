@@ -61,6 +61,40 @@ export { loadMocksDir } from "./loader.js";
 // (Response returns, generators, fall-through); see registration.ts
 export { http, graphql, collectHandlers } from "./registration.js";
 
+// First-class MCP (Model Context Protocol) handlers & McpResponse builders
+export { mcp, McpResponse } from "./mcp.js";
+export type {
+  McpContentBlock,
+  McpHandlerOptions,
+  McpLink,
+  McpPromptMessage,
+  McpResolver,
+  McpResolverReturn,
+  McpResponseValue,
+  McpStreamCallback,
+  McpStreamResponseValue,
+  McpStreamWriter,
+} from "./mcp.js";
+
+// First-class AI / LLM handlers & AiResponse builders
+export { ai, AiResponse } from "./ai.js";
+export type {
+  AiCadenceOptions,
+  AiFaultKind,
+  AiFaultOptions,
+  AiHandlerOptions,
+  AiMatchFilter,
+  AiRateLimitOptions,
+  AiResolver,
+  AiResolverReturn,
+  AiResponseOptions,
+  AiResponseValue,
+  AiThinkingOptions,
+  AiToolCallOptions,
+  AiToolCallSpec,
+  AiUsageOptions,
+} from "./ai.js";
+
 // WebSocket interception (MSW's `ws` namespace)
 export { ws, WebSocketHandler } from "./ws.js";
 export type { WebSocketLink, WebSocketConnection } from "./ws.js";
@@ -85,6 +119,9 @@ export type {
   RequestHandlerOptions,
   RequestInfo,
   GraphQLRequestInfo,
+  McpRequestInfo,
+  AiRequestInfo,
+  AiToolResultJs,
   HandlerResponse,
   HandlerResponseInit,
 } from "@ferrimock/node";

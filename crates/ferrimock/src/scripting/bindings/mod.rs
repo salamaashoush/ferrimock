@@ -6,10 +6,11 @@
 //! `File`, `Blob`, `ReadableStream`, `console`, the timers) are the
 //! runtime's own; nothing here duplicates them.
 
-mod ai;
+pub mod ai;
 mod delay;
 mod fake;
 pub mod machine;
+pub mod mcp;
 mod register;
 pub mod request;
 pub mod response;
@@ -69,6 +70,8 @@ pub fn install_all(ctx: &Ctx<'_>) -> rquickjs::Result<()> {
     Class::<request::Request>::define(&globals)?;
     Class::<request::Headers>::define(&globals)?;
     Class::<request::GraphQLRequestInfo>::define(&globals)?;
+    Class::<request::McpRequestInfo>::define(&globals)?;
+    Class::<request::AiRequestInfo>::define(&globals)?;
     set_entries_iterator::<request::Headers>(ctx)?;
 
     if let Some(prev) = existing_request {
@@ -86,6 +89,7 @@ pub fn install_all(ctx: &Ctx<'_>) -> rquickjs::Result<()> {
     world::install(ctx)?;
     machine::install(ctx)?;
     delay::install(ctx)?;
+    mcp::install(ctx)?;
     ai::install(ctx)?;
     Ok(())
 }

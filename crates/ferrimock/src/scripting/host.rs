@@ -21,7 +21,8 @@ use super::bridge::{HandlerKind, build_handler_fn};
 use super::engine::{ScriptEngine, ScriptEngineConfig};
 use super::loader::evaluate_mock_module;
 use super::slots::{
-    ScriptGraphQLName, ScriptGraphQLOp, ScriptMockKind, ScriptMockSpec, ScriptPath,
+    ScriptAiFilter, ScriptGraphQLName, ScriptGraphQLOp, ScriptMcpTarget, ScriptMockKind,
+    ScriptMockSpec, ScriptPath,
 };
 
 struct LoadedScript {
@@ -222,13 +223,76 @@ fn build_mock(
             mock.source_file = Some(source_file.to_string());
             return Ok(mock);
         }
+        ScriptMockKind::Mcp {
+            target,
+            endpoint,
+            meta,
+            times,
+            id,
+        } => {
+            let stream_fn = super::bridge_streaming::build_mcp_stream_handler_fn(
+                Arc::downgrade(engine),
+                spec.slot,
+                Arc::clone(bundle),
+            );
+            let mut mock = build_mcp_mock_from_target(target, streaming_stub("mcp"), source_file)?;
+            if let Some(ep) = endpoint {
+                apply_graphql_endpoint(&mut mock, &ep);
+            }
+            if let Some(m) = meta
+                && let Ok(val) = serde_json::to_value(m.as_ref())
+            {
+                mock.vars
+                    .get_or_insert_with(serde_json::Map::new)
+                    .insert("__ferrimock_mcp_meta".to_string(), val);
+            }
+            mock.streaming = Some(crate::types::StreamingResponse::DynamicStream(stream_fn));
+            mock.once = spec.once;
+            mock.times = times;
+            if let Some(custom_id) = id {
+                mock.id = custom_id.into();
+            }
+            mock.source_file = Some(source_file.to_string());
+            return Ok(mock);
+        }
+        ScriptMockKind::Ai {
+            protocol,
+            filter,
+            endpoint,
+            times,
+            id,
+        } => {
+            let stream_fn = super::bridge_streaming::build_ai_stream_handler_fn(
+                Arc::downgrade(engine),
+                spec.slot,
+                Arc::clone(bundle),
+                protocol,
+            );
+            let matcher = build_ai_matcher_from_filter(protocol, &filter)?;
+            let mut mock = handler::http::post("*", streaming_stub("ai"));
+            mock.request.ai_matcher = Some(matcher);
+            if let Some(ep) = endpoint {
+                apply_graphql_endpoint(&mut mock, &ep);
+            }
+            mock.streaming = Some(crate::types::StreamingResponse::DynamicStream(stream_fn));
+            mock.once = spec.once;
+            mock.times = times;
+            if let Some(custom_id) = id {
+                mock.id = custom_id.into();
+            }
+            mock.source_file = Some(source_file.to_string());
+            return Ok(mock);
+        }
         _ => {}
     }
 
     let kind = match spec.kind {
         ScriptMockKind::Http { .. } => HandlerKind::Http,
         ScriptMockKind::GraphQL { .. } => HandlerKind::GraphQL,
-        ScriptMockKind::Sse { .. } | ScriptMockKind::Ws { .. } => {
+        ScriptMockKind::Mcp { .. }
+        | ScriptMockKind::Ai { .. }
+        | ScriptMockKind::Sse { .. }
+        | ScriptMockKind::Ws { .. } => {
             return Err(FerrimockError::Script(
                 "streaming spec in http/graphql path".to_string(),
             ));
@@ -271,7 +335,10 @@ fn build_mock(
             }
             mock
         }
-        ScriptMockKind::Sse { .. } | ScriptMockKind::Ws { .. } => {
+        ScriptMockKind::Mcp { .. }
+        | ScriptMockKind::Ai { .. }
+        | ScriptMockKind::Sse { .. }
+        | ScriptMockKind::Ws { .. } => {
             return Err(FerrimockError::Script(
                 "streaming spec in http/graphql path".to_string(),
             ));
@@ -340,4 +407,107 @@ fn compile_js_regex(source: &str, flags: &str) -> Result<regex::Regex, regex::Er
     } else {
         regex::Regex::new(&format!("(?{flags}){source}"))
     }
+}
+
+fn build_mcp_mock_from_target(
+    target: ScriptMcpTarget,
+    stub: crate::types::HandlerFn,
+    source_file: &str,
+) -> Result<MockDefinition> {
+    use crate::types::{McpMatcher, McpPattern};
+
+    let matcher = match target {
+        ScriptMcpTarget::Tool(ScriptGraphQLName::Exact(name)) => McpMatcher {
+            tool: Some(McpPattern::parse(&name, false)?),
+            ..McpMatcher::default()
+        },
+        ScriptMcpTarget::Tool(ScriptGraphQLName::Regex { source, flags }) => {
+            let re = compile_js_regex(&source, &flags).map_err(|e| {
+                FerrimockError::Script(format!(
+                    "{source_file}: invalid RegExp MCP tool /{source}/{flags}: {e}"
+                ))
+            })?;
+            McpMatcher {
+                tool: Some(McpPattern::Regex(re)),
+                ..McpMatcher::default()
+            }
+        }
+        ScriptMcpTarget::Resource(uri) => McpMatcher {
+            resource: Some(McpPattern::parse(&uri, true)?),
+            ..McpMatcher::default()
+        },
+        ScriptMcpTarget::Prompt(ScriptGraphQLName::Exact(name)) => McpMatcher {
+            prompt: Some(McpPattern::parse(&name, false)?),
+            ..McpMatcher::default()
+        },
+        ScriptMcpTarget::Prompt(ScriptGraphQLName::Regex { source, flags }) => {
+            let re = compile_js_regex(&source, &flags).map_err(|e| {
+                FerrimockError::Script(format!(
+                    "{source_file}: invalid RegExp MCP prompt /{source}/{flags}: {e}"
+                ))
+            })?;
+            McpMatcher {
+                prompt: Some(McpPattern::Regex(re)),
+                ..McpMatcher::default()
+            }
+        }
+        ScriptMcpTarget::Method(ScriptGraphQLName::Exact(m)) => {
+            if m == "*" {
+                McpMatcher::any()
+            } else {
+                McpMatcher {
+                    method: Some(McpPattern::parse(&m, false)?),
+                    ..McpMatcher::default()
+                }
+            }
+        }
+        ScriptMcpTarget::Method(ScriptGraphQLName::Regex { source, flags }) => {
+            let re = compile_js_regex(&source, &flags).map_err(|e| {
+                FerrimockError::Script(format!(
+                    "{source_file}: invalid RegExp MCP method /{source}/{flags}: {e}"
+                ))
+            })?;
+            McpMatcher {
+                method: Some(McpPattern::Regex(re)),
+                ..McpMatcher::default()
+            }
+        }
+    };
+
+    let mut mock = handler::http::post("*", stub);
+    mock.request.mcp_matcher = Some(matcher);
+    Ok(mock)
+}
+
+fn build_ai_matcher_from_filter(
+    protocol: crate::config::ai::AiProtocol,
+    filter: &ScriptAiFilter,
+) -> Result<crate::types::AiMatcher> {
+    use crate::types::{AiMatcher, AiStringPattern, AiTextPattern};
+
+    Ok(AiMatcher {
+        protocol: Some(protocol),
+        model: filter
+            .model
+            .as_deref()
+            .map(AiStringPattern::parse)
+            .transpose()?,
+        prompt: filter
+            .prompt
+            .as_deref()
+            .map(AiTextPattern::parse)
+            .transpose()?,
+        system: filter
+            .system
+            .as_deref()
+            .map(AiTextPattern::parse)
+            .transpose()?,
+        tool_result: filter
+            .tool_result
+            .as_deref()
+            .map(AiStringPattern::parse)
+            .transpose()?,
+        has_tool_result: filter.has_tool_result,
+        stream: filter.stream,
+    })
 }

@@ -41,6 +41,15 @@ const RUNTIME_SCOPE: &str = "ferrimock:runtime";
 /// // ... use the mock server ...
 /// await server.close()
 /// ```
+type SseStreamMap = Arc<
+    Mutex<
+        FxHashMap<
+            String,
+            Arc<tokio::sync::Mutex<tokio::sync::mpsc::UnboundedReceiver<ferrimock::types::SseSinkMsg>>>,
+        >,
+    >,
+>;
+
 #[napi]
 pub struct FerrimockServer {
     registry: Arc<MockRegistry>,
@@ -55,6 +64,13 @@ pub struct FerrimockServer {
     /// keeps compiled patterns, but `listHandlers()` surfaces MSW's
     /// display form ("GET /users/:id", "query GetUser (origin: *)").
     handler_patterns: Arc<RwLock<HashMap<String, String>>>,
+    /// RAII catalog contribution guards for standalone `mcp.*` handlers, keyed by mock ID.
+    mcp_catalog_guards: Arc<RwLock<HashMap<String, Arc<ferrimock::mcp::McpCatalogContributor>>>>,
+    /// Auto-installed priority-10 `McpAutoLifecycle` mock IDs keyed by `(host, path)`.
+    mcp_auto_lifecycles: Arc<RwLock<HashMap<ferrimock::mcp::McpEndpointKey, String>>>,
+    /// Active live SSE streams produced by `StreamingResponse::DynamicStream` (AI/MCP).
+    sse_streams: SseStreamMap,
+    sse_stream_counter: Arc<std::sync::atomic::AtomicU64>,
     shutdown_tx: Arc<Mutex<Option<tokio::sync::oneshot::Sender<()>>>>,
     port: Arc<std::sync::atomic::AtomicU16>,
     /// Pending response patch plans keyed by `patch_handle_id` for two-phase
@@ -76,6 +92,10 @@ impl FerrimockServer {
             matcher,
             handler_refs: Arc::new(RwLock::new(HashMap::new())),
             handler_patterns: Arc::new(RwLock::new(HashMap::new())),
+            mcp_catalog_guards: Arc::new(RwLock::new(HashMap::new())),
+            mcp_auto_lifecycles: Arc::new(RwLock::new(HashMap::new())),
+            sse_streams: Arc::new(Mutex::new(FxHashMap::default())),
+            sse_stream_counter: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             shutdown_tx: Arc::new(Mutex::new(None)),
             port: Arc::new(std::sync::atomic::AtomicU16::new(0)),
             pending_patches: Arc::new(Mutex::new(FxHashMap::default())),
@@ -96,6 +116,14 @@ impl FerrimockServer {
             let pattern = handler.pattern.clone();
             let mock_def = handler.take()?;
             let mock_id = mock_def.id.to_string();
+            if mock_def.request.mcp_matcher.is_some() {
+                crate::mcp_ns::register_mcp_catalog_and_lifecycle(
+                    &self.registry,
+                    &mock_def,
+                    &mut self.mcp_catalog_guards.write(),
+                    &mut self.mcp_auto_lifecycles.write(),
+                );
+            }
             self.registry.add_mock(mock_def);
 
             if let Some(pattern) = pattern {
@@ -127,6 +155,14 @@ impl FerrimockServer {
             mock_def.priority = 200;
             mock_def.scope = Some(RUNTIME_SCOPE.into());
             let mock_id = mock_def.id.to_string();
+            if mock_def.request.mcp_matcher.is_some() {
+                crate::mcp_ns::register_mcp_catalog_and_lifecycle(
+                    &self.registry,
+                    &mock_def,
+                    &mut self.mcp_catalog_guards.write(),
+                    &mut self.mcp_auto_lifecycles.write(),
+                );
+            }
             self.registry.add_mock(mock_def);
 
             if let Some(pattern) = pattern {
@@ -140,6 +176,43 @@ impl FerrimockServer {
         }
         self.matcher.clear_cache();
         Ok(())
+    }
+
+    /// Pull the next formatted SSE wire chunk for a live `DynamicStream` response,
+    /// or `null` when the stream ends cleanly.
+    #[napi]
+    pub async fn read_sse_chunk(&self, stream_id: String) -> Result<Option<Uint8Array>> {
+        let rx_arc = {
+            let map = self.sse_streams.lock();
+            map.get(&stream_id).cloned()
+        };
+        let Some(rx_arc) = rx_arc else {
+            return Ok(None);
+        };
+        let msg = {
+            let mut rx = rx_arc.lock().await;
+            rx.recv().await
+        };
+        match msg {
+            Some(ferrimock::types::SseSinkMsg::Message(sse_msg)) => {
+                let wire = ferrimock::handler::format_sse_wire(&sse_msg);
+                Ok(Some(Uint8Array::with_data_copied(wire.as_bytes())))
+            }
+            Some(ferrimock::types::SseSinkMsg::Close) | None => {
+                self.sse_streams.lock().remove(&stream_id);
+                Ok(None)
+            }
+            Some(ferrimock::types::SseSinkMsg::Error) => {
+                self.sse_streams.lock().remove(&stream_id);
+                Err(Error::from_reason("SSE stream aborted by server"))
+            }
+        }
+    }
+
+    /// Cancel and drop a live SSE stream handle early (e.g. consumer called `reader.cancel()`).
+    #[napi]
+    pub fn close_sse_stream(&self, stream_id: String) {
+        self.sse_streams.lock().remove(&stream_id);
     }
 
     /// Re-enable consumed one-time handlers (MSW's `server.restoreHandlers()`).
@@ -173,6 +246,7 @@ impl FerrimockServer {
         for id in &runtime_ids {
             self.registry.remove_mock(id);
             self.handler_refs.write().remove(id);
+            self.mcp_catalog_guards.write().remove(id);
         }
         self.matcher.clear_cache();
         self.restore_handlers()
@@ -184,18 +258,26 @@ impl FerrimockServer {
     /// not affected.
     #[napi]
     pub fn reset_handlers(&self) -> Result<()> {
+        let refs_snapshot: std::collections::HashSet<String> =
+            self.handler_refs.read().keys().cloned().collect();
         let handler_ids: Vec<String> = self
             .registry
             .get_all_mocks()
             .iter()
-            .filter(|m| m.id.starts_with("handler:"))
+            .filter(|m| {
+                m.id.starts_with("handler:")
+                    || m.id.starts_with(crate::mcp_ns::MCP_AUTO_LIFECYCLE_PREFIX)
+                    || refs_snapshot.contains(m.id.as_str())
+            })
             .map(|m| m.id.to_string())
             .collect();
 
         for id in &handler_ids {
             self.registry.remove_mock(id);
             self.handler_refs.write().remove(id);
+            self.mcp_catalog_guards.write().remove(id);
         }
+        self.mcp_auto_lifecycles.write().clear();
         self.matcher.clear_cache();
         Ok(())
     }
@@ -841,6 +923,49 @@ impl FerrimockServer {
             let mock_def = &mock_match.mock;
             let captures = mock_match.captures;
 
+            // DynamicStream mock (McpAutoLifecycle, serve: mcp, declarative response.ai, match.mcp)
+            if let Some(ferrimock::types::StreamingResponse::DynamicStream(stream_fn)) =
+                &mock_def.streaming
+            {
+                let mut context = RequestContext::from_request(
+                    http_method.as_str(),
+                    &path,
+                    query.as_deref(),
+                    header_map,
+                    body_bytes,
+                );
+                context.captures = captures;
+                context.vars = mock_def.vars.clone();
+
+                let stream_fn = Arc::clone(stream_fn);
+                let mock_id = mock_def.id.to_string();
+                let default_status = mock_def.response.status;
+                let def_headers = mock_def.response.headers.clone();
+                let sse_streams = Arc::clone(&self.sse_streams);
+                let sse_counter = Arc::clone(&self.sse_stream_counter);
+
+                let promise = env.spawn_future_with_callback(
+                    async move {
+                        let outcome = stream_fn(context).await.map_err(|e| {
+                            Error::from_reason(format!("DynamicStream handler failed: {e}"))
+                        })?;
+                        Ok(outcome)
+                    },
+                    move |_env, outcome| -> Result<Option<MatchedResponse>> {
+                        Ok(Some(finish_dynamic_stream_outcome(
+                            &sse_streams,
+                            &sse_counter,
+                            &mock_id,
+                            default_status,
+                            &def_headers,
+                            outcome,
+                        )))
+                    },
+                )?;
+                #[allow(unsafe_code)]
+                return unsafe { Unknown::from_napi_value(env.raw(), promise.raw()) };
+            }
+
             if matches!(&mock_def.response.body, BodySource::ForeignHandler(_)) {
                 let mut context = RequestContext::from_request_for_handler(
                     http_method.as_str(),
@@ -853,12 +978,51 @@ impl FerrimockServer {
                 let mock_id = mock_def.id.to_string();
                 let default_status = mock_def.response.status;
                 let def_headers = mock_def.response.headers.clone();
-                let kind = if mock_def.request.graphql_matcher.is_some() {
-                    HandlerKind::GraphQL
-                } else {
-                    HandlerKind::Http
-                };
+                let kind = handler_kind_for(mock_def);
                 let once = mock_def.once;
+
+                // Validate MCP protocol version & session ID for standalone `mcp.*` handlers
+                let mcp_session_headers = if kind == HandlerKind::Mcp {
+                    match crate::mcp_ns::validate_mcp_request_session(
+                        &self.registry,
+                        mock_def,
+                        &context,
+                    ) {
+                        Ok(hdrs) => hdrs,
+                        Err(err_dynamic) => {
+                            let matched = build_matched_response(
+                                &mock_id,
+                                default_status,
+                                &def_headers,
+                                err_dynamic,
+                            );
+                            #[allow(unsafe_code)]
+                            let raw =
+                                unsafe { ToNapiValue::to_napi_value(env.raw(), Some(matched))? };
+                            #[allow(unsafe_code)]
+                            return unsafe { Unknown::from_napi_value(env.raw(), raw) };
+                        }
+                    }
+                } else {
+                    HashMap::new()
+                };
+
+                let ai_protocol = mock_def
+                    .request
+                    .ai_matcher
+                    .as_ref()
+                    .and_then(|m| m.protocol);
+                let ai_ctx = (kind == HandlerKind::Ai).then(|| {
+                    let mut c = RequestContext::from_request(
+                        http_method.as_str(),
+                        &path,
+                        query.as_deref(),
+                        header_map,
+                        body_bytes,
+                    );
+                    c.captures = context.captures.clone();
+                    c
+                });
 
                 let raw_result = {
                     let refs = self.handler_refs.read();
@@ -882,8 +1046,11 @@ impl FerrimockServer {
                     let promise_raw: PromiseRaw<'_, Option<HandlerResponse>> =
                         unsafe { FromNapiValue::from_napi_value(env.raw(), raw_result.raw())? };
 
+                    let registry = Arc::clone(&self.registry);
                     let matcher = self.matcher.clone();
                     let handler_refs = Arc::clone(&self.handler_refs);
+                    let sse_streams = Arc::clone(&self.sse_streams);
+                    let sse_counter = Arc::clone(&self.sse_stream_counter);
                     let next_method = http_method.clone();
                     let next_path = path.clone();
                     let next_query = query.clone();
@@ -896,12 +1063,43 @@ impl FerrimockServer {
 
                     let chained = promise_raw.then(move |ctx| match ctx.value {
                         Some(js_resp) => {
-                            let matched = build_matched_response(
+                            let dynamic: DynamicResponse = js_resp.into();
+                            if let Some(ai_req_ctx) = ai_ctx
+                                && crate::ai_ns::is_ai_marker_response(&dynamic)
+                            {
+                                let sse_streams_cb = Arc::clone(&sse_streams);
+                                let sse_counter_cb = Arc::clone(&sse_counter);
+                                let mock_id_cb = mock_id.clone();
+                                let def_headers_cb = def_headers.clone();
+                                let p = ctx.env.spawn_future_with_callback(
+                                    async move {
+                                        crate::ai_ns::lower_ai_marker_response(
+                                            ai_protocol,
+                                            dynamic,
+                                            ai_req_ctx,
+                                        )
+                                        .await
+                                    },
+                                    move |_env, outcome| -> Result<Option<MatchedResponse>> {
+                                        Ok(Some(finish_dynamic_stream_outcome(
+                                            &sse_streams_cb,
+                                            &sse_counter_cb,
+                                            &mock_id_cb,
+                                            default_status,
+                                            &def_headers_cb,
+                                            outcome,
+                                        )))
+                                    },
+                                )?;
+                                return Ok(MaybePromise(p.raw()));
+                            }
+                            let mut matched = build_matched_response(
                                 &mock_id,
                                 default_status,
                                 &def_headers,
-                                js_resp.into(),
+                                dynamic,
                             );
+                            merge_extra_headers(&mut matched, &mcp_session_headers);
                             MaybePromise::resolved(&ctx.env, Some(matched))
                         }
                         None => {
@@ -910,8 +1108,11 @@ impl FerrimockServer {
                             }
                             continue_async_fallthrough(
                                 &ctx.env,
+                                &registry,
                                 &matcher,
                                 &handler_refs,
+                                &sse_streams,
+                                &sse_counter,
                                 next_method,
                                 next_path,
                                 next_query,
@@ -935,12 +1136,42 @@ impl FerrimockServer {
 
                 match resp {
                     Some(js_resp) => {
-                        let matched = build_matched_response(
+                        let dynamic: DynamicResponse = js_resp.into();
+                        if let Some(ai_req_ctx) = ai_ctx
+                            && crate::ai_ns::is_ai_marker_response(&dynamic)
+                        {
+                            let sse_streams = Arc::clone(&self.sse_streams);
+                            let sse_counter = Arc::clone(&self.sse_stream_counter);
+                            let p = env.spawn_future_with_callback(
+                                async move {
+                                    crate::ai_ns::lower_ai_marker_response(
+                                        ai_protocol,
+                                        dynamic,
+                                        ai_req_ctx,
+                                    )
+                                    .await
+                                },
+                                move |_env, outcome| -> Result<Option<MatchedResponse>> {
+                                    Ok(Some(finish_dynamic_stream_outcome(
+                                        &sse_streams,
+                                        &sse_counter,
+                                        &mock_id,
+                                        default_status,
+                                        &def_headers,
+                                        outcome,
+                                    )))
+                                },
+                            )?;
+                            #[allow(unsafe_code)]
+                            return unsafe { Unknown::from_napi_value(env.raw(), p.raw()) };
+                        }
+                        let mut matched = build_matched_response(
                             &mock_id,
                             default_status,
                             &def_headers,
-                            js_resp.into(),
+                            dynamic,
                         );
+                        merge_extra_headers(&mut matched, &mcp_session_headers);
                         #[allow(unsafe_code)]
                         let raw = unsafe { ToNapiValue::to_napi_value(env.raw(), Some(matched))? };
                         #[allow(unsafe_code)]
@@ -1105,6 +1336,53 @@ impl FerrimockServer {
                 return unsafe { Unknown::from_napi_value(env.raw(), raw) };
             }
 
+            // DynamicStream mock (McpAutoLifecycle, serve: mcp, declarative response.ai, match.mcp)
+            if let Some(ferrimock::types::StreamingResponse::DynamicStream(stream_fn)) =
+                &mock_def.streaming
+            {
+                let mut context = RequestContext::from_request(
+                    http_method.as_str(),
+                    &path,
+                    query.as_deref(),
+                    header_map,
+                    body_bytes,
+                );
+                context.captures = captures;
+                context.vars = mock_def.vars.clone();
+
+                let stream_fn = Arc::clone(stream_fn);
+                let mock_id = mock_def.id.to_string();
+                let default_status = mock_def.response.status;
+                let def_headers = mock_def.response.headers.clone();
+
+                let promise = env.spawn_future_with_callback(
+                    async move {
+                        let outcome = stream_fn(context).await.map_err(|e| {
+                            Error::from_reason(format!("DynamicStream handler failed: {e}"))
+                        })?;
+                        let dynamic = match outcome {
+                            ferrimock::types::DynamicStreamOutcome::Buffered(d) => d,
+                            ferrimock::types::DynamicStreamOutcome::Sse {
+                                status,
+                                headers,
+                                rx,
+                            } => collect_sse_outcome_to_dynamic(status, headers, rx).await?,
+                        };
+                        Ok(dynamic)
+                    },
+                    move |_env, dynamic| -> Result<Option<JsMatchedAction>> {
+                        Ok(dynamic_to_matched_action(
+                            &mock_id,
+                            default_status,
+                            &def_headers,
+                            dynamic,
+                        ))
+                    },
+                )?;
+                #[allow(unsafe_code)]
+                return unsafe { Unknown::from_napi_value(env.raw(), promise.raw()) };
+            }
+
             // JS handler mock (sync or async, with fallthrough)
             if matches!(&mock_def.response.body, BodySource::ForeignHandler(_)) {
                 let mut context = RequestContext::from_request_for_handler(
@@ -1118,12 +1396,49 @@ impl FerrimockServer {
                 let mock_id = mock_def.id.to_string();
                 let default_status = mock_def.response.status;
                 let def_headers = mock_def.response.headers.clone();
-                let kind = if mock_def.request.graphql_matcher.is_some() {
-                    HandlerKind::GraphQL
-                } else {
-                    HandlerKind::Http
-                };
+                let kind = handler_kind_for(mock_def);
                 let once = mock_def.once;
+
+                let mcp_session_headers = if kind == HandlerKind::Mcp {
+                    match crate::mcp_ns::validate_mcp_request_session(
+                        &self.registry,
+                        mock_def,
+                        &context,
+                    ) {
+                        Ok(hdrs) => hdrs,
+                        Err(err_dynamic) => {
+                            let action = dynamic_to_matched_action(
+                                &mock_id,
+                                default_status,
+                                &def_headers,
+                                err_dynamic,
+                            );
+                            #[allow(unsafe_code)]
+                            let raw = unsafe { ToNapiValue::to_napi_value(env.raw(), action)? };
+                            #[allow(unsafe_code)]
+                            return unsafe { Unknown::from_napi_value(env.raw(), raw) };
+                        }
+                    }
+                } else {
+                    HashMap::new()
+                };
+
+                let ai_protocol = mock_def
+                    .request
+                    .ai_matcher
+                    .as_ref()
+                    .and_then(|m| m.protocol);
+                let ai_ctx = (kind == HandlerKind::Ai).then(|| {
+                    let mut c = RequestContext::from_request(
+                        http_method.as_str(),
+                        &path,
+                        query.as_deref(),
+                        header_map,
+                        body_bytes,
+                    );
+                    c.captures = context.captures.clone();
+                    c
+                });
 
                 let raw_result = {
                     let refs = self.handler_refs.read();
@@ -1147,6 +1462,7 @@ impl FerrimockServer {
                     let promise_raw: PromiseRaw<'_, Option<HandlerResponse>> =
                         unsafe { FromNapiValue::from_napi_value(env.raw(), raw_result.raw())? };
 
+                    let registry = Arc::clone(&self.registry);
                     let matcher = self.matcher.clone();
                     let handler_refs = Arc::clone(&self.handler_refs);
                     let pending_patches = Arc::clone(&self.pending_patches);
@@ -1163,9 +1479,59 @@ impl FerrimockServer {
 
                     let chained = promise_raw.then(move |ctx| match ctx.value {
                         Some(js_resp) => {
-                            let dynamic: DynamicResponse = js_resp.into();
-                            let action =
-                                dynamic_to_matched_action(&mock_id, default_status, &def_headers, dynamic);
+                            let mut dynamic: DynamicResponse = js_resp.into();
+                            if let Some(ai_req_ctx) = ai_ctx
+                                && crate::ai_ns::is_ai_marker_response(&dynamic)
+                            {
+                                let mock_id_cb = mock_id.clone();
+                                let def_headers_cb = def_headers.clone();
+                                let p = ctx.env.spawn_future_with_callback(
+                                    async move {
+                                        let outcome = crate::ai_ns::lower_ai_marker_response(
+                                            ai_protocol,
+                                            dynamic,
+                                            ai_req_ctx,
+                                        )
+                                        .await?;
+                                        match outcome {
+                                            ferrimock::types::DynamicStreamOutcome::Buffered(d) => {
+                                                Ok(d)
+                                            }
+                                            ferrimock::types::DynamicStreamOutcome::Sse {
+                                                status,
+                                                headers,
+                                                rx,
+                                            } => {
+                                                collect_sse_outcome_to_dynamic(status, headers, rx)
+                                                    .await
+                                            }
+                                        }
+                                    },
+                                    move |_env, dynamic| -> Result<Option<JsMatchedAction>> {
+                                        Ok(dynamic_to_matched_action(
+                                            &mock_id_cb,
+                                            default_status,
+                                            &def_headers_cb,
+                                            dynamic,
+                                        ))
+                                    },
+                                )?;
+                                return Ok(MaybePromise(p.raw()));
+                            }
+                            if !mcp_session_headers.is_empty() {
+                                let hdrs = dynamic.headers.get_or_insert_with(Default::default);
+                                for (k, v) in &mcp_session_headers {
+                                    if !hdrs.keys().any(|ek| ek.eq_ignore_ascii_case(k)) {
+                                        hdrs.insert(k.clone(), v.clone());
+                                    }
+                                }
+                            }
+                            let action = dynamic_to_matched_action(
+                                &mock_id,
+                                default_status,
+                                &def_headers,
+                                dynamic,
+                            );
                             MaybePromise::resolved_action(&ctx.env, action)
                         }
                         None => {
@@ -1174,6 +1540,7 @@ impl FerrimockServer {
                             }
                             continue_async_action_fallthrough(
                                 &ctx.env,
+                                &registry,
                                 &matcher,
                                 &handler_refs,
                                 &pending_patches,
@@ -1200,7 +1567,52 @@ impl FerrimockServer {
 
                 match resp {
                     Some(js_resp) => {
-                        let dynamic: DynamicResponse = js_resp.into();
+                        let mut dynamic: DynamicResponse = js_resp.into();
+                        if let Some(ai_req_ctx) = ai_ctx
+                            && crate::ai_ns::is_ai_marker_response(&dynamic)
+                        {
+                            let p = env.spawn_future_with_callback(
+                                async move {
+                                    let outcome = crate::ai_ns::lower_ai_marker_response(
+                                        ai_protocol,
+                                        dynamic,
+                                        ai_req_ctx,
+                                    )
+                                    .await?;
+                                    match outcome {
+                                        ferrimock::types::DynamicStreamOutcome::Buffered(d) => {
+                                            Ok(d)
+                                        }
+                                        ferrimock::types::DynamicStreamOutcome::Sse {
+                                            status,
+                                            headers,
+                                            rx,
+                                        } => {
+                                            collect_sse_outcome_to_dynamic(status, headers, rx)
+                                                .await
+                                        }
+                                    }
+                                },
+                                move |_env, dynamic| -> Result<Option<JsMatchedAction>> {
+                                    Ok(dynamic_to_matched_action(
+                                        &mock_id,
+                                        default_status,
+                                        &def_headers,
+                                        dynamic,
+                                    ))
+                                },
+                            )?;
+                            #[allow(unsafe_code)]
+                            return unsafe { Unknown::from_napi_value(env.raw(), p.raw()) };
+                        }
+                        if !mcp_session_headers.is_empty() {
+                            let hdrs = dynamic.headers.get_or_insert_with(Default::default);
+                            for (k, v) in &mcp_session_headers {
+                                if !hdrs.keys().any(|ek| ek.eq_ignore_ascii_case(k)) {
+                                    hdrs.insert(k.clone(), v.clone());
+                                }
+                            }
+                        }
                         let action = dynamic_to_matched_action(
                             &mock_id,
                             default_status,
@@ -1360,6 +1772,7 @@ impl FerrimockServer {
             body: body_u8,
             mock_id: pending.plan.mock_id.to_string(),
             fallthrough: None,
+            sse_stream_id: None,
         })
     }
 
@@ -1453,6 +1866,38 @@ impl FerrimockServer {
                     let mock_def = &mock_match.mock;
                     let captures = mock_match.captures;
 
+                    if let Some(ferrimock::types::StreamingResponse::DynamicStream(stream_fn)) =
+                        &mock_def.streaming
+                    {
+                        let mut context = RequestContext::from_request(
+                            method.as_str(),
+                            &path,
+                            query.as_deref(),
+                            &header_map,
+                            body_bytes,
+                        );
+                        context.captures = captures;
+                        context.vars = mock_def.vars.clone();
+                        let outcome = stream_fn(context).await.map_err(|e| {
+                            Error::from_reason(format!("DynamicStream handler failed: {e}"))
+                        })?;
+                        let dynamic = match outcome {
+                            ferrimock::types::DynamicStreamOutcome::Buffered(d) => d,
+                            ferrimock::types::DynamicStreamOutcome::Sse {
+                                status,
+                                headers,
+                                rx,
+                            } => collect_sse_outcome_to_dynamic(status, headers, rx).await?,
+                        };
+                        candidates.push(Candidate::Declarative(Box::new(build_matched_response(
+                            &mock_def.id,
+                            mock_def.response.status,
+                            &mock_def.response.headers,
+                            dynamic,
+                        ))));
+                        break;
+                    }
+
                     if matches!(&mock_def.response.body, BodySource::ForeignHandler(_)) {
                         let mut context = RequestContext::from_request_for_handler(
                             method.as_str(),
@@ -1468,11 +1913,7 @@ impl FerrimockServer {
                             status: mock_def.response.status,
                             def_headers: mock_def.response.headers.clone(),
                             context,
-                            kind: if mock_def.request.graphql_matcher.is_some() {
-                                HandlerKind::GraphQL
-                            } else {
-                                HandlerKind::Http
-                            },
+                            kind: handler_kind_for(mock_def),
                             once: mock_def.once,
                         })));
                         continue;
@@ -1718,6 +2159,10 @@ pub struct MatchedResponse {
     /// chain itself, so a caller never sees a fall-through marker and this is
     /// always absent.
     pub fallthrough: Option<bool>,
+    /// Live SSE stream handle ID for `StreamingResponse::DynamicStream` SSE outcomes.
+    /// Consume chunks with `server.readSseChunk(sseStreamId)` and close on cancel with
+    /// `server.closeSseStream(sseStreamId)`.
+    pub sse_stream_id: Option<String>,
 }
 
 /// Expectation object for `verifyExpectation(id, expectation)`.
@@ -1944,8 +2389,11 @@ fn build_header_map(headers: &HashMap<String, String>) -> http::HeaderMap {
 #[allow(clippy::too_many_arguments)]
 fn continue_async_fallthrough(
     env: &Env,
+    registry: &Arc<MockRegistry>,
     matcher: &MockMatcher,
     handler_refs: &Arc<RwLock<HashMap<String, Arc<HandlerFnRef>>>>,
+    sse_streams: &SseStreamMap,
+    sse_stream_counter: &Arc<std::sync::atomic::AtomicU64>,
     http_method: http::Method,
     path: String,
     query: Option<String>,
@@ -1974,6 +2422,45 @@ fn continue_async_fallthrough(
         let mock_def = &mock_match.mock;
         let captures = mock_match.captures;
 
+        if let Some(ferrimock::types::StreamingResponse::DynamicStream(stream_fn)) =
+            &mock_def.streaming
+        {
+            let mut context = RequestContext::from_request(
+                http_method.as_str(),
+                &path,
+                query.as_deref(),
+                &header_map,
+                body.as_deref(),
+            );
+            context.captures = captures;
+            context.vars = mock_def.vars.clone();
+
+            let stream_fn = Arc::clone(stream_fn);
+            let mock_id = mock_def.id.to_string();
+            let default_status = mock_def.response.status;
+            let def_headers = mock_def.response.headers.clone();
+            let sse_streams_cb = Arc::clone(sse_streams);
+            let sse_counter_cb = Arc::clone(sse_stream_counter);
+            let promise = env.spawn_future_with_callback(
+                async move {
+                    stream_fn(context).await.map_err(|e| {
+                        Error::from_reason(format!("DynamicStream handler failed: {e}"))
+                    })
+                },
+                move |_env, outcome| -> Result<Option<MatchedResponse>> {
+                    Ok(Some(finish_dynamic_stream_outcome(
+                        &sse_streams_cb,
+                        &sse_counter_cb,
+                        &mock_id,
+                        default_status,
+                        &def_headers,
+                        outcome,
+                    )))
+                },
+            )?;
+            return Ok(MaybePromise(promise.raw()));
+        }
+
         if matches!(&mock_def.response.body, BodySource::ForeignHandler(_)) {
             let mut context = RequestContext::from_request_for_handler(
                 http_method.as_str(),
@@ -1986,12 +2473,42 @@ fn continue_async_fallthrough(
             let mock_id = mock_def.id.to_string();
             let default_status = mock_def.response.status;
             let def_headers = mock_def.response.headers.clone();
-            let kind = if mock_def.request.graphql_matcher.is_some() {
-                HandlerKind::GraphQL
-            } else {
-                HandlerKind::Http
-            };
+            let kind = handler_kind_for(mock_def);
             let once = mock_def.once;
+
+            let mcp_session_headers = if kind == HandlerKind::Mcp {
+                match crate::mcp_ns::validate_mcp_request_session(registry, mock_def, &context) {
+                    Ok(hdrs) => hdrs,
+                    Err(err_dynamic) => {
+                        let matched = build_matched_response(
+                            &mock_id,
+                            default_status,
+                            &def_headers,
+                            err_dynamic,
+                        );
+                        return MaybePromise::resolved(env, Some(matched));
+                    }
+                }
+            } else {
+                HashMap::new()
+            };
+
+            let ai_protocol = mock_def
+                .request
+                .ai_matcher
+                .as_ref()
+                .and_then(|m| m.protocol);
+            let ai_ctx = (kind == HandlerKind::Ai).then(|| {
+                let mut c = RequestContext::from_request(
+                    http_method.as_str(),
+                    &path,
+                    query.as_deref(),
+                    &header_map,
+                    body.as_deref(),
+                );
+                c.captures = context.captures.clone();
+                c
+            });
 
             let raw_result = {
                 let refs = handler_refs.read();
@@ -2015,17 +2532,47 @@ fn continue_async_fallthrough(
                 let promise_raw: PromiseRaw<'_, Option<HandlerResponse>> =
                     unsafe { FromNapiValue::from_napi_value(env.raw(), raw_result.raw())? };
 
+                let next_registry = Arc::clone(registry);
                 let next_matcher = matcher.clone();
                 let next_refs = Arc::clone(handler_refs);
+                let next_sse_streams = Arc::clone(sse_streams);
+                let next_sse_counter = Arc::clone(sse_stream_counter);
                 exclude.push(mock_id.clone());
                 let chained = promise_raw.then(move |ctx| match ctx.value {
                     Some(js_resp) => {
-                        let matched = build_matched_response(
+                        let dynamic: DynamicResponse = js_resp.into();
+                        if let Some(ai_req_ctx) = ai_ctx
+                            && crate::ai_ns::is_ai_marker_response(&dynamic)
+                        {
+                            let p = ctx.env.spawn_future_with_callback(
+                                async move {
+                                    crate::ai_ns::lower_ai_marker_response(
+                                        ai_protocol,
+                                        dynamic,
+                                        ai_req_ctx,
+                                    )
+                                    .await
+                                },
+                                move |_env, outcome| -> Result<Option<MatchedResponse>> {
+                                    Ok(Some(finish_dynamic_stream_outcome(
+                                        &next_sse_streams,
+                                        &next_sse_counter,
+                                        &mock_id,
+                                        default_status,
+                                        &def_headers,
+                                        outcome,
+                                    )))
+                                },
+                            )?;
+                            return Ok(MaybePromise(p.raw()));
+                        }
+                        let mut matched = build_matched_response(
                             &mock_id,
                             default_status,
                             &def_headers,
-                            js_resp.into(),
+                            dynamic,
                         );
+                        merge_extra_headers(&mut matched, &mcp_session_headers);
                         MaybePromise::resolved(&ctx.env, Some(matched))
                     }
                     None => {
@@ -2034,8 +2581,11 @@ fn continue_async_fallthrough(
                         }
                         continue_async_fallthrough(
                             &ctx.env,
+                            &next_registry,
                             &next_matcher,
                             &next_refs,
+                            &next_sse_streams,
+                            &next_sse_counter,
                             http_method,
                             path,
                             query,
@@ -2056,12 +2606,41 @@ fn continue_async_fallthrough(
 
             match resp {
                 Some(js_resp) => {
-                    let matched = build_matched_response(
+                    let dynamic: DynamicResponse = js_resp.into();
+                    if let Some(ai_req_ctx) = ai_ctx
+                        && crate::ai_ns::is_ai_marker_response(&dynamic)
+                    {
+                        let sse_streams_cb = Arc::clone(sse_streams);
+                        let sse_counter_cb = Arc::clone(sse_stream_counter);
+                        let p = env.spawn_future_with_callback(
+                            async move {
+                                crate::ai_ns::lower_ai_marker_response(
+                                    ai_protocol,
+                                    dynamic,
+                                    ai_req_ctx,
+                                )
+                                .await
+                            },
+                            move |_env, outcome| -> Result<Option<MatchedResponse>> {
+                                Ok(Some(finish_dynamic_stream_outcome(
+                                    &sse_streams_cb,
+                                    &sse_counter_cb,
+                                    &mock_id,
+                                    default_status,
+                                    &def_headers,
+                                    outcome,
+                                )))
+                            },
+                        )?;
+                        return Ok(MaybePromise(p.raw()));
+                    }
+                    let mut matched = build_matched_response(
                         &mock_id,
                         default_status,
                         &def_headers,
-                        js_resp.into(),
+                        dynamic,
                     );
+                    merge_extra_headers(&mut matched, &mcp_session_headers);
                     return MaybePromise::resolved(env, Some(matched));
                 }
                 None => {
@@ -2155,6 +2734,138 @@ fn build_matched_response(
         body,
         mock_id: mock_id.to_string(),
         fallthrough: None,
+        sse_stream_id: None,
+    }
+}
+
+fn handler_kind_for(mock_def: &ferrimock::types::MockDefinition) -> HandlerKind {
+    if mock_def.request.mcp_matcher.is_some() {
+        HandlerKind::Mcp
+    } else if mock_def.request.ai_matcher.is_some() {
+        HandlerKind::Ai
+    } else if mock_def.request.graphql_matcher.is_some() {
+        HandlerKind::GraphQL
+    } else {
+        HandlerKind::Http
+    }
+}
+
+fn merge_extra_headers(resp: &mut MatchedResponse, extra: &HashMap<String, String>) {
+    for (k, v) in extra {
+        if !resp.headers.keys().any(|ek| ek.eq_ignore_ascii_case(k)) {
+            resp.headers.insert(k.clone(), v.clone());
+        }
+    }
+}
+
+fn register_sse_stream_response(
+    sse_streams: &SseStreamMap,
+    sse_stream_counter: &std::sync::atomic::AtomicU64,
+    mock_id: &str,
+    status: http::StatusCode,
+    def_headers: &FxHashMap<String, String>,
+    sse_headers: FxHashMap<String, String>,
+    rx: tokio::sync::mpsc::UnboundedReceiver<ferrimock::types::SseSinkMsg>,
+) -> MatchedResponse {
+    let seq = sse_stream_counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let stream_id = format!("sse:{seq:x}");
+    sse_streams
+        .lock()
+        .insert(stream_id.clone(), Arc::new(tokio::sync::Mutex::new(rx)));
+
+    let mut headers: HashMap<String, String> = def_headers
+        .iter()
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    for (k, v) in sse_headers {
+        headers.insert(k, v);
+    }
+    if !headers
+        .keys()
+        .any(|k| k.eq_ignore_ascii_case("content-type"))
+    {
+        headers.insert(
+            "content-type".to_string(),
+            "text/event-stream; charset=utf-8".to_string(),
+        );
+    }
+    if !headers
+        .keys()
+        .any(|k| k.eq_ignore_ascii_case("cache-control"))
+    {
+        headers.insert("cache-control".to_string(), "no-cache".to_string());
+    }
+
+    MatchedResponse {
+        status: u32::from(status.as_u16()),
+        status_text: None,
+        headers,
+        body: Uint8Array::new(Vec::new()),
+        mock_id: mock_id.to_string(),
+        fallthrough: None,
+        sse_stream_id: Some(stream_id),
+    }
+}
+
+async fn collect_sse_outcome_to_dynamic(
+    status: http::StatusCode,
+    mut sse_headers: FxHashMap<String, String>,
+    mut rx: tokio::sync::mpsc::UnboundedReceiver<ferrimock::types::SseSinkMsg>,
+) -> Result<DynamicResponse> {
+    let mut wire = String::new();
+    while let Some(msg) = rx.recv().await {
+        match msg {
+            ferrimock::types::SseSinkMsg::Message(m) => {
+                wire.push_str(&ferrimock::handler::format_sse_wire(&m));
+            }
+            ferrimock::types::SseSinkMsg::Close => break,
+            ferrimock::types::SseSinkMsg::Error => {
+                return Err(Error::from_reason("SSE stream aborted by server"));
+            }
+        }
+    }
+    if !sse_headers
+        .keys()
+        .any(|k| k.eq_ignore_ascii_case("content-type"))
+    {
+        sse_headers.insert(
+            "content-type".to_string(),
+            "text/event-stream; charset=utf-8".to_string(),
+        );
+    }
+    Ok(DynamicResponse {
+        status: Some(status),
+        headers: Some(sse_headers),
+        body: bytes::Bytes::from(wire),
+        ..DynamicResponse::default()
+    })
+}
+
+fn finish_dynamic_stream_outcome(
+    sse_streams: &SseStreamMap,
+    sse_stream_counter: &std::sync::atomic::AtomicU64,
+    mock_id: &str,
+    default_status: http::StatusCode,
+    def_headers: &FxHashMap<String, String>,
+    outcome: ferrimock::types::DynamicStreamOutcome,
+) -> MatchedResponse {
+    match outcome {
+        ferrimock::types::DynamicStreamOutcome::Buffered(dynamic) => {
+            build_matched_response(mock_id, default_status, def_headers, dynamic)
+        }
+        ferrimock::types::DynamicStreamOutcome::Sse {
+            status,
+            headers,
+            rx,
+        } => register_sse_stream_response(
+            sse_streams,
+            sse_stream_counter,
+            mock_id,
+            status,
+            def_headers,
+            headers,
+            rx,
+        ),
     }
 }
 
@@ -2368,6 +3079,7 @@ fn build_patch_upstream_action(
 #[allow(clippy::too_many_arguments)]
 fn continue_async_action_fallthrough(
     env: &Env,
+    registry: &Arc<MockRegistry>,
     matcher: &MockMatcher,
     handler_refs: &Arc<RwLock<HashMap<String, Arc<HandlerFnRef>>>>,
     pending_patches: &Arc<Mutex<FxHashMap<String, PendingResponsePatch>>>,
@@ -2420,6 +3132,48 @@ fn continue_async_action_fallthrough(
             return MaybePromise::resolved_action(env, Some(action));
         }
 
+        if let Some(ferrimock::types::StreamingResponse::DynamicStream(stream_fn)) =
+            &mock_def.streaming
+        {
+            let mut context = RequestContext::from_request(
+                http_method.as_str(),
+                &path,
+                query.as_deref(),
+                &header_map,
+                body.as_deref(),
+            );
+            context.captures = captures;
+            context.vars = mock_def.vars.clone();
+            let stream_fn = Arc::clone(stream_fn);
+            let mock_id = mock_def.id.to_string();
+            let default_status = mock_def.response.status;
+            let def_headers = mock_def.response.headers.clone();
+            let promise = env.spawn_future_with_callback(
+                async move {
+                    let outcome = stream_fn(context).await.map_err(|e| {
+                        Error::from_reason(format!("DynamicStream handler failed: {e}"))
+                    })?;
+                    match outcome {
+                        ferrimock::types::DynamicStreamOutcome::Buffered(d) => Ok(d),
+                        ferrimock::types::DynamicStreamOutcome::Sse {
+                            status,
+                            headers,
+                            rx,
+                        } => collect_sse_outcome_to_dynamic(status, headers, rx).await,
+                    }
+                },
+                move |_env, dynamic| -> Result<Option<JsMatchedAction>> {
+                    Ok(dynamic_to_matched_action(
+                        &mock_id,
+                        default_status,
+                        &def_headers,
+                        dynamic,
+                    ))
+                },
+            )?;
+            return Ok(MaybePromise(promise.raw()));
+        }
+
         if matches!(&mock_def.response.body, BodySource::ForeignHandler(_)) {
             let mut context = RequestContext::from_request_for_handler(
                 http_method.as_str(),
@@ -2432,12 +3186,42 @@ fn continue_async_action_fallthrough(
             let mock_id = mock_def.id.to_string();
             let default_status = mock_def.response.status;
             let def_headers = mock_def.response.headers.clone();
-            let kind = if mock_def.request.graphql_matcher.is_some() {
-                HandlerKind::GraphQL
-            } else {
-                HandlerKind::Http
-            };
+            let kind = handler_kind_for(mock_def);
             let once = mock_def.once;
+
+            let mcp_session_headers = if kind == HandlerKind::Mcp {
+                match crate::mcp_ns::validate_mcp_request_session(registry, mock_def, &context) {
+                    Ok(hdrs) => hdrs,
+                    Err(err_dynamic) => {
+                        let action = dynamic_to_matched_action(
+                            &mock_id,
+                            default_status,
+                            &def_headers,
+                            err_dynamic,
+                        );
+                        return MaybePromise::resolved_action(env, action);
+                    }
+                }
+            } else {
+                HashMap::new()
+            };
+
+            let ai_protocol = mock_def
+                .request
+                .ai_matcher
+                .as_ref()
+                .and_then(|m| m.protocol);
+            let ai_ctx = (kind == HandlerKind::Ai).then(|| {
+                let mut c = RequestContext::from_request(
+                    http_method.as_str(),
+                    &path,
+                    query.as_deref(),
+                    &header_map,
+                    body.as_deref(),
+                );
+                c.captures = context.captures.clone();
+                c
+            });
 
             let raw_result = {
                 let refs = handler_refs.read();
@@ -2461,6 +3245,7 @@ fn continue_async_action_fallthrough(
                 let promise_raw: PromiseRaw<'_, Option<HandlerResponse>> =
                     unsafe { FromNapiValue::from_napi_value(env.raw(), raw_result.raw())? };
 
+                let next_registry = Arc::clone(registry);
                 let next_matcher = matcher.clone();
                 let next_refs = Arc::clone(handler_refs);
                 let next_patches = Arc::clone(pending_patches);
@@ -2468,11 +3253,56 @@ fn continue_async_action_fallthrough(
                 exclude.push(mock_id.clone());
                 let chained = promise_raw.then(move |ctx| match ctx.value {
                     Some(js_resp) => {
+                        let mut dynamic: DynamicResponse = js_resp.into();
+                        if let Some(ai_req_ctx) = ai_ctx
+                            && crate::ai_ns::is_ai_marker_response(&dynamic)
+                        {
+                            let p = ctx.env.spawn_future_with_callback(
+                                async move {
+                                    let outcome = crate::ai_ns::lower_ai_marker_response(
+                                        ai_protocol,
+                                        dynamic,
+                                        ai_req_ctx,
+                                    )
+                                    .await?;
+                                    match outcome {
+                                        ferrimock::types::DynamicStreamOutcome::Buffered(d) => {
+                                            Ok(d)
+                                        }
+                                        ferrimock::types::DynamicStreamOutcome::Sse {
+                                            status,
+                                            headers,
+                                            rx,
+                                        } => {
+                                            collect_sse_outcome_to_dynamic(status, headers, rx)
+                                                .await
+                                        }
+                                    }
+                                },
+                                move |_env, dynamic| -> Result<Option<JsMatchedAction>> {
+                                    Ok(dynamic_to_matched_action(
+                                        &mock_id,
+                                        default_status,
+                                        &def_headers,
+                                        dynamic,
+                                    ))
+                                },
+                            )?;
+                            return Ok(MaybePromise(p.raw()));
+                        }
+                        if !mcp_session_headers.is_empty() {
+                            let hdrs = dynamic.headers.get_or_insert_with(Default::default);
+                            for (k, v) in &mcp_session_headers {
+                                if !hdrs.keys().any(|ek| ek.eq_ignore_ascii_case(k)) {
+                                    hdrs.insert(k.clone(), v.clone());
+                                }
+                            }
+                        }
                         let action = dynamic_to_matched_action(
                             &mock_id,
                             default_status,
                             &def_headers,
-                            js_resp.into(),
+                            dynamic,
                         );
                         MaybePromise::resolved_action(&ctx.env, action)
                     }
@@ -2482,6 +3312,7 @@ fn continue_async_action_fallthrough(
                         }
                         continue_async_action_fallthrough(
                             &ctx.env,
+                            &next_registry,
                             &next_matcher,
                             &next_refs,
                             &next_patches,
@@ -2506,11 +3337,51 @@ fn continue_async_action_fallthrough(
 
             match resp {
                 Some(js_resp) => {
+                    let mut dynamic: DynamicResponse = js_resp.into();
+                    if let Some(ai_req_ctx) = ai_ctx
+                        && crate::ai_ns::is_ai_marker_response(&dynamic)
+                    {
+                        let p = env.spawn_future_with_callback(
+                            async move {
+                                let outcome = crate::ai_ns::lower_ai_marker_response(
+                                    ai_protocol,
+                                    dynamic,
+                                    ai_req_ctx,
+                                )
+                                .await?;
+                                match outcome {
+                                    ferrimock::types::DynamicStreamOutcome::Buffered(d) => Ok(d),
+                                    ferrimock::types::DynamicStreamOutcome::Sse {
+                                        status,
+                                        headers,
+                                        rx,
+                                    } => collect_sse_outcome_to_dynamic(status, headers, rx).await,
+                                }
+                            },
+                            move |_env, dynamic| -> Result<Option<JsMatchedAction>> {
+                                Ok(dynamic_to_matched_action(
+                                    &mock_id,
+                                    default_status,
+                                    &def_headers,
+                                    dynamic,
+                                ))
+                            },
+                        )?;
+                        return Ok(MaybePromise(p.raw()));
+                    }
+                    if !mcp_session_headers.is_empty() {
+                        let hdrs = dynamic.headers.get_or_insert_with(Default::default);
+                        for (k, v) in &mcp_session_headers {
+                            if !hdrs.keys().any(|ek| ek.eq_ignore_ascii_case(k)) {
+                                hdrs.insert(k.clone(), v.clone());
+                            }
+                        }
+                    }
                     let action = dynamic_to_matched_action(
                         &mock_id,
                         default_status,
                         &def_headers,
-                        js_resp.into(),
+                        dynamic,
                     );
                     return MaybePromise::resolved_action(env, action);
                 }

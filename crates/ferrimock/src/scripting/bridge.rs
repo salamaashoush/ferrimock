@@ -19,7 +19,7 @@ use rquickjs::{CatchResultExt, Class, Ctx, Function, Object, Persistent, Promise
 use crate::FerrimockError;
 use crate::types::{DynamicResponse, HandlerFn, RequestContext};
 
-use super::bindings::request::{GraphQLRequestInfo, RequestInfo};
+use super::bindings::request::{AiRequestInfo, GraphQLRequestInfo, McpRequestInfo, RequestInfo};
 use super::bindings::response::{ConvertedResponse, value_to_dynamic_response};
 use super::engine::{ScriptEngine, poisoned_error, remap_error};
 use super::slots::with_slots;
@@ -29,6 +29,8 @@ use super::slots::with_slots;
 pub enum HandlerKind {
     Http,
     GraphQL,
+    Mcp,
+    Ai,
 }
 
 /// The engine behind a mock, if its file is still loaded. Handlers hold
@@ -76,6 +78,16 @@ fn request_value<'js>(
             .as_value()
             .clone(),
         HandlerKind::GraphQL => Class::instance(ctx.clone(), GraphQLRequestInfo::new(request))
+            .catch(ctx)
+            .map_err(|e| caught(ctx, e))?
+            .as_value()
+            .clone(),
+        HandlerKind::Mcp => Class::instance(ctx.clone(), McpRequestInfo::new(request))
+            .catch(ctx)
+            .map_err(|e| caught(ctx, e))?
+            .as_value()
+            .clone(),
+        HandlerKind::Ai => Class::instance(ctx.clone(), AiRequestInfo::new(request))
             .catch(ctx)
             .map_err(|e| caught(ctx, e))?
             .as_value()

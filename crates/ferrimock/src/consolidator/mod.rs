@@ -259,10 +259,13 @@ impl MockConsolidator {
             "analyzing mocks for consolidation"
         );
 
+        // Partition MCP mocks (recognized by `match.mcp` or GET/DELETE on an MCP endpoint),
+        // non-MCP streaming mocks (ws/sse), and regular HTTP/GraphQL mocks.
+        let (mcp_mocks, non_mcp_mocks) = Self::partition_mcp_mocks(collection.mocks);
+
         // Streaming mocks (ws/sse) have no consolidatable response shape;
         // pass them through untouched.
-        let (streaming_mocks, http_mocks): (Vec<_>, Vec<_>) = collection
-            .mocks
+        let (streaming_mocks, http_mocks): (Vec<_>, Vec<_>) = non_mcp_mocks
             .into_iter()
             .partition(|m| m.sse.is_some() || m.ws.is_some());
 
@@ -273,6 +276,17 @@ impl MockConsolidator {
         let outcomes = self.process_all_groups(groups)?;
 
         let mut consolidated_mocks = Vec::new();
+        if !mcp_mocks.is_empty() {
+            let mcp_outcome = self.consolidate_mcp_mocks(mcp_mocks);
+            self.stats.duplicates_removed += mcp_outcome.duplicates_removed;
+            self.stats.patterns_detected += mcp_outcome.patterns_detected;
+            self.stats.templates_created += mcp_outcome.templates_created;
+            for (consolidated_id, origins) in mcp_outcome.provenance.entries() {
+                self.provenance
+                    .record(consolidated_id.clone(), origins.iter().cloned());
+            }
+            consolidated_mocks.extend(mcp_outcome.mocks);
+        }
         for outcome in outcomes {
             self.stats.duplicates_removed += outcome.duplicates_removed;
             self.stats.patterns_detected += outcome.patterns_detected;
@@ -580,8 +594,8 @@ impl MockConsolidator {
         body.sort_unstable();
 
         format!(
-            "{methods:?}|{urls:?}|{headers:?}|{query:?}|{body:?}|{:?}",
-            match_config.graphql
+            "{methods:?}|{urls:?}|{headers:?}|{query:?}|{body:?}|{:?}|{:?}|{:?}",
+            match_config.graphql, match_config.mcp, match_config.ai
         )
     }
 
@@ -1010,6 +1024,981 @@ impl MockConsolidator {
         }
 
         common_headers
+    }
+
+    // -----------------------------------------------------------------------
+    // MCP-aware consolidation
+    // -----------------------------------------------------------------------
+
+    /// Partition mocks belonging to MCP endpoints away from regular HTTP/GraphQL mocks.
+    ///
+    /// Identifies every `(host, path)` endpoint that carries at least one `match.mcp` mock,
+    /// and also collects `GET`/`DELETE` mocks targeting those exact MCP endpoints so
+    /// ephemeral Streamable HTTP SSE/teardown calls are cleanly dropped.
+    fn partition_mcp_mocks(mocks: Vec<MockConfig>) -> (Vec<MockConfig>, Vec<MockConfig>) {
+        use rustc_hash::FxHashSet;
+
+        let mut mcp_endpoints: FxHashSet<(Option<String>, String)> = FxHashSet::default();
+        for mock in &mocks {
+            if mock.serve.is_none()
+                && mock
+                    .match_config
+                    .as_ref()
+                    .is_some_and(|m| m.mcp.is_some())
+            {
+                mcp_endpoints.insert(Self::mcp_endpoint_identity(mock));
+            }
+        }
+
+        if mcp_endpoints.is_empty() {
+            return (Vec::new(), mocks);
+        }
+
+        let mut mcp_mocks = Vec::new();
+        let mut other_mocks = Vec::new();
+        for mock in mocks {
+            if mock.serve.is_some() {
+                other_mocks.push(mock);
+                continue;
+            }
+            let has_mcp = mock
+                .match_config
+                .as_ref()
+                .is_some_and(|m| m.mcp.is_some());
+            if has_mcp {
+                mcp_mocks.push(mock);
+                continue;
+            }
+            let ep = Self::mcp_endpoint_identity(&mock);
+            let is_ephemeral_http = mock.match_config.as_ref().is_some_and(|m| {
+                let all_methods = m.methods.iter().chain(m.method.iter());
+                let mut saw_any = false;
+                let mut all_get_or_delete = true;
+                for meth in all_methods {
+                    saw_any = true;
+                    if !meth.eq_ignore_ascii_case("GET") && !meth.eq_ignore_ascii_case("DELETE") {
+                        all_get_or_delete = false;
+                    }
+                }
+                saw_any && all_get_or_delete
+            });
+            if is_ephemeral_http && mcp_endpoints.contains(&ep) {
+                mcp_mocks.push(mock);
+            } else {
+                other_mocks.push(mock);
+            }
+        }
+
+        (mcp_mocks, other_mocks)
+    }
+
+    fn mcp_endpoint_identity(mock: &MockConfig) -> (Option<String>, String) {
+        let host = mock
+            .match_config
+            .as_ref()
+            .and_then(|m| m.host.clone());
+        let raw_url = pattern::request_url(mock);
+        let path = raw_url
+            .split_once('?')
+            .map_or(raw_url.as_str(), |(p, _)| p)
+            .to_string();
+        let norm_path = if path.is_empty() {
+            "/mcp".to_string()
+        } else {
+            path
+        };
+        (host, norm_path)
+    }
+
+    /// Consolidate recorded MCP interactions per `(host, path)` endpoint.
+    ///
+    /// - Drop ephemeral `ping`, `notifications/*`, `logging/setLevel`, `GET`, and `DELETE` calls.
+    /// - Collapse `initialize` + `tools/list` + `resources/list` + `resources/templates/list` +
+    ///   `prompts/list` + parameterized capability calls into `serve: { protocol: mcp, mcp: { ... } }`.
+    /// - Generalize varying `tools/call` & `prompts/get` arguments into `{{ args.<key> }}` templates.
+    /// - Infer RFC 6570 URI templates (`logs://service/{name}`) from `resources/read` calls.
+    fn consolidate_mcp_mocks(&self, mcp_mocks: Vec<MockConfig>) -> GroupOutcome {
+        let mut outcome = GroupOutcome::default();
+
+        // Group by (host, path) preserving deterministic first-seen order.
+        let mut endpoint_order: Vec<(Option<String>, String)> = Vec::new();
+        let mut by_endpoint: FxHashMap<(Option<String>, String), Vec<MockConfig>> =
+            FxHashMap::default();
+
+        for mock in mcp_mocks {
+            let key = Self::mcp_endpoint_identity(&mock);
+            if !by_endpoint.contains_key(&key) {
+                endpoint_order.push(key.clone());
+            }
+            by_endpoint.entry(key).or_default().push(mock);
+        }
+
+        for (ep_idx, ep_key) in endpoint_order.into_iter().enumerate() {
+            let Some(group) = by_endpoint.remove(&ep_key) else {
+                continue;
+            };
+            self.consolidate_mcp_endpoint(ep_idx, ep_key, group, &mut outcome);
+        }
+
+        outcome
+    }
+
+    fn consolidate_mcp_endpoint(
+        &self,
+        ep_idx: usize,
+        ep_key: (Option<String>, String),
+        group: Vec<MockConfig>,
+        outcome: &mut GroupOutcome,
+    ) {
+        use crate::config::mcp::{
+            McpMatchConfig, McpMatchStructured, McpPromptArgConfig, McpPromptConfig,
+            McpResourceConfig, McpResourceTemplateConfig, McpResponseConfig, McpServeOptions,
+            McpSessionsConfig, McpToolAnnotationsConfig, McpToolConfig, McpToolExecutionConfig,
+        };
+        use crate::config::parser::ServeConfig;
+        use crate::config::serve::{Behaviour, SERVED_PRIORITY};
+        use crate::config::MatchConfig;
+
+        let (host, endpoint_path) = ep_key;
+        let mut serve_opts = McpServeOptions {
+            sessions: McpSessionsConfig {
+                enabled: true,
+                required: false,
+                event_buffer_size: 256,
+            },
+            ..McpServeOptions::default()
+        };
+
+        let mut source_ids_for_serve: Vec<lean_string::LeanString> = Vec::new();
+        let mut tool_catalog_order: Vec<String> = Vec::new();
+        let mut tool_catalog: FxHashMap<String, McpToolConfig> = FxHashMap::default();
+        let mut resource_catalog_order: Vec<String> = Vec::new();
+        let mut resource_catalog: FxHashMap<String, McpResourceConfig> = FxHashMap::default();
+        let mut template_catalog: Vec<McpResourceTemplateConfig> = Vec::new();
+        let mut prompt_catalog_order: Vec<String> = Vec::new();
+        let mut prompt_catalog: FxHashMap<String, McpPromptConfig> = FxHashMap::default();
+
+        let mut tool_call_order: Vec<String> = Vec::new();
+        let mut tool_calls: FxHashMap<String, Vec<MockConfig>> = FxHashMap::default();
+        let mut resource_reads: Vec<(String, MockConfig)> = Vec::new();
+        let mut prompt_get_order: Vec<String> = Vec::new();
+        let mut prompt_gets: FxHashMap<String, Vec<MockConfig>> = FxHashMap::default();
+        let mut passthrough_mocks: Vec<MockConfig> = Vec::new();
+
+        for mock in group {
+            let mcp_match = mock
+                .match_config
+                .as_ref()
+                .and_then(|m| m.mcp.as_ref());
+
+            let Some(mcp_match) = mcp_match else {
+                // Ephemeral GET / DELETE on the MCP endpoint
+                outcome.duplicates_removed += 1;
+                continue;
+            };
+
+            match mcp_match {
+                McpMatchConfig::Simple(method) => match method.as_str() {
+                    "ping" | "logging/setLevel" => {
+                        outcome.duplicates_removed += 1;
+                    }
+                    m if m.starts_with("notifications/") => {
+                        outcome.duplicates_removed += 1;
+                    }
+                    "initialize" => {
+                        source_ids_for_serve.push(mock.id.clone());
+                        if let Some(res) = Self::extract_mcp_rpc_result(&mock) {
+                            if let Some(ver) = res.get("protocolVersion").and_then(JsonValue::as_str)
+                            {
+                                serve_opts.protocol_version = Some(ver.to_string());
+                            }
+                            if let Some(si) = res.get("serverInfo").and_then(JsonValue::as_object) {
+                                if let Some(name) = si.get("name").and_then(JsonValue::as_str) {
+                                    serve_opts.server_name = name.to_string();
+                                }
+                                if let Some(ver) = si.get("version").and_then(JsonValue::as_str) {
+                                    serve_opts.server_version = ver.to_string();
+                                }
+                            }
+                            if let Some(inst) = res.get("instructions").and_then(JsonValue::as_str)
+                            {
+                                serve_opts.instructions = Some(inst.to_string());
+                            }
+                        }
+                    }
+                    "tools/list" => {
+                        source_ids_for_serve.push(mock.id.clone());
+                        if let Some(res) = Self::extract_mcp_rpc_result(&mock)
+                            && let Some(arr) = res.get("tools").and_then(JsonValue::as_array)
+                        {
+                            for item in arr {
+                                let Some(name) = item.get("name").and_then(JsonValue::as_str)
+                                else {
+                                    continue;
+                                };
+                                if !tool_catalog.contains_key(name) {
+                                    tool_catalog_order.push(name.to_string());
+                                }
+                                let annotations = item
+                                    .get("annotations")
+                                    .and_then(|v| {
+                                        serde_json::from_value::<McpToolAnnotationsConfig>(
+                                            v.clone(),
+                                        )
+                                        .ok()
+                                    });
+                                let execution = item
+                                    .get("execution")
+                                    .and_then(|v| {
+                                        serde_json::from_value::<McpToolExecutionConfig>(v.clone())
+                                            .ok()
+                                    });
+                                let input_schema = item
+                                    .get("inputSchema")
+                                    .or_else(|| item.get("input_schema"))
+                                    .cloned()
+                                    .unwrap_or_else(|| {
+                                        serde_json::json!({ "type": "object", "properties": {} })
+                                    });
+                                tool_catalog.insert(
+                                    name.to_string(),
+                                    McpToolConfig {
+                                        name: name.to_string(),
+                                        title: item
+                                            .get("title")
+                                            .and_then(JsonValue::as_str)
+                                            .map(str::to_string),
+                                        description: item
+                                            .get("description")
+                                            .and_then(JsonValue::as_str)
+                                            .map(str::to_string),
+                                        input_schema,
+                                        output_schema: item
+                                            .get("outputSchema")
+                                            .or_else(|| item.get("output_schema"))
+                                            .cloned(),
+                                        annotations,
+                                        execution,
+                                        result: None,
+                                        content: None,
+                                        structured_content: None,
+                                        is_error: false,
+                                        progress_steps: Vec::new(),
+                                        logs: Vec::new(),
+                                        elicitation: None,
+                                        sampling: None,
+                                    },
+                                );
+                            }
+                        }
+                    }
+                    "resources/list" => {
+                        source_ids_for_serve.push(mock.id.clone());
+                        if let Some(res) = Self::extract_mcp_rpc_result(&mock)
+                            && let Some(arr) = res.get("resources").and_then(JsonValue::as_array)
+                        {
+                            for item in arr {
+                                let Some(uri) = item.get("uri").and_then(JsonValue::as_str) else {
+                                    continue;
+                                };
+                                let name = item
+                                    .get("name")
+                                    .and_then(JsonValue::as_str)
+                                    .unwrap_or(uri);
+                                if !resource_catalog.contains_key(uri) {
+                                    resource_catalog_order.push(uri.to_string());
+                                }
+                                resource_catalog.insert(
+                                    uri.to_string(),
+                                    McpResourceConfig {
+                                        uri: uri.to_string(),
+                                        name: name.to_string(),
+                                        description: item
+                                            .get("description")
+                                            .and_then(JsonValue::as_str)
+                                            .map(str::to_string),
+                                        mime_type: item
+                                            .get("mimeType")
+                                            .or_else(|| item.get("mime_type"))
+                                            .and_then(JsonValue::as_str)
+                                            .map(str::to_string),
+                                        text: None,
+                                        blob: None,
+                                    },
+                                );
+                            }
+                        }
+                    }
+                    "resources/templates/list" => {
+                        source_ids_for_serve.push(mock.id.clone());
+                        if let Some(res) = Self::extract_mcp_rpc_result(&mock)
+                            && let Some(arr) =
+                                res.get("resourceTemplates").and_then(JsonValue::as_array)
+                        {
+                            for item in arr {
+                                let Some(uri_tmpl) = item
+                                    .get("uriTemplate")
+                                    .or_else(|| item.get("uri_template"))
+                                    .and_then(JsonValue::as_str)
+                                else {
+                                    continue;
+                                };
+                                if template_catalog
+                                    .iter()
+                                    .any(|t| t.uri_template == uri_tmpl)
+                                {
+                                    continue;
+                                }
+                                let name = item
+                                    .get("name")
+                                    .and_then(JsonValue::as_str)
+                                    .unwrap_or(uri_tmpl);
+                                template_catalog.push(McpResourceTemplateConfig {
+                                    uri_template: uri_tmpl.to_string(),
+                                    name: name.to_string(),
+                                    description: item
+                                        .get("description")
+                                        .and_then(JsonValue::as_str)
+                                        .map(str::to_string),
+                                    mime_type: item
+                                        .get("mimeType")
+                                        .or_else(|| item.get("mime_type"))
+                                        .and_then(JsonValue::as_str)
+                                        .map(str::to_string),
+                                });
+                            }
+                        }
+                    }
+                    "prompts/list" => {
+                        source_ids_for_serve.push(mock.id.clone());
+                        if let Some(res) = Self::extract_mcp_rpc_result(&mock)
+                            && let Some(arr) = res.get("prompts").and_then(JsonValue::as_array)
+                        {
+                            for item in arr {
+                                let Some(name) = item.get("name").and_then(JsonValue::as_str)
+                                else {
+                                    continue;
+                                };
+                                if !prompt_catalog.contains_key(name) {
+                                    prompt_catalog_order.push(name.to_string());
+                                }
+                                let arguments: Vec<McpPromptArgConfig> = item
+                                    .get("arguments")
+                                    .and_then(JsonValue::as_array)
+                                    .map_or_default(|args| {
+                                        args.iter()
+                                            .filter_map(|a| {
+                                                serde_json::from_value::<McpPromptArgConfig>(
+                                                    a.clone(),
+                                                )
+                                                .ok()
+                                            })
+                                            .collect()
+                                    });
+                                prompt_catalog.insert(
+                                    name.to_string(),
+                                    McpPromptConfig {
+                                        name: name.to_string(),
+                                        description: item
+                                            .get("description")
+                                            .and_then(JsonValue::as_str)
+                                            .map(str::to_string),
+                                        arguments,
+                                        messages: Vec::new(),
+                                    },
+                                );
+                            }
+                        }
+                    }
+                    _ => passthrough_mocks.push(mock),
+                },
+                McpMatchConfig::Structured(s) => {
+                    if let Some(tool_name) = s.tool.clone() {
+                        if !tool_calls.contains_key(&tool_name) {
+                            tool_call_order.push(tool_name.clone());
+                        }
+                        tool_calls.entry(tool_name).or_default().push(mock);
+                    } else if let Some(uri) = s.resource.clone() {
+                        resource_reads.push((uri, mock));
+                    } else if let Some(prompt_name) = s.prompt.clone() {
+                        if !prompt_gets.contains_key(&prompt_name) {
+                            prompt_get_order.push(prompt_name.clone());
+                        }
+                        prompt_gets.entry(prompt_name).or_default().push(mock);
+                    } else {
+                        passthrough_mocks.push(mock);
+                    }
+                }
+            }
+        }
+
+        let mut override_mocks: Vec<MockConfig> = Vec::new();
+
+        // 1. Fold `tools/call` groups into `serve.mcp.tools` (generalizing varying arguments).
+        for tool_name in tool_call_order {
+            let Some(calls) = tool_calls.remove(&tool_name) else {
+                continue;
+            };
+            for m in &calls {
+                source_ids_for_serve.push(m.id.clone());
+            }
+
+            let arg_analysis = ResponseAnalyzer::analyze_mcp_arguments(&calls);
+            let extracted: Vec<(McpResponseConfig, FxHashMap<String, JsonValue>)> = calls
+                .iter()
+                .map(|m| {
+                    (
+                        Self::extract_mcp_response_from_mock(m, "tools/call"),
+                        analysis::extract_mcp_arguments(m),
+                    )
+                })
+                .collect();
+
+            let (synthesized, used_template) = self.synthesize_mcp_tool_response(
+                &extracted,
+                &arg_analysis.varying_arguments,
+            );
+            if calls.len() > 1 {
+                outcome.patterns_detected += 1;
+            }
+            if used_template {
+                outcome.templates_created += 1;
+            }
+
+            if !tool_catalog.contains_key(&tool_name) {
+                tool_catalog_order.push(tool_name.clone());
+            }
+            let entry = tool_catalog
+                .entry(tool_name.clone())
+                .or_insert_with(|| McpToolConfig {
+                    name: tool_name.clone(),
+                    title: None,
+                    description: None,
+                    input_schema: serde_json::json!({ "type": "object", "properties": {} }),
+                    output_schema: None,
+                    annotations: None,
+                    execution: None,
+                    result: None,
+                    content: None,
+                    structured_content: None,
+                    is_error: false,
+                    progress_steps: Vec::new(),
+                    logs: Vec::new(),
+                    elicitation: None,
+                    sampling: None,
+                });
+            entry.result = synthesized.text;
+            entry.content = synthesized.content;
+            entry.structured_content = synthesized.structured_content;
+            entry.is_error = synthesized.is_error;
+            entry.progress_steps = synthesized.progress;
+            entry.logs = synthesized.logs;
+        }
+
+        for tool_name in tool_catalog_order {
+            if let Some(tool) = tool_catalog.remove(&tool_name) {
+                serve_opts.tools.push(tool);
+            }
+        }
+
+        // 2. Fold `resources/read` groups: infer RFC 6570 URI templates for varying URIs,
+        //    or merge static URIs directly into `serve.mcp.resources`.
+        let mut res_bucket_order: Vec<(String, usize)> = Vec::new();
+        let mut res_buckets: FxHashMap<(String, usize), Vec<(String, MockConfig)>> =
+            FxHashMap::default();
+        for (uri, mock) in resource_reads {
+            let bucket_key = Self::resource_uri_bucket_key(&uri);
+            if !res_buckets.contains_key(&bucket_key) {
+                res_bucket_order.push(bucket_key.clone());
+            }
+            res_buckets.entry(bucket_key).or_default().push((uri, mock));
+        }
+
+        for bucket_key in res_bucket_order {
+            let Some(entries) = res_buckets.remove(&bucket_key) else {
+                continue;
+            };
+            let uris: Vec<&str> = entries.iter().map(|(u, _)| u.as_str()).collect();
+            if let Some((uri_template, capture_names)) = analysis::infer_mcp_uri_template(&uris) {
+                outcome.patterns_detected += 1;
+
+                // Extract per-URI captures using McpPattern::parse so we can template `resource_text`
+                let parsed_pattern = crate::types::McpPattern::parse(&uri_template, true).ok();
+                let mut text_samples: Vec<(String, FxHashMap<String, JsonValue>)> = Vec::new();
+                let mut common_mime: Option<String> = None;
+
+                for (uri, mock) in &entries {
+                    let resp = Self::extract_mcp_response_from_mock(mock, "resources/read");
+                    if common_mime.is_none() {
+                        common_mime = resp.mime_type;
+                    }
+                    let captures_map: FxHashMap<String, JsonValue> = parsed_pattern
+                        .as_ref()
+                        .and_then(|pat| pat.extract_captures(uri))
+                        .map_or_default(|caps| {
+                            caps.into_iter()
+                                .map(|(k, v)| (k, JsonValue::String(v)))
+                                .collect()
+                        });
+                    if let Some(txt) = resp.resource_text.or(resp.text) {
+                        text_samples.push((txt, captures_map));
+                    }
+                }
+
+                let templated_text = if self.options.enable_templates && text_samples.len() >= 2 {
+                    let borrowed: Vec<(&str, &FxHashMap<String, JsonValue>)> = text_samples
+                        .iter()
+                        .map(|(t, c)| (t.as_str(), c))
+                        .collect();
+                    match analysis::template_mcp_string_with_args(
+                        &borrowed,
+                        &capture_names,
+                        "captures",
+                    ) {
+                        Some(tmpl) => {
+                            outcome.templates_created += 1;
+                            Some(tmpl)
+                        }
+                        None => text_samples.first().map(|(t, _)| t.clone()),
+                    }
+                } else {
+                    text_samples.first().map(|(t, _)| t.clone())
+                };
+
+                if !template_catalog
+                    .iter()
+                    .any(|t| t.uri_template == uri_template)
+                {
+                    let tmpl_name = uri_template
+                        .split("://")
+                        .nth(1)
+                        .and_then(|rest| rest.split('/').next())
+                        .filter(|s| !s.is_empty() && !s.starts_with('{'))
+                        .unwrap_or("resource")
+                        .to_string();
+                    template_catalog.push(McpResourceTemplateConfig {
+                        uri_template: uri_template.clone(),
+                        name: tmpl_name,
+                        description: None,
+                        mime_type: common_mime.clone(),
+                    });
+                }
+
+                let override_id = format!(
+                    "mcp-resource-template-{}",
+                    override_mocks.len() + 1
+                );
+                let mock_refs: Vec<MockConfig> =
+                    entries.iter().map(|(_, m)| m.clone()).collect();
+                outcome.record_group_lineage(&override_id, &mock_refs);
+
+                override_mocks.push(MockConfig {
+                    id: override_id.into(),
+                    priority: SERVED_PRIORITY.saturating_add(10),
+                    enabled: true,
+                    match_config: Some(MatchConfig {
+                        url: Some(endpoint_path.clone()),
+                        host: host.clone(),
+                        mcp: Some(McpMatchConfig::Structured(Box::new(McpMatchStructured {
+                            resource: Some(uri_template),
+                            ..McpMatchStructured::default()
+                        }))),
+                        ..MatchConfig::default()
+                    }),
+                    response_config: Some(ReturnConfig::Structured {
+                        status: None,
+                        headers: FxHashMap::default(),
+                        body: None,
+                        template: None,
+                        file: None,
+                        template_file: None,
+                        json: Box::new(JsonValue::Null),
+                        mcp: Some(Box::new(McpResponseConfig {
+                            resource_text: templated_text,
+                            mime_type: common_mime,
+                            ..McpResponseConfig::default()
+                        })),
+                        ai: None,
+                    }),
+                    ..MockConfig::default()
+                });
+            } else {
+                for (uri, mock) in entries {
+                    source_ids_for_serve.push(mock.id.clone());
+                    let resp = Self::extract_mcp_response_from_mock(&mock, "resources/read");
+                    if !resource_catalog.contains_key(&uri) {
+                        resource_catalog_order.push(uri.clone());
+                    }
+                    let entry = resource_catalog.entry(uri.clone()).or_insert_with(|| {
+                        McpResourceConfig {
+                            uri: uri.clone(),
+                            name: uri.clone(),
+                            description: None,
+                            mime_type: None,
+                            text: None,
+                            blob: None,
+                        }
+                    });
+                    if resp.mime_type.is_some() {
+                        entry.mime_type = resp.mime_type;
+                    }
+                    if resp.resource_text.is_some() {
+                        entry.text = resp.resource_text;
+                    } else if resp.text.is_some() {
+                        entry.text = resp.text;
+                    }
+                    if resp.resource_blob.is_some() {
+                        entry.blob = resp.resource_blob;
+                    }
+                }
+            }
+        }
+
+        for uri in resource_catalog_order {
+            if let Some(res) = resource_catalog.remove(&uri) {
+                serve_opts.resources.push(res);
+            }
+        }
+        serve_opts.resource_templates = template_catalog;
+
+        // 3. Fold `prompts/get` groups into `serve.mcp.prompts` (generalizing arguments).
+        for prompt_name in prompt_get_order {
+            let Some(gets) = prompt_gets.remove(&prompt_name) else {
+                continue;
+            };
+            for m in &gets {
+                source_ids_for_serve.push(m.id.clone());
+            }
+
+            let arg_analysis = ResponseAnalyzer::analyze_mcp_arguments(&gets);
+            let extracted: Vec<(McpResponseConfig, FxHashMap<String, JsonValue>)> = gets
+                .iter()
+                .map(|m| {
+                    (
+                        Self::extract_mcp_response_from_mock(m, "prompts/get"),
+                        analysis::extract_mcp_arguments(m),
+                    )
+                })
+                .collect();
+
+            if gets.len() > 1 {
+                outcome.patterns_detected += 1;
+            }
+
+            let msg_arrays: Vec<(JsonValue, &FxHashMap<String, JsonValue>)> = extracted
+                .iter()
+                .filter_map(|(resp, args)| {
+                    resp.messages
+                        .as_ref()
+                        .map(|m| (JsonValue::Array(m.clone()), args))
+                })
+                .collect();
+
+            let templated_messages: Vec<JsonValue> = if self.options.enable_templates
+                && msg_arrays.len() >= 2
+                && !arg_analysis.varying_arguments.is_empty()
+            {
+                let borrowed: Vec<(&JsonValue, &FxHashMap<String, JsonValue>)> =
+                    msg_arrays.iter().map(|(v, a)| (v, *a)).collect();
+                let rendered = analysis::template_mcp_value_with_args(
+                    &borrowed,
+                    &arg_analysis.varying_arguments,
+                    "args",
+                );
+                if rendered.to_string().contains("{{ args.") {
+                    outcome.templates_created += 1;
+                }
+                rendered.as_array().cloned().unwrap_or_default()
+            } else {
+                extracted
+                    .first()
+                    .and_then(|(r, _)| r.messages.clone())
+                    .unwrap_or_default()
+            };
+
+            let desc = extracted
+                .first()
+                .and_then(|(r, _)| r.description.clone());
+
+            if !prompt_catalog.contains_key(&prompt_name) {
+                prompt_catalog_order.push(prompt_name.clone());
+            }
+            let entry = prompt_catalog
+                .entry(prompt_name.clone())
+                .or_insert_with(|| McpPromptConfig {
+                    name: prompt_name.clone(),
+                    description: None,
+                    arguments: Vec::new(),
+                    messages: Vec::new(),
+                });
+            if entry.description.is_none() {
+                entry.description = desc;
+            }
+            entry.messages = templated_messages;
+        }
+
+        for prompt_name in prompt_catalog_order {
+            if let Some(prompt) = prompt_catalog.remove(&prompt_name) {
+                serve_opts.prompts.push(prompt);
+            }
+        }
+
+        // 4. Emit synthesized `serve: { protocol: mcp, mcp: { ... } }` mock.
+        let serve_id = if ep_idx == 0 {
+            format!("{}-mcp", serve_opts.server_name)
+        } else {
+            format!("{}-mcp-{}", serve_opts.server_name, ep_idx + 1)
+        };
+        if !source_ids_for_serve.is_empty() {
+            outcome
+                .provenance
+                .record(serve_id.as_str(), source_ids_for_serve);
+        }
+
+        let serve_mock = MockConfig {
+            id: serve_id.into(),
+            priority: SERVED_PRIORITY,
+            enabled: true,
+            match_config: Some(MatchConfig {
+                url: Some(endpoint_path),
+                host,
+                ..MatchConfig::default()
+            }),
+            serve: Some(ServeConfig::Explicit {
+                protocol: "mcp".to_string(),
+                schema: None,
+                behaviour: Behaviour::none(),
+                mcp: Some(Box::new(serve_opts)),
+            }),
+            ..MockConfig::default()
+        };
+
+        outcome.mocks.push(serve_mock);
+        outcome.mocks.extend(override_mocks);
+        for mock in passthrough_mocks {
+            outcome.provenance.record_identity(mock.id.clone());
+            outcome.mocks.push(mock);
+        }
+    }
+
+    fn resource_uri_bucket_key(uri: &str) -> (String, usize) {
+        if let Some((scheme, rest)) = uri.split_once("://") {
+            let segs: Vec<&str> = rest.split('/').collect();
+            let first = segs.first().copied().unwrap_or("");
+            let prefix = if segs.len() > 1 {
+                format!("{scheme}://{first}")
+            } else {
+                format!("{scheme}://")
+            };
+            (prefix, segs.len())
+        } else {
+            (uri.to_string(), 1)
+        }
+    }
+
+    fn synthesize_mcp_tool_response(
+        &self,
+        samples: &[(crate::config::mcp::McpResponseConfig, FxHashMap<String, JsonValue>)],
+        varying_keys: &[String],
+    ) -> (crate::config::mcp::McpResponseConfig, bool) {
+        use crate::config::mcp::McpResponseConfig;
+
+        let Some((first_resp, _)) = samples.first() else {
+            return (McpResponseConfig::default(), false);
+        };
+
+        if samples.len() < 2 || !self.options.enable_templates || varying_keys.is_empty() {
+            return (first_resp.clone(), false);
+        }
+
+        let mut out = first_resp.clone();
+        let mut used_template = false;
+
+        // Template `text`
+        let text_samples: Vec<(&str, &FxHashMap<String, JsonValue>)> = samples
+            .iter()
+            .filter_map(|(r, a)| r.text.as_deref().map(|t| (t, a)))
+            .collect();
+        if text_samples.len() == samples.len()
+            && let Some(tmpl) =
+                analysis::template_mcp_string_with_args(&text_samples, varying_keys, "args")
+        {
+            out.text = Some(tmpl);
+            used_template = true;
+        }
+
+        // Template `structured_content`
+        let structured_samples: Vec<(&JsonValue, &FxHashMap<String, JsonValue>)> = samples
+            .iter()
+            .filter_map(|(r, a)| r.structured_content.as_ref().map(|v| (v, a)))
+            .collect();
+        if structured_samples.len() == samples.len() {
+            let templated =
+                analysis::template_mcp_value_with_args(&structured_samples, varying_keys, "args");
+            if templated.to_string().contains("{{ args.") {
+                used_template = true;
+            }
+            out.structured_content = Some(templated);
+        }
+
+        // Template `content` array when present
+        let content_owned: Vec<(JsonValue, &FxHashMap<String, JsonValue>)> = samples
+            .iter()
+            .filter_map(|(r, a)| r.content.as_ref().map(|c| (JsonValue::Array(c.clone()), a)))
+            .collect();
+        if content_owned.len() == samples.len() {
+            let borrowed: Vec<(&JsonValue, &FxHashMap<String, JsonValue>)> =
+                content_owned.iter().map(|(v, a)| (v, *a)).collect();
+            let templated =
+                analysis::template_mcp_value_with_args(&borrowed, varying_keys, "args");
+            if templated.to_string().contains("{{ args.") {
+                used_template = true;
+            }
+            if let Some(arr) = templated.as_array() {
+                out.content = Some(arr.clone());
+            }
+        }
+
+        // Template `logs` data when every sample emitted the same number of logs
+        let first_log_len = first_resp.logs.len();
+        if first_log_len > 0 && samples.iter().all(|(r, _)| r.logs.len() == first_log_len) {
+            for idx in 0..first_log_len {
+                let log_data_samples: Vec<(&JsonValue, &FxHashMap<String, JsonValue>)> = samples
+                    .iter()
+                    .filter_map(|(r, a)| r.logs.get(idx).map(|l| (&l.data, a)))
+                    .collect();
+                if log_data_samples.len() == samples.len()
+                    && let Some(slot) = out.logs.get_mut(idx)
+                {
+                    let templated = analysis::template_mcp_value_with_args(
+                        &log_data_samples,
+                        varying_keys,
+                        "args",
+                    );
+                    if templated.to_string().contains("{{ args.") {
+                        used_template = true;
+                    }
+                    slot.data = templated;
+                }
+            }
+        }
+
+        // Template `progress` messages when every sample emitted the same steps
+        let first_prog_len = first_resp.progress.len();
+        if first_prog_len > 0 && samples.iter().all(|(r, _)| r.progress.len() == first_prog_len) {
+            for idx in 0..first_prog_len {
+                let msg_samples: Vec<(&str, &FxHashMap<String, JsonValue>)> = samples
+                    .iter()
+                    .filter_map(|(r, a)| {
+                        r.progress
+                            .get(idx)
+                            .and_then(|p| p.message.as_deref())
+                            .map(|m| (m, a))
+                    })
+                    .collect();
+                if msg_samples.len() == samples.len()
+                    && let Some(tmpl) =
+                        analysis::template_mcp_string_with_args(&msg_samples, varying_keys, "args")
+                    && let Some(slot) = out.progress.get_mut(idx)
+                {
+                    slot.message = Some(tmpl);
+                    used_template = true;
+                }
+            }
+        }
+
+        (out, used_template)
+    }
+
+    fn extract_mcp_rpc_result(mock: &MockConfig) -> Option<JsonValue> {
+        let rc = mock.response_config.as_ref()?;
+        if let ReturnConfig::Structured {
+            mcp: Some(mcp_resp),
+            ..
+        } = rc
+            && let Some(ref raw) = mcp_resp.raw_result
+        {
+            return Some(raw.clone());
+        }
+        let body = rc.body()?;
+        let parsed: JsonValue = serde_json::from_str(body).ok()?;
+        parsed.get("result").cloned()
+    }
+
+    fn extract_mcp_response_from_mock(
+        mock: &MockConfig,
+        method: &str,
+    ) -> crate::config::mcp::McpResponseConfig {
+        use crate::config::mcp::McpResponseConfig;
+
+        if let Some(ReturnConfig::Structured {
+            mcp: Some(mcp_resp),
+            ..
+        }) = mock.response_config.as_ref()
+        {
+            return (**mcp_resp).clone();
+        }
+
+        // Fallback when response was stored as raw JSON-RPC response body
+        let Some(res) = Self::extract_mcp_rpc_result(mock) else {
+            return McpResponseConfig::default();
+        };
+        let mut cfg = McpResponseConfig::default();
+        match method {
+            "tools/call" => {
+                cfg.is_error = res
+                    .get("isError")
+                    .and_then(JsonValue::as_bool)
+                    .unwrap_or(false);
+                cfg.structured_content = res.get("structuredContent").cloned();
+                if let Some(blocks) = res.get("content").and_then(JsonValue::as_array) {
+                    if blocks.len() == 1
+                        && let Some(first) = blocks.first()
+                        && first.get("type").and_then(JsonValue::as_str) == Some("text")
+                        && let Some(text) = first.get("text").and_then(JsonValue::as_str)
+                    {
+                        cfg.text = Some(text.to_string());
+                    } else if !blocks.is_empty() {
+                        cfg.content = Some(blocks.clone());
+                    }
+                }
+            }
+            "resources/read" => {
+                if let Some(item) = res
+                    .get("contents")
+                    .and_then(JsonValue::as_array)
+                    .and_then(|arr| arr.first())
+                {
+                    cfg.uri = item
+                        .get("uri")
+                        .and_then(JsonValue::as_str)
+                        .map(str::to_string);
+                    cfg.mime_type = item
+                        .get("mimeType")
+                        .and_then(JsonValue::as_str)
+                        .map(str::to_string);
+                    cfg.resource_text = item
+                        .get("text")
+                        .and_then(JsonValue::as_str)
+                        .map(str::to_string);
+                    cfg.resource_blob = item
+                        .get("blob")
+                        .and_then(JsonValue::as_str)
+                        .map(str::to_string);
+                }
+            }
+            "prompts/get" => {
+                cfg.description = res
+                    .get("description")
+                    .and_then(JsonValue::as_str)
+                    .map(str::to_string);
+                cfg.messages = res.get("messages").and_then(JsonValue::as_array).cloned();
+            }
+            _ => {
+                cfg.raw_result = Some(res);
+            }
+        }
+        cfg
     }
 }
 

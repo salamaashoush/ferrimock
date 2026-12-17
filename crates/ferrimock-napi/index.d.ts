@@ -47,29 +47,34 @@ export declare namespace HttpResponse {
 }
 
 /**
- * High-performance HTTP mock server.
- *
- * Supports both MSW-style handler functions and declarative YAML/JSON mocks.
- * All mocks (handler-based and declarative) live in the same registry with
- * the same priority and matching system.
- *
- * @example
- * ```ts
- * import { http, HttpResponse, FerrimockServer } from '@ferrimock/node'
- *
- * const server = new FerrimockServer()
- *
- * server.useHandlers([
- *   http.get('/api/users/:id', ({ params }) => {
- *     return HttpResponse.json({ id: params.id, name: 'John' })
- *   }),
- * ])
- *
- * const url = await server.listen(3000)
- * // ... use the mock server ...
- * await server.close()
- * ```
+ * AI / LLM resolver info passed to `ai.openaiChat`, `ai.openaiResponses`,
+ * `ai.anthropicMessages`, and `ai.geminiGenerate` handlers.
  */
+export declare class AiRequestInfo {
+  /** Unique request identifier. */
+  get requestId(): string
+  /** Inferred LLM wire protocol (`openai_chat`, `openai_responses`, `anthropic`, `gemini`). */
+  get protocol(): string | null
+  /** Requested model identifier. */
+  get model(): string | null
+  /** Latest user prompt text across all 4 LLM wire formats. */
+  get prompt(): string | null
+  /** System / developer instruction text. */
+  get system(): string | null
+  /** Tool/function results present in the multi-turn conversation. */
+  get toolResults(): Array<AiToolResultJs>
+  /** Whether the conversation carries at least one tool result. */
+  get hasToolResult(): boolean
+  /** Whether the client requested streaming (`stream: true`, `alt=sse`, or `:streamGenerateContent`). */
+  get stream(): boolean
+  /** Number of messages/contents/input items in the conversation. */
+  get messageCount(): number
+  /** A real Fetch API `Request` for this request. */
+  get request(): Request
+  /** Parsed cookies from the Cookie request header. */
+  get cookies(): Record<string, string>
+}
+
 export declare class FerrimockServer {
   /** Create a new mock server instance. */
   constructor()
@@ -91,6 +96,13 @@ export declare class FerrimockServer {
    * @param handlers - Array of handlers created by `http.get()`, `http.post()`, etc.
    */
   use(handlers: Array<RequestHandler>): void
+  /**
+   * Pull the next formatted SSE wire chunk for a live `DynamicStream` response,
+   * or `null` when the stream ends cleanly.
+   */
+  readSseChunk(streamId: string): Promise<Uint8Array | null>
+  /** Cancel and drop a live SSE stream handle early (e.g. consumer called `reader.cancel()`). */
+  closeSseStream(streamId: string): void
   /**
    * Re-enable consumed one-time handlers (MSW's `server.restoreHandlers()`).
    *
@@ -322,6 +334,43 @@ export declare class GraphQlRequestInfo {
 export type GraphQLRequestInfo = GraphQlRequestInfo
 
 /**
+ * MCP resolver info passed to `mcp.tool`, `mcp.resource`, `mcp.prompt`, and
+ * `mcp.method` handlers.
+ */
+export declare class McpRequestInfo {
+  /** Unique request identifier. */
+  get requestId(): string
+  /** JSON-RPC request `id` (number, string, or null). */
+  get id(): any
+  /** JSON-RPC `method` (`tools/call`, `resources/read`, `prompts/get`, ...). */
+  get method(): string | null
+  /** Tool name when `method === "tools/call"`. */
+  get tool(): string | null
+  /** `params.name` (for `tools/call` or `prompts/get`). */
+  get name(): string | null
+  /** Resource URI (`params.uri` for `resources/read`). */
+  get uri(): string | null
+  /** Prompt name when `method === "prompts/get"`. */
+  get prompt(): string | null
+  /** Tool or prompt arguments (`params.arguments`, defaulting to `{}`). */
+  get arguments(): any
+  /** URI template / URL path captures (e.g. `logs://service/{name}` -> `{ name }`). */
+  get params(): Record<string, string | Array<string>>
+  /** Raw JSON-RPC `params` object (defaulting to `{}`). */
+  get rpcParams(): any
+  /** Optional `_meta.progressToken` passed by the MCP client. */
+  get progressToken(): any | null
+  /** Incoming `Mcp-Session-Id` header if present. */
+  get sessionId(): string | null
+  /** Incoming `MCP-Protocol-Version` header if present. */
+  get protocolVersion(): string | null
+  /** A real Fetch API `Request` for this request. */
+  get request(): Request
+  /** Parsed cookies from the Cookie request header. */
+  get cookies(): Record<string, string>
+}
+
+/**
  * Internal holder for a handler-based MockDefinition.
  *
  * Created by `http.get()`, `http.post()`, etc. and consumed by `FerrimockServer.useHandlers()`.
@@ -390,6 +439,46 @@ export declare class WebSocketServerHandle {
   /** Send to the real server. */
   send(data: string | Uint8Array): void
   close(): void
+}
+
+/** Registration options for `ai.*` handlers. */
+export interface AiHandlerOptions {
+  /** Deactivate the handler after its first successful response. */
+  once?: boolean
+  /** Match at most `times` requests before deactivating. */
+  times?: number
+  /** Optional explicit mock ID (useful for `server.verify(id, ...)`). */
+  id?: string
+  /** Optional URL or path scope. */
+  url?: string
+}
+
+/**
+ * Optional AI request matcher filter for `ai.openaiChat`, `ai.openaiResponses`,
+ * `ai.anthropicMessages`, and `ai.geminiGenerate`.
+ */
+export interface AiMatchFilter {
+  /** Model name matcher (`"gpt-4o"`, `"gpt-4*"`, `"~^claude-"`). */
+  model?: string
+  /** Last user prompt matcher (case-insensitive substring, `=exact`, or `~regex`). */
+  prompt?: string
+  /** System / developer instruction matcher. */
+  system?: string
+  /** Tool/function result name or call-id matcher. */
+  toolResult?: string
+  /** Whether the conversation carries any tool result (`true` or `false`). */
+  hasToolResult?: boolean
+  /** Whether the client requested streaming (`true` or `false`). */
+  stream?: boolean
+  /** Optional URL or path scope (e.g. `"https://api.openai.com/v1/chat/completions"`). */
+  url?: string
+}
+
+/** Normalized tool result item exposed on `AiRequestInfo.toolResults`. */
+export interface AiToolResultJs {
+  name?: string
+  callId?: string
+  content: string
 }
 
 /**
@@ -530,6 +619,36 @@ export interface MatchedResponse {
    * always absent.
    */
   fallthrough?: boolean
+  /**
+   * Live SSE stream handle ID for `StreamingResponse::DynamicStream` SSE outcomes.
+   * Consume chunks with `server.readSseChunk(sseStreamId)` and close on cancel with
+   * `server.closeSseStream(sseStreamId)`.
+   */
+  sseStreamId?: string
+}
+
+/** Options passed as the 3rd argument to `mcp.tool`, `mcp.resource`, `mcp.prompt`, `mcp.method`. */
+export interface McpHandlerOptions {
+  /** Deactivate the handler after its first successful response. */
+  once?: boolean
+  /** Match at most `times` requests before deactivating. */
+  times?: number
+  /** Optional explicit mock ID (useful for `server.verify(id, ...)`). */
+  id?: string
+  /** Optional capability description surfaced in `tools/list`, `resources/list`, `prompts/list`. */
+  description?: string
+  /** Optional human-readable tool title surfaced in `tools/list`. */
+  title?: string
+  /** Optional display name for resources/templates. */
+  name?: string
+  /** Optional MIME type for resources/templates. */
+  mimeType?: string
+  /** Optional JSON Schema `inputSchema` for tools. */
+  inputSchema?: any
+  /** Optional JSON Schema `outputSchema` for tools. */
+  outputSchema?: any
+  /** Optional prompt argument definitions (`[{ name, description?, required? }]`). */
+  arguments?: any
 }
 
 /** One mock's match count. */
@@ -576,6 +695,17 @@ export interface SseMessagePayload {
 export interface WsConnectionMatch {
   mockId: string
   params: Record<string, string | Array<string>>
+}
+
+export declare namespace ai {
+  /** Register an Anthropic Messages API (`/v1/messages`) handler. */
+  export function anthropicMessages(filter: AiMatchFilter | undefined | null, handlerFn: (arg: AiRequestInfo) => Promise<HandlerResponse | undefined | null>, options?: AiHandlerOptions | undefined | null): RequestHandler
+  /** Register a Google Gemini (`:generateContent` / `:streamGenerateContent`) handler. */
+  export function geminiGenerate(filter: AiMatchFilter | undefined | null, handlerFn: (arg: AiRequestInfo) => Promise<HandlerResponse | undefined | null>, options?: AiHandlerOptions | undefined | null): RequestHandler
+  /** Register an OpenAI Chat Completions (`/v1/chat/completions`) handler. */
+  export function openaiChat(filter: AiMatchFilter | undefined | null, handlerFn: (arg: AiRequestInfo) => Promise<HandlerResponse | undefined | null>, options?: AiHandlerOptions | undefined | null): RequestHandler
+  /** Register an OpenAI Responses API (`/v1/responses`) handler. */
+  export function openaiResponses(filter: AiMatchFilter | undefined | null, handlerFn: (arg: AiRequestInfo) => Promise<HandlerResponse | undefined | null>, options?: AiHandlerOptions | undefined | null): RequestHandler
 }
 
 export declare namespace fake {
@@ -792,6 +922,17 @@ export declare namespace http {
    *  @param options - Optional `{ once: true }` for one-time handlers.
    */
   export function put(path: unknown, handlerFn: (arg: RequestInfo) => Promise<HandlerResponse | undefined | null>, options?: RequestHandlerOptions | undefined | null): RequestHandler
+}
+
+export declare namespace mcp {
+  /** Register an MCP handler matching a JSON-RPC method pattern (string, `"*"`, or RegExp). */
+  export function method(rpcMethod: unknown, handlerFn: (arg: McpRequestInfo) => Promise<HandlerResponse | undefined | null>, options?: McpHandlerOptions | undefined | null, endpoint?: string | undefined | null): RequestHandler
+  /** Register an MCP `prompts/get` handler for a prompt name (string, glob, or RegExp). */
+  export function prompt(name: unknown, handlerFn: (arg: McpRequestInfo) => Promise<HandlerResponse | undefined | null>, options?: McpHandlerOptions | undefined | null, endpoint?: string | undefined | null): RequestHandler
+  /** Register an MCP `resources/read` handler for a literal URI or RFC 6570 URI template. */
+  export function resource(uri: string, handlerFn: (arg: McpRequestInfo) => Promise<HandlerResponse | undefined | null>, options?: McpHandlerOptions | undefined | null, endpoint?: string | undefined | null): RequestHandler
+  /** Register an MCP `tools/call` handler for a tool name (string, glob, or RegExp). */
+  export function tool(name: unknown, handlerFn: (arg: McpRequestInfo) => Promise<HandlerResponse | undefined | null>, options?: McpHandlerOptions | undefined | null, endpoint?: string | undefined | null): RequestHandler
 }
 
 export declare namespace services {

@@ -14,7 +14,7 @@ use lean_string::LeanString;
 use serde_json::{Value as JsonValue, json};
 use tokio::sync::RwLock;
 
-use ferrimock::api::{MockApiConfig, MockApiState, create_mock_router, verify};
+use ferrimock::api::{MockApiConfig, MockApiState, create_mock_router};
 use ferrimock::config::serve::{Behaviour, ValidationMode};
 use ferrimock::core::{World, WorldSettings};
 use ferrimock::engine::{MockMatcher, MockRegistry};
@@ -1490,9 +1490,7 @@ async fn contract_violations_api_lists_and_clears_recorded_violations() {
         }),
     };
 
-    let app = create_mock_router()
-        .merge(verify::router())
-        .with_state(state);
+    let app = create_mock_router().with_state(state);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let server = tokio::spawn(async move {

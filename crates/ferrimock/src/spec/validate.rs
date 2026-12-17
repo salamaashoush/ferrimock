@@ -312,6 +312,105 @@ pub fn clear_violations_for_world(world: &Arc<World>) -> usize {
 }
 
 // ---------------------------------------------------------------------------
+// Protocol-agnostic JSON Schema (Draft 2020-12 / OpenAPI 3.1) value validator
+// ---------------------------------------------------------------------------
+
+/// Validate a standalone JSON value against a raw JSON Schema (Draft 2020-12 /
+/// OpenAPI 3.1) `serde_json::Value`.
+///
+/// Reuses [`ContractValidator`] and the OpenAPI 3.1 schema parser so `$defs` /
+/// `definitions`, `type`, `required`, `properties`, `additionalProperties`,
+/// `enum`, `const`, numeric/string/array/object bounds, `pattern`, `format`,
+/// `allOf` / `oneOf` / `anyOf` / `not`, and `readOnly` / `writeOnly` behave
+/// identically across REST and MCP.
+#[must_use]
+pub fn validate_value_against_json_schema(
+    schema: &JsonValue,
+    value: &JsonValue,
+    direction: ValidationDirection,
+) -> Vec<ContractViolation> {
+    match schema {
+        JsonValue::Bool(false) => {
+            return vec![ContractViolation {
+                location: ViolationLocation::Body,
+                pointer: String::new(),
+                keyword: "false".to_string(),
+                message: "schema rejects all values".to_string(),
+                expected: "never".to_string(),
+                actual: value_preview(value),
+            }];
+        }
+        JsonValue::Object(obj) if !obj.is_empty() => {}
+        _ => return Vec::new(),
+    }
+
+    let mut component_schemas = JsonMap::new();
+    if let Some(obj) = schema.as_object() {
+        for defs_key in ["$defs", "definitions"] {
+            if let Some(defs) = obj.get(defs_key).and_then(JsonValue::as_object) {
+                for (name, def_schema) in defs {
+                    component_schemas.insert(name.clone(), rewrite_local_schema_refs(def_schema));
+                }
+            }
+        }
+        let mut root_obj = obj.clone();
+        root_obj.remove("$defs");
+        root_obj.remove("definitions");
+        component_schemas.insert(
+            "__root__".to_string(),
+            rewrite_local_schema_refs(&JsonValue::Object(root_obj)),
+        );
+    }
+
+    let synthetic = serde_json::json!({
+        "openapi": "3.1.0",
+        "info": { "title": "json-schema" },
+        "paths": {},
+        "components": {
+            "schemas": JsonValue::Object(component_schemas),
+        },
+    });
+
+    let Ok((table, _)) = crate::spec::infer::openapi::parse_openapi(&synthetic.to_string()) else {
+        return Vec::new();
+    };
+    let validator = ContractValidator::new(Arc::new(table));
+    validator.validate_value(&SchemaRef::Named(LeanString::from("__root__")), value, direction)
+}
+
+fn rewrite_local_schema_refs(value: &JsonValue) -> JsonValue {
+    match value {
+        JsonValue::Object(map) => {
+            let mut out = JsonMap::with_capacity(map.len());
+            for (k, v) in map {
+                if k == "$ref"
+                    && let Some(pointer) = v.as_str()
+                {
+                    let rewritten = if pointer == "#" {
+                        "#/components/schemas/__root__".to_string()
+                    } else if let Some(name) = pointer
+                        .strip_prefix("#/$defs/")
+                        .or_else(|| pointer.strip_prefix("#/definitions/"))
+                    {
+                        format!("#/components/schemas/{name}")
+                    } else {
+                        pointer.to_string()
+                    };
+                    out.insert(k.clone(), JsonValue::String(rewritten));
+                } else {
+                    out.insert(k.clone(), rewrite_local_schema_refs(v));
+                }
+            }
+            JsonValue::Object(out)
+        }
+        JsonValue::Array(items) => {
+            JsonValue::Array(items.iter().map(rewrite_local_schema_refs).collect())
+        }
+        other => other.clone(),
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Contract validator
 // ---------------------------------------------------------------------------
 

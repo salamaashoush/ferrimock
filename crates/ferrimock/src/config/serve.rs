@@ -198,7 +198,7 @@ pub fn expand_with_context(
         "mcp" => {
             #[cfg(feature = "mcp")]
             {
-                expand_mcp(mock, serve, mcp_sessions, template_runtime)
+                expand_mcp(mock, serve, world, mcp_sessions, template_runtime)
             }
             #[cfg(not(feature = "mcp"))]
             {
@@ -221,6 +221,7 @@ pub fn expand_with_context(
 fn expand_mcp(
     mock: MockDefinition,
     serve: &ServeConfig,
+    world: Option<&Arc<World>>,
     mcp_sessions: Option<&Arc<crate::mcp::McpSessionStore>>,
     template_runtime: Option<&crate::template::TemplateRuntime>,
 ) -> crate::Result<Vec<MockDefinition>> {
@@ -231,16 +232,7 @@ fn expand_mcp(
             mock.id
         ));
     }
-    if let Some(schema) = serve.schema() {
-        return Err(crate::mp_err!(
-            "mock `{}`: schema-backed `serve: mcp` (schema `{schema}`) is not wired yet; \
-             configure `serve.mcp` inline or wait for MCP spec binding",
-            mock.id
-        ));
-    }
 
-    let default_opts = super::mcp::McpServeOptions::default();
-    let opts = serve.mcp().unwrap_or(&default_opts);
     let owned_store;
     let sessions = if let Some(store) = mcp_sessions {
         store
@@ -248,6 +240,50 @@ fn expand_mcp(
         owned_store = Arc::new(crate::mcp::McpSessionStore::new());
         &owned_store
     };
+
+    let has_inline_capabilities = serve.mcp().is_some_and(|opts| {
+        !opts.tools.is_empty()
+            || !opts.resources.is_empty()
+            || !opts.resource_templates.is_empty()
+            || !opts.prompts.is_empty()
+    });
+
+    #[cfg(feature = "spec")]
+    let should_use_schema = serve.schema().is_some()
+        || (!has_inline_capabilities
+            && world.is_some_and(|w| {
+                w.schemas()
+                    .iter()
+                    .any(|s| s.binding.protocol() == "mcp")
+            }));
+
+    #[cfg(not(feature = "spec"))]
+    let should_use_schema = serve.schema().is_some();
+
+    if should_use_schema {
+        #[cfg(feature = "spec")]
+        {
+            let world = world.ok_or_else(|| {
+                crate::mp_err!(
+                    "mock `{}`: schema-backed `serve: mcp` needs the entity world, which only \
+                     the registry's loader supplies",
+                    mock.id
+                )
+            })?;
+            return expand_mcp_schema(mock, serve, world, sessions);
+        }
+        #[cfg(not(feature = "spec"))]
+        {
+            let _ = (world, has_inline_capabilities);
+            return Err(crate::mp_err!(
+                "mock `{}`: schema-backed `serve: mcp` requires the `spec` feature",
+                mock.id
+            ));
+        }
+    }
+
+    let default_opts = super::mcp::McpServeOptions::default();
+    let opts = serve.mcp().unwrap_or(&default_opts);
     crate::mcp::http::expand_inline_mcp(
         mock,
         opts,
@@ -255,6 +291,32 @@ fn expand_mcp(
         sessions,
         template_runtime,
     )
+}
+
+#[cfg(all(feature = "mcp", feature = "spec"))]
+fn expand_mcp_schema(
+    mock: MockDefinition,
+    serve: &ServeConfig,
+    world: &Arc<World>,
+    sessions: &Arc<crate::mcp::McpSessionStore>,
+) -> crate::Result<Vec<MockDefinition>> {
+    use crate::core::world::Binding;
+    use crate::spec::bind::mcp::McpBackend;
+
+    let schema = world.resolve_schema("mcp", serve.schema(), mock.id.as_str())?;
+    let backend = match &schema.binding {
+        Binding::Mcp(manifest) => McpBackend::build(manifest, world, serve.behaviour()),
+        Binding::OpenApi(table) => McpBackend::from_openapi(table, world, serve.behaviour()),
+        Binding::GraphQL(_) => {
+            return Err(crate::mp_err!(
+                "mock `{}`: {} is neither an MCP manifest nor an OpenAPI document",
+                mock.id,
+                schema.path.display()
+            ));
+        }
+    };
+
+    crate::spec::emit::bind_mcp(mock, &backend, serve.mcp(), sessions)
 }
 
 #[cfg(feature = "spec")]

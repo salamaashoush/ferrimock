@@ -126,6 +126,9 @@ pub enum Binding {
     /// An OpenAPI document, bound by mounting one mock per operation.
     #[cfg(feature = "spec")]
     OpenApi(Arc<crate::spec::infer::openapi::OperationTable>),
+    /// An MCP manifest, bound by mounting per-capability mocks over the world.
+    #[cfg(feature = "mcp")]
+    Mcp(Arc<crate::mcp::manifest::McpManifest>),
 }
 
 #[cfg(feature = "graphql")]
@@ -137,6 +140,8 @@ impl Binding {
             Self::GraphQL(_) => "graphql",
             #[cfg(feature = "spec")]
             Self::OpenApi(_) => "rest",
+            #[cfg(feature = "mcp")]
+            Self::Mcp(_) => "mcp",
         }
     }
 
@@ -151,6 +156,13 @@ impl Binding {
             Self::GraphQL(_) => None,
             #[cfg(feature = "spec")]
             Self::OpenApi(table) => Some(table.operations.len()),
+            #[cfg(feature = "mcp")]
+            Self::Mcp(manifest) => Some(
+                manifest.tools.len()
+                    + manifest.resources.len()
+                    + manifest.resource_templates.len()
+                    + manifest.prompts.len(),
+            ),
         }
     }
 }
@@ -618,6 +630,10 @@ impl World {
     /// With one candidate the protocol alone is unambiguous. With several the
     /// caller has to say which, because guessing would bind a route to a
     /// schema nobody named.
+    ///
+    /// For `protocol == "mcp"`, an explicit `selector` may also name a loaded
+    /// OpenAPI (`"rest"`) schema so OpenAPI operations can be projected as MCP
+    /// tools over the shared entity world.
     #[cfg(feature = "graphql")]
     pub fn resolve_schema(
         &self,
@@ -633,17 +649,34 @@ impl World {
 
         if let Some(selector) = selector {
             let wanted = Path::new(selector);
-            return candidates
+            if let Some(found) = candidates
                 .iter()
                 .find(|s| s.path == wanted || s.path.ends_with(wanted))
-                .map(|s| (*s).clone())
-                .ok_or_else(|| {
-                    crate::mp_err!(
-                        "mock `{mock_id}`: no {protocol} schema matching `{selector}` is loaded \
-                         into the world{}",
-                        list_paths(&candidates)
-                    )
-                });
+            {
+                return Ok((*found).clone());
+            }
+            // OpenAPI -> MCP projection when an OpenAPI schema is explicitly named.
+            if protocol == "mcp"
+                && let Some(found) = schemas
+                    .iter()
+                    .filter(|s| s.binding.protocol() == "rest")
+                    .find(|s| s.path == wanted || s.path.ends_with(wanted))
+            {
+                return Ok(found.clone());
+            }
+            let available: Vec<&LoadedSchema> = if protocol == "mcp" {
+                schemas
+                    .iter()
+                    .filter(|s| matches!(s.binding.protocol(), "mcp" | "rest"))
+                    .collect()
+            } else {
+                candidates
+            };
+            return Err(crate::mp_err!(
+                "mock `{mock_id}`: no {protocol} schema matching `{selector}` is loaded \
+                 into the world{}",
+                list_paths(&available)
+            ));
         }
 
         match candidates.as_slice() {

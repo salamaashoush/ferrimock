@@ -25,9 +25,13 @@ pub const FERRIMOCK_MODULE: &str = "ferrimock";
 /// global access.
 pub struct FerrimockModule;
 
-const MODULE_EXPORTS: [&str; 9] = [
+const MODULE_EXPORTS: [&str; 13] = [
     "http",
     "graphql",
+    "mcp",
+    "McpResponse",
+    "ai",
+    "AiResponse",
     "HttpResponse",
     "fake",
     "delay",

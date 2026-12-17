@@ -7,9 +7,12 @@
 pub mod auth;
 pub mod dispatcher;
 pub mod http;
+#[cfg(feature = "upstream-relay")]
+pub mod introspect;
 pub mod manifest;
 pub mod protocol;
 pub mod session;
+pub mod stdio;
 
 /// Supported MCP Streamable HTTP protocol versions (newest first).
 pub const SUPPORTED_PROTOCOL_VERSIONS: [&str; 3] = ["2025-11-25", "2025-06-18", "2025-03-26"];

@@ -9,6 +9,7 @@ pub(crate) mod export;
 pub mod fake;
 pub(crate) mod format;
 pub(crate) mod list;
+pub mod mcp;
 pub mod proxy;
 pub(crate) mod recordings;
 pub(crate) mod reload;
@@ -26,6 +27,8 @@ pub use diff::DiffCommand;
 pub use dispatch::execute;
 // Re-export the fake command types and entry point
 pub use fake::{FakeAction, FakeCommand};
+// Re-export the MCP command type
+pub use mcp::McpCommand;
 
 // ---------------------------------------------------------------------------
 // CLI argument types

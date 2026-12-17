@@ -46,6 +46,8 @@ pub mod fake_image;
 pub mod fake_pdf;
 pub mod format;
 pub mod list;
+#[cfg(feature = "mcp")]
+pub mod mcp;
 /// Standalone mock HTTP server (requires the `server` feature for axum/tower-http).
 #[cfg(feature = "server")]
 pub mod serve;

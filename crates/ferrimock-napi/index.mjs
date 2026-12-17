@@ -4,6 +4,8 @@ const nativeModule = require("./index.js");
 export const {
   http,
   graphql,
+  mcp,
+  ai,
   fake,
   world,
   ws,
@@ -13,6 +15,8 @@ export const {
   RequestHandler,
   RequestInfo,
   GraphQLRequestInfo,
+  McpRequestInfo,
+  AiRequestInfo,
   SseClientHandle,
   WebSocketClientHandle,
   WebSocketServerHandle,

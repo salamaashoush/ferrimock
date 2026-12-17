@@ -33,12 +33,12 @@ use crate::types::{
 };
 use crate::{FerrimockError, Result, handler};
 
-use self::bindings::request::{GraphQLRequestInfo, RequestInfo};
+use self::bindings::request::{AiRequestInfo, GraphQLRequestInfo, McpRequestInfo, RequestInfo};
 use self::bindings::response::{ConvertedResponse, value_to_dynamic_response};
 use self::bridge::{HandlerKind, await_js, caught, restore_handler};
 use self::slots::{
-    HandlerSlots, ScriptGraphQLName, ScriptGraphQLOp, ScriptMockKind, ScriptMockSpec, ScriptPath,
-    with_slots,
+    HandlerSlots, ScriptAiFilter, ScriptGraphQLName, ScriptGraphQLOp, ScriptMcpTarget,
+    ScriptMockKind, ScriptMockSpec, ScriptPath, with_slots,
 };
 
 /// Bind a specific [`crate::core::machine::Machines`] instance to an embedder's
@@ -97,6 +97,16 @@ fn embedded_request_value<'js>(
             .as_value()
             .clone(),
         HandlerKind::GraphQL => Class::instance(ctx.clone(), GraphQLRequestInfo::new(request))
+            .catch(ctx)
+            .map_err(|e| caught(ctx, e))?
+            .as_value()
+            .clone(),
+        HandlerKind::Mcp => Class::instance(ctx.clone(), McpRequestInfo::new(request))
+            .catch(ctx)
+            .map_err(|e| caught(ctx, e))?
+            .as_value()
+            .clone(),
+        HandlerKind::Ai => Class::instance(ctx.clone(), AiRequestInfo::new(request))
             .catch(ctx)
             .map_err(|e| caught(ctx, e))?
             .as_value()
@@ -285,9 +295,11 @@ fn build_embedded_mock(vm: &VmHandle, spec: ScriptMockSpec) -> Result<MockDefini
     let kind = match spec.kind {
         ScriptMockKind::Http { .. } => HandlerKind::Http,
         ScriptMockKind::GraphQL { .. } => HandlerKind::GraphQL,
+        ScriptMockKind::Mcp { .. } => HandlerKind::Mcp,
+        ScriptMockKind::Ai { .. } => HandlerKind::Ai,
         ScriptMockKind::Sse { .. } | ScriptMockKind::Ws { .. } => {
             return Err(FerrimockError::Script(
-                "drain_registered_mocks currently supports http.* and graphql.* handlers"
+                "drain_registered_mocks currently supports http.*, graphql.*, mcp.*, and ai.* handlers"
                     .to_string(),
             ));
         }
@@ -354,13 +366,121 @@ fn build_embedded_mock(vm: &VmHandle, spec: ScriptMockSpec) -> Result<MockDefini
             }
             mock
         }
+        ScriptMockKind::Mcp {
+            target,
+            endpoint,
+            meta,
+            times,
+            id,
+        } => {
+            let mut mock = match target {
+                ScriptMcpTarget::Tool(ScriptGraphQLName::Exact(name)) => {
+                    handler::mcp::tool(&name, handler_fn)
+                }
+                ScriptMcpTarget::Tool(ScriptGraphQLName::Regex { source, flags }) => {
+                    let re = compile_embedded_js_regex(&source, &flags)?;
+                    handler::mcp::tool_regex(re, handler_fn)
+                }
+                ScriptMcpTarget::Resource(uri) => handler::mcp::resource(&uri, handler_fn),
+                ScriptMcpTarget::Prompt(ScriptGraphQLName::Exact(name)) => {
+                    handler::mcp::prompt(&name, handler_fn)
+                }
+                ScriptMcpTarget::Prompt(ScriptGraphQLName::Regex { source, flags }) => {
+                    let re = compile_embedded_js_regex(&source, &flags)?;
+                    let mut m = handler::mcp::method("*", handler_fn);
+                    m.request.mcp_matcher = Some(crate::types::McpMatcher {
+                        prompt: Some(crate::types::McpPattern::Regex(re)),
+                        ..crate::types::McpMatcher::default()
+                    });
+                    m
+                }
+                ScriptMcpTarget::Method(ScriptGraphQLName::Exact(m)) => {
+                    handler::mcp::method(&m, handler_fn)
+                }
+                ScriptMcpTarget::Method(ScriptGraphQLName::Regex { source, flags }) => {
+                    let re = compile_embedded_js_regex(&source, &flags)?;
+                    let mut m = handler::mcp::method("*", handler_fn);
+                    m.request.mcp_matcher = Some(crate::types::McpMatcher {
+                        method: Some(crate::types::McpPattern::Regex(re)),
+                        ..crate::types::McpMatcher::default()
+                    });
+                    m
+                }
+            };
+            if let Some(endpoint) = endpoint {
+                handler::apply_endpoint_scope(&mut mock, &endpoint);
+            }
+            if let Some(m) = meta
+                && let Ok(val) = serde_json::to_value(m.as_ref())
+            {
+                mock.vars
+                    .get_or_insert_with(serde_json::Map::new)
+                    .insert("__ferrimock_mcp_meta".to_string(), val);
+            }
+            mock.times = times;
+            if let Some(custom_id) = id {
+                mock.id = custom_id.into();
+            }
+            mock
+        }
+        ScriptMockKind::Ai {
+            protocol,
+            filter,
+            endpoint,
+            times,
+            id,
+        } => {
+            let matcher = build_embedded_ai_matcher(protocol, &filter)?;
+            let mut mock = handler::ai::matching(protocol, matcher, handler_fn);
+            if let Some(endpoint) = endpoint {
+                handler::apply_endpoint_scope(&mut mock, &endpoint);
+            }
+            mock.times = times;
+            if let Some(custom_id) = id {
+                mock.id = custom_id.into();
+            }
+            mock
+        }
         ScriptMockKind::Sse { .. } | ScriptMockKind::Ws { .. } => {
             return Err(FerrimockError::Script(
-                "drain_registered_mocks currently supports http.* and graphql.* handlers"
+                "drain_registered_mocks currently supports http.*, graphql.*, mcp.*, and ai.* handlers"
                     .to_string(),
             ));
         }
     };
     mock.once = spec.once;
     Ok(mock)
+}
+
+fn build_embedded_ai_matcher(
+    protocol: crate::config::ai::AiProtocol,
+    filter: &ScriptAiFilter,
+) -> Result<crate::types::AiMatcher> {
+    use crate::types::{AiMatcher, AiStringPattern, AiTextPattern};
+
+    Ok(AiMatcher {
+        protocol: Some(protocol),
+        model: filter
+            .model
+            .as_deref()
+            .map(AiStringPattern::parse)
+            .transpose()?,
+        prompt: filter
+            .prompt
+            .as_deref()
+            .map(AiTextPattern::parse)
+            .transpose()?,
+        system: filter
+            .system
+            .as_deref()
+            .map(AiTextPattern::parse)
+            .transpose()?,
+        tool_result: filter
+            .tool_result
+            .as_deref()
+            .map(AiStringPattern::parse)
+            .transpose()?,
+        has_tool_result: filter.has_tool_result,
+        stream: filter.stream,
+    })
 }

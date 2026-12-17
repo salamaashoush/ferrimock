@@ -593,3 +593,221 @@ pub fn build_ws_handler_fn(
         })
     })
 }
+
+// ---------------------------------------------------------------------------
+// MCP & AI DynamicStream bridges
+// ---------------------------------------------------------------------------
+
+enum McpJsOutcome {
+    Buffered(crate::types::DynamicResponse),
+    Stream {
+        rx: mpsc::UnboundedReceiver<SseSinkMsg>,
+    },
+}
+
+/// Build a [`crate::types::DynamicStreamFn`] dispatching an `mcp.*` QuickJS handler.
+///
+/// Supports `McpResponse.{text, json, content, error, rpcError, resourceText,
+/// resourceBlob, prompt}`, `McpResponse.stream(async (stream) => ...)`,
+/// `HttpResponse`, `passthrough()`, and `undefined`/`null` fall-through.
+pub fn build_mcp_stream_handler_fn(
+    engine: Weak<ScriptEngine>,
+    slot: u64,
+    bundle: Arc<CompiledModule>,
+) -> crate::types::DynamicStreamFn {
+    use super::bindings::mcp::{
+        McpStreamWriter, extract_mcp_response_config, extract_mcp_stream_callback,
+    };
+    use super::bindings::request::McpRequestInfo;
+    use super::bindings::response::{ConvertedResponse, value_to_dynamic_response};
+    use crate::handler::render_mcp_config_rpc;
+    use crate::types::{DynamicResponse, DynamicStreamOutcome};
+    use serde_json::{Value as JsonValue, json};
+
+    Arc::new(move |request: RequestContext| {
+        let engine = Weak::clone(&engine);
+        let bundle = Arc::clone(&bundle);
+        Box::pin(async move {
+            let engine = live_engine(&engine)?;
+            let vm = engine.runtime().handle();
+
+            let parsed_body = request.body_json.clone().or_else(|| {
+                request
+                    .body
+                    .as_deref()
+                    .and_then(|s| serde_json::from_str::<JsonValue>(s).ok())
+            });
+            let req_id = parsed_body
+                .as_ref()
+                .and_then(|v| v.get("id"))
+                .cloned()
+                .unwrap_or(JsonValue::Null);
+            let rpc_method = parsed_body
+                .as_ref()
+                .and_then(|v| v.get("method"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("")
+                .to_string();
+            let params = parsed_body
+                .as_ref()
+                .and_then(|v| v.get("params"))
+                .cloned()
+                .unwrap_or_else(|| json!({}));
+            let progress_token = params
+                .get("_meta")
+                .and_then(|m| m.get("progressToken"))
+                .cloned();
+
+            let req_id_clone = req_id.clone();
+            let method_clone = rpc_method.clone();
+            let params_clone = params.clone();
+
+            let outcome: Result<McpJsOutcome, ScriptError> = vm_with!(vm => |ctx| {
+                let func = restore_handler(&ctx, slot)?;
+                let info = Class::instance(ctx.clone(), McpRequestInfo::new(request))
+                    .catch(&ctx)
+                    .map_err(|e| caught(&ctx, e))?
+                    .as_value()
+                    .clone();
+                let pending: Value<'_> = func
+                    .call((info,))
+                    .catch(&ctx)
+                    .map_err(|e| caught(&ctx, e))?;
+                let resolved = await_js!(&ctx, pending);
+
+                if resolved.is_undefined() || resolved.is_null() {
+                    return Ok(McpJsOutcome::Buffered(DynamicResponse::fallthrough()));
+                }
+
+                if let Some(stream_cb) = extract_mcp_stream_callback(&resolved) {
+                    let (tx, rx) = mpsc::unbounded_channel();
+                    let writer = Class::instance(
+                        ctx.clone(),
+                        McpStreamWriter::new(tx.clone(), progress_token),
+                    )
+                    .catch(&ctx)
+                    .map_err(|e| caught(&ctx, e))?
+                    .as_value()
+                    .clone();
+                    let cb_pending: Value<'_> = stream_cb
+                        .call((writer,))
+                        .catch(&ctx)
+                        .map_err(|e| caught(&ctx, e))?;
+                    let cb_resolved = await_js!(&ctx, cb_pending);
+
+                    if let Some(cfg) = extract_mcp_response_config(&cb_resolved) {
+                        let rpc = render_mcp_config_rpc(&req_id_clone, &method_clone, &params_clone, &cfg);
+                        let _ = tx.send(SseSinkMsg::Message(SseMessage {
+                            id: None,
+                            event: Some("message".to_string()),
+                            data: rpc.to_string(),
+                            retry: None,
+                        }));
+                    }
+                    let _ = tx.send(SseSinkMsg::Close);
+                    return Ok(McpJsOutcome::Stream { rx });
+                }
+
+                if let Some(cfg) = extract_mcp_response_config(&resolved) {
+                    let rpc = render_mcp_config_rpc(&req_id_clone, &method_clone, &params_clone, &cfg);
+                    let mut headers = rustc_hash::FxHashMap::default();
+                    headers.insert("content-type".to_string(), "application/json".to_string());
+                    return Ok(McpJsOutcome::Buffered(DynamicResponse {
+                        status: Some(http::StatusCode::OK),
+                        headers: Some(headers),
+                        body: bytes::Bytes::from(rpc.to_string()),
+                        ..DynamicResponse::default()
+                    }));
+                }
+
+                match value_to_dynamic_response(&ctx, resolved)? {
+                    ConvertedResponse::Ready(resp) => Ok(McpJsOutcome::Buffered(resp)),
+                    ConvertedResponse::Streaming { meta, .. } => Ok(McpJsOutcome::Buffered(meta)),
+                }
+            })
+            .await
+            .and_then(|inner| inner);
+
+            match outcome.map_err(|e| remap_error(e, &bundle))? {
+                McpJsOutcome::Buffered(resp) => Ok(DynamicStreamOutcome::Buffered(resp)),
+                McpJsOutcome::Stream { rx } => Ok(DynamicStreamOutcome::Sse {
+                    status: http::StatusCode::OK,
+                    headers: rustc_hash::FxHashMap::default(),
+                    rx,
+                }),
+            }
+        })
+    })
+}
+
+enum AiJsOutcome {
+    Config(Box<crate::config::ai::AiResponseConfig>),
+    Raw(crate::types::DynamicResponse),
+}
+
+/// Build a [`crate::types::DynamicStreamFn`] dispatching an `ai.*` QuickJS handler.
+///
+/// Calls the JS handler with [`super::bindings::request::AiRequestInfo`], extracts
+/// `AiResponse.*` config (or plain `HttpResponse` / fall-through), and delegates
+/// wire formatting and live SSE streaming to [`crate::ai::build_ai_handler`].
+pub fn build_ai_stream_handler_fn(
+    engine: Weak<ScriptEngine>,
+    slot: u64,
+    bundle: Arc<CompiledModule>,
+    protocol: crate::config::ai::AiProtocol,
+) -> crate::types::DynamicStreamFn {
+    use super::bindings::ai::extract_ai_response_config;
+    use super::bindings::request::AiRequestInfo;
+    use super::bindings::response::{ConvertedResponse, value_to_dynamic_response};
+    use crate::types::{DynamicResponse, DynamicStreamOutcome};
+
+    Arc::new(move |request: RequestContext| {
+        let engine = Weak::clone(&engine);
+        let bundle = Arc::clone(&bundle);
+        Box::pin(async move {
+            let engine = live_engine(&engine)?;
+            let vm = engine.runtime().handle();
+
+            let req_for_js = request.clone();
+            let outcome: Result<AiJsOutcome, ScriptError> = vm_with!(vm => |ctx| {
+                let func = restore_handler(&ctx, slot)?;
+                let info = Class::instance(ctx.clone(), AiRequestInfo::new(req_for_js))
+                    .catch(&ctx)
+                    .map_err(|e| caught(&ctx, e))?
+                    .as_value()
+                    .clone();
+                let pending: Value<'_> = func
+                    .call((info,))
+                    .catch(&ctx)
+                    .map_err(|e| caught(&ctx, e))?;
+                let resolved = await_js!(&ctx, pending);
+
+                if resolved.is_undefined() || resolved.is_null() {
+                    return Ok(AiJsOutcome::Raw(DynamicResponse::fallthrough()));
+                }
+
+                if let Some(mut cfg) = extract_ai_response_config(&resolved) {
+                    if cfg.protocol.is_none() {
+                        cfg.protocol = Some(protocol);
+                    }
+                    return Ok(AiJsOutcome::Config(Box::new(cfg)));
+                }
+
+                match value_to_dynamic_response(&ctx, resolved)? {
+                    ConvertedResponse::Ready(resp) => Ok(AiJsOutcome::Raw(resp)),
+                    ConvertedResponse::Streaming { meta, .. } => Ok(AiJsOutcome::Raw(meta)),
+                }
+            })
+            .await
+            .and_then(|inner| inner);
+
+            match outcome.map_err(|e| remap_error(e, &bundle))? {
+                AiJsOutcome::Config(cfg) => {
+                    let driver = crate::ai::build_ai_handler(*cfg);
+                    driver(request).await
+                }
+                AiJsOutcome::Raw(resp) => Ok(DynamicStreamOutcome::Buffered(resp)),
+            }
+        })
+    })
+}

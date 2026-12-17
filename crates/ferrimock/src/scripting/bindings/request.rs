@@ -261,6 +261,289 @@ impl GraphQLRequestInfo {
     }
 }
 
+/// MCP resolver info passed to `mcp.tool`, `mcp.resource`, `mcp.prompt`, `mcp.method`
+/// handlers: `{ id, method, tool, name, uri, prompt, arguments, params, rpcParams,
+/// progressToken, sessionId, protocolVersion, cookies, request, requestId }`.
+#[derive(Trace, JsLifetime)]
+#[rquickjs::class(rename = "McpRequestInfo")]
+pub struct McpRequestInfo {
+    #[qjs(skip_trace)]
+    inner: Rc<RequestContext>,
+    #[qjs(skip_trace)]
+    request_id: u64,
+    #[qjs(skip_trace)]
+    body_json_cache: RefCell<Option<Persistent<Value<'static>>>>,
+    #[qjs(skip_trace)]
+    request_cache: RefCell<Option<Persistent<Value<'static>>>>,
+}
+
+impl McpRequestInfo {
+    pub fn new(inner: RequestContext) -> Self {
+        Self {
+            inner: Rc::new(inner),
+            request_id: REQUEST_COUNTER.fetch_add(1, Ordering::Relaxed),
+            body_json_cache: RefCell::new(None),
+            request_cache: RefCell::new(None),
+        }
+    }
+
+    fn body_field<'js>(&self, ctx: &Ctx<'js>, field: &str) -> rquickjs::Result<Value<'js>> {
+        let parsed = parsed_body_json(ctx, &self.inner, &self.body_json_cache)?;
+        match parsed.as_object() {
+            Some(obj) => obj.get(field),
+            None => Ok(Value::new_undefined(ctx.clone())),
+        }
+    }
+
+    fn rpc_params_obj<'js>(&self, ctx: &Ctx<'js>) -> rquickjs::Result<Option<Object<'js>>> {
+        let val = self.body_field(ctx, "params")?;
+        Ok(val.into_object())
+    }
+
+    fn header_ci(&self, name: &str) -> Option<String> {
+        if let Some(v) = self.inner.headers.get(name) {
+            return Some(v.clone());
+        }
+        self.inner
+            .headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.clone())
+    }
+}
+
+#[rquickjs::methods]
+impl McpRequestInfo {
+    #[qjs(get, rename = "requestId")]
+    pub fn request_id(&self) -> String {
+        format!("req:{:x}", self.request_id)
+    }
+
+    #[qjs(get)]
+    pub fn id<'js>(&self, ctx: Ctx<'js>) -> rquickjs::Result<Value<'js>> {
+        self.body_field(&ctx, "id")
+    }
+
+    #[qjs(get)]
+    pub fn method<'js>(&self, ctx: Ctx<'js>) -> rquickjs::Result<Value<'js>> {
+        self.body_field(&ctx, "method")
+    }
+
+    #[qjs(get)]
+    pub fn tool<'js>(&self, ctx: Ctx<'js>) -> rquickjs::Result<Value<'js>> {
+        let m = self.body_field(&ctx, "method")?;
+        if m.as_string().and_then(|s| s.to_string().ok()).as_deref() != Some("tools/call") {
+            return Ok(Value::new_undefined(ctx));
+        }
+        match self.rpc_params_obj(&ctx)? {
+            Some(p) => p.get("name"),
+            None => Ok(Value::new_undefined(ctx)),
+        }
+    }
+
+    #[qjs(get)]
+    pub fn name<'js>(&self, ctx: Ctx<'js>) -> rquickjs::Result<Value<'js>> {
+        match self.rpc_params_obj(&ctx)? {
+            Some(p) => p.get("name"),
+            None => Ok(Value::new_undefined(ctx)),
+        }
+    }
+
+    #[qjs(get)]
+    pub fn uri<'js>(&self, ctx: Ctx<'js>) -> rquickjs::Result<Value<'js>> {
+        match self.rpc_params_obj(&ctx)? {
+            Some(p) => p.get("uri"),
+            None => Ok(Value::new_undefined(ctx)),
+        }
+    }
+
+    #[qjs(get)]
+    pub fn prompt<'js>(&self, ctx: Ctx<'js>) -> rquickjs::Result<Value<'js>> {
+        let m = self.body_field(&ctx, "method")?;
+        if m.as_string().and_then(|s| s.to_string().ok()).as_deref() != Some("prompts/get") {
+            return Ok(Value::new_undefined(ctx));
+        }
+        match self.rpc_params_obj(&ctx)? {
+            Some(p) => p.get("name"),
+            None => Ok(Value::new_undefined(ctx)),
+        }
+    }
+
+    #[qjs(get)]
+    pub fn arguments<'js>(&self, ctx: Ctx<'js>) -> rquickjs::Result<Value<'js>> {
+        if let Some(p) = self.rpc_params_obj(&ctx)? {
+            let val: Value<'js> = p.get("arguments")?;
+            if !val.is_undefined() && !val.is_null() {
+                return Ok(val);
+            }
+        }
+        Ok(Object::new(ctx)?.into_value())
+    }
+
+    /// URI template / URL path captures (`logs://service/{name}` -> `{ name }`).
+    #[qjs(get)]
+    pub fn params<'js>(&self, ctx: Ctx<'js>) -> rquickjs::Result<Value<'js>> {
+        let obj = Object::new(ctx.clone())?;
+        for (k, v) in crate::types::msw_params(&self.inner.captures) {
+            match v {
+                crate::types::MswParamValue::Single(s) => obj.set(k, s)?,
+                crate::types::MswParamValue::List(l) => obj.set(k, l)?,
+            }
+        }
+        Ok(obj.into_value())
+    }
+
+    #[qjs(get, rename = "rpcParams")]
+    pub fn rpc_params<'js>(&self, ctx: Ctx<'js>) -> rquickjs::Result<Value<'js>> {
+        let val = self.body_field(&ctx, "params")?;
+        if val.is_undefined() || val.is_null() {
+            return Ok(Object::new(ctx)?.into_value());
+        }
+        Ok(val)
+    }
+
+    #[qjs(get, rename = "progressToken")]
+    pub fn progress_token<'js>(&self, ctx: Ctx<'js>) -> rquickjs::Result<Value<'js>> {
+        if let Some(p) = self.rpc_params_obj(&ctx)? {
+            let meta: Value<'js> = p.get("_meta")?;
+            if let Some(meta_obj) = meta.into_object() {
+                return meta_obj.get("progressToken");
+            }
+        }
+        Ok(Value::new_undefined(ctx))
+    }
+
+    #[qjs(get, rename = "sessionId")]
+    pub fn session_id(&self) -> Option<String> {
+        self.header_ci("mcp-session-id")
+    }
+
+    #[qjs(get, rename = "protocolVersion")]
+    pub fn protocol_version(&self) -> Option<String> {
+        self.header_ci("mcp-protocol-version")
+    }
+
+    #[qjs(get)]
+    pub fn cookies<'js>(&self, ctx: Ctx<'js>) -> rquickjs::Result<Value<'js>> {
+        cookies_to_js(&ctx, &self.inner)
+    }
+
+    #[qjs(get)]
+    pub fn request<'js>(&self, ctx: Ctx<'js>) -> rquickjs::Result<Value<'js>> {
+        fetch_request_view(&ctx, &self.inner, &self.request_cache)
+    }
+}
+
+/// AI / LLM resolver info passed to `ai.openai.*`, `ai.anthropic.messages`,
+/// and `ai.gemini.generate` handlers: `{ protocol, model, prompt, system,
+/// toolResults, hasToolResult, stream, messageCount, cookies, request, requestId }`.
+#[derive(Trace, JsLifetime)]
+#[rquickjs::class(rename = "AiRequestInfo")]
+pub struct AiRequestInfo {
+    #[qjs(skip_trace)]
+    inner: Rc<RequestContext>,
+    #[qjs(skip_trace)]
+    info: crate::ai::request::AiRequestInfo,
+    #[qjs(skip_trace)]
+    request_id: u64,
+    #[qjs(skip_trace)]
+    request_cache: RefCell<Option<Persistent<Value<'static>>>>,
+}
+
+impl AiRequestInfo {
+    pub fn new(inner: RequestContext) -> Self {
+        let query_str = inner.uri.split_once('?').map(|(_, q)| q);
+        let parsed = inner.body_json.clone().or_else(|| {
+            inner
+                .body
+                .as_deref()
+                .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
+        });
+        let info = crate::ai::request::AiRequestInfo::extract(
+            &inner.path,
+            query_str,
+            parsed.as_ref(),
+        );
+        Self {
+            inner: Rc::new(inner),
+            info,
+            request_id: REQUEST_COUNTER.fetch_add(1, Ordering::Relaxed),
+            request_cache: RefCell::new(None),
+        }
+    }
+}
+
+#[rquickjs::methods]
+impl AiRequestInfo {
+    #[qjs(get, rename = "requestId")]
+    pub fn request_id(&self) -> String {
+        format!("req:{:x}", self.request_id)
+    }
+
+    #[qjs(get)]
+    pub fn protocol(&self) -> Option<&'static str> {
+        self.info.inferred_protocol.map(|p| match p {
+            crate::config::ai::AiProtocol::OpenaiChat => "openai_chat",
+            crate::config::ai::AiProtocol::OpenaiResponses => "openai_responses",
+            crate::config::ai::AiProtocol::Anthropic => "anthropic",
+            crate::config::ai::AiProtocol::Gemini => "gemini",
+        })
+    }
+
+    #[qjs(get)]
+    pub fn model(&self) -> Option<String> {
+        self.info.model.clone()
+    }
+
+    #[qjs(get)]
+    pub fn prompt(&self) -> Option<String> {
+        self.info.prompt.clone()
+    }
+
+    #[qjs(get)]
+    pub fn system(&self) -> Option<String> {
+        self.info.system.clone()
+    }
+
+    #[qjs(get, rename = "toolResults")]
+    pub fn tool_results<'js>(&self, ctx: Ctx<'js>) -> rquickjs::Result<Value<'js>> {
+        let arr = rquickjs::Array::new(ctx.clone())?;
+        for (idx, tr) in self.info.tool_results.iter().enumerate() {
+            let item = Object::new(ctx.clone())?;
+            item.set("name", tr.name.clone())?;
+            item.set("callId", tr.call_id.clone())?;
+            item.set("content", tr.content.clone())?;
+            arr.set(idx, item)?;
+        }
+        Ok(arr.into_value())
+    }
+
+    #[qjs(get, rename = "hasToolResult")]
+    pub fn has_tool_result(&self) -> bool {
+        self.info.has_tool_result
+    }
+
+    #[qjs(get)]
+    pub fn stream(&self) -> bool {
+        self.info.stream
+    }
+
+    #[qjs(get, rename = "messageCount")]
+    pub fn message_count(&self) -> usize {
+        self.info.message_count
+    }
+
+    #[qjs(get)]
+    pub fn cookies<'js>(&self, ctx: Ctx<'js>) -> rquickjs::Result<Value<'js>> {
+        cookies_to_js(&ctx, &self.inner)
+    }
+
+    #[qjs(get)]
+    pub fn request<'js>(&self, ctx: Ctx<'js>) -> rquickjs::Result<Value<'js>> {
+        fetch_request_view(&ctx, &self.inner, &self.request_cache)
+    }
+}
+
 /// Fetch-Request-shaped view of the request (`info.request`).
 ///
 /// `json()`/`text()`/`arrayBuffer()` return plain values rather than

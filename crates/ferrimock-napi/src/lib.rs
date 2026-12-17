@@ -13,11 +13,13 @@
 //!
 //! Uses NAPI-RS's built-in shared tokio runtime.
 
+mod ai_ns;
 mod config;
 mod fake_ns;
 mod graphql_ns;
 mod handler_bridge;
 mod http_ns;
+mod mcp_ns;
 mod request_context;
 mod response_ns;
 mod server;

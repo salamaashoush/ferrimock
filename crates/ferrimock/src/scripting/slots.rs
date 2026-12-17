@@ -34,6 +34,38 @@ pub enum ScriptGraphQLName {
     Regex { source: String, flags: String },
 }
 
+/// MCP capability target registered by `mcp.tool`, `mcp.resource`, `mcp.prompt`, `mcp.method`.
+#[derive(Debug, Clone)]
+pub enum ScriptMcpTarget {
+    Tool(ScriptGraphQLName),
+    Resource(String),
+    Prompt(ScriptGraphQLName),
+    Method(ScriptGraphQLName),
+}
+
+/// Optional MCP capability metadata passed in the 3rd options argument of `mcp.*`.
+#[derive(Debug, Clone, Default, serde::Serialize)]
+pub struct ScriptMcpCatalogMeta {
+    pub description: Option<String>,
+    pub title: Option<String>,
+    pub name: Option<String>,
+    pub mime_type: Option<String>,
+    pub input_schema: Option<serde_json::Value>,
+    pub output_schema: Option<serde_json::Value>,
+    pub arguments: Option<serde_json::Value>,
+}
+
+/// Optional AI request matcher filters passed to `ai.openai.chat`, `ai.anthropic.messages`, etc.
+#[derive(Debug, Clone, Default)]
+pub struct ScriptAiFilter {
+    pub model: Option<String>,
+    pub prompt: Option<String>,
+    pub system: Option<String>,
+    pub tool_result: Option<String>,
+    pub has_tool_result: Option<bool>,
+    pub stream: Option<bool>,
+}
+
 /// How a registered handler should be matched.
 #[derive(Debug, Clone)]
 pub enum ScriptMockKind {
@@ -48,6 +80,22 @@ pub enum ScriptMockKind {
         operation_type: ScriptGraphQLOp,
         operation_name: Option<ScriptGraphQLName>,
         endpoint: Option<String>,
+    },
+    /// First-class MCP capability handler (`mcp.tool`, `mcp.resource`, `mcp.prompt`, `mcp.method`).
+    Mcp {
+        target: ScriptMcpTarget,
+        endpoint: Option<String>,
+        meta: Option<Box<ScriptMcpCatalogMeta>>,
+        times: Option<u32>,
+        id: Option<String>,
+    },
+    /// First-class AI / LLM protocol handler (`ai.openai.{chat,responses}`, `ai.anthropic.messages`, `ai.gemini.generate`).
+    Ai {
+        protocol: crate::config::ai::AiProtocol,
+        filter: Box<ScriptAiFilter>,
+        endpoint: Option<String>,
+        times: Option<u32>,
+        id: Option<String>,
     },
     /// Server-Sent Events resolver (`sse(path, resolver)`).
     Sse { path: ScriptPath },
