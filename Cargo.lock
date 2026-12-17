@@ -3704,7 +3704,6 @@ version = "5.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ea6be833b323a56361118a747470a45a1bcd5c52a2ec9b1e40c83dafe687e453"
 dependencies = [
- "chrono",
  "deunicode",
  "dummy",
  "either",
@@ -3899,7 +3898,6 @@ dependencies = [
  "axum-server",
  "base64 0.23.1",
  "bytes",
- "chrono",
  "criterion",
  "dashmap",
  "dunce",
@@ -3921,6 +3919,7 @@ dependencies = [
  "hyper-util",
  "image",
  "imageproc",
+ "jiff 1.1.1",
  "json-patch",
  "lean_string",
  "lopdf",
@@ -3966,7 +3965,6 @@ dependencies = [
  "anyhow",
  "axum",
  "base64 0.23.1",
- "chrono",
  "clap",
  "clap_complete",
  "clap_mangen",
@@ -3976,6 +3974,7 @@ dependencies = [
  "ferrimock",
  "har",
  "indicatif",
+ "jiff 1.1.1",
  "lean_string",
  "open",
  "reqwest",
@@ -3995,9 +3994,9 @@ name = "ferrimock-ml"
 version = "0.11.0"
 dependencies = [
  "burn",
- "chrono",
  "ferrimock",
  "har",
+ "jiff 1.1.1",
  "regex",
  "rustc-hash 2.1.5",
  "serde",
