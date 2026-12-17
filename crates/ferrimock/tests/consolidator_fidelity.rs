@@ -85,6 +85,7 @@ fn to_interactions(recorded: Vec<Recorded>) -> Vec<RecordedInteraction> {
                 body: r.body,
             },
             duration: Duration::from_millis(7),
+            sse_events: None,
         })
         .collect()
 }
@@ -105,6 +106,8 @@ fn recorded_collection(interactions: &[RecordedInteraction]) -> MockCollectionCo
                 priority: 100,
                 enabled: true,
                 once: false,
+                times: None,
+                chaos: None,
                 scope: None,
                 vars: None,
                 match_config: Some(MatchConfig {
@@ -145,6 +148,7 @@ fn recorded_collection(interactions: &[RecordedInteraction]) -> MockCollectionCo
         mocks,
         world: None,
         machines: None,
+        chaos: None,
     }
 }
 
@@ -251,6 +255,7 @@ async fn run_through_har(recorded: Vec<Recorded>) -> (usize, FidelityReport) {
         mocks,
         world: None,
         machines: None,
+        chaos: None,
     };
 
     let fidelity = FidelityOptions {

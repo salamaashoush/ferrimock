@@ -248,6 +248,7 @@ pub async fn convert_har(opts: ConvertHarOptions) -> anyhow::Result<()> {
         mocks: final_mocks,
         world: None,
         machines: None,
+        chaos: None,
     };
 
     // Write to output file based on format

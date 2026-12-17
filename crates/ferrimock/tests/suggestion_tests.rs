@@ -28,6 +28,8 @@ fn mock(
         priority: 100,
         enabled: true,
         once: false,
+        times: None,
+        chaos: None,
         source_file: Some(format!("mocks/{id}.yaml")),
         scope: None,
         request_transforms: None,

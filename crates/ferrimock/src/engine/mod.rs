@@ -6,6 +6,7 @@
 //! - Priority-based mock selection
 //! - YAML/JSON configuration support
 
+pub mod chaos;
 pub mod diagnostics;
 pub mod har_diff;
 pub mod har_export;
@@ -21,6 +22,10 @@ pub mod types;
 pub mod validation;
 
 // Export only engine-specific types
+pub use chaos::{
+    CHAOS_HEADER, ChaosDecision, ChaosFault, ChaosProfile, CorruptMode, FaultKind, FaultRule,
+    LatencyModel, SplitMix64, evaluate_chaos, seed_for_hit,
+};
 pub use diagnostics::{Criterion, CriterionOutcome, MatchAttempt, MatchReport};
 pub use har_diff::{
     DiffOptions, DiffReport, DiffSource, DiffSummary, EndpointDiff, EndpointKey, HeaderDiff,

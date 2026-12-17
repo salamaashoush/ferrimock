@@ -11,9 +11,13 @@ use http::{HeaderMap, Request, StatusCode, header};
 use std::sync::Arc;
 use tokio_tungstenite::tungstenite;
 
+use super::config::{RouteConfig, Target, VcrMode};
+use super::forward;
 use super::headers;
+use super::pending::PendingBody;
 use super::route;
 use super::state::ProxyState;
+use crate::types::{MockRequest, StreamingResponse};
 use axum::extract::FromRequestParts;
 
 /// Handshake headers the upstream connection generates for itself. Copying
@@ -34,16 +38,98 @@ const HANDSHAKE_OWNED: [&str; 5] = [
 /// echoed in the response. Answering first and connecting after would mean
 /// guessing, and a client that gets a subprotocol nobody selected closes the
 /// socket immediately.
-pub async fn handle(state: &Arc<ProxyState>, request: Request<axum::body::Body>) -> Response {
+pub async fn handle(
+    state: &Arc<ProxyState>,
+    request: Request<axum::body::Body>,
+    tls: bool,
+    forward_target: Option<Target>,
+) -> Response {
     let path = request.uri().path().to_string();
     let query = request.uri().query().map(str::to_string);
     let host = request
         .headers()
         .get(header::HOST)
         .and_then(|value| value.to_str().ok())
+        .or_else(|| request.uri().authority().map(http::uri::Authority::as_str))
+        .or_else(|| forward_target.as_ref().map(|t| t.authority.as_str()))
         .map(str::to_string);
 
-    let Some(route) = route::resolve(&state.config.routes, host.as_deref(), &path) else {
+    let ws_scheme = if forward_target.as_ref().map_or(tls, Target::is_tls) {
+        "wss"
+    } else {
+        "ws"
+    };
+
+    // Consult registered WebSocket mocks before resolving an upstream route.
+    if state.should_replay_mocks()
+        && let Some(matcher) = state.matcher.as_ref()
+    {
+        let mut req = MockRequest::new(
+            request.method(),
+            &path,
+            query.as_deref(),
+            request.headers(),
+            None,
+        )
+        .with_scheme(ws_scheme);
+        if let Some(h) = host.as_deref() {
+            req = req.with_host(h);
+        }
+
+        let ws_match = matcher.find_match_request(&req, &[]).filter(|m| {
+            m.mock
+                .streaming
+                .as_ref()
+                .is_some_and(StreamingResponse::is_ws)
+        });
+
+        if let Some(mock_match) = ws_match {
+            if state.config.verbose {
+                tracing::info!(
+                    path = %path,
+                    mock_id = %mock_match.mock.id,
+                    "mocked (websocket)"
+                );
+            }
+            let (mut parts, body) = request.into_parts();
+            let upgrade = match WebSocketUpgrade::from_request_parts(&mut parts, &()).await {
+                Ok(upgrade) => upgrade,
+                Err(rejection) => return rejection.into_response(),
+            };
+            drop(body);
+            return crate::server::ws::upgrade_response(
+                upgrade,
+                mock_match,
+                &parts.method,
+                &parts.uri,
+                &parts.headers,
+                &matcher.streaming_connections(),
+            );
+        }
+    }
+
+    if state.config.vcr == VcrMode::ReplayStrict {
+        let mut pending = PendingBody::new(axum::body::Body::empty());
+        return forward::vcr_miss_response(
+            state,
+            request.method(),
+            &path,
+            query.as_deref(),
+            request.headers(),
+            host.as_deref(),
+            &mut pending,
+        )
+        .await;
+    }
+
+    let explicit_route = route::resolve(&state.config.routes, host.as_deref(), &path);
+    let adhoc_route;
+    let route = if let Some(existing) = explicit_route {
+        existing
+    } else if let Some(target) = forward_target {
+        adhoc_route = RouteConfig::new("/", target);
+        &adhoc_route
+    } else {
         return plain(
             StatusCode::NOT_FOUND,
             "no route forwards this WebSocket path",

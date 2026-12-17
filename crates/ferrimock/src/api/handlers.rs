@@ -41,6 +41,7 @@ pub async fn create_mock(
         mocks: vec![request.config.clone()],
         world: None,
         machines: None,
+        chaos: None,
     };
 
     let validation_result = Box::pin(validator.validate_config(&mock_collection, None)).await;
@@ -113,6 +114,7 @@ pub async fn update_mock(
         mocks: vec![request.config.clone()],
         world: None,
         machines: None,
+        chaos: None,
     };
 
     let validation_result = Box::pin(validator.validate_config(&mock_collection, None)).await;

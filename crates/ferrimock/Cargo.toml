@@ -108,6 +108,7 @@ proxy = [
   "dep:http-body",
   "dep:http-body-util",
   "dep:rustls",
+  "dep:tokio-rustls",
   "dep:rcgen",
   "dep:pin-project-lite",
 ]
@@ -206,6 +207,7 @@ hyper-rustls = { workspace = true, optional = true }
 http-body = { workspace = true, optional = true }
 http-body-util = { workspace = true, optional = true }
 rustls = { workspace = true, optional = true }
+tokio-rustls = { workspace = true, optional = true }
 rcgen = { workspace = true, optional = true }
 pin-project-lite = { workspace = true, optional = true }
 

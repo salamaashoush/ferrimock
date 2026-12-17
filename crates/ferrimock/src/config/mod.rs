@@ -14,6 +14,7 @@
 //! - `json_yaml`: Emitting a `serde_json::Value` as YAML
 
 pub mod ai;
+pub mod chaos;
 pub mod har;
 pub mod request_body_match;
 
@@ -31,6 +32,7 @@ pub mod template_formatter;
 
 // Re-export commonly used types
 pub use ai::*;
+pub use chaos::{ChaosConfig, DurationSpec, FaultRuleConfig, LatencyConfig};
 pub use har::{DomainFilter, HarLoadOptions, HarLoader, HeaderFilter, UrlMatchingMode, parse_har};
 pub use matcher::{
     BodyMatcherConfig, GraphQLMatchConfig, HeaderMatchConfig, MatchConfig, RequestConfig,

@@ -77,6 +77,12 @@ pub fn create_mock_router_with_prefix(prefix: &str) -> Router<MockApiState> {
             post(status::start_recording),
         )
         .route(&format!("{p}/recording/stop"), post(status::stop_recording))
+        // Chaos & fault injection control
+        .route(
+            &format!("{p}/chaos"),
+            put(status::set_chaos).delete(status::clear_chaos),
+        )
+        .route(&format!("{p}/chaos/reset"), post(status::reset_chaos))
         // Deprecated endpoints
         .route(
             &format!("{p}/scenarios/{{id}}/reset"),
@@ -94,6 +100,12 @@ pub fn create_mock_router_with_prefix(prefix: &str) -> Router<MockApiState> {
         .route(&format!("{p}/unmatched"), get(verify::get_unmatched))
         .route(&format!("{p}/unmatched"), delete(verify::reset_unmatched))
         .route(&format!("{p}/suggestions"), get(verify::get_suggestions))
+        // OpenAPI contract violations inspection
+        .merge(if p == DEFAULT_PREFIX {
+            verify::router()
+        } else {
+            verify::router_with_prefix(&p)
+        })
         // Persistence store debugging
         // Entity world: typed, relational state, beside the untyped store
         .route(&format!("{p}/world"), get(world::get_world))

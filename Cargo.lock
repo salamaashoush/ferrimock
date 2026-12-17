@@ -3932,6 +3932,7 @@ dependencies = [
  "tera",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-rustls",
  "tokio-tungstenite",
  "tower-http",
  "tracing",

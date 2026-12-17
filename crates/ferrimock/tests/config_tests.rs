@@ -274,6 +274,7 @@ async fn test_into_mock_definitions_empty() {
         mocks: vec![],
         world: None,
         machines: None,
+        chaos: None,
     };
 
     let result = config.into_mock_definitions().await;
@@ -297,6 +298,8 @@ async fn test_into_mock_definitions_with_dir() {
             priority: 100,
             enabled: true,
             once: false,
+            times: None,
+            chaos: None,
             scope: None,
             vars: None,
             match_config: Some(MatchConfig {
@@ -334,6 +337,7 @@ async fn test_into_mock_definitions_with_dir() {
         }],
         world: None,
         machines: None,
+        chaos: None,
     };
 
     let result = config
@@ -355,6 +359,8 @@ async fn test_mock_config_missing_match() {
         priority: 100,
         enabled: true,
         once: false,
+        times: None,
+        chaos: None,
         scope: None,
         vars: None,
         match_config: None,
@@ -399,6 +405,8 @@ async fn test_mock_config_missing_return() {
         priority: 100,
         enabled: true,
         once: false,
+        times: None,
+        chaos: None,
         scope: None,
         vars: None,
         match_config: Some(MatchConfig {
@@ -1844,6 +1852,8 @@ async fn test_body_file_with_config_dir() {
         priority: 100,
         enabled: true,
         once: false,
+        times: None,
+        chaos: None,
         scope: None,
         vars: None,
         match_config: Some(MatchConfig {
@@ -1894,6 +1904,8 @@ async fn test_body_file_not_found_fallback() {
         priority: 100,
         enabled: true,
         once: false,
+        times: None,
+        chaos: None,
         scope: None,
         vars: None,
         match_config: Some(MatchConfig {

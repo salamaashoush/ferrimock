@@ -52,6 +52,8 @@ fn make_mock(
         response: ResponseGenerator::new(StatusCode::OK, body),
         vars: None,
         streaming: None,
+        times: None,
+        chaos: None,
     }
 }
 

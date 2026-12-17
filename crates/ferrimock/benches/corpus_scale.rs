@@ -67,6 +67,8 @@ fn mock(id: usize, url: &str, once: bool, pinned: Option<(&str, &str)>) -> MockD
         response: ResponseGenerator::new(StatusCode::OK, BodySource::inline(r#"{"ok":true}"#)),
         vars: None,
         streaming: None,
+        times: once.then_some(1),
+        chaos: None,
     }
 }
 

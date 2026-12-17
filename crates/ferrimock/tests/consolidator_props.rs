@@ -237,6 +237,7 @@ impl Traffic {
                         body: handler.body(*instance),
                     },
                     duration: Duration::from_millis(3),
+                    sse_events: None,
                 })
             })
             .collect()
@@ -339,6 +340,8 @@ fn recorded_collection(interactions: &[RecordedInteraction]) -> MockCollectionCo
             priority: 100,
             enabled: true,
             once: false,
+            times: None,
+            chaos: None,
             scope: None,
             vars: None,
             match_config: Some(MatchConfig {
@@ -386,6 +389,7 @@ fn recorded_collection(interactions: &[RecordedInteraction]) -> MockCollectionCo
         mocks,
         world: None,
         machines: None,
+        chaos: None,
     }
 }
 

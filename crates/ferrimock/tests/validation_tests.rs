@@ -576,6 +576,8 @@ async fn test_validate_config_directly() {
             description: None,
             enabled: true,
             once: false,
+            times: None,
+            chaos: None,
             priority: 100,
             scope: None,
             vars: None,
@@ -614,6 +616,7 @@ async fn test_validate_config_directly() {
         }],
         world: None,
         machines: None,
+        chaos: None,
     };
 
     let validator = MockValidator::new();
@@ -1305,6 +1308,8 @@ async fn test_validate_config_directly_with_errors() {
             description: None,
             enabled: true,
             once: false,
+            times: None,
+            chaos: None,
             priority: 100,
             scope: None,
             vars: None,
@@ -1343,6 +1348,7 @@ async fn test_validate_config_directly_with_errors() {
         }],
         world: None,
         machines: None,
+        chaos: None,
     };
 
     let validator = MockValidator::new();
@@ -1371,6 +1377,8 @@ async fn test_validate_config_with_warnings() {
                 description: None,
                 enabled: false,
                 once: false,
+                times: None,
+                chaos: None,
                 priority: 100,
                 scope: None,
                 vars: None,
@@ -1412,6 +1420,8 @@ async fn test_validate_config_with_warnings() {
                 description: None,
                 enabled: true,
                 once: false,
+                times: None,
+                chaos: None,
                 priority: 100,
                 scope: None,
                 vars: None,
@@ -1451,6 +1461,7 @@ async fn test_validate_config_with_warnings() {
         ],
         world: None,
         machines: None,
+        chaos: None,
     };
 
     let validator = MockValidator::new();

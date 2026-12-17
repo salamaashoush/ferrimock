@@ -3,9 +3,11 @@
 use parking_lot::RwLock;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
+use super::ca::MitmCa;
 use super::client::UpstreamClient;
-use super::config::ProxyConfig;
+use super::config::{HostMatch, MitmPolicy, ProxyConfig, VcrMode};
 use crate::engine::MockMatcher;
 use crate::recorder::{MockRecorder, RecordingFormat};
 
@@ -17,6 +19,13 @@ pub struct ProxyState {
     pub matcher: Option<MockMatcher>,
     /// The pooled upstream client.
     pub client: UpstreamClient,
+    /// Local MITM CA for forward-proxy HTTPS `CONNECT` decryption, initialized
+    /// when `config.forward.enabled && config.forward.mitm != MitmPolicy::Off`.
+    mitm_ca: Option<Arc<MitmCa>>,
+    /// Compiled bypass host matchers from `config.forward.bypass_hosts`.
+    bypass_matchers: Vec<HostMatch>,
+    /// Monotonic counter for hot-inserted VCR (`record-new`) mock IDs.
+    vcr_counter: AtomicU64,
     /// The recorder, when one is running.
     ///
     /// A `parking_lot` lock rather than an async one: this is read on every
@@ -29,13 +38,32 @@ impl ProxyState {
     /// Assemble the state a running proxy needs.
     ///
     /// # Errors
-    /// Fails when the upstream client cannot be built.
+    /// Fails when the upstream client or MITM CA cannot be initialized.
     pub fn new(config: ProxyConfig, matcher: Option<MockMatcher>) -> crate::Result<Self> {
         let client = UpstreamClient::new(&config.upstream)?;
+        let mitm_ca = if config.forward.enabled && config.forward.mitm != MitmPolicy::Off {
+            let ca = match config.forward.ca_dir.as_deref() {
+                Some(dir) => MitmCa::load_or_generate(dir)?,
+                None => MitmCa::ephemeral()?,
+            };
+            Some(Arc::new(ca))
+        } else {
+            None
+        };
+        let bypass_matchers = config
+            .forward
+            .bypass_hosts
+            .iter()
+            .map(|raw| HostMatch::parse(raw))
+            .collect();
+
         Ok(Self {
             config,
             matcher,
             client,
+            mitm_ca,
+            bypass_matchers,
+            vcr_counter: AtomicU64::new(0),
             recorder: RwLock::new(None),
         })
     }
@@ -50,6 +78,31 @@ impl ProxyState {
                 .matcher
                 .as_ref()
                 .is_some_and(|matcher| matcher.registry().is_enabled())
+    }
+
+    /// Whether this request should check mocks before forwarding upstream.
+    ///
+    /// Returns `false` in [`VcrMode::RecordAll`], which intentionally bypasses
+    /// mocks and re-records every interaction against upstream.
+    pub fn should_replay_mocks(&self) -> bool {
+        self.mocks_enabled() && self.config.vcr != VcrMode::RecordAll
+    }
+
+    /// The local MITM CA, present when forward proxy MITM is enabled.
+    pub fn mitm_ca(&self) -> Option<&Arc<MitmCa>> {
+        self.mitm_ca.as_ref()
+    }
+
+    /// Whether `host` is explicitly listed in `forward.bypass_hosts` and must
+    /// never be MITM-decrypted.
+    pub fn is_mitm_bypassed(&self, host: &str) -> bool {
+        self.bypass_matchers.iter().any(|m| m.matches(host))
+    }
+
+    /// Allocate a unique mock ID for a VCR `record-new` hot-cached entry.
+    pub fn next_vcr_mock_id(&self) -> String {
+        let seq = self.vcr_counter.fetch_add(1, Ordering::Relaxed) + 1;
+        format!("vcr-recorded-{seq}")
     }
 
     /// The running recorder, if any.
@@ -112,6 +165,9 @@ impl std::fmt::Debug for ProxyState {
         f.debug_struct("ProxyState")
             .field("routes", &self.config.routes.len())
             .field("mocks_enabled", &self.mocks_enabled())
+            .field("forward_enabled", &self.config.forward.enabled)
+            .field("mitm", &self.config.forward.mitm)
+            .field("vcr", &self.config.vcr)
             .field("recording", &self.recorder.read().is_some())
             .finish_non_exhaustive()
     }

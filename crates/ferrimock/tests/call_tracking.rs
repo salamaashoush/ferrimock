@@ -18,6 +18,8 @@ fn create_test_mock(id: &str) -> MockDefinition {
         priority: 100,
         enabled: true,
         once: false,
+        times: None,
+        chaos: None,
         scope: None,
         source_file: None,
         request_transforms: None,

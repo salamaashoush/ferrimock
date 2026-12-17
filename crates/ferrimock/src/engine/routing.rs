@@ -39,7 +39,7 @@ use smallvec::SmallVec;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicU32, AtomicU64};
 
 /// Number of method buckets: GET, POST, PUT, DELETE, PATCH, HEAD, OPTIONS, OTHER.
 pub const METHOD_BUCKET_COUNT: usize = 8;
@@ -88,6 +88,8 @@ pub struct CompiledMock {
     pub mock: Arc<MockDefinition>,
     /// Shared monotonic match counter (avoids a `DashMap` lookup per hit).
     pub match_count: Arc<AtomicU64>,
+    /// Shared wait-free remaining-uses budget for `times` / `once` mocks (`None` = unlimited).
+    pub remaining_uses: Option<Arc<AtomicU32>>,
     /// Pre-parsed static response headers including `x-mock-id`.
     pub compiled_headers: HeaderMap,
     /// True if matching depends on headers, query matchers, body, or GraphQL.
@@ -206,9 +208,15 @@ impl RoutingSnapshot {
     }
 
     /// Compile a fresh immutable routing snapshot from already-sorted enabled mocks.
-    pub fn build<F>(epoch: u64, sorted_mocks: Vec<Arc<MockDefinition>>, mut counter_for: F) -> Self
+    pub fn build<F, R>(
+        epoch: u64,
+        sorted_mocks: Vec<Arc<MockDefinition>>,
+        mut counter_for: F,
+        mut remaining_for: R,
+    ) -> Self
     where
         F: FnMut(&LeanString) -> Arc<AtomicU64>,
+        R: FnMut(&MockDefinition) -> Option<Arc<AtomicU32>>,
     {
         type RouteMap = FxHashMap<String, SmallVec<[u32; 2]>>;
         type HostRouteMap = FxHashMap<LeanString, RouteMap>;
@@ -292,6 +300,7 @@ impl RoutingSnapshot {
 
             let compiled_headers = compile_static_headers(&mock);
             let match_count = counter_for(&mock.id);
+            let remaining_uses = remaining_for(&mock);
 
             // Determine which method buckets this mock belongs to.
             let bucket_mask: u8 = if mock.request.methods.is_empty() {
@@ -382,6 +391,7 @@ impl RoutingSnapshot {
             all_sorted.push(CompiledMock {
                 mock,
                 match_count,
+                remaining_uses,
                 compiled_headers,
                 is_conditional,
             });

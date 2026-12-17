@@ -6,7 +6,7 @@ use super::har;
 use super::session;
 
 // Re-export public types
-pub use super::types::{RecordedInteraction, RecordingSession};
+pub use super::types::{RecordedInteraction, RecordedSseEvent, RecordingSession};
 pub use filters::RecordingFilterOptions;
 pub use formats::RecordingFormat;
 
@@ -320,6 +320,67 @@ impl MockRecorder {
         response_body: &Bytes,
         duration: Duration,
     ) -> Result<String> {
+        self.record_internal(
+            method,
+            uri,
+            query,
+            headers,
+            request_body,
+            status,
+            response_headers,
+            response_body,
+            None,
+            duration,
+        )
+        .await
+    }
+
+    /// Record a `text/event-stream` (SSE) request/response interaction with its
+    /// parsed events and raw wire bytes.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn record_sse(
+        &self,
+        method: &Method,
+        uri: &str,
+        query: Option<&str>,
+        headers: &HeaderMap,
+        request_body: Option<&Bytes>,
+        status: StatusCode,
+        response_headers: &HeaderMap,
+        raw_body: &Bytes,
+        sse_events: Vec<RecordedSseEvent>,
+        duration: Duration,
+    ) -> Result<String> {
+        let events = (!sse_events.is_empty()).then_some(sse_events);
+        self.record_internal(
+            method,
+            uri,
+            query,
+            headers,
+            request_body,
+            status,
+            response_headers,
+            raw_body,
+            events,
+            duration,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn record_internal(
+        &self,
+        method: &Method,
+        uri: &str,
+        query: Option<&str>,
+        headers: &HeaderMap,
+        request_body: Option<&Bytes>,
+        status: StatusCode,
+        response_headers: &HeaderMap,
+        response_body: &Bytes,
+        sse_events: Option<Vec<RecordedSseEvent>>,
+        duration: Duration,
+    ) -> Result<String> {
         // Check if this request should be recorded
         if !self.should_record(uri, status, duration, Some(response_headers)) {
             return Ok(String::new()); // Return empty ID for filtered requests
@@ -363,8 +424,14 @@ impl MockRecorder {
             .and_then(|b| String::from_utf8(b.to_vec()).ok())
             .or(request_body.map(|b| format!("<binary data: {} bytes>", b.len())));
 
-        let response_body_str = String::from_utf8(decompressed_response.to_vec())
-            .unwrap_or_else(|_| format!("<binary data: {} bytes>", decompressed_response.len()));
+        let response_body_str = if decompressed_response.is_empty()
+            && let Some(ref events) = sse_events
+        {
+            super::types::format_sse_events(events)
+        } else {
+            String::from_utf8(decompressed_response.to_vec())
+                .unwrap_or_else(|_| format!("<binary data: {} bytes>", decompressed_response.len()))
+        };
 
         let interaction = RecordedInteraction {
             id: interaction_id.clone(),
@@ -382,6 +449,7 @@ impl MockRecorder {
                 body: response_body_str,
             },
             duration,
+            sse_events,
         };
 
         // Store in memory
@@ -602,6 +670,64 @@ impl MockRecorder {
         }
     }
 
+    /// Build a declarative `SseConfig` from recorded SSE events.
+    fn build_sse_config(
+        events: &[RecordedSseEvent],
+        strip_delay: bool,
+    ) -> crate::config::streaming::SseConfig {
+        use crate::config::streaming::{SseConfig, SseEventConfig, SseEventFull};
+
+        let event_configs = events
+            .iter()
+            .map(|ev| {
+                let delay = if strip_delay || ev.delay_ms == 0 {
+                    None
+                } else {
+                    Some(format!("{}ms", ev.delay_ms))
+                };
+                SseEventConfig::Full(SseEventFull {
+                    event: ev.event.clone(),
+                    id: ev.id.clone(),
+                    retry: ev.retry,
+                    delay,
+                    data: Some(serde_json::Value::String(ev.data.clone())),
+                    data_template: None,
+                })
+            })
+            .collect();
+
+        SseConfig {
+            retry: None,
+            keep_alive: None,
+            repeat: None,
+            close_after: Some(true),
+            upstream: None,
+            events: event_configs,
+        }
+    }
+
+    /// Filter out framing/SSE-owned headers so `sse:` mocks only carry custom extra headers.
+    fn sse_extra_headers(headers: &[(String, String)]) -> rustc_hash::FxHashMap<String, String> {
+        headers
+            .iter()
+            .filter(|(k, _)| {
+                let lower = k.to_ascii_lowercase();
+                !matches!(
+                    lower.as_str(),
+                    "content-type"
+                        | "content-length"
+                        | "transfer-encoding"
+                        | "connection"
+                        | "cache-control"
+                        | "keep-alive"
+                        | "content-encoding"
+                        | "date"
+                )
+            })
+            .cloned()
+            .collect()
+    }
+
     /// Append an interaction to the recording file as a mock definition (non-blocking)
     async fn append_interaction_to_file(
         file_handle: Arc<Mutex<Option<tokio::fs::File>>>,
@@ -618,11 +744,10 @@ impl MockRecorder {
         let mut handle_guard = file_handle.lock().await;
 
         if let Some(file) = handle_guard.as_mut() {
-            // Determine if we should use file-based body storage
-            let use_file = Self::should_use_file_body(
-                &interaction.response.body,
-                &interaction.response.headers,
-            );
+            let sse_events = interaction
+                .sse_events
+                .as_deref()
+                .filter(|events| !events.is_empty());
 
             // Convert interaction to mock config
             let mock_id = format!("recorded-{recording_number}");
@@ -634,36 +759,71 @@ impl MockRecorder {
                 interaction.request.uri.clone()
             };
 
-            // Prepare body - write to file if needed
-            let body_str = if use_file {
-                // Create bodies directory
-                let bodies_dir = storage_dir.join("bodies");
-                tokio::fs::create_dir_all(&bodies_dir).await?;
-
-                // Write body to file
-                let body_filename = format!("{mock_id}.body");
-                let body_path = bodies_dir.join(&body_filename);
-                tokio::fs::write(&body_path, interaction.response.body.as_bytes()).await?;
-
-                format!("bodies/{body_filename}")
-            } else {
-                String::new()
-            };
-
-            let use_file_field = !body_str.is_empty();
-            let inline_body = if use_file_field {
-                None
-            } else {
-                Some(interaction.response.body.clone())
-            };
-            let file_ref = if use_file_field { Some(body_str) } else { None };
-
             // Detect if this is a GraphQL request
             let graphql_config = Self::detect_graphql_request(
                 &interaction.request.uri,
                 &interaction.request.method,
                 interaction.request.body.as_deref(),
             );
+
+            let (response_config, sse_config, delay) = if let Some(events) = sse_events {
+                let extra_headers = Self::sse_extra_headers(&interaction.response.headers);
+                let resp = (!extra_headers.is_empty()).then(|| ReturnConfig::Structured {
+                    status: None,
+                    headers: extra_headers,
+                    body: None,
+                    template: None,
+                    file: None,
+                    template_file: None,
+                    json: Box::new(serde_json::Value::Null),
+                });
+                (resp, Some(Self::build_sse_config(events, strip_delay)), None)
+            } else {
+                // Determine if we should use file-based body storage
+                let use_file = Self::should_use_file_body(
+                    &interaction.response.body,
+                    &interaction.response.headers,
+                );
+
+                // Prepare body - write to file if needed
+                let body_str = if use_file {
+                    // Create bodies directory
+                    let bodies_dir = storage_dir.join("bodies");
+                    tokio::fs::create_dir_all(&bodies_dir).await?;
+
+                    // Write body to file
+                    let body_filename = format!("{mock_id}.body");
+                    let body_path = bodies_dir.join(&body_filename);
+                    tokio::fs::write(&body_path, interaction.response.body.as_bytes()).await?;
+
+                    format!("bodies/{body_filename}")
+                } else {
+                    String::new()
+                };
+
+                let use_file_field = !body_str.is_empty();
+                let inline_body = if use_file_field {
+                    None
+                } else {
+                    Some(interaction.response.body.clone())
+                };
+                let file_ref = if use_file_field { Some(body_str) } else { None };
+                let resp = Some(ReturnConfig::Structured {
+                    status: Some(interaction.response.status),
+                    headers: interaction.response.headers.iter().cloned().collect(),
+                    body: inline_body,
+                    template: None,
+                    file: file_ref,
+                    template_file: None,
+                    json: Box::new(serde_json::Value::Null),
+                });
+                let delay = if strip_delay {
+                    None
+                } else {
+                    Some(format!("{}ms", interaction.duration.as_millis()))
+                };
+                (resp, None, delay)
+            };
 
             let mock_config = MockConfig {
                 id: mock_id.into(),
@@ -688,30 +848,11 @@ impl MockRecorder {
                     graphql: graphql_config,
                 }),
                 request: None,
-                response_config: Some(ReturnConfig::Structured {
-                    status: Some(interaction.response.status),
-                    headers: interaction.response.headers.iter().cloned().collect(),
-                    body: inline_body,
-                    template: None,
-                    file: file_ref,
-                    template_file: None,
-                    json: Box::new(serde_json::Value::Null),
-                }),
+                response_config,
                 patch: None,
-                delay: if strip_delay {
-                    None
-                } else {
-                    Some(format!("{}ms", interaction.duration.as_millis()))
-                },
-                network_error: None,
-                sse: None,
-                ws: None,
-                serve: None,
-                when: None,
-                states: None,
-                fire: None,
-                ai: None,
-                mcp: None,
+                delay,
+                sse: sse_config,
+                ..Default::default()
             };
 
             // Determine if this is the first entry being written to the file.
@@ -758,8 +899,8 @@ impl MockRecorder {
                     // Add comma if not first entry
                     let prefix = if first { "\n" } else { ",\n" };
 
-                    // Convert interaction to HAR entry
-                    let har_entry = har::to_har_entry(interaction);
+                    // Convert interaction to HAR entry (with `_sseEvents` when SSE)
+                    let har_entry = har::to_har_entry_json(interaction)?;
 
                     // Serialize HAR entry with proper indentation
                     let json_str = serde_json::to_string_pretty(&har_entry)?;
@@ -865,9 +1006,9 @@ impl MockRecorder {
                 tokio::fs::write(&file_path, content).await?;
             }
             RecordingFormat::Har => {
-                // Create HAR format
-                let har = self.create_har_log();
-                let content = serde_json::to_string_pretty(&har)?;
+                // Create HAR JSON (preserving `_sseEvents` on SSE entries)
+                let har_json = self.create_har_log_json()?;
+                let content = serde_json::to_string_pretty(&har_json)?;
                 tokio::fs::write(&file_path, content).await?;
             }
         }
@@ -913,11 +1054,10 @@ impl MockRecorder {
         for (idx, interaction) in interactions.iter().enumerate() {
             let mock_id = format!("{}-{}", self.session_name.replace(' ', "-"), idx + 1);
 
-            // Determine if we should use file-based body storage
-            let use_file = Self::should_use_file_body(
-                &interaction.response.body,
-                &interaction.response.headers,
-            );
+            let sse_events = interaction
+                .sse_events
+                .as_deref()
+                .filter(|events| !events.is_empty());
 
             // Build full URL with query parameters
             let full_url = if let Some(ref query) = interaction.request.query {
@@ -926,19 +1066,62 @@ impl MockRecorder {
                 interaction.request.uri.clone()
             };
 
-            // Prepare body - use file field for external files, body for inline
-            let (inline_body, file_ref) = if use_file {
-                (None, Some(format!("bodies/{mock_id}.body")))
-            } else {
-                (Some(interaction.response.body.clone()), None)
-            };
-
             // Detect if this is a GraphQL request
             let graphql_config = Self::detect_graphql_request(
                 &interaction.request.uri,
                 &interaction.request.method,
                 interaction.request.body.as_deref(),
             );
+
+            let (response_config, sse_config, delay) = if let Some(events) = sse_events {
+                let extra_headers = Self::sse_extra_headers(&interaction.response.headers);
+                let resp = (!extra_headers.is_empty()).then(|| ReturnConfig::Structured {
+                    status: None,
+                    headers: extra_headers,
+                    body: None,
+                    template: None,
+                    file: None,
+                    template_file: None,
+                    json: Box::new(serde_json::Value::Null),
+                });
+                (
+                    resp,
+                    Some(Self::build_sse_config(
+                        events,
+                        self.filter_options.strip_delay,
+                    )),
+                    None,
+                )
+            } else {
+                // Determine if we should use file-based body storage
+                let use_file = Self::should_use_file_body(
+                    &interaction.response.body,
+                    &interaction.response.headers,
+                );
+
+                // Prepare body - use file field for external files, body for inline
+                let (inline_body, file_ref) = if use_file {
+                    (None, Some(format!("bodies/{mock_id}.body")))
+                } else {
+                    (Some(interaction.response.body.clone()), None)
+                };
+
+                let resp = Some(ReturnConfig::Structured {
+                    status: Some(interaction.response.status),
+                    headers: interaction.response.headers.iter().cloned().collect(),
+                    body: inline_body,
+                    template: None,
+                    file: file_ref,
+                    template_file: None,
+                    json: Box::new(serde_json::Value::Null),
+                });
+                let delay = if self.filter_options.strip_delay {
+                    None
+                } else {
+                    Some(format!("{}ms", interaction.duration.as_millis()))
+                };
+                (resp, None, delay)
+            };
 
             let mock_config = MockConfig {
                 id: mock_id.as_str().into(),
@@ -960,30 +1143,11 @@ impl MockRecorder {
                     graphql: graphql_config,
                 }),
                 request: None,
-                response_config: Some(ReturnConfig::Structured {
-                    status: Some(interaction.response.status),
-                    headers: interaction.response.headers.iter().cloned().collect(),
-                    body: inline_body,
-                    template: None,
-                    file: file_ref,
-                    template_file: None,
-                    json: Box::new(serde_json::Value::Null),
-                }),
+                response_config,
                 patch: None,
-                delay: if self.filter_options.strip_delay {
-                    None
-                } else {
-                    Some(format!("{}ms", interaction.duration.as_millis()))
-                },
-                network_error: None,
-                sse: None,
-                ws: None,
-                serve: None,
-                when: None,
-                states: None,
-                fire: None,
-                ai: None,
-                mcp: None,
+                delay,
+                sse: sse_config,
+                ..Default::default()
             };
 
             mocks.push(mock_config);
@@ -1011,32 +1175,29 @@ impl MockRecorder {
             enabled: true,
             vars: None,
             mocks,
-            world: None,
-            machines: None,
+            ..Default::default()
         }
     }
 
-    /// Create a HAR log from recorded interactions
-    fn create_har_log(&self) -> Har {
+    /// Create a HAR log JSON value from recorded interactions, preserving `_sseEvents`.
+    fn create_har_log_json(&self) -> Result<serde_json::Value> {
         let interactions = self.get_all();
-        let entries: Vec<v1_2::Entries> = interactions.iter().map(har::to_har_entry).collect();
+        let entries: Vec<serde_json::Value> = interactions
+            .iter()
+            .map(har::to_har_entry_json)
+            .collect::<Result<Vec<_>>>()?;
 
-        Har {
-            log: Spec::V1_2(v1_2::Log {
-                creator: v1_2::Creator {
-                    name: crate::core::app_name().to_string(),
-                    version: env!("CARGO_PKG_VERSION").to_string(),
-                    comment: None,
+        Ok(serde_json::json!({
+            "log": {
+                "version": "1.2",
+                "creator": {
+                    "name": crate::core::app_name(),
+                    "version": env!("CARGO_PKG_VERSION"),
                 },
-                browser: None,
-                pages: None,
-                entries,
-                comment: Some(format!(
-                    "Recording session: {} ({})",
-                    self.session_name, self.session_id
-                )),
-            }),
-        }
+                "entries": entries,
+                "comment": format!("Recording session: {} ({})", self.session_name, self.session_id),
+            }
+        }))
     }
 
     /// Load a recording session from disk

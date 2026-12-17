@@ -64,6 +64,14 @@ pub enum MockAction {
         /// Mock ID for tracking
         mock_id: LeanString,
     },
+    /// Matched a streaming mock (`sse:`, `SseHandler`, `ai:`, `mcp:`, `ws:`, `WsHandler`).
+    /// Handed off without buffering so the proxy or server drives the live stream directly.
+    Streaming {
+        /// Matched streaming mock definition
+        mock: Arc<MockDefinition>,
+        /// URL captures extracted during routing
+        captures: FxHashMap<String, String>,
+    },
 }
 
 /// Outcome of [`MockMatcher::try_match_request_sync`].
@@ -270,244 +278,225 @@ impl MockMatcher {
         // Lazy query & JSON body parses: only run when a candidate actually needs them.
         let mut parsed_query: Option<FxHashMap<String, String>> = None;
         let mut parsed_body_json: Option<Option<serde_json::Value>> = None;
+        // Indices whose `remaining_uses` CAS lost a concurrency race during this call.
+        let mut race_exhausted: smallvec::SmallVec<[u32; 4]> = smallvec::SmallVec::new();
 
-        let mut best_idx: u32 = u32::MAX;
-        let mut best_captures: Option<FxHashMap<String, String>> = None;
-        let mut best_captures_resolved = false;
+        loop {
+            let mut best_idx: u32 = u32::MAX;
+            let mut best_captures: Option<FxHashMap<String, String>> = None;
+            let mut best_captures_resolved = false;
 
-        // Evaluate conditional matchers for one candidate entry.
-        let mut check_conditions = |entry: &CompiledMock| -> bool {
-            if !exclude.is_empty() && exclude.iter().any(|id| id == entry.mock.id.as_str()) {
-                return false;
-            }
-            if slot == 7 && !self.matches_method(&entry.mock, req.method) {
-                return false;
-            }
-            if !entry.is_conditional {
-                return true;
-            }
-            if !self.matches_headers(&entry.mock, req.headers) {
-                return false;
-            }
-            if !entry.mock.request.query_matchers.is_empty() {
-                let pq = parsed_query
-                    .get_or_insert_with(|| crate::types::QueryMatcher::parse_query(req.query));
-                if !self.matches_query(&entry.mock, req.query, Some(pq)) {
+            // Evaluate conditional matchers and remaining-uses budget for one candidate entry.
+            let mut check_conditions = |idx: u32, entry: &CompiledMock| -> bool {
+                if !race_exhausted.is_empty() && race_exhausted.contains(&idx) {
                     return false;
                 }
-            }
-            let needs_json = entry.mock.request.graphql_matcher.is_some()
-                || entry
-                    .mock
-                    .request
-                    .body_matcher
-                    .as_ref()
-                    .is_some_and(crate::types::BodyMatcher::needs_json);
-            let json_ref = if needs_json {
-                parsed_body_json
-                    .get_or_insert_with(|| {
-                        req.body
-                            .and_then(|b| serde_json::from_slice::<serde_json::Value>(b).ok())
-                    })
-                    .as_ref()
-            } else {
-                None
-            };
-            self.matches_graphql(&entry.mock, req.body, json_ref)
-                && self.matches_body(&entry.mock, req.body, json_ref)
-        };
-
-        // ---- Tier 1: O(1) exact_line (path?query) and exact_path ----
-        if let Some(q) = req.query
-            && !bucket.exact_line.is_empty()
-        {
-            if let Some(h) = norm_host
-                && let Some(indices) = bucket.exact_line.get(&exact_line_hash(h, req.path, q))
-            {
-                for &idx in indices {
-                    if idx >= best_idx {
-                        break;
-                    }
-                    if let Some(entry) = snap.all_sorted.get(idx as usize)
-                        && verify_exact_candidate(
-                            &entry.mock,
-                            raw_host,
-                            req.scheme,
-                            req.path,
-                            req.query,
-                        )
-                        && check_conditions(entry)
-                    {
-                        best_idx = idx;
-                        best_captures = None;
-                        best_captures_resolved = true;
-                        break;
-                    }
-                }
-            }
-            if let Some(indices) = bucket.exact_line.get(&exact_line_hash("", req.path, q)) {
-                for &idx in indices {
-                    if idx >= best_idx {
-                        break;
-                    }
-                    if let Some(entry) = snap.all_sorted.get(idx as usize)
-                        && verify_exact_candidate(
-                            &entry.mock,
-                            raw_host,
-                            req.scheme,
-                            req.path,
-                            req.query,
-                        )
-                        && check_conditions(entry)
-                    {
-                        best_idx = idx;
-                        best_captures = None;
-                        best_captures_resolved = true;
-                        break;
-                    }
-                }
-            }
-        }
-
-        if !bucket.exact_path.is_empty() {
-            if let Some(h) = norm_host
-                && let Some(indices) = bucket.exact_path.get(&exact_path_hash(h, req.path))
-            {
-                for &idx in indices {
-                    if idx >= best_idx {
-                        break;
-                    }
-                    if let Some(entry) = snap.all_sorted.get(idx as usize)
-                        && verify_exact_candidate(
-                            &entry.mock,
-                            raw_host,
-                            req.scheme,
-                            req.path,
-                            req.query,
-                        )
-                        && check_conditions(entry)
-                    {
-                        best_idx = idx;
-                        best_captures = None;
-                        best_captures_resolved = true;
-                        break;
-                    }
-                }
-            }
-            if let Some(indices) = bucket.exact_path.get(&exact_path_hash("", req.path)) {
-                for &idx in indices {
-                    if idx >= best_idx {
-                        break;
-                    }
-                    if let Some(entry) = snap.all_sorted.get(idx as usize)
-                        && verify_exact_candidate(
-                            &entry.mock,
-                            raw_host,
-                            req.scheme,
-                            req.path,
-                            req.query,
-                        )
-                        && check_conditions(entry)
-                    {
-                        best_idx = idx;
-                        best_captures = None;
-                        best_captures_resolved = true;
-                        break;
-                    }
-                }
-            }
-        }
-
-        // ---- Tier 2: O(path_len) matchit radix routers ----
-        if bucket.min_radix_precedence < best_idx {
-            if let Some(h) = norm_host
-                && let Some(router) = bucket.radix_by_host.get(h)
-                && let Ok(matched) = router.at(req.path)
-            {
-                for &idx in matched.value {
-                    if idx >= best_idx {
-                        break;
-                    }
-                    if let Some(entry) = snap.all_sorted.get(idx as usize)
-                        && matches_host_and_scheme(&entry.mock, raw_host, req.scheme)
-                        && check_conditions(entry)
-                    {
-                        best_idx = idx;
-                        let mut caps = FxHashMap::default();
-                        for (k, v) in matched.params.iter() {
-                            caps.insert(k.to_string(), v.to_string());
-                        }
-                        best_captures = Some(caps);
-                        best_captures_resolved = true;
-                        break;
-                    }
-                }
-            }
-
-            if let Some(ref router) = bucket.radix_any_host
-                && bucket.min_radix_precedence < best_idx
-                && let Ok(matched) = router.at(req.path)
-            {
-                for &idx in matched.value {
-                    if idx >= best_idx {
-                        break;
-                    }
-                    if let Some(entry) = snap.all_sorted.get(idx as usize)
-                        && check_conditions(entry)
-                    {
-                        best_idx = idx;
-                        let mut caps = FxHashMap::default();
-                        for (k, v) in matched.params.iter() {
-                            caps.insert(k.to_string(), v.to_string());
-                        }
-                        best_captures = Some(caps);
-                        best_captures_resolved = true;
-                        break;
-                    }
-                }
-            }
-        }
-
-        // ---- Tier 3: Indexed RegexSet / GlobSet + early-terminating dynamic fallback ----
-        if bucket.min_tier3_precedence < best_idx {
-            let mut full_line: Option<String> = None;
-
-            // Tier 3a: Compiled RegexSet (single DFA scan skips all non-matching regex mocks).
-            if bucket.min_regex_precedence < best_idx
-                && let Some(ref regex_set) = bucket.regex_set
-            {
-                let mut last_seen = u32::MAX;
-                for pat_idx in regex_set.matches(req.path) {
-                    let Some(&idx) = bucket.regex_pattern_to_mock.get(pat_idx) else {
-                        continue;
-                    };
-                    if idx >= best_idx {
-                        break;
-                    }
-                    if idx == last_seen {
-                        continue;
-                    }
-                    last_seen = idx;
-                    let Some(entry) = snap.all_sorted.get(idx as usize) else {
-                        continue;
-                    };
-                    if !matches_host_and_scheme(&entry.mock, raw_host, req.scheme) {
-                        continue;
-                    }
-                    if check_conditions(entry) {
-                        best_idx = idx;
-                        best_captures = None;
-                        best_captures_resolved = false;
-                        break;
-                    }
-                }
-
-                if let Some(q) = req.query
-                    && bucket.min_regex_precedence < best_idx
+                if let Some(ref rem) = entry.remaining_uses
+                    && rem.load(Ordering::Acquire) == 0
                 {
-                    let line = full_line.get_or_insert_with(|| format!("{}?{q}", req.path));
+                    return false;
+                }
+                if !exclude.is_empty() && exclude.iter().any(|id| id == entry.mock.id.as_str()) {
+                    return false;
+                }
+                if slot == 7 && !self.matches_method(&entry.mock, req.method) {
+                    return false;
+                }
+                if !entry.is_conditional {
+                    return true;
+                }
+                if !self.matches_headers(&entry.mock, req.headers) {
+                    return false;
+                }
+                if !entry.mock.request.query_matchers.is_empty() {
+                    let pq = parsed_query
+                        .get_or_insert_with(|| crate::types::QueryMatcher::parse_query(req.query));
+                    if !self.matches_query(&entry.mock, req.query, Some(pq)) {
+                        return false;
+                    }
+                }
+                let needs_json = entry.mock.request.graphql_matcher.is_some()
+                    || entry
+                        .mock
+                        .request
+                        .body_matcher
+                        .as_ref()
+                        .is_some_and(crate::types::BodyMatcher::needs_json);
+                let json_ref = if needs_json {
+                    parsed_body_json
+                        .get_or_insert_with(|| {
+                            req.body
+                                .and_then(|b| serde_json::from_slice::<serde_json::Value>(b).ok())
+                        })
+                        .as_ref()
+                } else {
+                    None
+                };
+                self.matches_graphql(&entry.mock, req.body, json_ref)
+                    && self.matches_body(&entry.mock, req.body, json_ref)
+            };
+
+            // ---- Tier 1: O(1) exact_line (path?query) and exact_path ----
+            if let Some(q) = req.query
+                && !bucket.exact_line.is_empty()
+            {
+                if let Some(h) = norm_host
+                    && let Some(indices) = bucket.exact_line.get(&exact_line_hash(h, req.path, q))
+                {
+                    for &idx in indices {
+                        if idx >= best_idx {
+                            break;
+                        }
+                        if let Some(entry) = snap.all_sorted.get(idx as usize)
+                            && verify_exact_candidate(
+                                &entry.mock,
+                                raw_host,
+                                req.scheme,
+                                req.path,
+                                req.query,
+                            )
+                            && check_conditions(idx, entry)
+                        {
+                            best_idx = idx;
+                            best_captures = None;
+                            best_captures_resolved = true;
+                            break;
+                        }
+                    }
+                }
+                if let Some(indices) = bucket.exact_line.get(&exact_line_hash("", req.path, q)) {
+                    for &idx in indices {
+                        if idx >= best_idx {
+                            break;
+                        }
+                        if let Some(entry) = snap.all_sorted.get(idx as usize)
+                            && verify_exact_candidate(
+                                &entry.mock,
+                                raw_host,
+                                req.scheme,
+                                req.path,
+                                req.query,
+                            )
+                            && check_conditions(idx, entry)
+                        {
+                            best_idx = idx;
+                            best_captures = None;
+                            best_captures_resolved = true;
+                            break;
+                        }
+                    }
+                }
+            }
+
+            if !bucket.exact_path.is_empty() {
+                if let Some(h) = norm_host
+                    && let Some(indices) = bucket.exact_path.get(&exact_path_hash(h, req.path))
+                {
+                    for &idx in indices {
+                        if idx >= best_idx {
+                            break;
+                        }
+                        if let Some(entry) = snap.all_sorted.get(idx as usize)
+                            && verify_exact_candidate(
+                                &entry.mock,
+                                raw_host,
+                                req.scheme,
+                                req.path,
+                                req.query,
+                            )
+                            && check_conditions(idx, entry)
+                        {
+                            best_idx = idx;
+                            best_captures = None;
+                            best_captures_resolved = true;
+                            break;
+                        }
+                    }
+                }
+                if let Some(indices) = bucket.exact_path.get(&exact_path_hash("", req.path)) {
+                    for &idx in indices {
+                        if idx >= best_idx {
+                            break;
+                        }
+                        if let Some(entry) = snap.all_sorted.get(idx as usize)
+                            && verify_exact_candidate(
+                                &entry.mock,
+                                raw_host,
+                                req.scheme,
+                                req.path,
+                                req.query,
+                            )
+                            && check_conditions(idx, entry)
+                        {
+                            best_idx = idx;
+                            best_captures = None;
+                            best_captures_resolved = true;
+                            break;
+                        }
+                    }
+                }
+            }
+
+            // ---- Tier 2: O(path_len) matchit radix routers ----
+            if bucket.min_radix_precedence < best_idx {
+                if let Some(h) = norm_host
+                    && let Some(router) = bucket.radix_by_host.get(h)
+                    && let Ok(matched) = router.at(req.path)
+                {
+                    for &idx in matched.value {
+                        if idx >= best_idx {
+                            break;
+                        }
+                        if let Some(entry) = snap.all_sorted.get(idx as usize)
+                            && matches_host_and_scheme(&entry.mock, raw_host, req.scheme)
+                            && check_conditions(idx, entry)
+                        {
+                            best_idx = idx;
+                            let mut caps = FxHashMap::default();
+                            for (k, v) in matched.params.iter() {
+                                caps.insert(k.to_string(), v.to_string());
+                            }
+                            best_captures = Some(caps);
+                            best_captures_resolved = true;
+                            break;
+                        }
+                    }
+                }
+
+                if let Some(ref router) = bucket.radix_any_host
+                    && bucket.min_radix_precedence < best_idx
+                    && let Ok(matched) = router.at(req.path)
+                {
+                    for &idx in matched.value {
+                        if idx >= best_idx {
+                            break;
+                        }
+                        if let Some(entry) = snap.all_sorted.get(idx as usize)
+                            && check_conditions(idx, entry)
+                        {
+                            best_idx = idx;
+                            let mut caps = FxHashMap::default();
+                            for (k, v) in matched.params.iter() {
+                                caps.insert(k.to_string(), v.to_string());
+                            }
+                            best_captures = Some(caps);
+                            best_captures_resolved = true;
+                            break;
+                        }
+                    }
+                }
+            }
+
+            // ---- Tier 3: Indexed RegexSet / GlobSet + early-terminating dynamic fallback ----
+            if bucket.min_tier3_precedence < best_idx {
+                let mut full_line: Option<String> = None;
+
+                // Tier 3a: Compiled RegexSet (single DFA scan skips all non-matching regex mocks).
+                if bucket.min_regex_precedence < best_idx
+                    && let Some(ref regex_set) = bucket.regex_set
+                {
                     let mut last_seen = u32::MAX;
-                    for pat_idx in regex_set.matches(line.as_str()) {
+                    for pat_idx in regex_set.matches(req.path) {
                         let Some(&idx) = bucket.regex_pattern_to_mock.get(pat_idx) else {
                             continue;
                         };
@@ -524,52 +513,52 @@ impl MockMatcher {
                         if !matches_host_and_scheme(&entry.mock, raw_host, req.scheme) {
                             continue;
                         }
-                        if check_conditions(entry) {
+                        if check_conditions(idx, entry) {
                             best_idx = idx;
                             best_captures = None;
                             best_captures_resolved = false;
                             break;
                         }
                     }
-                }
-            }
 
-            // Tier 3b: Compiled GlobSet (single multi-glob scan skips all non-matching glob mocks).
-            if bucket.min_glob_precedence < best_idx
-                && let Some(ref glob_set) = bucket.glob_set
-            {
-                let mut last_seen = u32::MAX;
-                for pat_idx in glob_set.matches(req.path) {
-                    let Some(&idx) = bucket.glob_pattern_to_mock.get(pat_idx) else {
-                        continue;
-                    };
-                    if idx >= best_idx {
-                        break;
-                    }
-                    if idx == last_seen {
-                        continue;
-                    }
-                    last_seen = idx;
-                    let Some(entry) = snap.all_sorted.get(idx as usize) else {
-                        continue;
-                    };
-                    if !matches_host_and_scheme(&entry.mock, raw_host, req.scheme) {
-                        continue;
-                    }
-                    if check_conditions(entry) {
-                        best_idx = idx;
-                        best_captures = None;
-                        best_captures_resolved = true;
-                        break;
+                    if let Some(q) = req.query
+                        && bucket.min_regex_precedence < best_idx
+                    {
+                        let line = full_line.get_or_insert_with(|| format!("{}?{q}", req.path));
+                        let mut last_seen = u32::MAX;
+                        for pat_idx in regex_set.matches(line.as_str()) {
+                            let Some(&idx) = bucket.regex_pattern_to_mock.get(pat_idx) else {
+                                continue;
+                            };
+                            if idx >= best_idx {
+                                break;
+                            }
+                            if idx == last_seen {
+                                continue;
+                            }
+                            last_seen = idx;
+                            let Some(entry) = snap.all_sorted.get(idx as usize) else {
+                                continue;
+                            };
+                            if !matches_host_and_scheme(&entry.mock, raw_host, req.scheme) {
+                                continue;
+                            }
+                            if check_conditions(idx, entry) {
+                                best_idx = idx;
+                                best_captures = None;
+                                best_captures_resolved = false;
+                                break;
+                            }
+                        }
                     }
                 }
 
-                if let Some(q) = req.query
-                    && bucket.min_glob_precedence < best_idx
+                // Tier 3b: Compiled GlobSet (single multi-glob scan skips all non-matching glob mocks).
+                if bucket.min_glob_precedence < best_idx
+                    && let Some(ref glob_set) = bucket.glob_set
                 {
-                    let line = full_line.get_or_insert_with(|| format!("{}?{q}", req.path));
                     let mut last_seen = u32::MAX;
-                    for pat_idx in glob_set.matches(line.as_str()) {
+                    for pat_idx in glob_set.matches(req.path) {
                         let Some(&idx) = bucket.glob_pattern_to_mock.get(pat_idx) else {
                             continue;
                         };
@@ -586,9 +575,71 @@ impl MockMatcher {
                         if !matches_host_and_scheme(&entry.mock, raw_host, req.scheme) {
                             continue;
                         }
-                        if check_conditions(entry) {
+                        if check_conditions(idx, entry) {
                             best_idx = idx;
                             best_captures = None;
+                            best_captures_resolved = true;
+                            break;
+                        }
+                    }
+
+                    if let Some(q) = req.query
+                        && bucket.min_glob_precedence < best_idx
+                    {
+                        let line = full_line.get_or_insert_with(|| format!("{}?{q}", req.path));
+                        let mut last_seen = u32::MAX;
+                        for pat_idx in glob_set.matches(line.as_str()) {
+                            let Some(&idx) = bucket.glob_pattern_to_mock.get(pat_idx) else {
+                                continue;
+                            };
+                            if idx >= best_idx {
+                                break;
+                            }
+                            if idx == last_seen {
+                                continue;
+                            }
+                            last_seen = idx;
+                            let Some(entry) = snap.all_sorted.get(idx as usize) else {
+                                continue;
+                            };
+                            if !matches_host_and_scheme(&entry.mock, raw_host, req.scheme) {
+                                continue;
+                            }
+                            if check_conditions(idx, entry) {
+                                best_idx = idx;
+                                best_captures = None;
+                                best_captures_resolved = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+
+                // Tier 3c: Remaining dynamic mocks (Prefix, Suffix, HrefRegex, empty patterns, mixed).
+                if bucket.min_dynamic_precedence < best_idx {
+                    let try_href = snap.has_href_regex_mocks;
+                    for &idx in &bucket.dynamic {
+                        if idx >= best_idx {
+                            break;
+                        }
+                        let Some(entry) = snap.all_sorted.get(idx as usize) else {
+                            continue;
+                        };
+                        if !matches_host_and_scheme(&entry.mock, raw_host, req.scheme) {
+                            continue;
+                        }
+                        let UrlMatchOutcome::Matched(caps) = Self::match_url_single_pass(
+                            &entry.mock,
+                            req.path,
+                            req.query,
+                            try_href.then_some(req.headers),
+                            req.scheme,
+                        ) else {
+                            continue;
+                        };
+                        if check_conditions(idx, entry) {
+                            best_idx = idx;
+                            best_captures = caps;
                             best_captures_resolved = true;
                             break;
                         }
@@ -596,39 +647,26 @@ impl MockMatcher {
                 }
             }
 
-            // Tier 3c: Remaining dynamic mocks (Prefix, Suffix, HrefRegex, empty patterns, mixed).
-            if bucket.min_dynamic_precedence < best_idx {
-                let try_href = snap.has_href_regex_mocks;
-                for &idx in &bucket.dynamic {
-                    if idx >= best_idx {
-                        break;
+            let Some(entry) = snap.all_sorted.get(best_idx as usize) else {
+                break;
+            };
+
+            // Wait-free atomic budget claim for `times` / `once` mocks.
+            // If another thread claimed the last use concurrently, skip this
+            // candidate and immediately pick the next matching mock.
+            if let Some(ref rem) = entry.remaining_uses {
+                if let Ok(prev) =
+                    rem.try_update(Ordering::AcqRel, Ordering::Acquire, |v| v.checked_sub(1))
+                {
+                    if prev == 1 {
+                        self.registry.disable_if_exhausted(entry.mock.id.as_str());
                     }
-                    let Some(entry) = snap.all_sorted.get(idx as usize) else {
-                        continue;
-                    };
-                    if !matches_host_and_scheme(&entry.mock, raw_host, req.scheme) {
-                        continue;
-                    }
-                    let UrlMatchOutcome::Matched(caps) = Self::match_url_single_pass(
-                        &entry.mock,
-                        req.path,
-                        req.query,
-                        try_href.then_some(req.headers),
-                        req.scheme,
-                    ) else {
-                        continue;
-                    };
-                    if check_conditions(entry) {
-                        best_idx = idx;
-                        best_captures = caps;
-                        best_captures_resolved = true;
-                        break;
-                    }
+                } else {
+                    race_exhausted.push(best_idx);
+                    continue;
                 }
             }
-        }
 
-        if let Some(entry) = snap.all_sorted.get(best_idx as usize) {
             // Inline relaxed increment: zero DashMap lookup on the hot path.
             entry.match_count.fetch_add(1, Ordering::Relaxed);
             if self.registry.has_any_call_tracking() {
@@ -641,7 +679,6 @@ impl MockMatcher {
                     req.body,
                 );
             }
-            self.handle_once(&entry.mock);
             let captures = if best_captures_resolved {
                 best_captures.unwrap_or_default()
             } else {
@@ -699,18 +736,16 @@ impl MockMatcher {
         }
     }
 
-    /// If the matched mock has `once: true`, disable it after first use.
-    fn handle_once(&self, mock: &crate::types::MockDefinition) {
-        if mock.once {
-            let _ = self.registry.disable_mock(mock.id.as_str());
-        }
+    /// Undo a `times` / `once` consumption. MSW does not count a handler as used
+    /// when its resolver falls through, so fall-through paths refund 1 use and
+    /// re-enable the mock if it had been disabled on exhaustion.
+    pub fn refund_use(&self, id: &str) {
+        self.registry.refund_use(id);
     }
 
-    /// Undo a `once` consumption. MSW does not count a handler as used
-    /// when its resolver falls through, but `once` mocks are disabled at
-    /// match time — fall-through paths re-enable the mock afterwards.
+    /// Backwards-compatible alias for [`Self::refund_use`].
     pub fn reenable_mock(&self, id: &str) {
-        let _ = self.registry.enable_mock(id);
+        self.registry.refund_use(id);
     }
 
     /// Extract URL captures from the mock's URL patterns
@@ -1270,7 +1305,10 @@ impl MockMatcher {
         };
 
         let mock_def = &mock_match.mock;
-        if mock_def.streaming.is_some() {
+        if mock_def.streaming.is_some()
+            || mock_def.chaos.is_some()
+            || self.registry.has_global_chaos()
+        {
             return SyncMatchResult::NeedsAsync(mock_match);
         }
 
@@ -1287,7 +1325,7 @@ impl MockMatcher {
             ));
         }
 
-        if !mock_def.response.can_generate_sync() {
+        if !mock_def.can_generate_sync() {
             return SyncMatchResult::NeedsAsync(mock_match);
         }
 
@@ -1346,8 +1384,8 @@ impl MockMatcher {
                 Resolution::Answer(action) => return Some(action),
                 Resolution::Passthrough => return None,
                 Resolution::FallThrough => {
-                    if mock.once {
-                        self.reenable_mock(mock.id.as_str());
+                    if mock.effective_times().is_some() {
+                        self.refund_use(mock.id.as_str());
                     }
                     exclude.push(mock.id.to_string());
                 }
@@ -1453,6 +1491,47 @@ impl MockMatcher {
         let mock_def = &mock_match.mock;
         let captures = mock_match.captures;
 
+        // Deterministic chaos evaluation (zero overhead when no chaos is configured).
+        let chaos = self.registry.evaluate_chaos_for_mock(mock_def);
+        if let Some(ref decision) = chaos {
+            let sleep = decision.pre_header_sleep();
+            if !sleep.is_zero() {
+                tokio::time::sleep(sleep).await;
+            }
+            match &decision.fault {
+                Some(super::chaos::ChaosFault::TcpReset) => {
+                    return Some(Resolution::Answer(MockAction::NetworkError {
+                        mock_id: mock_def.id.clone(),
+                    }));
+                }
+                Some(super::chaos::ChaosFault::Status {
+                    status,
+                    headers: fault_headers,
+                    body: fault_body,
+                }) => {
+                    let chaos_hdr = decision.chaos_header_value().unwrap_or_default();
+                    let resp = super::chaos::build_status_fault_response(
+                        mock_def.id.as_str(),
+                        *status,
+                        fault_headers,
+                        fault_body.clone(),
+                        &chaos_hdr,
+                    );
+                    return Some(Resolution::Answer(MockAction::FullMock(resp)));
+                }
+                _ => {}
+            }
+        }
+
+        // Streaming mocks (`sse:`, `ws:`, `ai:`, `mcp:`, handlers) are handed off
+        // unbuffered so both standalone server and proxy drive the live stream directly.
+        if mock_def.streaming.is_some() {
+            return Some(Resolution::Answer(MockAction::Streaming {
+                mock: Arc::clone(mock_def),
+                captures,
+            }));
+        }
+
         // Check if this is a passthrough mock (has request transforms or response patches)
         let has_request_transforms = mock_def.request_transforms.is_some();
         let has_response_patches = matches!(
@@ -1516,7 +1595,51 @@ impl MockMatcher {
             }));
         }
 
-        let final_response = Self::assemble_response(mock_def, compiled_headers, dynamic_response);
+        let mut final_response =
+            Self::assemble_response(mock_def, compiled_headers, dynamic_response);
+        if let Some(ref decision) = chaos
+            && let Some(ref fault) = decision.fault
+        {
+            if let Some(chaos_hdr) = decision.chaos_header_value() {
+                super::chaos::insert_chaos_header(final_response.headers_mut(), &chaos_hdr);
+            }
+            match fault {
+                super::chaos::ChaosFault::TruncateBody {
+                    after_bytes, ratio, ..
+                } => {
+                    let cut = super::chaos::truncated_len(
+                        final_response.body().len(),
+                        *after_bytes,
+                        *ratio,
+                    );
+                    let truncated = final_response.body().slice(..cut);
+                    *final_response.body_mut() = truncated;
+                    final_response
+                        .headers_mut()
+                        .remove(http::header::CONTENT_LENGTH);
+                }
+                super::chaos::ChaosFault::CorruptBody { mode, seed } => {
+                    let corrupted = super::chaos::corrupt_body(final_response.body(), *mode, *seed);
+                    *final_response.body_mut() = corrupted;
+                    final_response
+                        .headers_mut()
+                        .remove(http::header::CONTENT_LENGTH);
+                }
+                super::chaos::ChaosFault::Throttle { bytes_per_sec } => {
+                    let dur = super::chaos::throttle_duration(
+                        final_response.body().len(),
+                        *bytes_per_sec,
+                    );
+                    if !dur.is_zero() {
+                        tokio::time::sleep(dur).await;
+                    }
+                }
+                super::chaos::ChaosFault::Stall { .. }
+                | super::chaos::ChaosFault::SseAbort { .. }
+                | super::chaos::ChaosFault::TcpReset
+                | super::chaos::ChaosFault::Status { .. } => {}
+            }
+        }
         Some(Resolution::Answer(MockAction::FullMock(final_response)))
     }
 
@@ -1612,6 +1735,8 @@ mod tests {
             priority,
             enabled: true,
             once: false,
+            times: None,
+            chaos: None,
             scope: None,
             source_file: None,
             request_transforms: None,

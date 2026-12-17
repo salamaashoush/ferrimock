@@ -20,6 +20,8 @@ fn create_test_mock(id: &str, method: &str, url: &str, response_body: &str) -> M
         priority: 100,
         enabled: true,
         once: false,
+        times: None,
+        chaos: None,
         scope: None,
         vars: None,
         match_config: Some(MatchConfig {
@@ -83,6 +85,7 @@ async fn test_consolidation_creates_valid_mocks() {
         mocks,
         world: None,
         machines: None,
+        chaos: None,
     };
 
     let mut consolidator = MockConsolidator::new();
@@ -181,6 +184,7 @@ async fn test_consolidation_uses_modern_url_format() {
         mocks,
         world: None,
         machines: None,
+        chaos: None,
     };
 
     let mut consolidator = MockConsolidator::new();
@@ -246,6 +250,7 @@ async fn test_consolidation_generates_concise_output() {
         mocks,
         world: None,
         machines: None,
+        chaos: None,
     };
 
     // Serialize original collection
@@ -313,6 +318,7 @@ async fn test_template_generation_for_varying_fields() {
         mocks,
         world: None,
         machines: None,
+        chaos: None,
     };
 
     let mut consolidator = MockConsolidator::new();
@@ -372,6 +378,7 @@ async fn test_duplicate_removal() {
         mocks,
         world: None,
         machines: None,
+        chaos: None,
     };
 
     let mut consolidator = MockConsolidator::new();
@@ -411,6 +418,7 @@ async fn test_express_style_pattern_generation() {
         mocks,
         world: None,
         machines: None,
+        chaos: None,
     };
 
     let mut consolidator = MockConsolidator::new();
@@ -483,6 +491,7 @@ async fn test_uuid_pattern_generation() {
         mocks,
         world: None,
         machines: None,
+        chaos: None,
     };
 
     let mut consolidator = MockConsolidator::new();
@@ -542,6 +551,7 @@ async fn test_consolidation_with_disabled_templates() {
         mocks,
         world: None,
         machines: None,
+        chaos: None,
     };
 
     let options = ConsolidatorOptions {
@@ -592,6 +602,7 @@ async fn test_consolidation_preserves_mock_properties() {
         mocks,
         world: None,
         machines: None,
+        chaos: None,
     };
 
     let mut consolidator = MockConsolidator::new();
@@ -630,6 +641,7 @@ async fn test_consolidation_statistics_accuracy() {
         mocks,
         world: None,
         machines: None,
+        chaos: None,
     };
 
     let mut consolidator = MockConsolidator::new();
@@ -667,6 +679,7 @@ async fn test_min_pattern_threshold() {
         mocks,
         world: None,
         machines: None,
+        chaos: None,
     };
 
     let mut consolidator = MockConsolidator::new();
@@ -714,6 +727,7 @@ async fn a_merged_template_is_not_outranked_by_a_recording_it_was_built_from() {
         ],
         world: None,
         machines: None,
+        chaos: None,
     };
 
     let mut consolidator = MockConsolidator::new();
@@ -777,6 +791,7 @@ async fn a_merged_mock_answers_with_the_id_it_matched_on() {
         ],
         world: None,
         machines: None,
+        chaos: None,
     };
 
     let mut consolidator = MockConsolidator::new();
@@ -847,6 +862,7 @@ async fn a_scorer_decides_ahead_of_the_size_threshold() {
         mocks,
         world: None,
         machines: None,
+        chaos: None,
     };
 
     let consolidate = |mocks, scorer: Option<Arc<dyn MergeScorer>>| {
@@ -900,6 +916,7 @@ async fn a_scorer_that_declines_leaves_the_size_threshold_in_charge() {
         ],
         world: None,
         machines: None,
+        chaos: None,
     };
 
     let mut consolidator = MockConsolidator::with_options(ConsolidatorOptions {
@@ -945,6 +962,7 @@ async fn test_non_json_responses_not_templated() {
         mocks,
         world: None,
         machines: None,
+        chaos: None,
     };
 
     let mut consolidator = MockConsolidator::new();
@@ -1051,6 +1069,7 @@ async fn test_priority_aware_grouping() {
         mocks: vec![mock_low, mock_high],
         world: None,
         machines: None,
+        chaos: None,
     };
 
     let mut consolidator = MockConsolidator::new();
@@ -1086,6 +1105,7 @@ async fn test_enabled_state_grouping() {
         mocks: vec![mock_enabled, mock_disabled],
         world: None,
         machines: None,
+        chaos: None,
     };
 
     let mut consolidator = MockConsolidator::new();
@@ -1141,6 +1161,8 @@ async fn test_fuzzy_pagination_field_detection() {
             priority: 100,
             enabled: true,
             once: false,
+            times: None,
+            chaos: None,
             scope: None,
             vars: None,
             match_config: Some(MatchConfig {
@@ -1177,6 +1199,8 @@ async fn test_fuzzy_pagination_field_detection() {
             priority: 100,
             enabled: true,
             once: false,
+            times: None,
+            chaos: None,
             scope: None,
             vars: None,
             match_config: Some(MatchConfig {
@@ -1307,6 +1331,7 @@ async fn test_consolidation_groups_by_priority() {
         mocks,
         world: None,
         machines: None,
+        chaos: None,
     };
 
     let mut consolidator = MockConsolidator::new();
@@ -1355,6 +1380,7 @@ async fn test_consolidation_empty_collection() {
         mocks: vec![],
         world: None,
         machines: None,
+        chaos: None,
     };
 
     let mut consolidator = MockConsolidator::new();
@@ -1381,6 +1407,7 @@ async fn test_consolidation_single_mock() {
         )],
         world: None,
         machines: None,
+        chaos: None,
     };
 
     let mut consolidator = MockConsolidator::new();
@@ -1409,6 +1436,7 @@ async fn test_consolidation_mixed_content_types() {
         mocks,
         world: None,
         machines: None,
+        chaos: None,
     };
 
     let mut consolidator = MockConsolidator::new();
@@ -1454,6 +1482,7 @@ async fn test_consolidation_special_characters_in_body() {
         mocks,
         world: None,
         machines: None,
+        chaos: None,
     };
 
     let mut consolidator = MockConsolidator::new();
@@ -1512,6 +1541,7 @@ async fn test_consolidation_output_is_valid_json() {
         mocks,
         world: None,
         machines: None,
+        chaos: None,
     };
 
     let mut consolidator = MockConsolidator::new();
@@ -1548,6 +1578,7 @@ async fn test_consolidation_different_methods_not_grouped() {
         mocks,
         world: None,
         machines: None,
+        chaos: None,
     };
 
     let mut consolidator = MockConsolidator::new();
@@ -1576,6 +1607,7 @@ async fn test_consolidation_preserves_collection_metadata() {
         )],
         world: None,
         machines: None,
+        chaos: None,
     };
 
     let mut consolidator = MockConsolidator::new();
@@ -2114,6 +2146,7 @@ mod generalizing {
             mocks,
             world: None,
             machines: None,
+            chaos: None,
         };
         MockConsolidator::with_options(ConsolidatorOptions {
             generalize: true,

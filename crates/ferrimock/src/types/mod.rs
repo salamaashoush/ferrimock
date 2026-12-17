@@ -35,6 +35,10 @@ pub const PASSTHROUGH_HEADER: &str = "x-ferrimock-passthrough";
 /// unlike `passthrough()` which skips all remaining handlers.
 pub const FALLTHROUGH_HEADER: &str = "x-ferrimock-fallthrough";
 
+/// Diagnostic response header emitted whenever a chaos fault fires:
+/// `<kind>;seq=<n>` (e.g. `status;seq=3`, `truncate_body;seq=7`).
+pub const CHAOS_HEADER: &str = "x-ferrimock-chaos";
+
 /// Type alias for async handler functions that receive request context and produce dynamic responses.
 ///
 /// This is the function signature used by programmatic mock handlers (MSW-style API).
@@ -315,6 +319,12 @@ pub struct MockDefinition {
     pub enabled: bool,
     /// One-time handler: auto-disables after first match (MSW's `{ once: true }`)
     pub once: bool,
+    /// Optional exact match budget: auto-disables after `n` matches (wait-free CAS).
+    /// `once: true` lowers to `times: Some(1)` with `once == true` kept synced.
+    pub times: Option<u32>,
+    /// Optional deterministic chaos & fault-injection profile (inherited from collection
+    /// unless overridden at mock level; overridden at runtime by global registry chaos).
+    pub chaos: Option<ChaosProfile>,
     /// Optional scope for test isolation (mocks in a scope can be deleted together)
     pub scope: Option<LeanString>,
     /// Source file path (for hot reload tracking)
@@ -327,6 +337,31 @@ pub struct MockDefinition {
     /// Long-lived connection behavior (WebSocket/SSE); None for every
     /// plain HTTP mock
     pub streaming: Option<StreamingResponse>,
+}
+
+impl MockDefinition {
+    /// Effective match budget for this mock.
+    ///
+    /// A mock with `once: true` and `times: None` is treated identically to `times: Some(1)`.
+    #[must_use]
+    pub const fn effective_times(&self) -> Option<u32> {
+        match self.times {
+            Some(n) => Some(n),
+            None if self.once => Some(1),
+            None => None,
+        }
+    }
+
+    /// Returns `true` when this mock can be served synchronously without awaiting
+    /// (no chaos profile, no streaming, no delay, no async file I/O or handler).
+    #[must_use]
+    pub fn can_generate_sync(&self) -> bool {
+        self.chaos.is_none()
+            && self.streaming.is_none()
+            && self.response.delay.is_none()
+            && !matches!(&self.response.body, BodySource::File(_))
+            && !self.response.body.is_handler()
+    }
 }
 
 /// Normalize a hostname / authority for canonical comparison:
@@ -1239,67 +1274,111 @@ pub enum BodyMatcher {
     All(Vec<BodyMatcher>),
 }
 
-/// Deterministic seeded delay distribution for realistic latency & chaos modeling.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum DelayDistribution {
+/// Deterministic latency distribution for chaos & resilience modeling.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LatencyModel {
     /// Fixed deterministic delay.
     Fixed(Duration),
-    /// Uniform random delay in `[min_ms, max_ms]`.
-    Uniform { min_ms: u64, max_ms: u64 },
-    /// Log-normal delay with `median_ms` and log-space standard deviation `sigma`,
-    /// clamped to `max_ms` if provided.
+    /// Uniform delay in `[min, max]`.
+    Uniform { min: Duration, max: Duration },
+    /// Normal (Gaussian) delay `N(mean, stddev^2)` clamped to `[0, max]`.
+    Normal {
+        mean: Duration,
+        stddev: Duration,
+        max: Option<Duration>,
+    },
+    /// Log-normal delay with target mean `mean` and standard deviation `stddev`,
+    /// clamped to `[0, max]` if `max` is provided.
     LogNormal {
-        median_ms: f64,
-        sigma: f64,
-        max_ms: Option<u64>,
+        mean: Duration,
+        stddev: Duration,
+        max: Option<Duration>,
     },
 }
 
-impl DelayDistribution {
-    /// Sample a duration using ferrimock's deterministic seeded RNG stream.
-    #[cfg(feature = "fake-data")]
+/// Strategy for deterministic response body corruption.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum CorruptMode {
+    /// Deterministically corrupt the payload into invalid JSON.
+    InvalidJson,
+    /// Deterministically XOR-flip the specified number of bytes in the payload.
+    FlipBytes(usize),
+}
+
+/// Declarative transport & payload fault kinds for deterministic chaos injection.
+#[derive(Debug, Clone, PartialEq)]
+pub enum FaultKind {
+    /// Drop the TCP connection before sending response headers.
+    TcpReset,
+    /// Short-circuit with a deterministic HTTP error status chosen from `codes`.
+    Status {
+        codes: Vec<u16>,
+        headers: FxHashMap<String, String>,
+        body: Option<String>,
+    },
+    /// Emit only a prefix of the response body, optionally aborting the stream mid-body.
+    TruncateBody {
+        after_bytes: Option<usize>,
+        ratio: Option<f64>,
+        reset_after: bool,
+    },
+    /// Deterministically corrupt the response body.
+    CorruptBody { mode: CorruptMode },
+    /// Stream the response body paced asynchronously to `bytes_per_sec`.
+    Throttle { bytes_per_sec: u64 },
+    /// Sleep `duration` before sending response headers.
+    Stall { duration: Duration },
+    /// Abort an SSE stream cleanly after `after_events` events, optionally emitting an error event.
+    SseAbort {
+        after_events: usize,
+        error_payload: Option<String>,
+    },
+}
+
+impl FaultKind {
+    /// Stable snake_case label emitted in the `X-Ferrimock-Chaos: <kind>;seq=<n>` header.
     #[must_use]
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    pub fn sample(&self) -> Duration {
-        use rand::RngExt;
-        match *self {
-            Self::Fixed(d) => d,
-            Self::Uniform { min_ms, max_ms } => {
-                if max_ms <= min_ms {
-                    return Duration::from_millis(min_ms);
-                }
-                let ms = crate::fake_data::rng::rng().random_range(min_ms..=max_ms);
-                Duration::from_millis(ms)
-            }
-            Self::LogNormal {
-                median_ms,
-                sigma,
-                max_ms,
-            } => {
-                let mut r = crate::fake_data::rng::rng();
-                // Box-Muller transform for standard normal Z ~ N(0, 1)
-                let u1: f64 = r.random_range(f64::EPSILON..1.0);
-                let u2: f64 = r.random_range(0.0..std::f64::consts::TAU);
-                let z = (-2.0 * u1.ln()).sqrt() * u2.cos();
-                let raw = (median_ms.max(0.0) * (sigma * z).exp()).max(0.0);
-                let ms = raw.round() as u64;
-                let clamped = max_ms.map_or(ms, |cap| ms.min(cap));
-                Duration::from_millis(clamped)
-            }
+    pub const fn label(&self) -> &'static str {
+        match self {
+            Self::TcpReset => "tcp_reset",
+            Self::Status { .. } => "status",
+            Self::TruncateBody { .. } => "truncate_body",
+            Self::CorruptBody { .. } => "corrupt_body",
+            Self::Throttle { .. } => "throttle",
+            Self::Stall { .. } => "stall",
+            Self::SseAbort { .. } => "sse_abort",
         }
     }
 }
 
-/// Declarative transport / payload fault injection kinds for resilience & chaos testing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum FaultKind {
-    /// Tear down the connection before sending a response head.
-    ConnectionReset,
-    /// Return status with an empty body regardless of configured body.
-    EmptyResponse,
-    /// Truncate the rendered response body to at most `max_bytes`.
-    TruncatedBody { max_bytes: usize },
+/// A single probabilistic fault rule evaluated deterministically against a seeded PRNG.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FaultRule {
+    /// Trigger probability in `0.0..=1.0` evaluated against a uniform draw in `[0.0, 1.0)`.
+    pub rate: f64,
+    /// Fault behavior when triggered.
+    pub kind: FaultKind,
+}
+
+/// Deterministic seeded chaos & fault-injection profile.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ChaosProfile {
+    /// Seed for the wait-free per-hit `SplitMix64` stream.
+    pub seed: u64,
+    /// Optional latency distribution applied before sending response headers.
+    pub latency: Option<LatencyModel>,
+    /// Ordered list of fault rules evaluated sequentially (first matching rule fires).
+    pub faults: Vec<FaultRule>,
+}
+
+impl ChaosProfile {
+    /// Returns `true` when this profile configures neither latency nor any fault rules.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.latency.is_none() && self.faults.is_empty()
+    }
 }
 
 impl BodyMatcher {
@@ -2458,6 +2537,8 @@ mod tests {
             priority: 100,
             enabled: true,
             once: false,
+            times: None,
+            chaos: None,
             scope: None,
             source_file: None,
             request_transforms: None,

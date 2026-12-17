@@ -336,6 +336,7 @@ async fn collection_from(
         mocks,
         world: None,
         machines: None,
+        chaos: None,
     })
 }
 
@@ -699,6 +700,7 @@ mod tests {
             mocks,
             world: None,
             machines: None,
+            chaos: None,
         }
     }
 
@@ -723,6 +725,7 @@ mod tests {
                 body: r#"{"id":"1"}"#.to_string(),
             },
             duration: std::time::Duration::from_millis(5),
+            sse_events: None,
         }
     }
 

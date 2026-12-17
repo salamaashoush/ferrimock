@@ -72,6 +72,8 @@ fn build_mixed_registry(route_count: usize) -> MockRegistry {
             ),
             vars: None,
             streaming: None,
+            times: None,
+            chaos: None,
         });
     }
 

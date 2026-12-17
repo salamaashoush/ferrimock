@@ -83,6 +83,7 @@ fn build_synthetic_collection(entry_count: usize) -> MockCollectionConfig {
             fire: None,
             ai: None,
             mcp: None,
+            ..Default::default()
         });
     }
 
@@ -94,6 +95,7 @@ fn build_synthetic_collection(entry_count: usize) -> MockCollectionConfig {
         mocks,
         world: None,
         machines: None,
+        ..Default::default()
     }
 }
 

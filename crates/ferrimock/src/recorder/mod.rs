@@ -59,7 +59,10 @@ mod types;
 pub use filters::RecordingFilterOptions;
 pub use formats::RecordingFormat;
 pub use session::load_interactions;
-pub use types::{RecordedInteraction, RecordedRequest, RecordedResponse, RecordingSession};
+pub use types::{
+    RecordedInteraction, RecordedRequest, RecordedResponse, RecordedSseEvent, RecordingSession,
+    format_sse_events,
+};
 
 // Re-export the main recorder
 mod mock_recorder;

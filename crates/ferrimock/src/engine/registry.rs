@@ -10,14 +10,14 @@ use crate::core::PersistenceStore;
 use crate::engine::types::LeanString;
 use crate::engine::types::MockDefinition;
 use crate::recorder::RecordedInteraction;
-use arc_swap::ArcSwap;
+use arc_swap::{ArcSwap, ArcSwapOption};
 use dashmap::DashMap;
 use parking_lot::{Mutex, RwLock};
 use rustc_hash::FxHashMap;
 use serde::Serialize;
 use std::collections::VecDeque;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 /// Suffixes marking an OpenAPI document written in an ordinary data format.
 ///
@@ -126,6 +126,17 @@ pub struct MockRegistry {
     /// [`RoutingSnapshot`] so hot-path increments are a single `Relaxed` atomic
     /// op without touching `DashMap`.
     match_counts: Arc<DashMap<LeanString, Arc<AtomicU64>>>,
+    /// Wait-free remaining-uses budget per limited mock (`times` / `once`).
+    /// Shared directly into [`CompiledMock`] so concurrent requests atomically
+    /// claim uses via CAS without locks or double-firing.
+    remaining_uses: Arc<DashMap<LeanString, Arc<AtomicU32>>>,
+    /// Per-mock monotonic chaos sequence counter keyed by mock ID.
+    /// Resetting via [`Self::reset_chaos`] zeroes every counter so the exact
+    /// seeded chaos sequence replays bit-for-bit.
+    chaos_counters: Arc<DashMap<LeanString, Arc<AtomicU64>>>,
+    /// Optional runtime global chaos override (installed via `set_global_chaos`
+    /// or `PUT /__ferrimock/chaos`). Overrides per-mock chaos while active.
+    global_chaos: Arc<ArcSwapOption<crate::types::ChaosProfile>>,
     /// Requests that matched no mock, folded by request line. Only populated
     /// when the matcher is tracking misses.
     unmatched: Arc<DashMap<String, UnmatchedRequest>>,
@@ -407,6 +418,9 @@ impl MockRegistry {
             call_tracking: Arc::new(DashMap::new()),
             tracked_mock_count: Arc::new(AtomicUsize::new(0)),
             match_counts: Arc::new(DashMap::new()),
+            remaining_uses: Arc::new(DashMap::new()),
+            chaos_counters: Arc::new(DashMap::new()),
+            global_chaos: Arc::new(ArcSwapOption::empty()),
             unmatched: Arc::new(DashMap::new()),
             unmatched_total: Arc::new(AtomicU64::new(0)),
             unmatched_dropped: Arc::new(AtomicU64::new(0)),
@@ -1035,6 +1049,12 @@ impl MockRegistry {
         // iteration order is arbitrary, so record an explicit sequence.
         let seq = self.insertion_counter.fetch_add(1, Ordering::Relaxed);
         self.insertion_seq.insert(mock.id.clone(), seq);
+        if let Some(budget) = mock.effective_times() {
+            self.remaining_uses
+                .insert(mock.id.clone(), Arc::new(AtomicU32::new(budget)));
+        } else {
+            self.remaining_uses.remove(&mock.id);
+        }
         self.mocks.insert(mock.id.clone(), Arc::new(mock));
         self.invalidate_snapshot();
     }
@@ -1049,6 +1069,8 @@ impl MockRegistry {
         let result = self.mocks.remove(id).map(|(_, v)| v);
         if result.is_some() {
             self.insertion_seq.remove(id);
+            self.remaining_uses.remove(id);
+            self.chaos_counters.remove(id);
             self.invalidate_snapshot();
             self.streaming_conns.close_mock(id);
         }
@@ -1150,19 +1172,37 @@ impl MockRegistry {
                 .then_with(|| a.id.cmp(&b.id))
         });
 
-        let snapshot = RoutingSnapshot::build(epoch, mocks, |id| {
-            if let Some(existing) = self.match_counts.get(id) {
-                Arc::clone(existing.value())
-            } else {
-                let counter = Arc::new(AtomicU64::new(0));
-                Arc::clone(
-                    self.match_counts
-                        .entry(id.clone())
-                        .or_insert(counter)
-                        .value(),
-                )
-            }
-        });
+        let snapshot = RoutingSnapshot::build(
+            epoch,
+            mocks,
+            |id| {
+                if let Some(existing) = self.match_counts.get(id) {
+                    Arc::clone(existing.value())
+                } else {
+                    let counter = Arc::new(AtomicU64::new(0));
+                    Arc::clone(
+                        self.match_counts
+                            .entry(id.clone())
+                            .or_insert(counter)
+                            .value(),
+                    )
+                }
+            },
+            |mock| {
+                let budget = mock.effective_times()?;
+                if let Some(existing) = self.remaining_uses.get(&mock.id) {
+                    Some(Arc::clone(existing.value()))
+                } else {
+                    let counter = Arc::new(AtomicU32::new(budget));
+                    Some(Arc::clone(
+                        self.remaining_uses
+                            .entry(mock.id.clone())
+                            .or_insert(counter)
+                            .value(),
+                    ))
+                }
+            },
+        );
         self.routing_snapshot.store(Arc::new(snapshot));
     }
 
@@ -1180,6 +1220,10 @@ impl MockRegistry {
         let indices = bucket.exact_path.get(&hash)?;
         for &idx in indices {
             if let Some(entry) = snap.all_sorted.get(idx as usize)
+                && entry
+                    .remaining_uses
+                    .as_ref()
+                    .is_none_or(|r| r.load(Ordering::Acquire) > 0)
                 && entry.mock.request.host.is_none()
                 && !entry.is_conditional
                 && entry.mock.request_transforms.is_none()
@@ -1216,6 +1260,10 @@ impl MockRegistry {
         let indices = bucket.exact_path.get(&hash)?;
         for &idx in indices {
             if let Some(entry) = snap.all_sorted.get(idx as usize)
+                && entry
+                    .remaining_uses
+                    .as_ref()
+                    .is_none_or(|r| r.load(Ordering::Acquire) > 0)
                 && entry.mock.request.host.is_none()
                 && !entry.is_conditional
                 && entry.mock.request_transforms.is_none()
@@ -1291,6 +1339,8 @@ impl MockRegistry {
     pub fn clear(&self) {
         self.mocks.clear();
         self.insertion_seq.clear();
+        self.remaining_uses.clear();
+        self.chaos_counters.clear();
         self.invalidate_snapshot();
         self.streaming_conns.close_all();
     }
@@ -1310,25 +1360,46 @@ impl MockRegistry {
         if !self.mocks.contains_key(&mock.id) {
             return Err(crate::mp_err!("Mock with ID '{}' not found", mock.id));
         }
+        if let Some(budget) = mock.effective_times() {
+            self.remaining_uses
+                .insert(mock.id.clone(), Arc::new(AtomicU32::new(budget)));
+        } else {
+            self.remaining_uses.remove(&mock.id);
+        }
         self.mocks.insert(mock.id.clone(), Arc::new(mock));
         self.invalidate_snapshot();
         Ok(())
     }
 
-    /// Enable a specific mock by ID
+    /// Enable a specific mock by ID.
+    ///
+    /// If the mock has a `times`/`once` budget whose remaining uses reached 0,
+    /// re-enabling restores the remaining uses back to its configured budget.
     pub fn enable_mock(&self, id: &str) -> crate::Result<()> {
-        // Clone the Arc first, then drop the read lock before inserting
-        let arc_mock = self.mocks.get(id).map(|r| Arc::clone(r.value()));
-
-        if let Some(arc_mock) = arc_mock {
-            let mut mock = (*arc_mock).clone();
-            mock.enabled = true;
-            self.mocks.insert(id.into(), Arc::new(mock));
-            self.invalidate_snapshot();
-            Ok(())
-        } else {
-            Err(crate::mp_err!("Mock with ID '{id}' not found"))
+        let mut invalidated = false;
+        {
+            let Some(mut entry) = self.mocks.get_mut(id) else {
+                return Err(crate::mp_err!("Mock with ID '{id}' not found"));
+            };
+            if let Some(budget) = entry.value().effective_times() {
+                if let Some(rem) = self.remaining_uses.get(id) {
+                    let _ = rem.compare_exchange(0, budget, Ordering::AcqRel, Ordering::Acquire);
+                } else {
+                    self.remaining_uses
+                        .insert(entry.key().clone(), Arc::new(AtomicU32::new(budget)));
+                }
+            }
+            if !entry.value().enabled {
+                let mut mock = (**entry.value()).clone();
+                mock.enabled = true;
+                *entry.value_mut() = Arc::new(mock);
+                invalidated = true;
+            }
         }
+        if invalidated {
+            self.invalidate_snapshot();
+        }
+        Ok(())
     }
 
     /// Disable a specific mock by ID
@@ -1344,6 +1415,161 @@ impl MockRegistry {
         } else {
             Err(crate::mp_err!("Mock with ID '{id}' not found"))
         }
+    }
+
+    // ===== Wait-Free `times` Budget Management =====
+
+    /// Inspect remaining uses for a `times` / `once` mock (`None` for unlimited mocks).
+    #[must_use]
+    pub fn remaining_uses(&self, id: &str) -> Option<u32> {
+        self.remaining_uses
+            .get(id)
+            .map(|r| r.load(Ordering::Acquire))
+    }
+
+    /// Disable a mock ONLY if its `remaining_uses` counter is currently `0`.
+    ///
+    /// Serialized per mock key with [`Self::refund_use`] so a concurrent fall-through
+    /// refund can never be clobbered by an exhaustion disable.
+    pub(crate) fn disable_if_exhausted(&self, id: &str) {
+        let mut disabled = false;
+        if let Some(mut entry) = self.mocks.get_mut(id)
+            && self
+                .remaining_uses
+                .get(id)
+                .is_some_and(|r| r.load(Ordering::Acquire) == 0)
+            && entry.value().enabled
+        {
+            let mut mock = (**entry.value()).clone();
+            mock.enabled = false;
+            *entry.value_mut() = Arc::new(mock);
+            disabled = true;
+        }
+        if disabled {
+            self.invalidate_snapshot();
+        }
+    }
+
+    /// Refund one consumed use to a `times` / `once` mock (e.g., on MSW fall-through)
+    /// and re-enable the mock if it had been disabled on exhaustion.
+    pub fn refund_use(&self, id: &str) {
+        let mut reenabled = false;
+        if let Some(mut entry) = self.mocks.get_mut(id) {
+            if let Some(rem) = self.remaining_uses.get(id) {
+                rem.fetch_add(1, Ordering::AcqRel);
+            } else if let Some(budget) = entry.value().effective_times() {
+                self.remaining_uses
+                    .insert(entry.key().clone(), Arc::new(AtomicU32::new(budget)));
+            }
+            if !entry.value().enabled {
+                let mut mock = (**entry.value()).clone();
+                mock.enabled = true;
+                *entry.value_mut() = Arc::new(mock);
+                reenabled = true;
+            }
+        }
+        if reenabled {
+            self.invalidate_snapshot();
+        }
+    }
+
+    /// Restore all limited (`times` / `once`) mocks back to their configured match budgets
+    /// and re-enable any that were disabled on exhaustion.
+    pub fn restore_handlers(&self) {
+        let mut changed = false;
+        for mut entry in self.mocks.iter_mut() {
+            let Some(budget) = entry.value().effective_times() else {
+                continue;
+            };
+            if let Some(rem) = self.remaining_uses.get(entry.key()) {
+                rem.store(budget, Ordering::Release);
+            } else {
+                self.remaining_uses
+                    .insert(entry.key().clone(), Arc::new(AtomicU32::new(budget)));
+            }
+            if !entry.value().enabled {
+                let mut mock = (**entry.value()).clone();
+                mock.enabled = true;
+                *entry.value_mut() = Arc::new(mock);
+                changed = true;
+            }
+        }
+        if changed {
+            self.invalidate_snapshot();
+        }
+    }
+
+    // ===== Deterministic Seeded Chaos Control =====
+
+    /// Install a runtime global chaos profile that overrides per-mock chaos
+    /// profiles until cleared with [`Self::clear_global_chaos`].
+    pub fn set_global_chaos(&self, profile: crate::types::ChaosProfile) {
+        self.global_chaos.store(Some(Arc::new(profile)));
+    }
+
+    /// Remove any runtime global chaos override, reverting to per-mock / collection chaos.
+    pub fn clear_global_chaos(&self) {
+        self.global_chaos.store(None);
+    }
+
+    /// Return the currently installed runtime global chaos profile, if any.
+    #[must_use]
+    pub fn global_chaos(&self) -> Option<Arc<crate::types::ChaosProfile>> {
+        self.global_chaos.load_full()
+    }
+
+    /// Wait-free check whether a runtime global chaos override is currently active.
+    #[must_use]
+    #[inline]
+    pub fn has_global_chaos(&self) -> bool {
+        self.global_chaos.load().is_some()
+    }
+
+    /// Reset all per-mock chaos sequence counters back to `0` so the next hits
+    /// replay the exact same deterministic chaos sequence bit-for-bit.
+    pub fn reset_chaos(&self) {
+        for entry in self.chaos_counters.iter() {
+            entry.value().store(0, Ordering::Release);
+        }
+    }
+
+    /// Atomically claim and return the next chaos sequence number for `mock_id`.
+    #[must_use]
+    pub fn next_chaos_seq(&self, mock_id: &LeanString) -> u64 {
+        if let Some(counter) = self.chaos_counters.get(mock_id) {
+            return counter.fetch_add(1, Ordering::Relaxed);
+        }
+        let counter = self
+            .chaos_counters
+            .entry(mock_id.clone())
+            .or_insert_with(|| Arc::new(AtomicU64::new(0)));
+        counter.fetch_add(1, Ordering::Relaxed)
+    }
+
+    /// Evaluate the active chaos profile (runtime global override or mock-level)
+    /// for one hit of `mock`. Returns `None` with zero allocations when no chaos
+    /// is configured.
+    #[must_use]
+    pub fn evaluate_chaos_for_mock(
+        &self,
+        mock: &MockDefinition,
+    ) -> Option<super::chaos::ChaosDecision> {
+        let global = self.global_chaos.load();
+        if let Some(ref profile) = *global {
+            let seq = self.next_chaos_seq(&mock.id);
+            return Some(super::chaos::evaluate_chaos(
+                profile,
+                mock.id.as_str(),
+                seq,
+            ));
+        }
+        let profile = mock.chaos.as_ref()?;
+        let seq = self.next_chaos_seq(&mock.id);
+        Some(super::chaos::evaluate_chaos(
+            profile,
+            mock.id.as_str(),
+            seq,
+        ))
     }
 
     // ===== Recording Methods =====
@@ -1441,6 +1667,8 @@ impl MockRegistry {
         for id in mock_ids {
             self.mocks.remove(&id);
             self.insertion_seq.remove(&id);
+            self.remaining_uses.remove(&id);
+            self.chaos_counters.remove(&id);
             if self.call_tracking.remove(&id).is_some() {
                 self.tracked_mock_count.fetch_sub(1, Ordering::Relaxed);
             }
@@ -2049,6 +2277,8 @@ mod tests {
             priority,
             enabled,
             once: false,
+            times: None,
+            chaos: None,
             scope: None,
             source_file: None,
             request_transforms: None,
@@ -2078,6 +2308,8 @@ mod tests {
             priority,
             enabled,
             once: false,
+            times: None,
+            chaos: None,
             scope,
             source_file: None,
             request_transforms: None,

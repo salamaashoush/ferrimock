@@ -884,6 +884,8 @@ mod tests {
             priority: 100,
             enabled: true,
             once: false,
+            times: None,
+            chaos: None,
             scope: None,
             source_file: None,
             request_transforms: None,
@@ -1131,6 +1133,7 @@ mod tests {
                 body: r#"{"id":"ord_123","status":"created"}"#.to_string(),
             },
             duration: Duration::from_millis(42),
+            sse_events: None,
         };
 
         let har = export_recordings_to_har(&[interaction]).expect("export recordings");

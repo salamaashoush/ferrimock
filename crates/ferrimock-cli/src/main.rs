@@ -87,6 +87,7 @@ struct Cli {
 }
 
 #[derive(Subcommand)]
+#[allow(clippy::large_enum_variant)]
 enum Command {
     /// Mock management: create, list, test, serve, validate, convert, consolidate
     #[command(visible_alias = "m")]
@@ -186,6 +187,34 @@ enum Command {
         /// Name to issue the generated certificate for. Repeatable
         #[arg(long = "tls-name", value_name = "NAME")]
         tls_names: Vec<String>,
+
+        /// Run as a forward HTTP/HTTPS (CONNECT) proxy
+        #[arg(long)]
+        forward: bool,
+
+        /// HTTPS CONNECT MITM policy: selective, all, or off
+        #[arg(long, value_name = "POLICY", default_value = "selective")]
+        mitm: String,
+
+        /// Directory for persistent MITM Root CA (ca-cert.pem & ca-key.pem)
+        #[arg(long, value_name = "DIR", value_hint = ValueHint::DirPath)]
+        ca_dir: Option<std::path::PathBuf>,
+
+        /// Host to always blind-tunnel without MITM decryption (repeatable)
+        #[arg(long = "bypass-host", value_name = "HOST")]
+        bypass_hosts: Vec<String>,
+
+        /// VCR cassette mode: passthrough, replay-strict, record-new, or record-all
+        #[arg(long, value_name = "MODE", default_value = "passthrough")]
+        vcr: String,
+
+        /// VCR cassette file or directory to load and/or record mocks
+        #[arg(long, value_name = "PATH", value_hint = ValueHint::AnyPath)]
+        cassette: Option<std::path::PathBuf>,
+
+        /// Print the MITM Root CA PEM certificate (generating it in --ca-dir if needed) and exit
+        #[arg(long = "ca-cert")]
+        ca_cert: bool,
 
         /// Record forwarded traffic into this directory
         #[arg(long, value_name = "DIR", value_hint = ValueHint::DirPath)]
@@ -336,6 +365,13 @@ async fn main() -> ExitCode {
             tls_cert,
             tls_key,
             tls_names,
+            forward,
+            mitm,
+            ca_dir,
+            bypass_hosts,
+            vcr,
+            cassette,
+            ca_cert,
             record,
             record_format,
             insecure,
@@ -358,6 +394,13 @@ async fn main() -> ExitCode {
                 tls_cert,
                 tls_key,
                 tls_names,
+                forward,
+                mitm,
+                ca_dir,
+                bypass_hosts,
+                vcr,
+                cassette,
+                ca_cert,
                 record,
                 record_format,
                 insecure,

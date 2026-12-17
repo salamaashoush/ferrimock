@@ -1,6 +1,8 @@
 //! HAR format conversion utilities
 
-use super::types::{RecordedInteraction, RecordedRequest, RecordedResponse};
+use super::types::{
+    RecordedInteraction, RecordedRequest, RecordedResponse, RecordedSseEvent, format_sse_events,
+};
 use har::v1_2;
 
 /// Convert RecordedInteraction to HAR Entry
@@ -59,15 +61,40 @@ pub fn to_har_entry(interaction: &RecordedInteraction) -> v1_2::Entries {
         .as_ref()
         .map_or(0, |b| i64::try_from(b.len()).unwrap_or(i64::MAX));
 
-    let response_body_size = i64::try_from(interaction.response.body.len()).unwrap_or(i64::MAX);
+    // Detect content type from response headers (or text/event-stream for SSE)
+    let mime_type = interaction
+        .response
+        .headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("content-type"))
+        .map_or_else(
+            || {
+                if interaction.sse_events.is_some() {
+                    "text/event-stream".to_string()
+                } else {
+                    "application/json".to_string()
+                }
+            },
+            |(_, v)| v.clone(),
+        );
+
+    // For SSE interactions with empty raw body, synthesize the standard SSE wire text
+    let effective_body = if interaction.response.body.is_empty()
+        && let Some(ref events) = interaction.sse_events
+    {
+        format_sse_events(events)
+    } else {
+        interaction.response.body.clone()
+    };
+
+    let response_body_size = i64::try_from(effective_body.len()).unwrap_or(i64::MAX);
 
     // Detect if binary data (contains our sentinel string)
-    let (response_text, response_encoding) =
-        if interaction.response.body.starts_with("<binary data:") {
-            (String::new(), Some("base64".to_string()))
-        } else {
-            (interaction.response.body.clone(), None)
-        };
+    let (response_text, response_encoding) = if effective_body.starts_with("<binary data:") {
+        (String::new(), Some("base64".to_string()))
+    } else {
+        (effective_body, None)
+    };
 
     v1_2::Entries {
         pageref: None,
@@ -103,7 +130,7 @@ pub fn to_har_entry(interaction: &RecordedInteraction) -> v1_2::Entries {
             content: v1_2::Content {
                 size: response_body_size,
                 compression: None,
-                mime_type: Some("application/json".to_string()),
+                mime_type: Some(mime_type),
                 text: Some(response_text),
                 encoding: response_encoding,
                 comment: None,
@@ -131,6 +158,20 @@ pub fn to_har_entry(interaction: &RecordedInteraction) -> v1_2::Entries {
         connection: None,
         comment: None,
     }
+}
+
+/// Convert a [`RecordedInteraction`] to a HAR 1.2 entry JSON value,
+/// attaching `_sseEvents` when the interaction captured SSE events.
+pub fn to_har_entry_json(interaction: &RecordedInteraction) -> crate::Result<serde_json::Value> {
+    let entry = to_har_entry(interaction);
+    let mut value = serde_json::to_value(&entry)?;
+    if let Some(ref events) = interaction.sse_events
+        && !events.is_empty()
+        && let Some(obj) = value.as_object_mut()
+    {
+        obj.insert("_sseEvents".to_string(), serde_json::to_value(events)?);
+    }
+    Ok(value)
 }
 
 /// Convert a HAR entry back into a recorded interaction.
@@ -169,6 +210,43 @@ pub fn from_har_entry(index: usize, entry: &v1_2::Entries) -> RecordedInteractio
         std::time::Duration::ZERO
     };
 
+    let response_body = entry.response.content.text.clone().unwrap_or_default();
+    let is_sse = entry
+        .response
+        .content
+        .mime_type
+        .as_deref()
+        .is_some_and(|m| m.trim_start().to_ascii_lowercase().starts_with("text/event-stream"))
+        || entry.response.headers.iter().any(|h| {
+            h.name.eq_ignore_ascii_case("content-type")
+                && h.value
+                    .trim_start()
+                    .to_ascii_lowercase()
+                    .starts_with("text/event-stream")
+        });
+    let sse_events = if is_sse && !response_body.is_empty() {
+        let mut parser = crate::streaming::SseFrameParser::default();
+        let frames = parser.push(&response_body);
+        if frames.is_empty() {
+            None
+        } else {
+            Some(
+                frames
+                    .into_iter()
+                    .map(|msg| RecordedSseEvent {
+                        event: msg.event,
+                        id: msg.id,
+                        retry: msg.retry,
+                        data: msg.data,
+                        delay_ms: 0,
+                    })
+                    .collect(),
+            )
+        }
+    } else {
+        None
+    };
+
     RecordedInteraction {
         id: format!("har-{}", index + 1),
         timestamp,
@@ -186,9 +264,10 @@ pub fn from_har_entry(index: usize, entry: &v1_2::Entries) -> RecordedInteractio
         response: RecordedResponse {
             status: u16::try_from(entry.response.status).unwrap_or(0),
             headers: response_headers,
-            body: entry.response.content.text.clone().unwrap_or_default(),
+            body: response_body,
         },
         duration,
+        sse_events,
     }
 }
 

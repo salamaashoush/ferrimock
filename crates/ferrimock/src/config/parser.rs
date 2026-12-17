@@ -55,6 +55,11 @@ pub struct MockCollectionConfig {
     /// `world.states` entry names and what a route will read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub machines: Option<std::collections::BTreeMap<String, MachineConfig>>,
+
+    /// Collection-level deterministic chaos & fault-injection profile.
+    /// Inherited by every mock in this collection unless overridden on the mock.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chaos: Option<super::chaos::ChaosConfig>,
 }
 
 /// A collection's contribution to the entity world.
@@ -605,6 +610,7 @@ impl MockCollectionConfig {
             mocks,
             world: None,
             machines: None,
+            chaos: None,
         })
     }
 
@@ -638,6 +644,11 @@ impl MockCollectionConfig {
     ) -> crate::Result<Vec<MockDefinition>> {
         // Merge: global <- collection
         let collection_merged = merge_vars(global_vars, self.vars.as_ref());
+        // Lower collection-level chaos once so invalid configs are caught eagerly.
+        let collection_chaos = self
+            .chaos
+            .map(super::chaos::ChaosConfig::into_chaos_profile)
+            .transpose()?;
 
         let mut definitions = Vec::new();
         for mut config in self.mocks {
@@ -656,6 +667,11 @@ impl MockCollectionConfig {
 
             let mut def = config.into_mock_definition_with_dir(config_dir).await?;
             def.vars.clone_from(&final_vars);
+            if def.chaos.is_none()
+                && let Some(ref inherited) = collection_chaos
+            {
+                def.chaos = Some(inherited.clone());
+            }
 
             match serve {
                 None => {
@@ -673,8 +689,12 @@ impl MockCollectionConfig {
                             def.id
                         )
                     })?;
+                    let chaos_for_served = def.chaos.clone();
                     for mut served in super::serve::expand(def, &serve, world)? {
                         served.vars.clone_from(&final_vars);
+                        if served.chaos.is_none() {
+                            served.chaos.clone_from(&chaos_for_served);
+                        }
                         definitions.push(served);
                     }
                 }
@@ -763,6 +783,7 @@ impl Default for MockCollectionConfig {
             mocks: Vec::new(),
             world: None,
             machines: None,
+            chaos: None,
         }
     }
 }
@@ -873,6 +894,16 @@ pub struct MockConfig {
     /// then on.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub once: bool,
+
+    /// Retire this mock after it has matched `N` times (`times >= 1`).
+    /// Mutually exclusive with `once: true` unless `times == 1`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub times: Option<u32>,
+
+    /// Mock-level deterministic chaos & fault-injection profile.
+    /// Overrides collection-level `chaos:` when specified.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chaos: Option<super::chaos::ChaosConfig>,
 
     /// Simulate a dropped connection instead of answering: the connection
     /// closes before a status line is written, so the caller sees a transport
@@ -989,6 +1020,8 @@ impl Default for MockConfig {
             priority: default_priority(),
             enabled: default_enabled(),
             once: false,
+            times: None,
+            chaos: None,
             scope: None,
             vars: None,
             match_config: None,
@@ -1155,6 +1188,33 @@ impl MockConfig {
         let match_config = self
             .match_config
             .ok_or_else(|| crate::mp_err!("Missing 'match' configuration"))?;
+
+        // Validate `times` / `once` combination and normalize.
+        if self.times == Some(0) {
+            return Err(crate::mp_err!(
+                "mock `{}`: `times` must be >= 1 (got 0)",
+                self.id
+            ));
+        }
+        if self.once
+            && let Some(n) = self.times
+            && n != 1
+        {
+            return Err(crate::mp_err!(
+                "mock `{}`: cannot combine `once: true` with `times: {n}`",
+                self.id
+            ));
+        }
+        let times = match (self.once, self.times) {
+            (true, None) => Some(1),
+            (_, t) => t,
+        };
+        let once = times == Some(1);
+
+        let chaos = self
+            .chaos
+            .map(super::chaos::ChaosConfig::into_chaos_profile)
+            .transpose()?;
 
         let request_config = match_config.into_request_config();
 
@@ -1358,7 +1418,9 @@ impl MockConfig {
             id: self.id,
             priority: self.priority,
             enabled: self.enabled,
-            once: self.once,
+            once,
+            times,
+            chaos,
             scope: self.scope,
             source_file: None,
             request_transforms,
@@ -1432,6 +1494,8 @@ fn build_mcp_oauth_mock_definition(
         priority: mcp_def.priority,
         enabled: mcp_def.enabled,
         once: false,
+        times: None,
+        chaos: None,
         scope: mcp_def.scope.clone(),
         source_file: mcp_def.source_file.clone(),
         request_transforms: None,

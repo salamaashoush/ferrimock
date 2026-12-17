@@ -45,8 +45,10 @@
 //! direction; they are an ordinary streamed body and the proxy never
 //! collects one.
 
+mod ca;
 mod client;
 mod config;
+mod connect;
 mod forward;
 mod headers;
 mod pending;
@@ -56,10 +58,15 @@ mod tee;
 mod tls;
 mod websocket;
 
+pub use ca::{CA_CERT_FILENAME, CA_KEY_FILENAME, MitmCa};
 pub use client::{UpstreamClient, UpstreamError};
-pub use config::{HostMatch, ProxyConfig, RouteConfig, Target, TlsConfig, UpstreamConfig};
+pub use config::{
+    ForwardProxyConfig, HostMatch, MitmPolicy, ProxyConfig, RouteConfig, Target, TlsConfig,
+    UpstreamConfig, VcrMode,
+};
 pub use forward::ClientInfo;
 pub use state::ProxyState;
+pub use tee::{OnComplete, OnSseComplete, SseTeeBody, TeeBody};
 
 use axum::Router;
 use axum::extract::{ConnectInfo, State};
@@ -96,9 +103,9 @@ async fn proxy_handler(
     };
 
     if websocket::is_upgrade(&request) {
-        websocket::handle(&context.state, request).await
+        websocket::handle(&context.state, request, client.tls, None).await
     } else {
-        forward::handle(&context.state, request, client).await
+        forward::handle(&context.state, request, client, None).await
     }
 }
 
@@ -128,6 +135,11 @@ impl ProxyHandle {
     /// while the proxy runs.
     pub fn state(&self) -> &Arc<ProxyState> {
         &self.state
+    }
+
+    /// The local MITM CA, present when forward-proxy MITM is enabled.
+    pub fn mitm_ca(&self) -> Option<&Arc<MitmCa>> {
+        self.state.mitm_ca()
     }
 
     /// Ask the proxy to stop accepting and drain what is in flight.
@@ -166,75 +178,91 @@ pub async fn start(
 ) -> crate::Result<ProxyHandle> {
     config.compile();
 
-    let tls = match config.tls.as_ref() {
-        Some(tls) => Some(tls::axum_config(tls)?),
-        None => None,
+    let forward_enabled = config.forward.enabled;
+    let outer_tls_server_config = if forward_enabled {
+        config.tls.as_ref().map(tls::server_config).transpose()?
+    } else {
+        None
     };
+    let axum_tls = if forward_enabled {
+        None
+    } else {
+        config.tls.as_ref().map(tls::axum_config).transpose()?
+    };
+    let has_tls = config.tls.is_some();
 
     let listener = tokio::net::TcpListener::bind(config.listen).await?;
     let local_addr = listener.local_addr()?;
-    let has_tls = tls.is_some();
 
     let state = Arc::new(ProxyState::new(config, matcher)?);
     let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
 
-    let app = router(Arc::clone(&state), has_tls);
-    let shutdown = async move {
-        let _ = shutdown_rx.await;
-    };
+    let task = if forward_enabled {
+        let state_for_task = Arc::clone(&state);
+        tokio::spawn(async move {
+            connect::serve(listener, state_for_task, outer_tls_server_config, shutdown_rx).await;
+        })
+    } else {
+        let app = router(Arc::clone(&state), has_tls);
+        let shutdown = async move {
+            let _ = shutdown_rx.await;
+        };
 
-    let task = match tls {
-        // axum::serve does not terminate TLS, so the TLS arm goes through
-        // axum-server, which does and keeps the same Router.
-        Some(tls) => {
-            let std_listener = listener.into_std()?;
-            std_listener.set_nonblocking(true)?;
-            tokio::spawn(async move {
-                let handle = axum_server::Handle::new();
-                tokio::spawn({
-                    let handle = handle.clone();
-                    async move {
-                        shutdown.await;
-                        handle.graceful_shutdown(None);
+        match axum_tls {
+            // axum::serve does not terminate TLS, so the TLS arm goes through
+            // axum-server, which does and keeps the same Router.
+            Some(tls) => {
+                let std_listener = listener.into_std()?;
+                std_listener.set_nonblocking(true)?;
+                tokio::spawn(async move {
+                    let handle = axum_server::Handle::new();
+                    tokio::spawn({
+                        let handle = handle.clone();
+                        async move {
+                            shutdown.await;
+                            handle.graceful_shutdown(None);
+                        }
+                    });
+                    // 0.8 builds the server fallibly: the listener is adopted
+                    // here rather than at the first accept, so a socket that
+                    // cannot be taken over is an error before anything serves.
+                    let server = match axum_server::from_tcp_rustls(std_listener, tls) {
+                        Ok(server) => server,
+                        Err(error) => {
+                            tracing::error!("proxy TLS listener error: {error}");
+                            return;
+                        }
+                    };
+                    if let Err(error) = server
+                        .handle(handle)
+                        .serve(app.into_make_service_with_connect_info::<SocketAddr>())
+                        .await
+                    {
+                        tracing::error!("proxy TLS server error: {error}");
                     }
-                });
-                // 0.8 builds the server fallibly: the listener is adopted
-                // here rather than at the first accept, so a socket that
-                // cannot be taken over is an error before anything serves.
-                let server = match axum_server::from_tcp_rustls(std_listener, tls) {
-                    Ok(server) => server,
-                    Err(error) => {
-                        tracing::error!("proxy TLS listener error: {error}");
-                        return;
-                    }
-                };
-                if let Err(error) = server
-                    .handle(handle)
-                    .serve(app.into_make_service_with_connect_info::<SocketAddr>())
-                    .await
-                {
-                    tracing::error!("proxy TLS server error: {error}");
-                }
-            })
-        }
-        None => tokio::spawn(async move {
-            // Nagle holds a small write back waiting for the next one, which
-            // on a proxy means holding a complete response until the following
-            // request arrives.
-            let listener =
-                axum::serve::ListenerExt::tap_io(listener, |stream: &mut tokio::net::TcpStream| {
-                    let _ = stream.set_nodelay(true);
-                });
-            if let Err(error) = axum::serve(
-                listener,
-                app.into_make_service_with_connect_info::<SocketAddr>(),
-            )
-            .with_graceful_shutdown(shutdown)
-            .await
-            {
-                tracing::error!("proxy server error: {error}");
+                })
             }
-        }),
+            None => tokio::spawn(async move {
+                // Nagle holds a small write back waiting for the next one, which
+                // on a proxy means holding a complete response until the following
+                // request arrives.
+                let listener = axum::serve::ListenerExt::tap_io(
+                    listener,
+                    |stream: &mut tokio::net::TcpStream| {
+                        let _ = stream.set_nodelay(true);
+                    },
+                );
+                if let Err(error) = axum::serve(
+                    listener,
+                    app.into_make_service_with_connect_info::<SocketAddr>(),
+                )
+                .with_graceful_shutdown(shutdown)
+                .await
+                {
+                    tracing::error!("proxy server error: {error}");
+                }
+            }),
+        }
     };
 
     Ok(ProxyHandle {

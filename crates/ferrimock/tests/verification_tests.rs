@@ -20,6 +20,8 @@ fn mock(id: &str, path: &str) -> MockDefinition {
         priority: 100,
         enabled: true,
         once: false,
+        times: None,
+        chaos: None,
         source_file: None,
         scope: None,
         request_transforms: None,

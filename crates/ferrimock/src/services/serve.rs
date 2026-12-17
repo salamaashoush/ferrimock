@@ -419,6 +419,67 @@ pub fn network_error_response(mock_id: &str) -> axum::response::Response {
         })
 }
 
+/// Stream `prefix` bytes and then abort the connection with a `ConnectionReset` error
+/// so HTTP/1.1 clients observe a partial body followed by a broken stream.
+fn truncated_reset_body(prefix: bytes::Bytes) -> axum::body::Body {
+    let stream = futures::stream::unfold((Some(prefix), 0u8), |(mut pref, step)| async move {
+        match step {
+            0 => {
+                let chunk = pref.take().unwrap_or_default();
+                Some((Ok::<bytes::Bytes, std::io::Error>(chunk), (pref, 1)))
+            }
+            1 => {
+                // Allow hyper to flush the response head and prefix chunk before tearing down.
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                Some((
+                    Err(std::io::Error::new(
+                        std::io::ErrorKind::ConnectionReset,
+                        "ferrimock chaos truncate_body reset",
+                    )),
+                    (pref, 2),
+                ))
+            }
+            _ => None,
+        }
+    });
+    axum::body::Body::from_stream(stream)
+}
+
+/// Stream `body` in chunks paced asynchronously to `bytes_per_sec`.
+fn throttled_body(body: bytes::Bytes, bytes_per_sec: u64) -> axum::body::Body {
+    if body.is_empty() || bytes_per_sec == 0 {
+        return axum::body::Body::from(body);
+    }
+    #[allow(clippy::cast_possible_truncation)]
+    let target_chunk = (bytes_per_sec / 20).clamp(1, 16 * 1024) as usize;
+    let chunk_size = target_chunk.min((body.len() / 4).max(1)).max(1);
+    let start = tokio::time::Instant::now();
+
+    let stream = futures::stream::unfold(
+        (body, 0usize, 0u64, start),
+        move |(data, offset, mut sent, start)| async move {
+            if offset >= data.len() {
+                return None;
+            }
+            let end = (offset + chunk_size).min(data.len());
+            let chunk = data.slice(offset..end);
+            sent = sent.saturating_add(chunk.len() as u64);
+            #[allow(clippy::cast_precision_loss)]
+            let target_secs = (sent as f64) / (bytes_per_sec as f64);
+            let target =
+                std::time::Duration::from_secs_f64(target_secs.min(365.0 * 24.0 * 3600.0));
+            if let Some(remaining) = target.checked_sub(start.elapsed()) {
+                tokio::time::sleep(remaining).await;
+            }
+            Some((
+                Ok::<bytes::Bytes, std::io::Error>(chunk),
+                (data, end, sent, start),
+            ))
+        },
+    );
+    axum::body::Body::from_stream(stream)
+}
+
 /// Canonical mock-response builder shared by every mock server.
 ///
 /// Used by this service, the NAPI `FerrimockServer.listen()` path, and the CLI:
@@ -508,18 +569,68 @@ pub async fn respond(
 
         let mock_def = &mock_match.mock;
 
+        // Evaluate deterministic chaos profile if active (zero overhead on zero-chaos mocks).
+        let chaos = matcher.registry().evaluate_chaos_for_mock(mock_def);
+        if let Some(ref decision) = chaos {
+            let sleep = decision.pre_header_sleep();
+            if !sleep.is_zero() {
+                tokio::time::sleep(sleep).await;
+            }
+            match &decision.fault {
+                Some(crate::engine::chaos::ChaosFault::TcpReset) => {
+                    return network_error_response(mock_def.id.as_str());
+                }
+                Some(crate::engine::chaos::ChaosFault::Status {
+                    status,
+                    headers: fault_headers,
+                    body: fault_body,
+                }) => {
+                    let chaos_hdr = decision.chaos_header_value().unwrap_or_default();
+                    let resp = crate::engine::chaos::build_status_fault_response(
+                        mock_def.id.as_str(),
+                        *status,
+                        fault_headers,
+                        fault_body.clone(),
+                        &chaos_hdr,
+                    );
+                    let (parts, bytes) = resp.into_parts();
+                    return http::Response::from_parts(parts, Body::from(bytes));
+                }
+                _ => {}
+            }
+        }
+
         if let Some(streaming) = &mock_def.streaming {
-            return match streaming {
+            let sse_abort = chaos.as_ref().and_then(|decision| match &decision.fault {
+                Some(crate::engine::chaos::ChaosFault::SseAbort {
+                    after_events,
+                    error_payload,
+                }) => Some(crate::server::sse::SseChaosAbort {
+                    after_events: *after_events,
+                    error_payload: error_payload.clone(),
+                    chaos_header_value: decision.chaos_header_value().unwrap_or_default(),
+                }),
+                _ => None,
+            });
+            let extra_chaos_hdr = if sse_abort.is_none() {
+                chaos
+                    .as_ref()
+                    .and_then(crate::engine::chaos::ChaosDecision::chaos_header_value)
+            } else {
+                None
+            };
+            let mut resp = match streaming {
                 crate::types::StreamingResponse::Sse(script) if script.upstream.is_some() => {
-                    crate::server::sse::upstream_response(
+                    crate::server::sse::upstream_response_with_chaos(
                         mock_def,
                         std::sync::Arc::clone(script),
                         &matcher.streaming_connections(),
+                        sse_abort,
                     )
                     .await
                 }
                 crate::types::StreamingResponse::Sse(script) => {
-                    crate::server::sse::declarative_response(
+                    crate::server::sse::declarative_response_with_chaos(
                         mock_def,
                         std::sync::Arc::clone(script),
                         method,
@@ -529,10 +640,11 @@ pub async fn respond(
                         body,
                         mock_match.captures,
                         &matcher.streaming_connections(),
+                        sse_abort,
                     )
                 }
                 crate::types::StreamingResponse::SseHandler(handler) => {
-                    crate::server::sse::handler_response(
+                    crate::server::sse::handler_response_with_chaos(
                         mock_def,
                         std::sync::Arc::clone(handler),
                         method,
@@ -542,10 +654,11 @@ pub async fn respond(
                         body,
                         mock_match.captures,
                         &matcher.streaming_connections(),
+                        sse_abort,
                     )
                 }
                 crate::types::StreamingResponse::DynamicStream(handler) => {
-                    crate::server::sse::dynamic_stream_response(
+                    crate::server::sse::dynamic_stream_response_with_chaos(
                         mock_def,
                         std::sync::Arc::clone(handler),
                         compiled_headers,
@@ -556,6 +669,7 @@ pub async fn respond(
                         body,
                         mock_match.captures,
                         &matcher.streaming_connections(),
+                        sse_abort,
                     )
                     .await
                 }
@@ -575,6 +689,10 @@ pub async fn respond(
                 )
                     .into_response(),
             };
+            if let Some(val) = extra_chaos_hdr {
+                crate::engine::chaos::insert_chaos_header(resp.headers_mut(), &val);
+            }
+            return resp;
         }
 
         let dynamic = mock_def
@@ -594,8 +712,8 @@ pub async fn respond(
         return match dynamic {
             Ok(resp) => {
                 if resp.is_fallthrough() {
-                    if mock_def.once {
-                        matcher.reenable_mock(mock_def.id.as_str());
+                    if mock_def.effective_times().is_some() {
+                        matcher.refund_use(mock_def.id.as_str());
                     }
                     exclude.push(mock_def.id.to_string());
                     continue;
@@ -609,7 +727,51 @@ pub async fn respond(
                 let status = resp.status.unwrap_or(mock_def.response.status);
                 let mut out_headers = compiled_headers;
                 resp.append_to_header_map(&mut out_headers);
-                let mut out = http::Response::new(Body::from(resp.body));
+
+                let out_body = if let Some(ref decision) = chaos
+                    && let Some(ref fault) = decision.fault
+                {
+                    if let Some(chaos_hdr) = decision.chaos_header_value() {
+                        crate::engine::chaos::insert_chaos_header(&mut out_headers, &chaos_hdr);
+                    }
+                    match fault {
+                        crate::engine::chaos::ChaosFault::TruncateBody {
+                            after_bytes,
+                            ratio,
+                            reset_after,
+                        } => {
+                            let cut = crate::engine::chaos::truncated_len(
+                                resp.body.len(),
+                                *after_bytes,
+                                *ratio,
+                            );
+                            let prefix = resp.body.slice(..cut);
+                            out_headers.remove(header::CONTENT_LENGTH);
+                            if *reset_after {
+                                truncated_reset_body(prefix)
+                            } else {
+                                Body::from(prefix)
+                            }
+                        }
+                        crate::engine::chaos::ChaosFault::CorruptBody { mode, seed } => {
+                            let corrupted =
+                                crate::engine::chaos::corrupt_body(&resp.body, *mode, *seed);
+                            out_headers.remove(header::CONTENT_LENGTH);
+                            Body::from(corrupted)
+                        }
+                        crate::engine::chaos::ChaosFault::Throttle { bytes_per_sec } => {
+                            throttled_body(resp.body, *bytes_per_sec)
+                        }
+                        crate::engine::chaos::ChaosFault::Stall { .. }
+                        | crate::engine::chaos::ChaosFault::SseAbort { .. }
+                        | crate::engine::chaos::ChaosFault::TcpReset
+                        | crate::engine::chaos::ChaosFault::Status { .. } => Body::from(resp.body),
+                    }
+                } else {
+                    Body::from(resp.body)
+                };
+
+                let mut out = http::Response::new(out_body);
                 *out.status_mut() = status;
                 *out.headers_mut() = out_headers;
                 out

@@ -162,6 +162,8 @@ mod tests {
             priority,
             enabled,
             once: false,
+            times: None,
+            chaos: None,
             scope: scope.map(Into::into),
             source_file: None,
             request_transforms: None,

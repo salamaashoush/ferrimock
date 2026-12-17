@@ -31,6 +31,7 @@ fn interaction(
             body: body.to_string(),
         },
         duration: Duration::from_millis(5),
+        sse_events: None,
     }
 }
 
@@ -54,6 +55,8 @@ fn recorded_collection(interactions: &[RecordedInteraction]) -> MockCollectionCo
                 priority: 100,
                 enabled: true,
                 once: false,
+                times: None,
+                chaos: None,
                 scope: None,
                 vars: None,
                 match_config: Some(MatchConfig {
@@ -94,6 +97,7 @@ fn recorded_collection(interactions: &[RecordedInteraction]) -> MockCollectionCo
         mocks,
         world: None,
         machines: None,
+        chaos: None,
     }
 }
 
@@ -257,6 +261,7 @@ async fn a_request_nothing_answers_is_reported_unmatched() {
         mocks: vec![],
         world: None,
         machines: None,
+        chaos: None,
     };
 
     let report = verify(
@@ -886,6 +891,7 @@ async fn examples_are_capped_but_counts_are_not() {
         mocks: vec![],
         world: None,
         machines: None,
+        chaos: None,
     };
 
     let report = verify(

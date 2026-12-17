@@ -240,6 +240,7 @@ impl MockConsolidator {
             mocks,
             world: None,
             machines: None,
+            chaos: None,
         };
         self.consolidate(collection)
     }
@@ -308,6 +309,7 @@ impl MockConsolidator {
             mocks: consolidated_mocks,
             world: None,
             machines: None,
+            chaos: collection.chaos,
         })
     }
 

@@ -54,6 +54,7 @@ fn recorded(bodies: &[JsonValue]) -> Vec<RecordedInteraction> {
                 body: body.to_string(),
             },
             duration: std::time::Duration::from_millis(1),
+            sse_events: None,
         })
         .collect()
 }

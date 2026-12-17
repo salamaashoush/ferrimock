@@ -31,6 +31,8 @@ fn mock(
         priority,
         enabled: true,
         once: false,
+        times: None,
+        chaos: None,
         source_file: None,
         scope: None,
         request_transforms: None,

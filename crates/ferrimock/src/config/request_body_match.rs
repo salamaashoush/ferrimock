@@ -253,6 +253,8 @@ mod tests {
                 priority: 100,
                 enabled: true,
                 once: false,
+                times: None,
+                chaos: None,
                 scope: None,
                 vars: None,
                 match_config: Some(MatchConfig {

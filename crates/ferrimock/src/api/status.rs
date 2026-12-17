@@ -377,3 +377,69 @@ pub async fn stop_recording(
         }
     }
 }
+
+/// Install a runtime global chaos & fault-injection override.
+///
+/// PUT /__ferrimock/chaos
+pub async fn set_chaos(
+    State(app_state): State<MockApiState>,
+    Json(config): Json<crate::config::ChaosConfig>,
+) -> impl IntoResponse {
+    match config.into_chaos_profile() {
+        Ok(profile) => {
+            let seed = profile.seed;
+            let fault_count = profile.faults.len();
+            app_state.mock.mock_registry.set_global_chaos(profile);
+            let mut response = serde_json::Map::new();
+            response.insert("success".to_string(), serde_json::Value::Bool(true));
+            response.insert("seed".to_string(), serde_json::Value::Number(seed.into()));
+            response.insert(
+                "faults".to_string(),
+                serde_json::Value::Number(fault_count.into()),
+            );
+            (StatusCode::OK, Json(serde_json::Value::Object(response))).into_response()
+        }
+        Err(e) => {
+            let mut response = serde_json::Map::new();
+            response.insert("success".to_string(), serde_json::Value::Bool(false));
+            response.insert(
+                "error".to_string(),
+                serde_json::Value::String(e.to_string()),
+            );
+            (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::Value::Object(response)),
+            )
+                .into_response()
+        }
+    }
+}
+
+/// Clear the runtime global chaos override, reverting to per-mock/collection chaos.
+///
+/// DELETE /__ferrimock/chaos
+pub async fn clear_chaos(State(app_state): State<MockApiState>) -> impl IntoResponse {
+    app_state.mock.mock_registry.clear_global_chaos();
+    let mut response = serde_json::Map::new();
+    response.insert("success".to_string(), serde_json::Value::Bool(true));
+    response.insert(
+        "message".to_string(),
+        serde_json::Value::String("Global chaos profile cleared".to_string()),
+    );
+    (StatusCode::OK, Json(serde_json::Value::Object(response))).into_response()
+}
+
+/// Reset all per-mock chaos PRNG sequence counters back to 0 so the seeded
+/// chaos sequence replays bit-for-bit.
+///
+/// POST /__ferrimock/chaos/reset
+pub async fn reset_chaos(State(app_state): State<MockApiState>) -> impl IntoResponse {
+    app_state.mock.mock_registry.reset_chaos();
+    let mut response = serde_json::Map::new();
+    response.insert("success".to_string(), serde_json::Value::Bool(true));
+    response.insert(
+        "message".to_string(),
+        serde_json::Value::String("Chaos sequence counters reset".to_string()),
+    );
+    (StatusCode::OK, Json(serde_json::Value::Object(response))).into_response()
+}

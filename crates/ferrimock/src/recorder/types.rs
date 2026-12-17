@@ -3,6 +3,59 @@
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
+/// A single Server-Sent Event captured from a `text/event-stream` response.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecordedSseEvent {
+    /// Event name (`event:` field), if present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event: Option<String>,
+    /// Event identifier (`id:` field), if present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    /// Reconnection time (`retry:` field in milliseconds), if present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry: Option<u32>,
+    /// Event payload (`data:` lines joined with `\n`).
+    pub data: String,
+    /// Elapsed milliseconds since stream start or previous event.
+    #[serde(default)]
+    pub delay_ms: u64,
+}
+
+/// Format captured SSE events into standard WHATWG `text/event-stream` wire text.
+#[must_use]
+pub fn format_sse_events(events: &[RecordedSseEvent]) -> String {
+    let mut out = String::new();
+    for ev in events {
+        if let Some(ref event) = ev.event {
+            out.push_str("event: ");
+            out.push_str(event);
+            out.push('\n');
+        }
+        if let Some(ref id) = ev.id {
+            out.push_str("id: ");
+            out.push_str(id);
+            out.push('\n');
+        }
+        if let Some(retry) = ev.retry {
+            out.push_str("retry: ");
+            out.push_str(&retry.to_string());
+            out.push('\n');
+        }
+        let pure_retry =
+            ev.retry.is_some() && ev.data.is_empty() && ev.id.is_none() && ev.event.is_none();
+        if !pure_retry {
+            for line in ev.data.split("\r\n").flat_map(|s| s.split(['\r', '\n'])) {
+                out.push_str("data: ");
+                out.push_str(line);
+                out.push('\n');
+            }
+        }
+        out.push('\n');
+    }
+    out
+}
+
 /// Recorded HTTP interaction (request + response)
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RecordedInteraction {
@@ -18,6 +71,9 @@ pub struct RecordedInteraction {
     /// Duration of the interaction
     #[serde(with = "duration_serde")]
     pub duration: Duration,
+    /// Captured SSE events when the response was `text/event-stream`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sse_events: Option<Vec<RecordedSseEvent>>,
 }
 
 /// Recorded HTTP request

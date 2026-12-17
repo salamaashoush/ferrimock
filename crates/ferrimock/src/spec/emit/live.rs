@@ -148,6 +148,8 @@ mod tests {
             request_transforms: None,
             vars: None,
             streaming: None,
+            times: None,
+            chaos: None,
         }
     }
 

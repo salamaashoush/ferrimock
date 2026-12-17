@@ -302,6 +302,124 @@ impl Default for UpstreamConfig {
     }
 }
 
+/// Which HTTPS `CONNECT` tunnels the forward proxy decrypts (MITM) versus
+/// blindly relaying over TCP.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MitmPolicy {
+    /// Never terminate TLS inside `CONNECT` tunnels; always blind TCP tunnel.
+    Off,
+    /// Terminate TLS only for hosts matched by loaded mocks
+    /// (`MockRegistry::intercept_scope`), active recording, or VCR modes that
+    /// must inspect misses; blind-tunnel all other hosts with zero decryption.
+    #[default]
+    Selective,
+    /// Terminate TLS for every `CONNECT` tunnel (except `bypass_hosts`).
+    All,
+}
+
+impl MitmPolicy {
+    /// Parse `off`, `selective`, or `all`.
+    ///
+    /// # Errors
+    /// Fails on any other value.
+    pub fn parse(raw: &str) -> crate::Result<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "off" | "none" | "disabled" => Ok(Self::Off),
+            "selective" | "auto" => Ok(Self::Selective),
+            "all" | "always" => Ok(Self::All),
+            other => Err(crate::mp_err!(
+                "invalid MITM policy '{other}': expected off, selective, or all"
+            )),
+        }
+    }
+}
+
+impl std::fmt::Display for MitmPolicy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Off => f.write_str("off"),
+            Self::Selective => f.write_str("selective"),
+            Self::All => f.write_str("all"),
+        }
+    }
+}
+
+/// Forward HTTP / HTTPS (`CONNECT`) proxy settings.
+#[derive(Debug, Clone)]
+pub struct ForwardProxyConfig {
+    /// Enable forward proxy handling (`Method::CONNECT` tunnels and
+    /// absolute-form `GET http://host/path` requests).
+    pub enabled: bool,
+    /// TLS MITM policy for HTTPS `CONNECT` tunnels.
+    pub mitm: MitmPolicy,
+    /// Directory for persisting `ca-cert.pem` and `ca-key.pem`. When `None`,
+    /// an ephemeral in-memory Root CA is generated on start.
+    pub ca_dir: Option<PathBuf>,
+    /// Hosts that are always blind-tunneled and never MITM-decrypted
+    /// (supports exact hosts like `auth.example.com` and wildcards like
+    /// `*.internal.corp`).
+    pub bypass_hosts: Vec<String>,
+}
+
+impl Default for ForwardProxyConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            mitm: MitmPolicy::Selective,
+            ca_dir: None,
+            bypass_hosts: Vec::new(),
+        }
+    }
+}
+
+/// VCR (cassette record / replay) policy for proxy mock hits and misses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum VcrMode {
+    /// Replay matching mocks; forward unmatched requests to upstream.
+    #[default]
+    Passthrough,
+    /// Replay loaded mocks only; NEVER contact upstream. Unmatched requests
+    /// return `501 Not Implemented` with `X-Ferrimock-Vcr: miss` and JSON
+    /// diagnostics from `matcher.explain(...)`.
+    ReplayStrict,
+    /// Replay loaded mocks; on miss, forward upstream, record to cassette (if
+    /// active), and hot-insert a `MockDefinition` into `MockRegistry` so
+    /// repeated calls in the same run replay locally with zero second hit.
+    RecordNew,
+    /// Bypass mocks completely, forwarding every request upstream and
+    /// recording every interaction.
+    RecordAll,
+}
+
+impl VcrMode {
+    /// Parse `passthrough`, `replay-strict`, `record-new`, or `record-all`.
+    ///
+    /// # Errors
+    /// Fails on any other value.
+    pub fn parse(raw: &str) -> crate::Result<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "passthrough" | "pass" | "off" => Ok(Self::Passthrough),
+            "replay-strict" | "replay_strict" | "strict" | "replay" => Ok(Self::ReplayStrict),
+            "record-new" | "record_new" | "new" => Ok(Self::RecordNew),
+            "record-all" | "record_all" | "all" => Ok(Self::RecordAll),
+            other => Err(crate::mp_err!(
+                "invalid VCR mode '{other}': expected passthrough, replay-strict, record-new, or record-all"
+            )),
+        }
+    }
+}
+
+impl std::fmt::Display for VcrMode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Passthrough => f.write_str("passthrough"),
+            Self::ReplayStrict => f.write_str("replay-strict"),
+            Self::RecordNew => f.write_str("record-new"),
+            Self::RecordAll => f.write_str("record-all"),
+        }
+    }
+}
+
 /// Everything the proxy needs to run.
 #[derive(Debug, Clone)]
 pub struct ProxyConfig {
@@ -313,6 +431,10 @@ pub struct ProxyConfig {
     pub tls: Option<TlsConfig>,
     /// Upstream client behaviour.
     pub upstream: UpstreamConfig,
+    /// Forward proxy (`CONNECT` MITM / blind tunnel + absolute-form HTTP).
+    pub forward: ForwardProxyConfig,
+    /// VCR cassette record/replay policy.
+    pub vcr: VcrMode,
     /// Cap on a request body buffered for mock matching or request patching.
     ///
     /// A body over the cap is streamed straight through and never offered to
@@ -336,6 +458,8 @@ impl Default for ProxyConfig {
             routes: Vec::new(),
             tls: None,
             upstream: UpstreamConfig::default(),
+            forward: ForwardProxyConfig::default(),
+            vcr: VcrMode::Passthrough,
             max_buffered_request: 32 * 1024 * 1024,
             max_buffered_response: 32 * 1024 * 1024,
             mocks_enabled: true,

@@ -248,6 +248,7 @@ mod tests {
                 body: body.to_string(),
             },
             duration: Duration::from_millis(1),
+            sse_events: None,
         }
     }
 
