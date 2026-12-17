@@ -535,6 +535,24 @@ impl World {
         self.rejected.read().clone()
     }
 
+    /// Pre-merge per-source entity graph contributions, for static conflict analysis.
+    #[must_use]
+    pub fn contributions(&self) -> Vec<(PathBuf, EntityGraph)> {
+        self.contributions.read().clone()
+    }
+
+    /// Whether cascade-delete is enabled on this world's settings.
+    #[must_use]
+    pub fn cascade_delete(&self) -> bool {
+        self.settings.read().cascade_delete.unwrap_or(false)
+    }
+
+    /// Snapshot of all configured `world.fields` / `world.scalars` / `world.states` rules.
+    #[must_use]
+    pub fn field_rules(&self) -> FieldRules {
+        self.settings.read().overrides.clone()
+    }
+
     /// Rebuild the store from the current graph and settings, carrying every
     /// write across.
     ///

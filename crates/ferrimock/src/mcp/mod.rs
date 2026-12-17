@@ -33,5 +33,5 @@ pub use protocol::{
 };
 pub use session::{
     McpCatalogContribution, McpCatalogContributor, McpEndpointGuard, McpEndpointKey,
-    McpEndpointPolicy, McpSession, McpSessionStore, McpTaskStore,
+    McpEndpointPolicy, McpSession, McpSessionStore, McpTaskCancelError, McpTaskStore,
 };

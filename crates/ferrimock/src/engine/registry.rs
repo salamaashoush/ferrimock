@@ -184,6 +184,8 @@ pub struct MockRegistry {
     world: Arc<crate::core::World>,
     /// Declared state machines scoped to this registry.
     machines: Arc<crate::core::machine::Machines>,
+    /// Declarative formal invariants loaded from collections or added programmatically.
+    invariants: Arc<RwLock<Vec<crate::config::InvariantConfig>>>,
     /// Live WS/SSE connections per mock id; removal paths close them so
     /// reloaded definitions never keep serving through stale handlers
     streaming_conns: Arc<crate::streaming::StreamingConnections>,
@@ -455,6 +457,7 @@ impl MockRegistry {
             global_vars: Arc::new(RwLock::new(None)),
             world,
             machines,
+            invariants: Arc::new(RwLock::new(Vec::new())),
             streaming_conns: Arc::new(crate::streaming::StreamingConnections::default()),
             #[cfg(feature = "graphql")]
             apq: Arc::new(crate::graphql::ApqStore::new()),
@@ -479,6 +482,30 @@ impl MockRegistry {
     /// The declared state machines owned by this registry.
     pub fn machines(&self) -> &Arc<crate::core::machine::Machines> {
         &self.machines
+    }
+
+    /// Register declarative formal invariants on this registry.
+    ///
+    /// Replaces any existing invariant with the same `id` so hot-reloads remain
+    /// idempotent.
+    pub fn add_invariants(
+        &self,
+        invariants: impl IntoIterator<Item = crate::config::InvariantConfig>,
+    ) {
+        let mut stored = self.invariants.write();
+        for inv in invariants {
+            if let Some(existing) = stored.iter_mut().find(|held| held.id == inv.id) {
+                *existing = inv;
+            } else {
+                stored.push(inv);
+            }
+        }
+    }
+
+    /// Return all declarative formal invariants registered on this registry.
+    #[must_use]
+    pub fn invariants(&self) -> Vec<crate::config::InvariantConfig> {
+        self.invariants.read().clone()
     }
 
     /// The persistence store owned by this registry.
@@ -656,8 +683,12 @@ impl MockRegistry {
         // deleted from a file has to stop existing, and a machine in the file
         // beside it must not be collateral.
         self.machines.forget_declarations();
+        self.invariants.write().clear();
         for (file, collection) in &collections {
             self.apply_collection_machines(collection);
+            if !collection.invariants.is_empty() {
+                self.add_invariants(collection.invariants.clone());
+            }
             if let Err(e) = self.apply_collection_world(collection, file).await {
                 tracing::warn!(file = %file.display(), error = %e, "failed to build the world");
             }
@@ -846,6 +877,9 @@ impl MockRegistry {
         }
 
         self.apply_collection_machines(&collection);
+        if !collection.invariants.is_empty() {
+            self.add_invariants(collection.invariants.clone());
+        }
         self.apply_collection_world(&collection, path).await?;
         self.register_collection(collection, path).await
     }
@@ -1035,6 +1069,9 @@ impl MockRegistry {
             return Ok(0);
         }
         self.apply_collection_machines(&collection);
+        if !collection.invariants.is_empty() {
+            self.add_invariants(collection.invariants.clone());
+        }
         let global_vars = self.global_vars.read().clone();
         let defs = collection
             .into_mock_definitions_with_context(crate::config::CollectionLowerContext {
@@ -1063,6 +1100,9 @@ impl MockRegistry {
             return Ok(0);
         }
         self.apply_collection_machines(&collection);
+        if !collection.invariants.is_empty() {
+            self.add_invariants(collection.invariants.clone());
+        }
         let global_vars = self.global_vars.read().clone();
         let defs = collection
             .into_mock_definitions_with_context(crate::config::CollectionLowerContext {
@@ -1402,6 +1442,7 @@ impl MockRegistry {
         self.insertion_seq.clear();
         self.remaining_uses.clear();
         self.chaos_counters.clear();
+        self.invariants.write().clear();
         self.invalidate_snapshot();
         self.streaming_conns.close_all();
         #[cfg(feature = "mcp")]
@@ -1490,17 +1531,18 @@ impl MockRegistry {
             .map(|r| r.load(Ordering::Acquire))
     }
 
-    /// Disable a mock ONLY if its `remaining_uses` counter is currently `0`.
+    /// Disable a mock ONLY if its `remaining_uses` counter is still the exact
+    /// same `Arc` instance (preventing a stale `RoutingSnapshot` from disabling
+    /// a freshly replaced mock with the same ID) AND its value is currently `0`.
     ///
     /// Serialized per mock key with [`Self::refund_use`] so a concurrent fall-through
     /// refund can never be clobbered by an exhaustion disable.
-    pub(crate) fn disable_if_exhausted(&self, id: &str) {
+    pub(crate) fn disable_if_exhausted(&self, id: &str, counter: &Arc<AtomicU32>) {
         let mut disabled = false;
         if let Some(mut entry) = self.mocks.get_mut(id)
-            && self
-                .remaining_uses
-                .get(id)
-                .is_some_and(|r| r.load(Ordering::Acquire) == 0)
+            && self.remaining_uses.get(id).is_some_and(|r| {
+                Arc::ptr_eq(r.value(), counter) && r.load(Ordering::Acquire) == 0
+            })
             && entry.value().enabled
         {
             let mut mock = (**entry.value()).clone();
@@ -1513,18 +1555,23 @@ impl MockRegistry {
         }
     }
 
-    /// Refund one consumed use to a `times` / `once` mock (e.g., on MSW fall-through)
-    /// and re-enable the mock if it had been disabled on exhaustion.
+    /// Refund one consumed use to a `times` / `once` mock (e.g., on MSW fall-through),
+    /// clamped to `effective_times()`, and re-enable the mock if it had been disabled
+    /// on exhaustion.
     pub fn refund_use(&self, id: &str) {
         let mut reenabled = false;
         if let Some(mut entry) = self.mocks.get_mut(id) {
-            if let Some(rem) = self.remaining_uses.get(id) {
-                rem.fetch_add(1, Ordering::AcqRel);
-            } else if let Some(budget) = entry.value().effective_times() {
-                self.remaining_uses
-                    .insert(entry.key().clone(), Arc::new(AtomicU32::new(budget)));
+            if let Some(budget) = entry.value().effective_times() {
+                if let Some(rem) = self.remaining_uses.get(id) {
+                    let _ = rem.try_update(Ordering::AcqRel, Ordering::Acquire, |v| {
+                        (v < budget).then_some(v.saturating_add(1))
+                    });
+                } else {
+                    self.remaining_uses
+                        .insert(entry.key().clone(), Arc::new(AtomicU32::new(budget)));
+                }
             }
-            if !entry.value().enabled {
+            if !entry.value().enabled && entry.value().effective_times().is_none_or(|b| b > 0) {
                 let mut mock = (**entry.value()).clone();
                 mock.enabled = true;
                 *entry.value_mut() = Arc::new(mock);

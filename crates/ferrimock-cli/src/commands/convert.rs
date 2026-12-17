@@ -249,6 +249,7 @@ pub async fn convert_har(opts: ConvertHarOptions) -> anyhow::Result<()> {
         world: None,
         machines: None,
         chaos: None,
+        invariants: Vec::new(),
     };
 
     // Write to output file based on format

@@ -279,17 +279,29 @@ impl McpDispatcher {
 
             "tasks/cancel" => {
                 let task_id = params.get("taskId").and_then(Value::as_str).unwrap_or("");
-                match session.and_then(|s| s.tasks.cancel(task_id)) {
-                    Some(task) => json_rpc_result(
+                match session.map(|s| s.tasks.cancel(task_id)) {
+                    Some(Ok(task)) => json_rpc_result(
                         req_id,
                         &serde_json::to_value(task).unwrap_or_else(|_| json!({})),
                     ),
-                    None => json_rpc_error(
-                        req_id,
-                        ERR_INVALID_PARAMS,
-                        format!("Unknown task: {task_id}"),
-                        None,
-                    ),
+                    Some(Err(crate::mcp::session::McpTaskCancelError::AlreadyTerminal(status))) => {
+                        json_rpc_error(
+                            req_id,
+                            ERR_INVALID_PARAMS,
+                            format!(
+                                "Task '{task_id}' is already in terminal state '{status:?}' and cannot be cancelled"
+                            ),
+                            Some(json!({ "taskId": task_id, "status": status })),
+                        )
+                    }
+                    Some(Err(crate::mcp::session::McpTaskCancelError::NotFound)) | None => {
+                        json_rpc_error(
+                            req_id,
+                            ERR_INVALID_PARAMS,
+                            format!("Unknown task: {task_id}"),
+                            None,
+                        )
+                    }
                 }
             }
 

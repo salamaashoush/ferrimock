@@ -337,6 +337,7 @@ async fn collection_from(
         world: None,
         machines: None,
         chaos: None,
+        invariants: Vec::new(),
     })
 }
 
@@ -703,6 +704,7 @@ mod tests {
             world: None,
             machines: None,
             chaos: None,
+            invariants: Vec::new(),
         }
     }
 

@@ -241,6 +241,7 @@ impl MockConsolidator {
             world: None,
             machines: None,
             chaos: None,
+            invariants: Vec::new(),
         };
         self.consolidate(collection)
     }
@@ -324,6 +325,7 @@ impl MockConsolidator {
             world: None,
             machines: None,
             chaos: collection.chaos,
+            invariants: collection.invariants,
         })
     }
 

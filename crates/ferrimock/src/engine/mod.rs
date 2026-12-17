@@ -44,6 +44,8 @@ pub use registry::{
     UnmatchedRequest, VerifyError,
 };
 pub use request_patcher::RequestPatcher;
+#[doc(hidden)]
+pub use routing::regex_to_matchit_route;
 pub use scope::{ScopeInfo, ScopeManager};
 pub use suggestions::{Suggestion, SuggestionKind, suggest};
 pub use types::{

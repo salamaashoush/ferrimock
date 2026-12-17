@@ -19,7 +19,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use lean_string::LeanString;
-use parking_lot::RwLock;
+use parking_lot::{Mutex, MutexGuard, RwLock};
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde_json::Value as JsonValue;
 
@@ -345,6 +345,33 @@ pub struct Seen {
     pub edges: FxHashSet<(LeanString, LeanString, LeanString)>,
 }
 
+const INSTANCE_LOCK_STRIPES: usize = 64;
+
+struct InstanceLockTable {
+    stripes: [Mutex<()>; INSTANCE_LOCK_STRIPES],
+    fallback: Mutex<()>,
+}
+
+impl Default for InstanceLockTable {
+    fn default() -> Self {
+        Self {
+            stripes: std::array::from_fn(|_| Mutex::new(())),
+            fallback: Mutex::new(()),
+        }
+    }
+}
+
+impl InstanceLockTable {
+    fn lock(&self, machine: &str, key: &str) -> MutexGuard<'_, ()> {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = rustc_hash::FxHasher::default();
+        machine.hash(&mut hasher);
+        key.hash(&mut hasher);
+        let idx = usize::try_from(hasher.finish() % (INSTANCE_LOCK_STRIPES as u64)).unwrap_or(0);
+        self.stripes.get(idx).unwrap_or(&self.fallback).lock()
+    }
+}
+
 /// The machines something declared, and where each instance of them is.
 ///
 /// Instances live in a [`PersistenceStore`] rather than in a census: a census
@@ -360,6 +387,10 @@ pub struct Machines {
     /// start.
     declared: RwLock<FxHashMap<LeanString, Arc<Machine>>>,
     instances: PersistenceStore,
+    /// Striped per-`(machine, key)` lock serializing state reads/timer
+    /// advances, guard evaluation, and state writes so concurrent events on
+    /// the same instance cannot both transition from the same source state.
+    instance_locks: InstanceLockTable,
     seen: RwLock<Seen>,
     /// Programmatic callback guards keyed by `(machine, guard_name)`.
     guards: RwLock<FxHashMap<(LeanString, LeanString), GuardFn>>,
@@ -375,7 +406,7 @@ impl std::fmt::Debug for Machines {
             .field("seen", &self.seen)
             .field("guards_count", &self.guards.read().len())
             .field("expr_guards_count", &self.expr_guards.read().len())
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -390,6 +421,7 @@ impl Machines {
                     .collect(),
             ),
             instances: PersistenceStore::new(),
+            instance_locks: InstanceLockTable::default(),
             seen: RwLock::new(Seen::default()),
             guards: RwLock::new(FxHashMap::default()),
             expr_guards: RwLock::new(FxHashMap::default()),
@@ -524,7 +556,8 @@ impl Machines {
     #[must_use]
     pub fn instance_snapshot(&self, machine: &str, key: &str) -> Option<InstanceSnapshot> {
         let declared = self.get(machine)?;
-        let state = self.state_of(machine, key)?;
+        let _guard = self.instance_locks.lock(machine, key);
+        let state = self.state_at_locked(&declared, machine, key, now_millis())?;
         let (_, since) = self.held(machine, key);
         let allowed_events = declared
             .edges_from(state.as_str())
@@ -582,6 +615,7 @@ impl Machines {
                 machine: machine.to_string(),
                 state: state.to_string(),
             })?;
+        let _guard = self.instance_locks.lock(machine, key);
         self.remember(machine, key, &target.name, now_millis());
         self.saw_state(machine, &target.name);
         Ok(())
@@ -734,11 +768,22 @@ impl Machines {
     /// recording's clock rather than this one.
     #[must_use]
     pub fn state_at(&self, machine: &str, key: &str, now: u64) -> Option<LeanString> {
+        let declared = self.get(machine)?;
+        let _guard = self.instance_locks.lock(machine, key);
+        self.state_at_locked(&declared, machine, key, now)
+    }
+
+    fn state_at_locked(
+        &self,
+        declared: &Machine,
+        machine: &str,
+        key: &str,
+        now: u64,
+    ) -> Option<LeanString> {
         /// A chain of timers can fire on one read; this stops a cycle of them
         /// from spinning.
         const CHAIN: usize = 32;
 
-        let declared = self.get(machine)?;
         let (held, arrived) = self.held(machine, key);
         let mut at = held
             .filter(|held| declared.get(held.as_str()).is_some())
@@ -811,7 +856,9 @@ impl Machines {
         let Some(declared) = self.get(machine) else {
             return Fired::NoSuchMachine;
         };
-        let Some(from) = self.state_of(machine, key) else {
+        let _guard = self.instance_locks.lock(machine, key);
+        let now = now_millis();
+        let Some(from) = self.state_at_locked(&declared, machine, key, now) else {
             return Fired::NoSuchMachine;
         };
         let Some(edge) = declared.edge(from.as_str(), event) else {

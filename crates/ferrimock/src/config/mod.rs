@@ -16,6 +16,7 @@
 pub mod ai;
 pub mod chaos;
 pub mod har;
+pub mod invariants;
 pub mod mcp;
 pub mod request_body_match;
 
@@ -35,6 +36,10 @@ pub mod template_formatter;
 pub use ai::*;
 pub use chaos::{ChaosConfig, DurationSpec, FaultRuleConfig, LatencyConfig};
 pub use har::{DomainFilter, HarLoadOptions, HarLoader, HeaderFilter, UrlMatchingMode, parse_har};
+pub use invariants::{
+    EventuallyRule, ForbidUntilRule, InvariantConfig, InvariantScope, InvariantSeverity,
+    PrecedesRule,
+};
 pub use mcp::*;
 pub use matcher::{
     BodyMatcherConfig, GraphQLMatchConfig, HeaderMatchConfig, MatchConfig, RequestConfig,

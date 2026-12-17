@@ -114,6 +114,7 @@ async fn test_pagination_pattern_detection() {
         world: None,
         machines: None,
         chaos: None,
+        invariants: Vec::new(),
     };
 
     let mut consolidator = MockConsolidator::new();
@@ -201,6 +202,7 @@ async fn test_id_based_pattern_detection() {
         world: None,
         machines: None,
         chaos: None,
+        invariants: Vec::new(),
     };
 
     let mut consolidator = MockConsolidator::new();
@@ -278,6 +280,7 @@ async fn test_uuid_pattern_detection() {
         world: None,
         machines: None,
         chaos: None,
+        invariants: Vec::new(),
     };
 
     let mut consolidator = MockConsolidator::new();
@@ -333,6 +336,7 @@ async fn test_search_query_pattern() {
         world: None,
         machines: None,
         chaos: None,
+        invariants: Vec::new(),
     };
 
     let mut consolidator = MockConsolidator::new();
@@ -370,6 +374,7 @@ async fn test_duplicate_removal() {
         world: None,
         machines: None,
         chaos: None,
+        invariants: Vec::new(),
     };
 
     let mut consolidator = MockConsolidator::new();
@@ -415,6 +420,7 @@ async fn test_variable_response_template() {
         world: None,
         machines: None,
         chaos: None,
+        invariants: Vec::new(),
     };
 
     let mut consolidator = MockConsolidator::new();
@@ -478,6 +484,7 @@ async fn test_mixed_patterns() {
         world: None,
         machines: None,
         chaos: None,
+        invariants: Vec::new(),
     };
 
     let mut consolidator = MockConsolidator::new();
@@ -525,6 +532,7 @@ async fn test_no_consolidation_for_single_mock() {
         world: None,
         machines: None,
         chaos: None,
+        invariants: Vec::new(),
     };
 
     let mut consolidator = MockConsolidator::new();
@@ -562,6 +570,7 @@ async fn test_min_pattern_threshold() {
         world: None,
         machines: None,
         chaos: None,
+        invariants: Vec::new(),
     };
 
     // With threshold of 3, should NOT consolidate (only 2 mocks)
@@ -610,6 +619,7 @@ async fn test_disable_consolidation() {
         world: None,
         machines: None,
         chaos: None,
+        invariants: Vec::new(),
     };
 
     let options = ConsolidatorOptions {
@@ -661,6 +671,7 @@ async fn test_consolidation_stats() {
         world: None,
         machines: None,
         chaos: None,
+        invariants: Vec::new(),
     };
 
     let mut consolidator = MockConsolidator::new();
@@ -760,6 +771,7 @@ async fn test_complex_real_world_scenario() {
         world: None,
         machines: None,
         chaos: None,
+        invariants: Vec::new(),
     };
 
     let mut consolidator = MockConsolidator::new();
@@ -820,6 +832,7 @@ async fn test_preserves_different_methods() {
         world: None,
         machines: None,
         chaos: None,
+        invariants: Vec::new(),
     };
 
     let mut consolidator = MockConsolidator::new();
@@ -858,6 +871,7 @@ async fn test_path_normalization_via_grouping() {
         world: None,
         machines: None,
         chaos: None,
+        invariants: Vec::new(),
     };
 
     let mut consolidator = MockConsolidator::new();
@@ -909,6 +923,7 @@ async fn test_cursor_based_pagination() {
         world: None,
         machines: None,
         chaos: None,
+        invariants: Vec::new(),
     };
 
     let mut consolidator = MockConsolidator::new();
@@ -969,6 +984,7 @@ async fn test_complex_query_params() {
         world: None,
         machines: None,
         chaos: None,
+        invariants: Vec::new(),
     };
 
     let mut consolidator = MockConsolidator::new();
@@ -1055,6 +1071,7 @@ async fn test_download_url_file_type_detection() {
         world: None,
         machines: None,
         chaos: None,
+        invariants: Vec::new(),
     };
 
     let mut consolidator = MockConsolidator::new();

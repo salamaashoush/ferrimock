@@ -493,22 +493,43 @@ fn check_reachable(field: &FieldDef, subject: &str, report: &mut Report) {
     if !machine.is_drawn() {
         return;
     }
-    let initial = machine.initial().map(|state| state.name.clone());
-    for state in machine.states() {
-        if Some(&state.name) == initial.as_ref() {
-            continue;
+    let Some(initial) = machine.initial() else {
+        return;
+    };
+    let mut visited: BTreeSet<lean_string::LeanString> = BTreeSet::new();
+    let mut queue: std::collections::VecDeque<lean_string::LeanString> =
+        std::collections::VecDeque::new();
+    visited.insert(initial.name.clone());
+    queue.push_back(initial.name.clone());
+
+    while let Some(current) = queue.pop_front() {
+        // `edges_from` returns the state's own `on` edges plus machine-wide
+        // `on` edges not shadowed by the state.
+        for edge in machine.edges_from(current.as_str()) {
+            if machine.get(edge.target.as_str()).is_some() && visited.insert(edge.target.clone()) {
+                queue.push_back(edge.target.clone());
+            }
         }
-        let reached = machine.states().iter().any(|from| {
-            machine
-                .edges_from(from.name.as_str())
-                .any(|edge| edge.target == state.name)
-                || from.after.iter().any(|timer| timer.target == state.name)
-        });
-        if !reached {
+        if let Some(state) = machine.get(current.as_str()) {
+            for timer in &state.after {
+                if machine.get(timer.target.as_str()).is_some()
+                    && visited.insert(timer.target.clone())
+                {
+                    queue.push_back(timer.target.clone());
+                }
+            }
+        }
+    }
+
+    for state in machine.states() {
+        if !visited.contains(&state.name) {
             report.fail(
                 Check::UnreachableState,
                 format!("{subject}.{}", state.name),
-                format!("no move leads to `{}`", state.name),
+                format!(
+                    "`{}` is not reachable from `{}`",
+                    state.name, initial.name
+                ),
             );
         }
     }

@@ -402,6 +402,7 @@ fn json_key_order(key: &str, ctx: JsonContext) -> u32 {
             "enabled" => 2,
             "vars" => 3,
             "mocks" => 10,
+            "invariants" => 11,
             _ => 5,
         },
         JsonContext::Mock => match key {

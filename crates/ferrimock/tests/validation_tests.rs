@@ -620,6 +620,7 @@ async fn test_validate_config_directly() {
         world: None,
         machines: None,
         chaos: None,
+        invariants: Vec::new(),
     };
 
     let validator = MockValidator::new();
@@ -1355,6 +1356,7 @@ async fn test_validate_config_directly_with_errors() {
         world: None,
         machines: None,
         chaos: None,
+        invariants: Vec::new(),
     };
 
     let validator = MockValidator::new();
@@ -1474,6 +1476,7 @@ async fn test_validate_config_with_warnings() {
         world: None,
         machines: None,
         chaos: None,
+        invariants: Vec::new(),
     };
 
     let validator = MockValidator::new();

@@ -275,6 +275,7 @@ async fn test_into_mock_definitions_empty() {
         world: None,
         machines: None,
         chaos: None,
+        invariants: Vec::new(),
     };
 
     let result = config.into_mock_definitions().await;
@@ -341,6 +342,7 @@ async fn test_into_mock_definitions_with_dir() {
         world: None,
         machines: None,
         chaos: None,
+        invariants: Vec::new(),
     };
 
     let result = config

@@ -328,6 +328,14 @@ pub enum McpTaskStatus {
     Cancelled,
 }
 
+impl McpTaskStatus {
+    /// Whether this task status is terminal and cannot transition further.
+    #[must_use]
+    pub const fn is_terminal(self) -> bool {
+        matches!(self, Self::Completed | Self::Failed | Self::Cancelled)
+    }
+}
+
 /// MCP 2025-11-25 task descriptor tracked per session.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

@@ -391,6 +391,7 @@ fn recorded_collection(interactions: &[RecordedInteraction]) -> MockCollectionCo
         world: None,
         machines: None,
         chaos: None,
+        invariants: Vec::new(),
     }
 }
 

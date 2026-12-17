@@ -28,7 +28,7 @@ pub mod values;
 
 use dashmap::DashMap;
 use lean_string::LeanString;
-use parking_lot::RwLock;
+use parking_lot::{Mutex, MutexGuard, RwLock};
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde_json::{Map as JsonMap, Value as JsonValue};
 use std::sync::Arc;
@@ -151,6 +151,40 @@ pub enum Written {
     Created(Record),
     Updated(Record),
     Removed(EntityKey),
+}
+
+/// Outcome of an atomic conditional mutation guarded by the per-key write lock.
+#[derive(Debug, Clone)]
+pub enum ConditionalWrite {
+    Applied(Written),
+    PreconditionFailed,
+}
+
+const KEY_LOCK_STRIPES: usize = 64;
+
+struct KeyLockTable {
+    stripes: [Mutex<()>; KEY_LOCK_STRIPES],
+    fallback: Mutex<()>,
+}
+
+impl Default for KeyLockTable {
+    fn default() -> Self {
+        Self {
+            stripes: std::array::from_fn(|_| Mutex::new(())),
+            fallback: Mutex::new(()),
+        }
+    }
+}
+
+impl KeyLockTable {
+    fn lock(&self, entity: &str, key: &EntityKey) -> MutexGuard<'_, ()> {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = rustc_hash::FxHasher::default();
+        entity.hash(&mut hasher);
+        key.hash(&mut hasher);
+        let idx = usize::try_from(hasher.finish() % (KEY_LOCK_STRIPES as u64)).unwrap_or(0);
+        self.stripes.get(idx).unwrap_or(&self.fallback).lock()
+    }
 }
 
 /// Live mutation event emitted by [`EntityStore`] to subscribers via
@@ -880,6 +914,11 @@ pub struct EntityStore {
     /// One membership table per many-to-many, on the same terms as
     /// `partitions`: built on first use, never invalidated.
     memberships: RwLock<FxHashMap<(LeanString, LeanString), Arc<Membership>>>,
+    /// Serializes `insert` ordinal allocation + atomic delta/created publication.
+    insert_lock: Mutex<()>,
+    /// Striped per-`(entity, key)` write lock serializing read-check-modify-write
+    /// mutations (PATCH, PUT, DELETE, and conditional `If-Match` preconditions).
+    key_locks: KeyLockTable,
 }
 
 impl std::fmt::Debug for EntityStore {
@@ -962,6 +1001,8 @@ impl EntityStore {
             tombstones: RwLock::new(FxHashMap::default()),
             ownership: RwLock::new(FxHashMap::default()),
             memberships: RwLock::new(FxHashMap::default()),
+            insert_lock: Mutex::new(()),
+            key_locks: KeyLockTable::default(),
         }
     }
 
@@ -1025,6 +1066,25 @@ impl EntityStore {
     #[must_use]
     pub fn created_at(&self, entity: &str, key: &EntityKey) -> Option<u64> {
         self.created.read().position_of(entity, key)
+    }
+
+    /// How many live created records of `entity` are currently hidden behind a
+    /// replica lag of `lag` writes at write-clock `now`.
+    #[must_use]
+    pub fn lag_hidden_count(&self, entity: &str, now: u64, lag: u64) -> usize {
+        if lag == 0 {
+            return 0;
+        }
+        let created = self.created.read();
+        let Some(keys) = created.keys_of(entity) else {
+            return 0;
+        };
+        keys.iter()
+            .enumerate()
+            .filter(|(pos, key)| {
+                !self.is_tombstoned(entity, key) && now.saturating_sub(*pos as u64) <= lag
+            })
+            .count()
     }
 
     /// Every visible key of an entity, derived first then created, in a stable
@@ -1592,6 +1652,41 @@ impl EntityStore {
         }
     }
 
+    /// Atomically evaluate `precondition` against the current record and apply
+    /// `mutation` under the same per-`(entity, key)` write lock.
+    ///
+    /// Used by conditional HTTP writes (`If-Match` / `ETag`) so concurrent
+    /// updates against the same tag cannot both pass the precondition check.
+    /// If the target record does not exist, `precondition` is not invoked and
+    /// the normal not-found error is returned.
+    pub fn apply_if<F>(
+        &self,
+        entity: &str,
+        mutation: Mutation,
+        precondition: F,
+    ) -> crate::Result<ConditionalWrite>
+    where
+        F: FnOnce(&Record) -> bool,
+    {
+        let entity_type = self
+            .graph
+            .get(entity)
+            .ok_or_else(|| crate::mp_err!("Unknown entity `{entity}`"))?;
+
+        match mutation {
+            Mutation::Insert { values } => self
+                .insert(entity_type, values)
+                .map(ConditionalWrite::Applied),
+            Mutation::Patch { key, values } => {
+                self.patch_if(entity_type, &key, values, false, precondition)
+            }
+            Mutation::Replace { key, values } => {
+                self.patch_if(entity_type, &key, values, true, precondition)
+            }
+            Mutation::Remove { key } => self.remove_if(entity_type, &key, precondition),
+        }
+    }
+
     fn insert(&self, entity: &EntityType, values: JsonValue) -> crate::Result<Written> {
         let JsonValue::Object(provided) = values else {
             return Err(crate::mp_err!(
@@ -1601,15 +1696,24 @@ impl EntityStore {
         };
         let provided = self.read_links(entity, provided);
 
+        // Lock order: `insert_lock` -> `key_locks` -> `created` -> `delta`.
+        // Holding `insert_lock` ensures ordinal allocation, `Delta::Created`
+        // insertion, and `created` publication happen without any visibility
+        // window where `keys()`/`count()` sees `key` before `get(key)` can
+        // read it.
+        let _insert_guard = self.insert_lock.lock();
+
         let sequence = self.next_created.fetch_add(1, Ordering::Relaxed);
         let key = match key_from_values(entity, &provided) {
             Some(key) => key,
             None => self.created_key(entity, sequence),
         };
 
-        // Read before locking: `get` reaches the created list itself, so
-        // holding the write lock across it deadlocks.
-        if self.get(entity.name.as_str(), &key).is_some() {
+        let _key_guard = self.key_locks.lock(entity.name.as_str(), &key);
+
+        if self.get(entity.name.as_str(), &key).is_some()
+            || self.created.read().contains(entity.name.as_str(), &key)
+        {
             return Err(crate::mp_err!(
                 "`{}` with key `{key}` already exists",
                 entity.name
@@ -1619,22 +1723,12 @@ impl EntityStore {
         // The ordinal a created record derives from sits past the census, so
         // every ordinal-keyed derivation — its values, its links, which
         // collections it belongs to — works for it exactly as for a seeded one.
-        // Claimed under the same lock that publishes the record, so two
-        // concurrent creations cannot both take the slot and leave one of them
-        // deriving from an ordinal another record already owns.
-        let mut created = self.created.write();
-        if created.contains(entity.name.as_str(), &key) {
-            return Err(crate::mp_err!(
-                "`{}` with key `{key}` already exists",
-                entity.name
-            ));
-        }
         let base = self
             .census
             .get(entity.name.as_str())
             .map_or(0, |census| census.derived.len() as u64);
-        let ordinal = base.saturating_add(created.push(&entity.name, key.clone()));
-        drop(created);
+        let next_pos = self.created.read().count(entity.name.as_str()) as u64;
+        let ordinal = base.saturating_add(next_pos);
 
         // Fields the caller left out still have to exist: the response is
         // validated against the same schema a real one would be.
@@ -1671,10 +1765,13 @@ impl EntityStore {
         // of the record — that is what the caller asked for.
         values::wire(&entity.fields, &mut fields, &stated);
 
+        // Publish `Delta::Created` BEFORE exposing `key` in `self.created` so
+        // `keys()`/`count()` can never observe a key whose `get()` returns None.
         if let Some(map) = self.delta.get(entity.name.as_str()) {
             map.insert(key.clone(), Delta::Created(fields.clone()));
         }
         self.index_written_links(entity, &key, &fields);
+        self.created.write().push(&entity.name, key.clone());
 
         let record = Record {
             entity: entity.name.clone(),
@@ -1699,6 +1796,25 @@ impl EntityStore {
         values: JsonValue,
         replace: bool,
     ) -> crate::Result<Written> {
+        match self.patch_if(entity, key, values, replace, |_| true)? {
+            ConditionalWrite::Applied(written) => Ok(written),
+            ConditionalWrite::PreconditionFailed => {
+                Err(crate::mp_err!("precondition failed for `{}` `{key}`", entity.name))
+            }
+        }
+    }
+
+    fn patch_if<F>(
+        &self,
+        entity: &EntityType,
+        key: &EntityKey,
+        values: JsonValue,
+        replace: bool,
+        precondition: F,
+    ) -> crate::Result<ConditionalWrite>
+    where
+        F: FnOnce(&Record) -> bool,
+    {
         let JsonValue::Object(provided) = values else {
             return Err(crate::mp_err!(
                 "`{}` can only be updated from an object",
@@ -1706,9 +1822,15 @@ impl EntityStore {
             ));
         };
         let provided = self.read_links(entity, provided);
+
+        let _key_guard = self.key_locks.lock(entity.name.as_str(), key);
         let existing = self
             .get(entity.name.as_str(), key)
             .ok_or_else(|| crate::mp_err!("`{}` with key `{key}` not found", entity.name))?;
+
+        if !precondition(&existing) {
+            return Ok(ConditionalWrite::PreconditionFailed);
+        }
 
         refuse_undeclared_states(entity, &existing.fields, &provided)?;
 
@@ -1755,15 +1877,37 @@ impl EntityStore {
             });
         }
 
-        Ok(Written::Updated(record))
+        Ok(ConditionalWrite::Applied(Written::Updated(record)))
     }
 
     fn remove(&self, entity: &EntityType, key: &EntityKey) -> crate::Result<Written> {
-        if self.get(entity.name.as_str(), key).is_none() {
+        match self.remove_if(entity, key, |_| true)? {
+            ConditionalWrite::Applied(written) => Ok(written),
+            ConditionalWrite::PreconditionFailed => {
+                Err(crate::mp_err!("precondition failed for `{}` `{key}`", entity.name))
+            }
+        }
+    }
+
+    fn remove_if<F>(
+        &self,
+        entity: &EntityType,
+        key: &EntityKey,
+        precondition: F,
+    ) -> crate::Result<ConditionalWrite>
+    where
+        F: FnOnce(&Record) -> bool,
+    {
+        let _key_guard = self.key_locks.lock(entity.name.as_str(), key);
+        let Some(existing) = self.get(entity.name.as_str(), key) else {
             return Err(crate::mp_err!(
                 "`{}` with key `{key}` not found",
                 entity.name
             ));
+        };
+
+        if !precondition(&existing) {
+            return Ok(ConditionalWrite::PreconditionFailed);
         }
 
         let dependents = self.dependents_of(entity.name.as_str(), key);
@@ -1803,7 +1947,7 @@ impl EntityStore {
                 key: key.clone(),
             });
         }
-        Ok(Written::Removed(key.clone()))
+        Ok(ConditionalWrite::Applied(Written::Removed(key.clone())))
     }
 
     /// Mark a record removed, keeping the per-entity tally `count` reads and

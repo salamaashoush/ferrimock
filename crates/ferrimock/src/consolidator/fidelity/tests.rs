@@ -99,6 +99,7 @@ fn recorded_collection(interactions: &[RecordedInteraction]) -> MockCollectionCo
         world: None,
         machines: None,
         chaos: None,
+        invariants: Vec::new(),
     }
 }
 
@@ -263,6 +264,7 @@ async fn a_request_nothing_answers_is_reported_unmatched() {
         world: None,
         machines: None,
         chaos: None,
+        invariants: Vec::new(),
     };
 
     let report = verify(
@@ -905,6 +907,7 @@ async fn examples_are_capped_but_counts_are_not() {
         world: None,
         machines: None,
         chaos: None,
+        invariants: Vec::new(),
     };
 
     let report = verify(

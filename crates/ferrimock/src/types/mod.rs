@@ -1933,7 +1933,8 @@ impl<'de> serde::de::Visitor<'de> for EnvelopeProbe {
 ///
 /// Rejects in O(1) on the first non-envelope key without allocating a
 /// `serde_json::Value` or parsing the rest of the payload.
-pub(crate) fn looks_like_response_envelope(raw: &str) -> bool {
+#[doc(hidden)]
+pub fn looks_like_response_envelope(raw: &str) -> bool {
     let trimmed = raw.trim();
     if !trimmed.starts_with('{') || !trimmed.ends_with('}') {
         return false;

@@ -85,9 +85,10 @@ impl MockState {
             ..ConsolidatorOptions::default()
         };
 
-        match recorder
-            .finalize_and_consolidate(consolidator_options, options.keep_original)
-            .await
+        match Box::pin(
+            recorder.finalize_and_consolidate(consolidator_options, options.keep_original),
+        )
+        .await
         {
             Ok(result) => Ok(StopRecordingResult {
                 file_path: Some(result.path),

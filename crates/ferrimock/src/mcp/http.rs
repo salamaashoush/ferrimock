@@ -24,8 +24,10 @@ use crate::mcp::dispatcher::{McpDispatcher, render_mcp_rpc_response};
 use crate::mcp::protocol::{
     ERR_INVALID_PARAMS, ERR_INVALID_REQUEST, ERR_PARSE, ERR_SERVER, ERR_SESSION_NOT_FOUND,
     JsonRpcEnvelope, McpPromptDef, McpResourceDef, McpResourceTemplateDef, McpToolDef, id_to_key,
-    json_rpc_error, json_rpc_result, validate_against_input_schema,
+    json_rpc_error, json_rpc_result,
 };
+#[cfg(not(feature = "spec"))]
+use crate::mcp::protocol::validate_against_input_schema;
 use crate::mcp::session::{
     McpCatalogContribution, McpCatalogContributor, McpEndpointGuard, McpEndpointKey,
     McpEndpointPolicy, McpSession, McpSessionStore,
@@ -322,7 +324,18 @@ fn handle_lifecycle_get(
                                 return;
                             }
                         }
-                        Err(broadcast::error::RecvError::Lagged(_)) => {}
+                        Err(broadcast::error::RecvError::Lagged(_)) => {
+                            let missed = session.events_since(last_sent_seq);
+                            for (seq, msg) in missed {
+                                if seq <= last_sent_seq {
+                                    continue;
+                                }
+                                last_sent_seq = seq;
+                                if tx.send(SseSinkMsg::Message(msg)).is_err() {
+                                    return;
+                                }
+                            }
+                        }
                         Err(broadcast::error::RecvError::Closed) => {
                             let _ = tx.send(SseSinkMsg::Close);
                             return;
@@ -399,11 +412,21 @@ fn handle_lifecycle_post(
                 ..DynamicResponse::default()
             })
         }
-        JsonRpcEnvelope::Notification { .. } => {
-            if let Err(err_outcome) =
-                resolve_session(dispatcher.sessions(), policy, host, dispatcher.mcp_path(), ctx)
+        JsonRpcEnvelope::Notification { method, .. } => {
+            let session = match resolve_session(
+                dispatcher.sessions(),
+                policy,
+                host,
+                dispatcher.mcp_path(),
+                ctx,
+            ) {
+                Ok(s) => s,
+                Err(err_outcome) => return err_outcome,
+            };
+            if method == "notifications/initialized"
+                && let Some(ref sess) = session
             {
-                return err_outcome;
+                sess.mark_initialized();
             }
             DynamicStreamOutcome::Buffered(DynamicResponse {
                 status: Some(StatusCode::ACCEPTED),
@@ -574,7 +597,12 @@ impl McpInvocationDriver {
 
         let (req_id, method, params) = match JsonRpcEnvelope::parse(&payload) {
             Ok(JsonRpcEnvelope::Request { id, method, params }) => (id, method, params),
-            Ok(JsonRpcEnvelope::Notification { .. }) => {
+            Ok(JsonRpcEnvelope::Notification { method, .. }) => {
+                if method == "notifications/initialized"
+                    && let Some(ref sess) = session
+                {
+                    sess.mark_initialized();
+                }
                 return Ok(DynamicStreamOutcome::Buffered(DynamicResponse {
                     status: Some(StatusCode::ACCEPTED),
                     headers: None,
@@ -617,7 +645,7 @@ impl McpInvocationDriver {
             });
             if let Some(ref schema) = schema {
                 let args_val = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
-                let violations = validate_against_input_schema(schema, &args_val);
+                let violations = validate_tool_arguments(schema, &args_val);
                 if !violations.is_empty() {
                     let err = json_rpc_error(
                         &req_id,
@@ -707,6 +735,24 @@ impl McpInvocationDriver {
             headers,
             rx,
         })
+    }
+}
+
+fn validate_tool_arguments(schema: &Value, args_val: &Value) -> Vec<Value> {
+    #[cfg(feature = "spec")]
+    {
+        crate::spec::validate::validate_value_against_json_schema(
+            schema,
+            args_val,
+            crate::spec::validate::ValidationDirection::Request,
+        )
+        .into_iter()
+        .map(|v| serde_json::to_value(v).unwrap_or_else(|_| json!({})))
+        .collect()
+    }
+    #[cfg(not(feature = "spec"))]
+    {
+        validate_against_input_schema(schema, args_val)
     }
 }
 

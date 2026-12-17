@@ -668,7 +668,8 @@ impl MockMatcher {
                     rem.try_update(Ordering::AcqRel, Ordering::Acquire, |v| v.checked_sub(1))
                 {
                     if prev == 1 {
-                        self.registry.disable_if_exhausted(entry.mock.id.as_str());
+                        self.registry
+                            .disable_if_exhausted(entry.mock.id.as_str(), rem);
                     }
                 } else {
                     race_exhausted.push(best_idx);

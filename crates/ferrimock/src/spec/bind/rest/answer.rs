@@ -12,12 +12,11 @@ use serde_json::{Map as JsonMap, Value as JsonValue};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::core::world::algebra::{Page, Selection};
+use crate::core::world::algebra::{Mutation, Page, Selection};
 use crate::core::world::model::{
     Cardinality, Carrier, EntityKey, EntityType, KeySource, ScalarKind, ValueSpec,
 };
-use crate::core::world::store::EntityStore;
-use crate::core::world::store::Record;
+use crate::core::world::store::{ConditionalWrite, EntityStore, Record, Written};
 use crate::core::world::store::values::{self, ValueSeed, generate};
 use crate::core::{EntityQuery, World};
 use crate::spec::bind::plan::RootPlan;
@@ -162,6 +161,16 @@ fn decoded(value: &str) -> String {
 
 type QueryMap = rustc_hash::FxHashMap<String, String>;
 
+/// Cached successful response for an `Idempotency-Key`, paired with the
+/// canonical hash of the original request body to reject key reuse with a
+/// different payload.
+#[derive(Debug, Clone)]
+pub(super) struct StoredReplay {
+    body_hash: u64,
+    status: u16,
+    body: Bytes,
+}
+
 /// One operation, ready to answer.
 pub struct BoundOperation {
     pub id: LeanString,
@@ -192,12 +201,12 @@ pub struct BoundOperation {
     /// What the mount asked for beyond answering. Empty for replay, whatever
     /// the mount said.
     pub(super) behaviour: crate::config::serve::Behaviour,
-    /// What each `Idempotency-Key` already got back.
+    /// Per-key serialized in-flight slot and cached answer for `Idempotency-Key`.
     ///
-    /// A retry after a timeout is the case this exists for: the client never
-    /// saw the answer, sends the same request again, and a service without
-    /// this makes a second resource.
-    pub(super) replayed: dashmap::DashMap<String, (u16, Bytes)>,
+    /// A retry after a timeout — or two concurrent duplicate POSTs — serializes
+    /// on the per-key mutex so at most one creation executes, identical retries
+    /// replay the exact response, and mismatched payloads receive 422.
+    pub(super) replayed: dashmap::DashMap<String, Arc<parking_lot::Mutex<Option<StoredReplay>>>>,
     /// Shared OpenAPI contract validator when `behaviour.validate != Off`.
     pub(super) validator: Option<Arc<ContractValidator>>,
     /// Index of this operation inside `validator.table().operations`.
@@ -261,15 +270,7 @@ impl BoundOperation {
             }
         }
 
-        let mut answered = if let Some(held) = self.already_answered(ctx) {
-            held
-        } else if let Some(refused) = self.stale_precondition(ctx) {
-            refused
-        } else {
-            let answered = self.tagged(self.answer_plan(ctx), ctx);
-            self.remember(ctx, &answered);
-            answered
-        };
+        let mut answered = self.answer_idempotent(ctx);
 
         if mode.validates_response()
             && let Some(validator) = &self.validator
@@ -329,75 +330,58 @@ impl BoundOperation {
         answered
     }
 
-    /// Refuse a write against a version that has already moved on.
-    ///
-    /// Read *before* the write, not after: `If-Match` names the representation
-    /// the client believes it is changing, and comparing it against the one
-    /// the write just produced would pass exactly when it should fail.
-    fn stale_precondition(&self, ctx: &RequestContext) -> Option<DynamicResponse> {
-        use super::protocol::{etag_of, header, matches_tag};
-
-        if !self.behaviour.conditional
-            || matches!(self.method, http::Method::GET | http::Method::HEAD)
-        {
-            return None;
-        }
-        let named = header(ctx, "if-match")?;
-        let (RootPlan::Update {
-            entity, key_arg, ..
-        }
-        | RootPlan::Delete {
-            entity, key_arg, ..
-        }) = &self.plan
-        else {
-            return None;
-        };
-
-        let store = self.world.store();
-        let key = Self::addressed_key(&store, entity.as_str(), key_arg, ctx)?;
-        let record = store.get(entity.as_str(), &key)?;
-        let held = record.entity.clone();
-        let representation = self.wrap_payload(self.expand_with(&store, &held, record, 0));
-        (!matches_tag(named, &etag_of(&representation))).then(|| {
-            self.failure(
-                StatusCode::PRECONDITION_FAILED,
-                "the representation has moved on since the tag you named",
-            )
-        })
-    }
-
-    /// The answer this idempotency key already got, if it got one.
-    fn already_answered(&self, ctx: &RequestContext) -> Option<DynamicResponse> {
+    /// Execute the operation with per-`Idempotency-Key` serialization so
+    /// concurrent duplicate requests cannot double-create resources and reusing
+    /// a key with a different canonical payload returns `422 Unprocessable Entity`.
+    fn answer_idempotent(&self, ctx: &RequestContext) -> DynamicResponse {
         if !self.behaviour.idempotency || self.method == http::Method::GET {
-            return None;
-        }
-        let key = super::protocol::header(ctx, "idempotency-key")?;
-        let held = self.replayed.get(key)?;
-        let (status, body) = held.value().clone();
-        Some(DynamicResponse {
-            status: StatusCode::from_u16(status).ok(),
-            headers: Some(
-                std::iter::once(("idempotent-replay".to_string(), "true".to_string())).collect(),
-            ),
-            body,
-            ..DynamicResponse::default()
-        })
-    }
-
-    fn remember(&self, ctx: &RequestContext, answered: &DynamicResponse) {
-        if !self.behaviour.idempotency || self.method == http::Method::GET {
-            return;
+            return self.tagged(self.answer_plan(ctx), ctx);
         }
         let Some(key) = super::protocol::header(ctx, "idempotency-key") else {
-            return;
+            return self.tagged(self.answer_plan(ctx), ctx);
         };
+
+        let body_hash = canonical_body_hash(ctx);
+        // Drop the DashMap entry guard before acquiring the per-key mutex so
+        // unrelated keys never contend on a DashMap shard lock.
+        let slot = Arc::clone(
+            self.replayed
+                .entry(key.to_string())
+                .or_insert_with(|| Arc::new(parking_lot::Mutex::new(None)))
+                .value(),
+        );
+        let mut guard = slot.lock();
+
+        if let Some(held) = guard.as_ref() {
+            if held.body_hash != body_hash {
+                return self.failure(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "idempotency key was already used with a different request payload",
+                );
+            }
+            return DynamicResponse {
+                status: StatusCode::from_u16(held.status).ok(),
+                headers: Some(
+                    std::iter::once(("idempotent-replay".to_string(), "true".to_string()))
+                        .collect(),
+                ),
+                body: held.body.clone(),
+                ..DynamicResponse::default()
+            };
+        }
+
+        let answered = self.tagged(self.answer_plan(ctx), ctx);
         let status = answered.status.unwrap_or(self.status);
         // A failure is not an answer worth replaying: the client is meant to
         // retry it and get a different one.
         if status.is_success() {
-            self.replayed
-                .insert(key.to_string(), (status.as_u16(), answered.body.clone()));
+            *guard = Some(StoredReplay {
+                body_hash,
+                status: status.as_u16(),
+                body: answered.body.clone(),
+            });
         }
+        answered
     }
 
     /// Give an answer its own tag, and hand back a 304 to a client that
@@ -472,61 +456,131 @@ impl BoundOperation {
             RootPlan::Update {
                 entity, key_arg, ..
             } => {
-                let Some(key) = self.addressed_text(entity, key_arg, ctx) else {
+                let store = self.world.store();
+                let Some(entity_key) = Self::addressed_key(&store, entity.as_str(), key_arg, ctx)
+                else {
                     return self.failure(
                         StatusCode::BAD_REQUEST,
                         &format!("`{key_arg}` is missing from the path"),
                     );
                 };
-                let key = &key;
+                let key_text = entity_key.to_string();
                 let values = self.input_values(ctx);
+                let if_match = (self.behaviour.conditional
+                    && !matches!(self.method, http::Method::GET | http::Method::HEAD))
+                .then(|| super::protocol::header(ctx, "if-match"))
+                .flatten();
                 // PUT replaces, PATCH merges. The two are the same call with a
                 // different mutation, which is the whole difference.
-                let written = if self.method == http::Method::PUT {
-                    world.replace(entity.as_str(), key, values)
+                let mutation = if self.method == http::Method::PUT {
+                    Mutation::Replace {
+                        key: entity_key,
+                        values,
+                    }
                 } else {
-                    world.update(entity.as_str(), key, values)
+                    Mutation::Patch {
+                        key: entity_key,
+                        values,
+                    }
                 };
-                match written {
-                    Ok(record) => self.ok(&self.wrap_one(entity, record)),
+                let outcome = if let Some(named) = if_match {
+                    store.apply_if(entity.as_str(), mutation, |existing| {
+                        let held = existing.entity.clone();
+                        let representation =
+                            self.wrap_payload(self.expand_with(&store, &held, existing.clone(), 0));
+                        super::protocol::matches_tag(
+                            named,
+                            &super::protocol::etag_of(&representation),
+                        )
+                    })
+                } else {
+                    store
+                        .apply(entity.as_str(), mutation)
+                        .map(ConditionalWrite::Applied)
+                };
+                match outcome {
+                    Ok(ConditionalWrite::PreconditionFailed) => self.failure(
+                        StatusCode::PRECONDITION_FAILED,
+                        "the representation has moved on since the tag you named",
+                    ),
+                    Ok(ConditionalWrite::Applied(Written::Updated(record))) => {
+                        self.ok(&self.wrap_one(entity, JsonValue::Object(record.fields)))
+                    }
+                    Ok(_) => self.failure(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "unexpected write result",
+                    ),
                     // A write the world's own state refuses is a conflict, not
                     // a missing record: the record is right there, and what it
                     // holds is the reason the write cannot land.
                     Err(crate::FerrimockError::Conflict(why)) => {
                         self.failure(StatusCode::CONFLICT, &why)
                     }
-                    Err(_) => self.not_found(entity, key),
+                    Err(_) => self.not_found(entity, &key_text),
                 }
             }
 
             RootPlan::Delete {
                 entity, key_arg, ..
             } => {
-                let Some(key) = self.addressed_text(entity, key_arg, ctx) else {
+                let store = self.world.store();
+                let Some(entity_key) = Self::addressed_key(&store, entity.as_str(), key_arg, ctx)
+                else {
                     return self.failure(
                         StatusCode::BAD_REQUEST,
                         &format!("`{key_arg}` is missing from the path"),
                     );
                 };
-                let key = &key;
-                // The removed record is the useful answer, so read it before it
-                // stops being readable.
-                let removed = world.get(entity.as_str(), key);
-                if removed.is_none() {
-                    return self.not_found(entity, key);
-                }
-                match world.delete(entity.as_str(), key) {
-                    Ok(()) if self.status == StatusCode::NO_CONTENT => DynamicResponse {
-                        status: Some(self.status),
-                        body: Bytes::new(),
-                        ..DynamicResponse::default()
+                let key_text = entity_key.to_string();
+                let if_match = (self.behaviour.conditional
+                    && !matches!(self.method, http::Method::GET | http::Method::HEAD))
+                .then(|| super::protocol::header(ctx, "if-match"))
+                .flatten();
+                let mut removed: Option<Record> = None;
+                let outcome = store.apply_if(
+                    entity.as_str(),
+                    Mutation::Remove { key: entity_key },
+                    |existing| {
+                        if let Some(named) = if_match {
+                            let held = existing.entity.clone();
+                            let representation = self.wrap_payload(
+                                self.expand_with(&store, &held, existing.clone(), 0),
+                            );
+                            if !super::protocol::matches_tag(
+                                named,
+                                &super::protocol::etag_of(&representation),
+                            ) {
+                                return false;
+                            }
+                        }
+                        if self.status != StatusCode::NO_CONTENT {
+                            removed = Some(existing.clone());
+                        }
+                        true
                     },
-                    Ok(()) => {
-                        let expanded = removed
-                            .map_or(JsonValue::Null, |record| self.expand(entity, record, 0));
+                );
+                match outcome {
+                    Ok(ConditionalWrite::PreconditionFailed) => self.failure(
+                        StatusCode::PRECONDITION_FAILED,
+                        "the representation has moved on since the tag you named",
+                    ),
+                    Ok(ConditionalWrite::Applied(_)) if self.status == StatusCode::NO_CONTENT => {
+                        DynamicResponse {
+                            status: Some(self.status),
+                            body: Bytes::new(),
+                            ..DynamicResponse::default()
+                        }
+                    }
+                    Ok(ConditionalWrite::Applied(_)) => {
+                        let expanded = removed.map_or(JsonValue::Null, |record| {
+                            self.expand_with(&store, entity.as_str(), record, 0)
+                        });
                         self.ok(&self.wrap_payload(expanded))
                     }
-                    Err(error) => self.failure(StatusCode::CONFLICT, &error.to_string()),
+                    Err(crate::FerrimockError::Conflict(why)) => {
+                        self.failure(StatusCode::CONFLICT, &why)
+                    }
+                    Err(_) => self.not_found(entity, &key_text),
                 }
             }
 
@@ -997,17 +1051,38 @@ impl BoundOperation {
             return;
         }
         let now = store.writes();
+        let definition = store.graph().get(entity.as_str());
+        let extract_key = |record: &JsonValue| -> Option<EntityKey> {
+            let fields = record.as_object()?;
+            if let Some(def) = definition {
+                if def.key.len() > 1 {
+                    let mut parts = Vec::with_capacity(def.key.len());
+                    for part in def.key.iter() {
+                        let text = fields.get(part.field.as_str()).and_then(key_text)?;
+                        parts.push(LeanString::from(text.as_str()));
+                    }
+                    return Some(EntityKey::from_parts(parts));
+                }
+                if let Some(field) = def.key.as_single() {
+                    let text = fields.get(field.as_str()).and_then(key_text)?;
+                    return Some(self.world.entity_key(entity.as_str(), &text));
+                }
+            }
+            let text = fields.get("id").and_then(key_text)?;
+            Some(self.world.entity_key(entity.as_str(), &text))
+        };
         let visible = |record: &JsonValue| {
-            record
-                .get("id")
-                .and_then(JsonValue::as_str)
-                .map(|key| self.world.entity_key(entity.as_str(), key))
+            extract_key(record)
                 .and_then(|key| store.created_at(entity.as_str(), &key))
                 .is_none_or(|at| now.saturating_sub(at) > lag)
         };
         let before = page.records.len();
         page.records.retain(visible);
-        page.total = page.total.saturating_sub(before - page.records.len());
+        let dropped_on_page = before.saturating_sub(page.records.len());
+        let total_hidden = store
+            .lag_hidden_count(entity.as_str(), now, lag)
+            .max(dropped_on_page);
+        page.total = page.total.saturating_sub(total_hidden);
     }
 
     /// Where a created record is addressable.
@@ -1157,6 +1232,64 @@ fn typed_value(value: &str, kind: &ScalarKind) -> JsonValue {
         },
         ScalarKind::String | ScalarKind::Id | ScalarKind::Custom(_) => {
             JsonValue::String(value.to_string())
+        }
+    }
+}
+
+/// Stable hash of a request body used to detect `Idempotency-Key` reuse with a
+/// different payload. JSON objects are hashed in sorted-key canonical order so
+/// whitespace and key-order differences do not falsely trigger mismatches.
+fn canonical_body_hash(ctx: &RequestContext) -> u64 {
+    use std::hash::{Hash as _, Hasher as _};
+    let mut hasher = rustc_hash::FxHasher::default();
+    if let Some(json) = &ctx.body_json {
+        hash_canonical_json(json, &mut hasher);
+        return hasher.finish();
+    }
+    if let Some(raw) = ctx.body.as_deref() {
+        if let Ok(parsed) = serde_json::from_str::<JsonValue>(raw) {
+            hash_canonical_json(&parsed, &mut hasher);
+        } else {
+            raw.hash(&mut hasher);
+        }
+    }
+    hasher.finish()
+}
+
+fn hash_canonical_json(value: &JsonValue, hasher: &mut rustc_hash::FxHasher) {
+    use std::hash::Hash as _;
+    match value {
+        JsonValue::Null => 0u8.hash(hasher),
+        JsonValue::Bool(b) => {
+            1u8.hash(hasher);
+            b.hash(hasher);
+        }
+        JsonValue::Number(n) => {
+            2u8.hash(hasher);
+            n.to_string().hash(hasher);
+        }
+        JsonValue::String(s) => {
+            3u8.hash(hasher);
+            s.hash(hasher);
+        }
+        JsonValue::Array(items) => {
+            4u8.hash(hasher);
+            items.len().hash(hasher);
+            for item in items {
+                hash_canonical_json(item, hasher);
+            }
+        }
+        JsonValue::Object(map) => {
+            5u8.hash(hasher);
+            map.len().hash(hasher);
+            let mut keys: Vec<&String> = map.keys().collect();
+            keys.sort_unstable();
+            for key in keys {
+                key.hash(hasher);
+                if let Some(val) = map.get(key) {
+                    hash_canonical_json(val, hasher);
+                }
+            }
         }
     }
 }

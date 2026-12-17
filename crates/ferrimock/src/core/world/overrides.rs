@@ -94,6 +94,11 @@ impl FieldRules {
         }
     }
 
+    /// Iterate over all configured field override rules.
+    pub fn iter(&self) -> impl Iterator<Item = (&RuleKey, &FieldRule)> {
+        self.rules.iter()
+    }
+
     /// The rule for one field, most specific first.
     ///
     /// `User.email` beats `*.email` beats whatever `Money` says, because the

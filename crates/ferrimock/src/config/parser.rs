@@ -60,6 +60,11 @@ pub struct MockCollectionConfig {
     /// Inherited by every mock in this collection unless overridden on the mock.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chaos: Option<super::chaos::ChaosConfig>,
+
+    /// Declarative formal invariants verified over this collection's machines,
+    /// routes, and MCP interactions.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub invariants: Vec<super::invariants::InvariantConfig>,
 }
 
 /// A collection's contribution to the entity world.
@@ -625,6 +630,7 @@ impl MockCollectionConfig {
             world: None,
             machines: None,
             chaos: None,
+            invariants: Vec::new(),
         })
     }
 
@@ -855,6 +861,7 @@ impl Default for MockCollectionConfig {
             world: None,
             machines: None,
             chaos: None,
+            invariants: Vec::new(),
         }
     }
 }

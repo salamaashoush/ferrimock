@@ -80,17 +80,22 @@ impl EventRingBuffer {
         self.entries.push_back((seq, msg));
     }
 
+    /// Return every buffered event strictly after numeric sequence `last_seq`.
+    #[must_use]
+    pub fn events_since(&self, last_seq: u64) -> Vec<(u64, SseMessage)> {
+        self.entries
+            .iter()
+            .filter(|(seq, _)| *seq > last_seq)
+            .cloned()
+            .collect()
+    }
+
     /// Return every buffered event strictly after `last_event_id`.
     #[must_use]
     pub fn events_after(&self, last_event_id: &str) -> Vec<(u64, SseMessage)> {
         let trimmed = last_event_id.trim();
         if let Ok(last_seq) = trimmed.parse::<u64>() {
-            return self
-                .entries
-                .iter()
-                .filter(|(seq, _)| *seq > last_seq)
-                .cloned()
-                .collect();
+            return self.events_since(last_seq);
         }
         if let Some(pos) = self
             .entries
@@ -101,6 +106,15 @@ impl EventRingBuffer {
         }
         Vec::new()
     }
+}
+
+/// Error returned when cancelling an MCP task fails.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum McpTaskCancelError {
+    /// No task exists with the given ID.
+    NotFound,
+    /// Task is already in a terminal state (`Completed`, `Failed`, or `Cancelled`).
+    AlreadyTerminal(McpTaskStatus),
 }
 
 /// Per-session store of MCP 2025-11-25 asynchronous tasks (`tasks/*`).
@@ -131,11 +145,21 @@ impl McpTaskStore {
         out
     }
 
-    pub fn cancel(&self, task_id: &str) -> Option<McpTaskState> {
-        let mut entry = self.tasks.get_mut(task_id)?;
+    /// Cancel a non-terminal task (`Working` or `InputRequired`).
+    ///
+    /// Terminal tasks (`Completed`, `Failed`, `Cancelled`) are immutable and
+    /// return `Err(McpTaskCancelError::AlreadyTerminal(status))`.
+    pub fn cancel(&self, task_id: &str) -> Result<McpTaskState, McpTaskCancelError> {
+        let mut entry = self
+            .tasks
+            .get_mut(task_id)
+            .ok_or(McpTaskCancelError::NotFound)?;
+        if entry.status.is_terminal() {
+            return Err(McpTaskCancelError::AlreadyTerminal(entry.status));
+        }
         entry.status = McpTaskStatus::Cancelled;
         entry.last_updated_at = jiff::Timestamp::now().to_string();
-        Some(entry.value().clone())
+        Ok(entry.value().clone())
     }
 }
 
@@ -150,6 +174,7 @@ pub struct McpSession {
     pub pending_requests: DashMap<String, oneshot::Sender<Value>>,
     pub subscriptions: DashMap<String, ()>,
     pub tasks: McpTaskStore,
+    pub initialized: AtomicBool,
     pub closed: AtomicBool,
     pub close_notify: Notify,
 }
@@ -168,20 +193,40 @@ impl McpSession {
             pending_requests: DashMap::new(),
             subscriptions: DashMap::new(),
             tasks: McpTaskStore::new(),
+            initialized: AtomicBool::new(false),
             closed: AtomicBool::new(false),
             close_notify: Notify::new(),
         }
     }
 
+    /// Whether the client has sent `notifications/initialized` for this session.
+    #[must_use]
+    pub fn is_initialized(&self) -> bool {
+        self.initialized.load(Ordering::Acquire)
+    }
+
+    /// Record that the client completed the `notifications/initialized` handshake.
+    pub fn mark_initialized(&self) {
+        self.initialized.store(true, Ordering::Release);
+    }
+
+    /// Return all buffered SSE events strictly after `last_seq`.
+    #[must_use]
+    pub fn events_since(&self, last_seq: u64) -> Vec<(u64, SseMessage)> {
+        self.event_ring.lock().events_since(last_seq)
+    }
+
     /// Record an event with a monotonic id, store it in the replay ring, and
     /// broadcast it to any live `GET` SSE subscribers.
+    ///
+    /// Holds `event_ring` across ID allocation, ring push, and non-blocking
+    /// broadcast send so sequence IDs are strictly monotonic in both the ring
+    /// and the broadcast channel under concurrent publishers.
     pub fn record_and_broadcast(&self, mut msg: SseMessage) -> SseMessage {
+        let mut ring = self.event_ring.lock();
         let seq = self.next_event_id.fetch_add(1, Ordering::SeqCst) + 1;
         msg.id = Some(seq.to_string());
-        {
-            let mut ring = self.event_ring.lock();
-            ring.push(seq, msg.clone());
-        }
+        ring.push(seq, msg.clone());
         let _ = self.broadcast_tx.send((seq, msg.clone()));
         msg
     }

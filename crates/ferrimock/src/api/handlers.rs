@@ -42,6 +42,7 @@ pub async fn create_mock(
         world: None,
         machines: None,
         chaos: None,
+        invariants: Vec::new(),
     };
 
     let validation_result = Box::pin(validator.validate_config(&mock_collection, None)).await;
@@ -115,6 +116,7 @@ pub async fn update_mock(
         world: None,
         machines: None,
         chaos: None,
+        invariants: Vec::new(),
     };
 
     let validation_result = Box::pin(validator.validate_config(&mock_collection, None)).await;

@@ -1138,11 +1138,18 @@ impl MockValidator {
             return false;
         }
 
-        // A `once` mock is written to be shadowed: it answers, retires, and
-        // hands the request to whatever stands behind it. Reporting that as an
-        // accidental overlap would flag every sequence — including the ones
-        // `mock convert` builds from a recording — as something to go and fix.
-        if mock1.once || mock2.once {
+        // A limited (`once` / `times`) mock that takes precedence over the
+        // other is written to answer N times, retire, and hand off to whatever
+        // stands behind it — that is an intentional sequence (including what
+        // `mock convert` builds from a recording). Conversely, an *unlimited*
+        // mock with higher (or equal-earlier) precedence standing in front of a
+        // limited mock permanently shadows it and MUST still be flagged.
+        let higher_precedence = if mock1.priority >= mock2.priority {
+            mock1
+        } else {
+            mock2
+        };
+        if higher_precedence.effective_times().is_some() {
             return false;
         }
 
@@ -1275,6 +1282,36 @@ impl MockValidator {
                     HostMatcher::ExactOrigin { authority, .. },
                     HostMatcher::Exact(exact),
                 ) => exact.as_str() == crate::types::normalize_host(authority.as_str()).as_ref(),
+                (HostMatcher::Wildcard { suffix }, HostMatcher::Exact(exact))
+                | (HostMatcher::Exact(exact), HostMatcher::Wildcard { suffix }) => {
+                    exact.len() > suffix.len() && exact.ends_with(suffix.as_str())
+                }
+                (
+                    HostMatcher::Wildcard { suffix },
+                    HostMatcher::ExactOrigin { authority, .. },
+                )
+                | (
+                    HostMatcher::ExactOrigin { authority, .. },
+                    HostMatcher::Wildcard { suffix },
+                ) => {
+                    let norm = crate::types::normalize_host(authority.as_str());
+                    norm.len() > suffix.len() && norm.ends_with(suffix.as_str())
+                }
+                (
+                    HostMatcher::Wildcard { suffix: s1 },
+                    HostMatcher::Wildcard { suffix: s2 },
+                ) => s1.ends_with(s2.as_str()) || s2.ends_with(s1.as_str()),
+                (HostMatcher::Exact(exact), HostMatcher::Regex(re))
+                | (HostMatcher::Regex(re), HostMatcher::Exact(exact)) => {
+                    re.is_match(exact.as_str())
+                }
+                (HostMatcher::ExactOrigin { authority, .. }, HostMatcher::Regex(re))
+                | (HostMatcher::Regex(re), HostMatcher::ExactOrigin { authority, .. }) => {
+                    re.is_match(crate::types::normalize_host(authority.as_str()).as_ref())
+                }
+                (HostMatcher::Regex(r1), HostMatcher::Regex(r2)) => {
+                    !MockValidator::regexes_provably_disjoint(r1, r2)
+                }
                 _ => true,
             }
         }
@@ -1355,35 +1392,59 @@ impl MockValidator {
                         }
                     }
 
-                    // Regex vs Regex, Glob vs Glob, href regexes, and other
-                    // complex combinations: conservative approach - assume
-                    // they might overlap (proper static analysis is too
-                    // complex for regex/glob patterns)
-                    (
-                        UrlPattern::Regex(_)
-                        | UrlPattern::HrefRegex(_)
-                        | UrlPattern::Prefix(_)
-                        | UrlPattern::Suffix(_)
-                        | UrlPattern::Glob(_),
-                        UrlPattern::Regex(_) | UrlPattern::HrefRegex(_) | UrlPattern::Glob(_),
-                    )
-                    | (
-                        UrlPattern::Regex(_)
-                        | UrlPattern::HrefRegex(_)
-                        | UrlPattern::Glob(_)
-                        | UrlPattern::Suffix(_),
-                        UrlPattern::Prefix(_),
-                    )
-                    | (
-                        UrlPattern::Regex(_)
-                        | UrlPattern::HrefRegex(_)
-                        | UrlPattern::Glob(_)
-                        | UrlPattern::Prefix(_),
-                        UrlPattern::Suffix(_),
-                    )
-                    | (UrlPattern::Exact(_), UrlPattern::HrefRegex(_))
-                    | (UrlPattern::HrefRegex(_), UrlPattern::Exact(_)) => {
-                        // Conservative: assume overlap for complex pattern combinations
+                    // Regex vs Regex: use HIR anchored literal prefix and
+                    // single-segment path analysis so distinct Express routes
+                    // (e.g. `^/users/[^/]+$` vs `^/posts/[^/]+$`) do not emit
+                    // false overlap warnings.
+                    (UrlPattern::Regex(r1), UrlPattern::Regex(r2)) => {
+                        if !Self::regexes_provably_disjoint(r1, r2) {
+                            return true;
+                        }
+                    }
+
+                    // Regex vs Prefix: disjoint if anchored literal prefix conflicts
+                    (UrlPattern::Regex(re), UrlPattern::Prefix(prefix))
+                    | (UrlPattern::Prefix(prefix), UrlPattern::Regex(re)) => {
+                        let disjoint = Self::anchored_literal_prefix(re.as_str())
+                            .is_some_and(|rp| !rp.starts_with(prefix) && !prefix.starts_with(&rp));
+                        if !disjoint {
+                            return true;
+                        }
+                    }
+
+                    // Glob vs Glob: disjoint if static literal prefixes conflict
+                    (UrlPattern::Glob(g1), UrlPattern::Glob(g2)) => {
+                        let p1 = Self::glob_literal_prefix(g1);
+                        let p2 = Self::glob_literal_prefix(g2);
+                        if p1.starts_with(p2) || p2.starts_with(p1) {
+                            return true;
+                        }
+                    }
+
+                    // Glob vs Prefix: disjoint if static literal prefixes conflict
+                    (UrlPattern::Glob(g), UrlPattern::Prefix(p))
+                    | (UrlPattern::Prefix(p), UrlPattern::Glob(g)) => {
+                        let gp = Self::glob_literal_prefix(g);
+                        if gp.starts_with(p.as_str()) || p.starts_with(gp) {
+                            return true;
+                        }
+                    }
+
+                    // Glob vs Regex: disjoint if static literal prefixes conflict
+                    (UrlPattern::Glob(g), UrlPattern::Regex(re))
+                    | (UrlPattern::Regex(re), UrlPattern::Glob(g)) => {
+                        let gp = Self::glob_literal_prefix(g);
+                        let disjoint = Self::anchored_literal_prefix(re.as_str())
+                            .is_some_and(|rp| !gp.starts_with(&rp) && !rp.starts_with(gp));
+                        if !disjoint {
+                            return true;
+                        }
+                    }
+
+                    // Remaining complex combinations (HrefRegex, Suffix mixes):
+                    // conservative approach — assume they might overlap.
+                    (UrlPattern::HrefRegex(_) | UrlPattern::Suffix(_), _)
+                    | (_, UrlPattern::HrefRegex(_) | UrlPattern::Suffix(_)) => {
                         return true;
                     }
                 }
@@ -1467,15 +1528,49 @@ impl MockValidator {
         {
             return true;
         }
-        // Disjoint argument values for the same key
+        // Disjoint argument values for the same key (respecting `"~<regex>"` values)
         for (k, v1) in &m1.arguments {
             if let Some(v2) = m2.arguments.get(k)
-                && v1 != v2
+                && Self::mcp_values_discriminate(v1, v2)
+            {
+                return true;
+            }
+        }
+        // Disjoint params values for the same key
+        for (k, v1) in &m1.params {
+            if let Some(v2) = m2.params.get(k)
+                && Self::mcp_values_discriminate(v1, v2)
             {
                 return true;
             }
         }
         false
+    }
+
+    /// Check if two MCP argument/param expectation values are provably disjoint,
+    /// properly handling `"~<regex>"` string patterns.
+    fn mcp_values_discriminate(v1: &serde_json::Value, v2: &serde_json::Value) -> bool {
+        if v1 == v2 {
+            return false;
+        }
+        let re1 = v1.as_str().and_then(|s| s.strip_prefix('~'));
+        let re2 = v2.as_str().and_then(|s| s.strip_prefix('~'));
+        match (re1, re2) {
+            (Some(p1), Some(p2)) => match (Regex::new(p1), Regex::new(p2)) {
+                (Ok(r1), Ok(r2)) => Self::regexes_provably_disjoint(&r1, &r2),
+                _ => false,
+            },
+            (Some(pat), None) => match v2.as_str() {
+                Some(exact) => Regex::new(pat).is_ok_and(|re| !re.is_match(exact)),
+                // `~regex` only matches JSON strings, never numbers/bools/objects/arrays/null
+                None => true,
+            },
+            (None, Some(pat)) => match v1.as_str() {
+                Some(exact) => Regex::new(pat).is_ok_and(|re| !re.is_match(exact)),
+                None => true,
+            },
+            (None, None) => true,
+        }
     }
 
     /// Check if two AI matchers are provably disjoint.
@@ -1558,25 +1653,65 @@ impl MockValidator {
         false
     }
 
-    /// Check if two body matchers are guaranteed to match different requests
+    /// Check if two body matchers are guaranteed to match different requests.
     fn body_matchers_discriminate(
         body1: &crate::types::BodyMatcher,
         body2: &crate::types::BodyMatcher,
     ) -> bool {
         use crate::engine::types::BodyMatcher;
-        // JSONPath matchers on different paths discriminate
-        if let (BodyMatcher::JsonPath { path: p1, .. }, BodyMatcher::JsonPath { path: p2, .. }) =
-            (body1, body2)
-            && p1 != p2
-        {
-            return true;
+
+        fn flatten<'a>(m: &'a BodyMatcher, out: &mut Vec<&'a BodyMatcher>) {
+            match m {
+                BodyMatcher::All(list) => {
+                    for item in list {
+                        flatten(item, out);
+                    }
+                }
+                other => out.push(other),
+            }
         }
-        // Same path but different expected values
-        // We can't easily compare values here without runtime context,
-        // but different paths are a clear discriminator
-        // Different matcher types (contains vs jsonpath vs regex) are different enough
-        // to likely not overlap, but we can't guarantee it statically
-        false
+
+        fn normalize_path(path: &str) -> &str {
+            path.strip_prefix("$.")
+                .or_else(|| path.strip_prefix('$'))
+                .unwrap_or(path)
+        }
+
+        fn leaves_discriminate(a: &BodyMatcher, b: &BodyMatcher) -> bool {
+            match (a, b) {
+                // Same JSONPath with incompatible exact values discriminates;
+                // different JSONPaths (`$.role == "admin"` vs `$.tier == "pro"`)
+                // can both match the same JSON object and do NOT discriminate.
+                (
+                    BodyMatcher::JsonPath {
+                        path: p1,
+                        value: v1,
+                    },
+                    BodyMatcher::JsonPath {
+                        path: p2,
+                        value: v2,
+                    },
+                ) => normalize_path(p1) == normalize_path(p2) && v1 != v2,
+                (BodyMatcher::JsonEquals(v1), BodyMatcher::JsonEquals(v2)) => v1 != v2,
+                (BodyMatcher::JsonEquals(doc), BodyMatcher::JsonPath { path, value })
+                | (BodyMatcher::JsonPath { path, value }, BodyMatcher::JsonEquals(doc)) => {
+                    crate::types::json_path_lookup(doc, path) != Some(value)
+                }
+                (BodyMatcher::Regex(r1), BodyMatcher::Regex(r2)) => {
+                    MockValidator::regexes_provably_disjoint(r1, r2)
+                }
+                _ => false,
+            }
+        }
+
+        let mut list1 = Vec::new();
+        let mut list2 = Vec::new();
+        flatten(body1, &mut list1);
+        flatten(body2, &mut list2);
+
+        list1
+            .iter()
+            .any(|a| list2.iter().any(|b| leaves_discriminate(a, b)))
     }
 
     /// Check if header matchers guarantee different requests
@@ -1585,31 +1720,39 @@ impl MockValidator {
         headers1: &[crate::types::HeaderMatcher],
         headers2: &[crate::types::HeaderMatcher],
     ) -> bool {
-        // If one mock requires a header that the other doesn't mention, they could still both match
-        // the same request. But if they require the SAME header with DIFFERENT exact values, they
-        // discriminate.
+        use crate::types::HeaderMatchPattern;
         for h1 in headers1 {
             for h2 in headers2 {
                 if h1.name == h2.name {
                     match (&h1.pattern, &h2.pattern) {
-                        (
-                            crate::types::HeaderMatchPattern::Exact(v1),
-                            crate::types::HeaderMatchPattern::Exact(v2),
-                        ) if v1 != v2 => {
+                        (HeaderMatchPattern::Exact(v1), HeaderMatchPattern::Exact(v2))
+                            if v1 != v2 =>
+                        {
                             return true;
                         }
                         (
-                            crate::types::HeaderMatchPattern::Exact(_),
-                            crate::types::HeaderMatchPattern::Exact(_),
-                        ) => {}
-                        (
-                            crate::types::HeaderMatchPattern::Present,
-                            crate::types::HeaderMatchPattern::Absent,
+                            HeaderMatchPattern::Exact(_)
+                            | HeaderMatchPattern::Regex(_)
+                            | HeaderMatchPattern::Present,
+                            HeaderMatchPattern::Absent,
                         )
                         | (
-                            crate::types::HeaderMatchPattern::Absent,
-                            crate::types::HeaderMatchPattern::Present,
+                            HeaderMatchPattern::Absent,
+                            HeaderMatchPattern::Exact(_)
+                            | HeaderMatchPattern::Regex(_)
+                            | HeaderMatchPattern::Present,
                         ) => {
+                            return true;
+                        }
+                        (HeaderMatchPattern::Exact(v), HeaderMatchPattern::Regex(re))
+                        | (HeaderMatchPattern::Regex(re), HeaderMatchPattern::Exact(v))
+                            if !re.is_match(v) =>
+                        {
+                            return true;
+                        }
+                        (HeaderMatchPattern::Regex(r1), HeaderMatchPattern::Regex(r2))
+                            if Self::regexes_provably_disjoint(r1, r2) =>
+                        {
                             return true;
                         }
                         _ => {}
@@ -1626,28 +1769,39 @@ impl MockValidator {
         queries1: &[crate::types::QueryMatcher],
         queries2: &[crate::types::QueryMatcher],
     ) -> bool {
+        use crate::types::QueryMatchPattern;
         for q1 in queries1 {
             for q2 in queries2 {
                 if q1.name == q2.name {
                     match (&q1.pattern, &q2.pattern) {
-                        (
-                            crate::types::QueryMatchPattern::Exact(v1),
-                            crate::types::QueryMatchPattern::Exact(v2),
-                        ) if v1 != v2 => {
+                        (QueryMatchPattern::Exact(v1), QueryMatchPattern::Exact(v2))
+                            if v1 != v2 =>
+                        {
                             return true;
                         }
                         (
-                            crate::types::QueryMatchPattern::Exact(_),
-                            crate::types::QueryMatchPattern::Exact(_),
-                        ) => {}
-                        (
-                            crate::types::QueryMatchPattern::Present,
-                            crate::types::QueryMatchPattern::Absent,
+                            QueryMatchPattern::Exact(_)
+                            | QueryMatchPattern::Regex(_)
+                            | QueryMatchPattern::Present,
+                            QueryMatchPattern::Absent,
                         )
                         | (
-                            crate::types::QueryMatchPattern::Absent,
-                            crate::types::QueryMatchPattern::Present,
+                            QueryMatchPattern::Absent,
+                            QueryMatchPattern::Exact(_)
+                            | QueryMatchPattern::Regex(_)
+                            | QueryMatchPattern::Present,
                         ) => {
+                            return true;
+                        }
+                        (QueryMatchPattern::Exact(v), QueryMatchPattern::Regex(re))
+                        | (QueryMatchPattern::Regex(re), QueryMatchPattern::Exact(v))
+                            if !re.is_match(v) =>
+                        {
+                            return true;
+                        }
+                        (QueryMatchPattern::Regex(r1), QueryMatchPattern::Regex(r2))
+                            if Self::regexes_provably_disjoint(r1, r2) =>
+                        {
                             return true;
                         }
                         _ => {}
@@ -1655,6 +1809,169 @@ impl MockValidator {
                 }
             }
         }
+        false
+    }
+
+    /// Extract the static literal prefix before any glob metacharacter.
+    fn glob_literal_prefix(glob: &globset::GlobMatcher) -> &str {
+        let raw = glob.glob().glob();
+        let end = raw
+            .find(['*', '?', '[', ']', '{', '}', '\\'])
+            .unwrap_or(raw.len());
+        raw.get(..end).unwrap_or("")
+    }
+
+    /// Extract a guaranteed literal prefix from a start-anchored (`^` / `\A`
+    /// without multiline) regex using `regex_syntax::hir::Hir`.
+    fn anchored_literal_prefix(pattern: &str) -> Option<String> {
+        use regex_syntax::hir::{Hir, HirKind, Look};
+
+        fn flatten<'a>(hir: &'a Hir, out: &mut Vec<&'a Hir>) {
+            match hir.kind() {
+                HirKind::Concat(items) => {
+                    for item in items {
+                        flatten(item, out);
+                    }
+                }
+                HirKind::Capture(cap) => flatten(&cap.sub, out),
+                _ => out.push(hir),
+            }
+        }
+
+        let hir = regex_syntax::Parser::new().parse(pattern).ok()?;
+        let mut tokens = Vec::new();
+        flatten(&hir, &mut tokens);
+
+        let first = tokens.first()?;
+        if !matches!(first.kind(), HirKind::Look(Look::Start)) {
+            return None;
+        }
+
+        let mut bytes = Vec::new();
+        for token in tokens.iter().skip(1) {
+            match token.kind() {
+                HirKind::Literal(lit) => bytes.extend_from_slice(&lit.0),
+                HirKind::Empty => {}
+                _ => break,
+            }
+        }
+        if bytes.is_empty() {
+            return None;
+        }
+        String::from_utf8(bytes).ok()
+    }
+
+    /// Parse a start-and-end anchored single-segment path regex into literal and
+    /// slash-forbidding dynamic segments. Returns `None` if any token could
+    /// span across `/` or match variable segment counts.
+    fn anchored_path_segments(pattern: &str) -> Option<Vec<Option<String>>> {
+        use regex_syntax::hir::{Class, Hir, HirKind, Look};
+
+        fn flatten<'a>(hir: &'a Hir, out: &mut Vec<&'a Hir>) {
+            match hir.kind() {
+                HirKind::Concat(items) => {
+                    for item in items {
+                        flatten(item, out);
+                    }
+                }
+                HirKind::Capture(cap) => flatten(&cap.sub, out),
+                _ => out.push(hir),
+            }
+        }
+
+        fn class_forbids_slash(class: &Class) -> bool {
+            match class {
+                Class::Unicode(u) => !u.iter().any(|r| r.start() <= '/' && '/' <= r.end()),
+                Class::Bytes(b) => !b.iter().any(|r| r.start() <= b'/' && b'/' <= r.end()),
+            }
+        }
+
+        fn forbids_slash(hir: &Hir) -> bool {
+            match hir.kind() {
+                HirKind::Empty => true,
+                HirKind::Literal(lit) => !lit.0.contains(&b'/'),
+                HirKind::Class(class) => class_forbids_slash(class),
+                HirKind::Capture(cap) => forbids_slash(&cap.sub),
+                HirKind::Repetition(rep) => forbids_slash(&rep.sub),
+                HirKind::Concat(items) | HirKind::Alternation(items) => {
+                    items.iter().all(forbids_slash)
+                }
+                HirKind::Look(_) => false,
+            }
+        }
+
+        let hir = regex_syntax::Parser::new().parse(pattern).ok()?;
+        let mut tokens = Vec::new();
+        flatten(&hir, &mut tokens);
+
+        let first = tokens.first()?;
+        let last = tokens.last()?;
+        if !matches!(first.kind(), HirKind::Look(Look::Start))
+            || !matches!(last.kind(), HirKind::Look(Look::End))
+            || tokens.len() < 2
+        {
+            return None;
+        }
+
+        let inner = tokens.get(1..tokens.len() - 1)?;
+        // Split into `/`-delimited segments: `Some(s)` = exact literal segment,
+        // `None` = dynamic single-segment matcher guaranteed not to cross `/`.
+        let mut segments: Vec<Option<String>> = vec![Some(String::new())];
+        for token in inner {
+            match token.kind() {
+                HirKind::Empty => {}
+                HirKind::Literal(lit) => {
+                    let s = std::str::from_utf8(&lit.0).ok()?;
+                    for (idx, part) in s.split('/').enumerate() {
+                        if idx > 0 {
+                            segments.push(Some(String::new()));
+                        }
+                        if !part.is_empty()
+                            && let Some(Some(buf)) = segments.last_mut()
+                        {
+                            buf.push_str(part);
+                        }
+                    }
+                }
+                _ if forbids_slash(token) => {
+                    if let Some(cur) = segments.last_mut() {
+                        *cur = None;
+                    }
+                }
+                _ => return None,
+            }
+        }
+        Some(segments)
+    }
+
+    /// Sound static disjointness test for two regular expressions: returns
+    /// `true` ONLY when no string can match both `r1` and `r2`.
+    fn regexes_provably_disjoint(r1: &Regex, r2: &Regex) -> bool {
+        if let (Some(p1), Some(p2)) = (
+            Self::anchored_literal_prefix(r1.as_str()),
+            Self::anchored_literal_prefix(r2.as_str()),
+        ) && !p1.starts_with(&p2)
+            && !p2.starts_with(&p1)
+        {
+            return true;
+        }
+
+        if let (Some(segs1), Some(segs2)) = (
+            Self::anchored_path_segments(r1.as_str()),
+            Self::anchored_path_segments(r2.as_str()),
+        ) {
+            if segs1.len() != segs2.len() {
+                return true;
+            }
+            for (s1, s2) in segs1.iter().zip(segs2.iter()) {
+                if let (Some(a), Some(b)) = (s1, s2)
+                    && a != b
+                {
+                    return true;
+                }
+            }
+        }
+
         false
     }
 }
