@@ -19,11 +19,13 @@ napi-derive = { version = "3", default-features = false, features = ["type-def"]
 # mock files run on V8 via ferrimock's loader — embedding QuickJS in
 # the addon would double-load them on a slower engine.
 ferrimock = { path = "../ferrimock", default-features = false, features = ["engine", "fake-media", "graphql", "spec", "server"] }
+ferrimock-verify = { version = "0.11.0", path = "../ferrimock-verify" }
 
 # Async runtime
 tokio = { workspace = true }
 
 # Serialization
+serde = { workspace = true }
 serde_json = { workspace = true }
 
 # HTTP types

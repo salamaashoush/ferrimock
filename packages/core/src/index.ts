@@ -111,8 +111,25 @@ export type {
 } from "./sse.js";
 export type { EventSourceLike } from "./event-source.js";
 
+// Formal verification types
+export type {
+  CheckCategory,
+  CheckFinding,
+  CheckOptions,
+  CheckReport,
+  CheckSeverity,
+  CheckSummaryCounts,
+  CheckVerdict,
+  ConcreteRequest,
+  Counterexample,
+  ReproFormat,
+  ServiceCheckOptions,
+  TraceStep,
+} from "./check.js";
+
 // Ferrimock-native surface (fake data, entity world, embedded server, services)
-export { fake, FerrimockServer, services, world } from "@ferrimock/node";
+export { fake, FerrimockServer, world } from "@ferrimock/node";
+export { services } from "./services.js";
 
 export type {
   RequestHandler,

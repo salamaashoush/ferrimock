@@ -21,6 +21,7 @@ export const {
   WebSocketClientHandle,
   WebSocketServerHandle,
   services,
+  checkMocks,
   parseConfigFile,
   parseConfigString,
   discoverConfigFile,

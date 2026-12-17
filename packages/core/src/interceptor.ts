@@ -29,6 +29,7 @@ import {
   storeResponseCookies,
 } from "./cookie-store.js";
 import { LifecycleEvents } from "./events.js";
+import type { CheckOptions, CheckReport } from "./check.js";
 
 export interface MatchedResult {
   status: number;
@@ -1347,6 +1348,16 @@ export class FerrimockInterceptor {
       return this.server.verify(id, expected);
     }
     return this.server.verifyExpectation(id, expected);
+  }
+
+  /**
+   * Run formal verification over all registered mocks, specs, and state machines.
+   *
+   * Distinct from `verify(id, expected)`, which asserts runtime call counts.
+   */
+  check(options?: CheckOptions): CheckReport {
+    const json = this.server.check(options ? JSON.stringify(options) : null);
+    return JSON.parse(json) as CheckReport;
   }
 
   /** Enable per-request call tracking for a specific mock ID. */

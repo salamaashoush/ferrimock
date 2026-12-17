@@ -7,6 +7,8 @@
 //! and aliases. Nothing in this module depends on clap, and the clap types in
 //! [`crate::commands`] are one caller among others.
 
+pub mod check;
+
 pub use crate::commands::consolidate::{ConsolidateArgs, consolidate_mocks};
 pub use crate::commands::convert::{ConvertHarOptions, convert_har, format_for};
 pub use crate::commands::export::export_to_har;

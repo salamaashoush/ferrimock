@@ -77,6 +77,9 @@ pub struct FerrimockServer {
     /// `PatchUpstream` adapters (e.g. `@ferrimock/playwright`).
     pending_patches: Arc<Mutex<FxHashMap<String, PendingResponsePatch>>>,
     patch_counter: Arc<std::sync::atomic::AtomicU64>,
+    /// Tracks whether this server instance loaded declarative files (which may
+    /// register schemas/machines/world state on the process-global singletons).
+    has_loaded_files: Arc<std::sync::atomic::AtomicBool>,
 }
 
 #[napi]
@@ -100,6 +103,7 @@ impl FerrimockServer {
             port: Arc::new(std::sync::atomic::AtomicU16::new(0)),
             pending_patches: Arc::new(Mutex::new(FxHashMap::default())),
             patch_counter: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            has_loaded_files: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
     }
 
@@ -298,6 +302,8 @@ impl FerrimockServer {
             .load_from_directory_with(&dir_path, options)
             .await
             .map_err(|e| Error::from_reason(format!("Failed to load mocks: {e}")))?;
+        self.has_loaded_files
+            .store(true, std::sync::atomic::Ordering::Release);
         self.matcher.clear_cache();
         #[allow(clippy::cast_possible_truncation)]
         Ok(count as u32)
@@ -336,6 +342,8 @@ impl FerrimockServer {
                 .map_err(|e| Error::from_reason(format!("Failed to load mock file: {e}")))?
         };
 
+        self.has_loaded_files
+            .store(true, std::sync::atomic::Ordering::Release);
         self.matcher.clear_cache();
         #[allow(clippy::cast_possible_truncation)]
         Ok(count as u32)
@@ -597,6 +605,18 @@ impl FerrimockServer {
             )
             .map_err(|e| Error::from_reason(e.to_string()))?;
         Ok(u32::try_from(actual).unwrap_or(u32::MAX))
+    }
+
+    /// Run formal verification over this server's registered mocks, specs, and state machines.
+    ///
+    /// Distinct from `verify(id, expected)` (which checks runtime call counts).
+    /// Accepts an optional JSON-serialized options object and returns a JSON-serialized `CheckReport`.
+    #[napi]
+    pub fn check(&self, options_json: Option<String>) -> Result<String> {
+        let include_global_state = self
+            .has_loaded_files
+            .load(std::sync::atomic::Ordering::Acquire);
+        crate::verify::check_registry(&self.registry, include_global_state, options_json)
     }
 
     /// Assert that `id` satisfied an expectation (`exactly`, `atLeast`, `atMost`, or `never`).

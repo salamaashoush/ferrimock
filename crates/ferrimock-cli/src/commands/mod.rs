@@ -1,5 +1,6 @@
 //! Ferrimock CLI commands: mock management and fake data generation.
 
+pub mod check;
 pub(crate) mod consolidate;
 pub(crate) mod convert;
 pub(crate) mod create;
@@ -21,6 +22,8 @@ pub(crate) mod validate;
 pub(crate) mod wizard;
 pub mod world;
 
+// Re-export the check command type
+pub use check::CheckCommand;
 // Re-export the diff command type
 pub use diff::DiffCommand;
 // Re-export the mock command entry point

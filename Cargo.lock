@@ -3955,6 +3955,7 @@ dependencies = [
  "comfy-table",
  "dirs 7.0.0",
  "ferrimock",
+ "ferrimock-verify",
  "har",
  "indicatif",
  "jiff 1.1.1",
@@ -3995,6 +3996,7 @@ dependencies = [
  "axum",
  "bytes",
  "ferrimock",
+ "ferrimock-verify",
  "http",
  "napi",
  "napi-build",
@@ -4002,10 +4004,43 @@ dependencies = [
  "parking_lot 0.13.0",
  "regex",
  "rustc-hash 2.1.5",
+ "serde",
  "serde_json",
  "smallvec",
  "tokio",
  "urlencoding",
+]
+
+[[package]]
+name = "ferrimock-verify"
+version = "0.11.0"
+dependencies = [
+ "async-graphql-parser",
+ "axum",
+ "bytes",
+ "ferrimock",
+ "futures",
+ "globset",
+ "har",
+ "http",
+ "jiff 1.1.1",
+ "lean_string",
+ "regex",
+ "regex-syntax",
+ "reqwest",
+ "rustc-hash 2.1.5",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "smallvec",
+ "tempfile",
+ "tera",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "url",
+ "urlencoding",
+ "uuid",
 ]
 
 [[package]]

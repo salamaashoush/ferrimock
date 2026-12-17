@@ -1,0 +1,42 @@
+[package]
+name = "ferrimock-verify"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Pure-Rust formal verification, symbolic automata, and contract soundness proofs for ferrimock"
+
+[dependencies]
+ferrimock = { version = "0.11.0", path = "../ferrimock", default-features = false, features = ["engine", "spec", "mcp", "graphql", "har"] }
+async-graphql-parser = { workspace = true }
+bytes = { workspace = true }
+futures = { workspace = true }
+globset = { workspace = true }
+har = { workspace = true }
+http = { workspace = true }
+jiff = { workspace = true }
+lean_string = { workspace = true }
+regex = { workspace = true }
+regex-syntax = { workspace = true }
+reqwest = { workspace = true }
+rustc-hash = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+serde_yaml_ng = { workspace = true }
+smallvec = { workspace = true }
+tera = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "process", "io-util", "time", "sync"] }
+tracing = { workspace = true }
+url = { workspace = true }
+urlencoding = { workspace = true }
+uuid = { workspace = true }
+
+[dev-dependencies]
+axum = { workspace = true }
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

@@ -598,6 +598,7 @@ module.exports.RequestInfo = nativeBinding.RequestInfo
 module.exports.SseClientHandle = nativeBinding.SseClientHandle
 module.exports.WebSocketClientHandle = nativeBinding.WebSocketClientHandle
 module.exports.WebSocketServerHandle = nativeBinding.WebSocketServerHandle
+module.exports.checkMocks = nativeBinding.checkMocks
 module.exports.discoverConfigFile = nativeBinding.discoverConfigFile
 module.exports.parseConfigFile = nativeBinding.parseConfigFile
 module.exports.parseConfigString = nativeBinding.parseConfigString

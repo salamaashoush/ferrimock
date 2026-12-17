@@ -11,4 +11,4 @@ pub mod ops;
 
 // Re-export the command entry points and types for convenience
 pub use commands::fake;
-pub use commands::{FakeCommand, MockCommand, execute};
+pub use commands::{CheckCommand, FakeCommand, MockCommand, execute};

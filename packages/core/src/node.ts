@@ -30,6 +30,22 @@ import {
   type VerifyExpectation,
 } from "./interceptor.js";
 import type { LifecycleEvents } from "./events.js";
+import type { CheckOptions, CheckReport } from "./check.js";
+
+export type {
+  CheckCategory,
+  CheckFinding,
+  CheckOptions,
+  CheckReport,
+  CheckSeverity,
+  CheckSummaryCounts,
+  CheckVerdict,
+  ConcreteRequest,
+  Counterexample,
+  ReproFormat,
+  ServiceCheckOptions,
+  TraceStep,
+} from "./check.js";
 
 export interface ListenOptions {
   onUnhandledRequest?: UnhandledRequestStrategy;
@@ -39,6 +55,9 @@ export interface SetupServerApi {
   listen(options?: ListenOptions): void;
   close(): void;
   use(...handlers: AnyHandler[]): void;
+  addMock(config: Record<string, unknown>): Promise<string>;
+  loadMocks(dir: string): Promise<number>;
+  loadMockFile(file: string): Promise<number>;
   resetHandlers(...nextHandlers: AnyHandler[]): void;
   restoreHandlers(): void;
   listHandlers(): ListedHandler[];
@@ -50,6 +69,7 @@ export interface SetupServerApi {
   setTrackUnmatched(enabled: boolean): void;
   resetUnmatched(): void;
   verify(id: string, expected: number | VerifyExpectation): number;
+  check(options?: CheckOptions): CheckReport;
   enableCallTracking(id: string, maxCalls?: number): void;
   disableCallTracking(id: string): void;
   calls(id: string): MockCallInfo[];
@@ -96,6 +116,15 @@ export function setupServer(...handlers: AnyHandler[]): SetupServerApi {
     use(...runtimeHandlers: AnyHandler[]): void {
       interceptor.use(...runtimeHandlers);
     },
+    addMock(config: Record<string, unknown>): Promise<string> {
+      return interceptor.addMock(config);
+    },
+    loadMocks(dir: string): Promise<number> {
+      return interceptor.loadMocks(dir);
+    },
+    loadMockFile(file: string): Promise<number> {
+      return interceptor.loadMockFile(file);
+    },
     resetHandlers(...nextHandlers: AnyHandler[]): void {
       interceptor.resetHandlers(...nextHandlers);
     },
@@ -128,6 +157,9 @@ export function setupServer(...handlers: AnyHandler[]): SetupServerApi {
     },
     verify(id: string, expected: number | VerifyExpectation) {
       return interceptor.verify(id, expected);
+    },
+    check(options?: CheckOptions): CheckReport {
+      return interceptor.check(options);
     },
     enableCallTracking(id: string, maxCalls?: number) {
       interceptor.enableCallTracking(id, maxCalls);

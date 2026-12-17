@@ -4,6 +4,7 @@ members = [
   "crates/ferrimock-cli",
   "crates/ferrimock-ml",
   "crates/ferrimock-napi",
+  "crates/ferrimock-verify",
 ]
 
 resolver = "2"

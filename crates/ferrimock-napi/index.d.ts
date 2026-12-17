@@ -215,6 +215,13 @@ export declare class FerrimockServer {
   /** Assert that `id` served `expected` requests (exact count). Throws on mismatch. */
   verify(id: string, expected: number): number
   /**
+   * Run formal verification over this server's registered mocks, specs, and state machines.
+   *
+   * Distinct from `verify(id, expected)` (which checks runtime call counts).
+   * Accepts an optional JSON-serialized options object and returns a JSON-serialized `CheckReport`.
+   */
+  check(optionsJson?: string | undefined | null): string
+  /**
    * Assert that `id` satisfied an expectation (`exactly`, `atLeast`, `atMost`, or `never`).
    * Throws on mismatch.
    */
@@ -480,6 +487,13 @@ export interface AiToolResultJs {
   callId?: string
   content: string
 }
+
+/**
+ * Formally verify declarative mock directories/files or offline HAR traces.
+ *
+ * Accepts a JSON-serialized options object and returns a JSON-serialized `CheckReport`.
+ */
+export declare function checkMocks(optionsJson: string): Promise<string>
 
 /**
  * Auto-discover a ferrimock config file in the given directory.
