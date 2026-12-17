@@ -33,6 +33,8 @@ fn mock(id: &str, path: &str, source_file: Option<&str>) -> MockDefinition {
             query_matchers: smallvec![],
             body_matcher: None,
             graphql_matcher: None,
+            mcp_matcher: None,
+            ai_matcher: None,
         },
         response: ResponseGenerator::new(StatusCode::OK, BodySource::inline("{}")),
         vars: None,

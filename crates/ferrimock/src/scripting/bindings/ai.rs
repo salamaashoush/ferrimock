@@ -1,9 +1,9 @@
-//! QuickJS host helpers for 2026 AI / LLM / MCP mock scripts: `ai.*` and `mcp.*`.
+//! QuickJS host helpers for AI / LLM mock scripts (`ai.*`).
 //!
 //! Installed onto `globalThis` so scripted handlers (`http.post(...)`, `sse(...)`)
 //! can build wire-accurate OpenAI Chat, OpenAI Responses, Anthropic Messages,
-//! Google Gemini, and MCP Streamable HTTP payloads and deterministic cadence
-//! schedules without hand-assembling JSON envelopes.
+//! and Google Gemini payloads and deterministic cadence schedules without
+//! hand-assembling JSON envelopes.
 
 // rquickjs `Func` targets must take FromJs params owned and the injected `Ctx`
 // by value.
@@ -18,7 +18,6 @@ use serde_json::{Value as JsonValue, json};
 use crate::ai::cadence::{
     ChunkBy, DEFAULT_CADENCE_SEED, TokenCadence, chunk_string_chars, estimate_token_count,
 };
-use crate::config::ai::McpAuthConfig;
 
 fn throw(message: impl std::fmt::Display) -> rquickjs::Error {
     rquickjs::Error::new_from_js_message("ferrimock", "Error", message.to_string())
@@ -488,128 +487,6 @@ fn ai_gemini_frames<'js>(ctx: Ctx<'js>, options: Opt<Value<'js>>) -> rquickjs::R
     to_js(&ctx, &JsonValue::Array(frames))
 }
 
-// ---------------------------------------------------------------------------
-// MCP QuickJS helpers (`globalThis.mcp`)
-// ---------------------------------------------------------------------------
-
-fn mcp_result<'js>(ctx: Ctx<'js>, id: Value<'js>, result: Value<'js>) -> rquickjs::Result<Value<'js>> {
-    let id_json: JsonValue = ferrijs_serde::from_value(id).map_err(throw)?;
-    let res_json: JsonValue = ferrijs_serde::from_value(result).map_err(throw)?;
-    to_js(
-        &ctx,
-        &json!({
-            "jsonrpc": "2.0",
-            "id": id_json,
-            "result": res_json,
-        }),
-    )
-}
-
-fn mcp_error<'js>(
-    ctx: Ctx<'js>,
-    id: Value<'js>,
-    code: i64,
-    message: String,
-    data: Opt<Value<'js>>,
-) -> rquickjs::Result<Value<'js>> {
-    let id_json: JsonValue = ferrijs_serde::from_value(id).map_err(throw)?;
-    let mut err = serde_json::Map::new();
-    err.insert("code".to_string(), json!(code));
-    err.insert("message".to_string(), json!(message));
-    if let Some(d) = data.0.filter(|v| !v.is_undefined() && !v.is_null()) {
-        let d_json: JsonValue = ferrijs_serde::from_value(d).map_err(throw)?;
-        err.insert("data".to_string(), d_json);
-    }
-    to_js(
-        &ctx,
-        &json!({
-            "jsonrpc": "2.0",
-            "id": id_json,
-            "error": JsonValue::Object(err),
-        }),
-    )
-}
-
-fn mcp_progress<'js>(
-    ctx: Ctx<'js>,
-    progress_token: Value<'js>,
-    progress: f64,
-    total: Opt<f64>,
-    message: Opt<String>,
-) -> rquickjs::Result<Value<'js>> {
-    let token_json: JsonValue = ferrijs_serde::from_value(progress_token).map_err(throw)?;
-    let mut params = serde_json::Map::new();
-    params.insert("progressToken".to_string(), token_json);
-    params.insert("progress".to_string(), json!(progress));
-    if let Some(t) = total.0 {
-        params.insert("total".to_string(), json!(t));
-    }
-    if let Some(m) = message.0 {
-        params.insert("message".to_string(), json!(m));
-    }
-    to_js(
-        &ctx,
-        &json!({
-            "jsonrpc": "2.0",
-            "method": "notifications/progress",
-            "params": JsonValue::Object(params),
-        }),
-    )
-}
-
-fn mcp_tool_result<'js>(
-    ctx: Ctx<'js>,
-    content_or_text: Value<'js>,
-    structured_content: Opt<Value<'js>>,
-    is_error: Opt<bool>,
-) -> rquickjs::Result<Value<'js>> {
-    let content_json: JsonValue = ferrijs_serde::from_value(content_or_text).map_err(throw)?;
-    let content = match content_json {
-        JsonValue::String(text) => json!([{ "type": "text", "text": text }]),
-        JsonValue::Array(blocks) => JsonValue::Array(blocks),
-        other => json!([{ "type": "text", "text": other.to_string() }]),
-    };
-
-    let mut out = serde_json::Map::new();
-    out.insert("content".to_string(), content);
-    if let Some(sc) = structured_content
-        .0
-        .filter(|v| !v.is_undefined() && !v.is_null())
-    {
-        let sc_json: JsonValue = ferrijs_serde::from_value(sc).map_err(throw)?;
-        out.insert("structuredContent".to_string(), sc_json);
-    }
-    if is_error.0 == Some(true) {
-        out.insert("isError".to_string(), json!(true));
-    }
-    to_js(&ctx, &JsonValue::Object(out))
-}
-
-fn mcp_oauth_metadata<'js>(
-    ctx: Ctx<'js>,
-    resource: String,
-    authorization_servers: Value<'js>,
-    scopes_supported: Opt<Value<'js>>,
-) -> rquickjs::Result<Value<'js>> {
-    let servers: Vec<String> = ferrijs_serde::from_value(authorization_servers).map_err(throw)?;
-    let scopes: Vec<String> = match scopes_supported.0.filter(|v| !v.is_undefined() && !v.is_null())
-    {
-        Some(v) => ferrijs_serde::from_value(v).map_err(throw)?,
-        None => Vec::new(),
-    };
-    let auth = McpAuthConfig {
-        resource: Some(resource),
-        authorization_servers: servers,
-        scopes_supported: scopes,
-        bearer_methods_supported: vec!["header".to_string()],
-        resource_metadata_url: None,
-        require_bearer: true,
-        valid_tokens: Vec::new(),
-    };
-    let body = crate::ai::mcp::build_oauth_metadata_json(&auth, "/mcp");
-    to_js(&ctx, &body)
-}
-
 pub fn install(ctx: &Ctx<'_>) -> rquickjs::Result<()> {
     let ai = Object::new(ctx.clone())?;
     ai.set("cadence", Func::from(ai_cadence))?;
@@ -623,14 +500,6 @@ pub fn install(ctx: &Ctx<'_>) -> rquickjs::Result<()> {
     ai.set("geminiFrames", Func::from(ai_gemini_frames))?;
     ctx.globals().set("ai", ai)?;
 
-    let mcp = Object::new(ctx.clone())?;
-    mcp.set("result", Func::from(mcp_result))?;
-    mcp.set("error", Func::from(mcp_error))?;
-    mcp.set("progress", Func::from(mcp_progress))?;
-    mcp.set("toolResult", Func::from(mcp_tool_result))?;
-    mcp.set("oauthMetadata", Func::from(mcp_oauth_metadata))?;
-    ctx.globals().set("mcp", mcp)?;
-
     Ok(())
 }
 
@@ -641,7 +510,7 @@ mod tests {
     use ferrijs::RunOptions;
 
     #[tokio::test]
-    async fn quickjs_ai_and_mcp_helpers_work_deterministically() {
+    async fn quickjs_ai_helpers_work_deterministically() {
         let engine = ScriptEngine::new(ScriptEngineConfig::default())
             .await
             .expect("engine");
@@ -657,14 +526,10 @@ mod tests {
                                 const c1 = ai.cadence({ content: "Hello world!", ttftMs: 10, interTokenMs: 5, jitterMs: 3, seed: 7 });
                                 const c2 = ai.cadence({ content: "Hello world!", ttftMs: 10, interTokenMs: 5, jitterMs: 3, seed: 7 });
                                 const respFrames = ai.openaiResponsesFrames({ model: "gpt-4o", content: "Hi there" });
-                                const mcpRes = mcp.result(1, mcp.toolResult("ok", { answer: 42 }));
-                                const meta = mcp.oauthMetadata("https://mcp.test/mcp", ["https://auth.test"], ["mcp:tools"]);
                                 JSON.stringify({
                                     sameCadence: JSON.stringify(c1.delaysMs) === JSON.stringify(c2.delaysMs),
                                     tokenCount: c1.tokens.length,
                                     respSeqs: respFrames.map(f => JSON.parse(f.data).sequence_number),
-                                    mcpStructured: mcpRes.result.structuredContent.answer,
-                                    metaResource: meta.resource,
                                 });
                                 "#,
                             )
@@ -686,10 +551,5 @@ mod tests {
         for (i, v) in seqs.iter().enumerate() {
             assert_eq!(v.as_u64(), Some(i as u64));
         }
-        assert_eq!(json.get("mcpStructured"), Some(&serde_json::json!(42)));
-        assert_eq!(
-            json.get("metaResource"),
-            Some(&serde_json::json!("https://mcp.test/mcp"))
-        );
     }
 }

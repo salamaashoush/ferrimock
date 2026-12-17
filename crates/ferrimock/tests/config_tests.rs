@@ -311,6 +311,8 @@ async fn test_into_mock_definitions_with_dir() {
                 headers: FxHashMap::default(),
                 query: FxHashMap::default(),
                 graphql: None,
+                mcp: None,
+                ai: None,
                 body: FxHashMap::default(),
             }),
             request: None,
@@ -322,6 +324,8 @@ async fn test_into_mock_definitions_with_dir() {
                 file: None,
                 template_file: None,
                 json: Box::new(serde_json::Value::Null),
+                mcp: None,
+                ai: None,
             }),
             patch: None,
             delay: None,
@@ -333,8 +337,6 @@ async fn test_into_mock_definitions_with_dir() {
             states: None,
             fire: None,
             on_conflict: None,
-            ai: None,
-            mcp: None,
         }],
         world: None,
         machines: None,
@@ -374,6 +376,8 @@ async fn test_mock_config_missing_match() {
             file: None,
             template_file: None,
             json: Box::new(serde_json::Value::Null),
+            mcp: None,
+            ai: None,
         }),
         patch: None,
         delay: None,
@@ -385,8 +389,6 @@ async fn test_mock_config_missing_match() {
         states: None,
         fire: None,
         on_conflict: None,
-        ai: None,
-        mcp: None,
     };
 
     let result = config.into_mock_definition().await;
@@ -420,6 +422,8 @@ async fn test_mock_config_missing_return() {
             headers: FxHashMap::default(),
             query: FxHashMap::default(),
             graphql: None,
+            mcp: None,
+            ai: None,
             body: FxHashMap::default(),
         }),
         request: None,
@@ -434,8 +438,6 @@ async fn test_mock_config_missing_return() {
         states: None,
         fire: None,
         on_conflict: None,
-        ai: None,
-        mcp: None,
     };
 
     // No response_config means it defaults to empty response (no longer an error)
@@ -939,6 +941,8 @@ fn test_return_default() {
             file,
             template_file,
             json,
+            mcp,
+            ai,
         } => {
             assert_eq!(status, None);
             assert!(headers.is_empty());
@@ -947,6 +951,8 @@ fn test_return_default() {
             assert_eq!(file, None);
             assert_eq!(template_file, None);
             assert!(json.is_null());
+            assert!(mcp.is_none());
+            assert!(ai.is_none());
         }
         _ => panic!("Expected Structured variant"),
     }
@@ -970,6 +976,8 @@ fn test_response_config_body_method() {
         file: None,
         template_file: None,
         json: Box::new(serde_json::Value::Null),
+        mcp: None,
+        ai: None,
     };
     assert_eq!(config3.body(), Some(&"structured body".to_string()));
 }
@@ -995,6 +1003,8 @@ fn test_response_config_status_method() {
         file: None,
         template_file: None,
         json: Box::new(serde_json::Value::Null),
+        mcp: None,
+        ai: None,
     };
     assert_eq!(config3.status(), Some(204));
 }
@@ -1009,6 +1019,8 @@ fn test_return_serialization() {
         file: None,
         template_file: None,
         json: Box::new(serde_json::Value::Null),
+        mcp: None,
+        ai: None,
     };
 
     let serialized = serde_yaml_ng::to_string(&config).unwrap();
@@ -1688,6 +1700,8 @@ fn test_request_config_invalid_header_name() {
         query: FxHashMap::default(),
         body_matcher: None,
         graphql_matcher: None,
+        mcp_matcher: None,
+        ai_matcher: None,
     };
 
     let result = config.into_request_matcher();
@@ -1714,6 +1728,8 @@ fn test_request_config_query_matchers() {
         query,
         body_matcher: None,
         graphql_matcher: None,
+        mcp_matcher: None,
+        ai_matcher: None,
     };
 
     let result = config.into_request_matcher().unwrap();
@@ -1868,6 +1884,8 @@ async fn test_body_file_with_config_dir() {
             headers: FxHashMap::default(),
             query: FxHashMap::default(),
             graphql: None,
+            mcp: None,
+            ai: None,
             body: FxHashMap::default(),
         }),
         request: None,
@@ -1879,6 +1897,8 @@ async fn test_body_file_with_config_dir() {
             file: Some("response.txt".to_string()),
             template_file: None,
             json: Box::new(serde_json::Value::Null),
+            mcp: None,
+            ai: None,
         }),
         patch: None,
         delay: None,
@@ -1890,8 +1910,6 @@ async fn test_body_file_with_config_dir() {
         states: None,
         fire: None,
         on_conflict: None,
-        ai: None,
-        mcp: None,
     };
 
     let result = config
@@ -1921,6 +1939,8 @@ async fn test_body_file_not_found_fallback() {
             headers: FxHashMap::default(),
             query: FxHashMap::default(),
             graphql: None,
+            mcp: None,
+            ai: None,
             body: FxHashMap::default(),
         }),
         request: None,
@@ -1932,6 +1952,8 @@ async fn test_body_file_not_found_fallback() {
             file: Some("nonexistent.txt".to_string()),
             template_file: None,
             json: Box::new(serde_json::Value::Null),
+            mcp: None,
+            ai: None,
         }),
         patch: None,
         delay: None,
@@ -1943,8 +1965,6 @@ async fn test_body_file_not_found_fallback() {
         states: None,
         fire: None,
         on_conflict: None,
-        ai: None,
-        mcp: None,
     };
 
     // Should succeed but file will be loaded on-demand
@@ -2295,6 +2315,8 @@ fn test_is_full_mock_method() {
         file: None,
         template_file: None,
         json: Box::new(serde_json::Value::Null),
+        mcp: None,
+        ai: None,
     };
     assert!(with_body.is_full_mock());
 
@@ -2307,6 +2329,8 @@ fn test_is_full_mock_method() {
         file: None,
         template_file: None,
         json: Box::new(serde_json::json!({"key": "value"})),
+        mcp: None,
+        ai: None,
     };
     assert!(with_json.is_full_mock());
 
@@ -2319,6 +2343,8 @@ fn test_is_full_mock_method() {
         file: None,
         template_file: None,
         json: Box::new(serde_json::Value::Null),
+        mcp: None,
+        ai: None,
     };
     assert!(!empty_structured.is_full_mock());
 }

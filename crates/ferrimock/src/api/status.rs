@@ -316,7 +316,7 @@ pub async fn stop_recording(
             min_pattern: options.min_pattern.unwrap_or(3),
         });
 
-    let result = app_state.mock.stop_recording(consolidate).await;
+    let result = Box::pin(app_state.mock.stop_recording(consolidate)).await;
 
     match result {
         Ok(stopped) => {

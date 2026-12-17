@@ -905,6 +905,8 @@ impl MockConsolidator {
             file: None,
             template_file: None,
             json: Box::new(serde_json::Value::Null),
+            mcp: None,
+            ai: None,
         });
 
         tracing::debug!(

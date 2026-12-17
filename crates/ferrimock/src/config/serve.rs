@@ -138,7 +138,7 @@ impl Behaviour {
 }
 
 /// Protocols `serve:` understands, for the error when it does not.
-const KNOWN_PROTOCOLS: [&str; 2] = ["graphql", "rest"];
+const KNOWN_PROTOCOLS: [&str; 3] = ["graphql", "rest", "mcp"];
 
 /// Priority a schema-derived route takes.
 ///
@@ -155,15 +155,106 @@ pub fn expand(
     serve: &ServeConfig,
     world: &Arc<World>,
 ) -> crate::Result<Vec<MockDefinition>> {
+    expand_with_context(
+        mock,
+        serve,
+        Some(world),
+        #[cfg(feature = "mcp")]
+        None,
+        None,
+    )
+}
+
+/// Expand one `serve:` mock with optional entity world, MCP session store, and
+/// template runtime.
+pub fn expand_with_context(
+    mock: MockDefinition,
+    serve: &ServeConfig,
+    world: Option<&Arc<World>>,
+    #[cfg(feature = "mcp")] mcp_sessions: Option<&Arc<crate::mcp::McpSessionStore>>,
+    template_runtime: Option<&crate::template::TemplateRuntime>,
+) -> crate::Result<Vec<MockDefinition>> {
     match serve.protocol() {
-        "graphql" => expand_graphql(mock, serve, world),
-        "rest" | "openapi" => expand_rest(&mock, serve, world),
+        "graphql" => {
+            let world = world.ok_or_else(|| {
+                crate::mp_err!(
+                    "mock `{}`: `serve: graphql` needs the entity world, which only the \
+                     registry's loader supplies",
+                    mock.id
+                )
+            })?;
+            expand_graphql(mock, serve, world)
+        }
+        "rest" | "openapi" => {
+            let world = world.ok_or_else(|| {
+                crate::mp_err!(
+                    "mock `{}`: `serve: rest` needs the entity world, which only the \
+                     registry's loader supplies",
+                    mock.id
+                )
+            })?;
+            expand_rest(&mock, serve, world)
+        }
+        "mcp" => {
+            #[cfg(feature = "mcp")]
+            {
+                expand_mcp(mock, serve, mcp_sessions, template_runtime)
+            }
+            #[cfg(not(feature = "mcp"))]
+            {
+                let _ = template_runtime;
+                Err(crate::mp_err!(
+                    "mock `{}`: `serve: mcp` requires the `mcp` feature",
+                    mock.id
+                ))
+            }
+        }
         other => Err(crate::mp_err!(
             "mock `{}`: `{other}` is not a protocol `serve:` understands (known: {})",
             mock.id,
             KNOWN_PROTOCOLS.join(", ")
         )),
     }
+}
+
+#[cfg(feature = "mcp")]
+fn expand_mcp(
+    mock: MockDefinition,
+    serve: &ServeConfig,
+    mcp_sessions: Option<&Arc<crate::mcp::McpSessionStore>>,
+    template_runtime: Option<&crate::template::TemplateRuntime>,
+) -> crate::Result<Vec<MockDefinition>> {
+    if !mock.request.methods.is_empty() {
+        return Err(crate::mp_err!(
+            "mock `{}`: `serve: mcp` mounts POST, GET, and DELETE on the MCP endpoint, \
+             so `match` must not pin an HTTP method. Write `url:` instead.",
+            mock.id
+        ));
+    }
+    if let Some(schema) = serve.schema() {
+        return Err(crate::mp_err!(
+            "mock `{}`: schema-backed `serve: mcp` (schema `{schema}`) is not wired yet; \
+             configure `serve.mcp` inline or wait for MCP spec binding",
+            mock.id
+        ));
+    }
+
+    let default_opts = super::mcp::McpServeOptions::default();
+    let opts = serve.mcp().unwrap_or(&default_opts);
+    let owned_store;
+    let sessions = if let Some(store) = mcp_sessions {
+        store
+    } else {
+        owned_store = Arc::new(crate::mcp::McpSessionStore::new());
+        &owned_store
+    };
+    crate::mcp::http::expand_inline_mcp(
+        mock,
+        opts,
+        serve.behaviour(),
+        sessions,
+        template_runtime,
+    )
 }
 
 #[cfg(feature = "spec")]

@@ -945,7 +945,7 @@ async fn respond_single(
                     )
                 }
                 crate::types::StreamingResponse::DynamicStream(handler) => {
-                    crate::server::sse::dynamic_stream_response_with_chaos(
+                    let resp = crate::server::sse::dynamic_stream_response_with_chaos(
                         mock_def,
                         std::sync::Arc::clone(handler),
                         compiled_headers,
@@ -958,7 +958,32 @@ async fn respond_single(
                         &matcher.streaming_connections(),
                         sse_abort,
                     )
-                    .await
+                    .await;
+                    if resp
+                        .headers()
+                        .contains_key(crate::types::FALLTHROUGH_HEADER)
+                    {
+                        if mock_def.effective_times().is_some() {
+                            matcher.refund_use(mock_def.id.as_str());
+                        }
+                        exclude.push(mock_def.id.to_string());
+                        continue;
+                    }
+                    if resp
+                        .headers()
+                        .contains_key(crate::types::PASSTHROUGH_HEADER)
+                    {
+                        return unmatched(
+                            matcher,
+                            method,
+                            path,
+                            effective_query,
+                            headers,
+                            effective_body,
+                            true,
+                        );
+                    }
+                    resp
                 }
                 // WS mock hit by a non-upgrade request: the handshake is
                 // required — the upgrade path lives in handle_request.

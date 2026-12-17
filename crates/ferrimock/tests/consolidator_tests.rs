@@ -40,6 +40,8 @@ fn create_mock(id: &str, method: &str, url: &str, status: u16, body: &str) -> Mo
             headers: FxHashMap::default(),
             query: FxHashMap::default(),
             graphql: None,
+            mcp: None,
+            ai: None,
             body: FxHashMap::default(),
         }),
         request: None,
@@ -52,6 +54,8 @@ fn create_mock(id: &str, method: &str, url: &str, status: u16, body: &str) -> Mo
             file: None,
             template_file: None,
             json: Box::new(serde_json::Value::Null),
+            mcp: None,
+            ai: None,
         }),
         patch: None,
         delay: None,
@@ -63,8 +67,6 @@ fn create_mock(id: &str, method: &str, url: &str, status: u16, body: &str) -> Mo
         states: None,
         fire: None,
         on_conflict: None,
-        ai: None,
-        mcp: None,
     }
 }
 

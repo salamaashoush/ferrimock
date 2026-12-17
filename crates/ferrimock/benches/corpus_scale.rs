@@ -63,6 +63,8 @@ fn mock(id: usize, url: &str, once: bool, pinned: Option<(&str, &str)>) -> MockD
             query_matchers: pinned.map_or_default(|(k, v)| smallvec![QueryMatcher::exact(k, v)]),
             body_matcher: None,
             graphql_matcher: None,
+            mcp_matcher: None,
+            ai_matcher: None,
         },
         response: ResponseGenerator::new(StatusCode::OK, BodySource::inline(r#"{"ok":true}"#)),
         vars: None,

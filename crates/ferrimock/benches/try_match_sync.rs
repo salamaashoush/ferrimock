@@ -48,6 +48,8 @@ fn make_mock(
             query_matchers: queries.into(),
             body_matcher: None,
             graphql_matcher: None,
+            mcp_matcher: None,
+            ai_matcher: None,
         },
         response: ResponseGenerator::new(StatusCode::OK, body),
         vars: None,

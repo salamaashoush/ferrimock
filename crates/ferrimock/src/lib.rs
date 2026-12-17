@@ -29,7 +29,8 @@
 //! | `type-detector` | yes (via `engine`) | Semantic type detection from field names and JSON values |
 //! | `codegen` | yes (via `engine`) | Template code generation from detected types |
 //! | `graphql` | no | GraphQL schema introspection and mock generation |
-//! | `spec` | no | Spec-driven virtual backends (OpenAPI + GraphQL Entity World) |
+//! | `mcp` | yes | First-class MCP Streamable HTTP protocol kernel (sessions, OAuth 2.1, manifests) |
+//! | `spec` | no | Spec-driven virtual backends (OpenAPI + GraphQL + MCP Entity World) |
 //! | `server` | no | HTTP server with hot reload and graceful shutdown |
 //! | `api` | no | Mock management HTTP API (axum router) |
 //! | `proxy` | no | Streaming reverse proxy (mocks first, upstream fallback) |
@@ -96,8 +97,8 @@ pub mod handler;
 #[cfg(feature = "engine")]
 pub mod streaming;
 
-/// 2026 AI / LLM / MCP mock protocol engine (OpenAI Chat & Responses,
-/// Anthropic Messages, Google Gemini, MCP Streamable HTTP + OAuth 2.1)
+/// AI / LLM streaming mock protocol drivers (OpenAI Chat & Responses,
+/// Anthropic Messages, Google Gemini)
 #[cfg(feature = "engine")]
 pub mod ai;
 
@@ -128,6 +129,10 @@ pub mod codegen;
 /// GraphQL schema introspection and mock generation
 #[cfg(feature = "graphql")]
 pub mod graphql;
+
+/// First-class Model Context Protocol (MCP) kernel (Streamable HTTP, sessions, OAuth 2.1, manifests)
+#[cfg(feature = "mcp")]
+pub mod mcp;
 
 #[cfg(feature = "spec")]
 pub mod spec;

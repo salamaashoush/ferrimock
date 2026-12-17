@@ -1371,6 +1371,8 @@ mod tests {
                 file: None,
                 template_file: None,
                 json: Box::new(serde_json::Value::Null),
+                mcp: None,
+                ai: None,
             }),
             ..MockConfig::default()
         }
@@ -1482,6 +1484,8 @@ mod tests {
                     file: None,
                     template_file: None,
                     json: Box::new(serde_json::Value::Null),
+                    mcp: None,
+                    ai: None,
                 }),
                 patch: None,
                 delay: None,
@@ -1493,8 +1497,6 @@ mod tests {
                 states: None,
                 fire: None,
                 on_conflict: None,
-                ai: None,
-                mcp: None,
             },
             MockConfig {
                 id: "test-2".into(),
@@ -1523,6 +1525,8 @@ mod tests {
                     file: None,
                     template_file: None,
                     json: Box::new(serde_json::Value::Null),
+                    mcp: None,
+                    ai: None,
                 }),
                 patch: None,
                 delay: None,
@@ -1534,8 +1538,6 @@ mod tests {
                 states: None,
                 fire: None,
                 on_conflict: None,
-                ai: None,
-                mcp: None,
             },
         ];
 
@@ -1719,6 +1721,8 @@ mod tests {
                     file: None,
                     template_file: None,
                     json: Box::new(serde_json::Value::Null),
+                    mcp: None,
+                    ai: None,
                 }),
                 patch: None,
                 delay: None,
@@ -1730,8 +1734,6 @@ mod tests {
                 states: None,
                 fire: None,
                 on_conflict: None,
-                ai: None,
-                mcp: None,
             },
             MockConfig {
                 id: "test-2".into(),
@@ -1767,6 +1769,8 @@ mod tests {
                     file: None,
                     template_file: None,
                     json: Box::new(serde_json::Value::Null),
+                    mcp: None,
+                    ai: None,
                 }),
                 patch: None,
                 delay: None,
@@ -1778,8 +1782,6 @@ mod tests {
                 states: None,
                 fire: None,
                 on_conflict: None,
-                ai: None,
-                mcp: None,
             },
         ];
 
@@ -1838,6 +1840,8 @@ mod tests {
                 file: None,
                 template_file: None,
                 json: Box::new(serde_json::Value::Null),
+                mcp: None,
+                ai: None,
             }),
             patch: None,
             delay: None,
@@ -1849,8 +1853,6 @@ mod tests {
             states: None,
             fire: None,
             on_conflict: None,
-            ai: None,
-            mcp: None,
         }];
 
         let responses: Vec<serde_json::Value> = mocks
@@ -1918,8 +1920,6 @@ mod tests {
                 states: None,
                 fire: None,
                 on_conflict: None,
-                ai: None,
-                mcp: None,
             },
             MockConfig {
                 id: "get-user-2".into(),
@@ -1960,8 +1960,6 @@ mod tests {
                 states: None,
                 fire: None,
                 on_conflict: None,
-                ai: None,
-                mcp: None,
             },
         ];
 
@@ -2018,8 +2016,6 @@ mod tests {
                 states: None,
                 fire: None,
                 on_conflict: None,
-                ai: None,
-                mcp: None,
             },
             MockConfig {
                 id: "get-user-2".into(),
@@ -2060,8 +2056,6 @@ mod tests {
                 states: None,
                 fire: None,
                 on_conflict: None,
-                ai: None,
-                mcp: None,
             },
         ];
 
@@ -2122,8 +2116,6 @@ mod tests {
                 states: None,
                 fire: None,
                 on_conflict: None,
-                ai: None,
-                mcp: None,
             },
             MockConfig {
                 id: "get-user-2".into(),
@@ -2165,8 +2157,6 @@ mod tests {
                 states: None,
                 fire: None,
                 on_conflict: None,
-                ai: None,
-                mcp: None,
             },
         ];
 
@@ -2215,8 +2205,6 @@ mod tests {
             states: None,
             fire: None,
             on_conflict: None,
-            ai: None,
-            mcp: None,
         }];
 
         let analysis = ResponseAnalyzer::analyze_graphql_variables(&mocks);
@@ -2259,8 +2247,6 @@ mod tests {
             states: None,
             fire: None,
             on_conflict: None,
-            ai: None,
-            mcp: None,
         }];
 
         let analysis = ResponseAnalyzer::analyze_graphql_variables(&mocks);

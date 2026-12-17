@@ -65,6 +65,8 @@ fn build_mixed_registry(route_count: usize) -> MockRegistry {
                 query_matchers: smallvec![],
                 body_matcher: None,
                 graphql_matcher: None,
+                mcp_matcher: None,
+                ai_matcher: None,
             },
             response: ResponseGenerator::new(
                 StatusCode::OK,

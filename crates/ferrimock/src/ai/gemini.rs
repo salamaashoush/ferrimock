@@ -6,6 +6,7 @@
 //! `usageMetadata`).
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use http::StatusCode;
@@ -13,9 +14,12 @@ use rustc_hash::FxHashMap;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
-use crate::ai::cadence::{TokenCadence, render_template_str, sleep_if_nonzero};
+use crate::ai::cadence::{
+    DEFAULT_CADENCE_SEED, TokenCadence, render_template_str, sleep_if_nonzero,
+};
 use crate::ai::{
     ResolvedToolCall, ResolvedUsage, build_json_response, resolve_tool_calls, resolve_usage,
+    should_fire_fault,
 };
 use crate::config::ai::{AiConfig, AiFaultConfig, AiFaultKind, StreamMode};
 use crate::types::{
@@ -27,9 +31,20 @@ const DEFAULT_GEMINI_MODEL: &str = "gemini-2.5-flash";
 /// Build a [`DynamicStreamFn`] for `protocol: gemini`.
 #[must_use]
 pub fn build_handler(config: Arc<AiConfig>) -> DynamicStreamFn {
+    let counter = Arc::new(AtomicU64::new(1));
     Arc::new(move |ctx: RequestContext| {
         let cfg = Arc::clone(&config);
-        Box::pin(async move { Ok(handle_gemini(&cfg, &ctx).await) })
+        let seq = counter.fetch_add(1, Ordering::Relaxed);
+        Box::pin(async move {
+            let fault = cfg
+                .fault
+                .as_ref()
+                .filter(|f| {
+                    should_fire_fault(f, cfg.cadence.seed.unwrap_or(DEFAULT_CADENCE_SEED), seq)
+                })
+                .cloned();
+            Ok(handle_gemini(&cfg, &ctx, fault).await)
+        })
     })
 }
 
@@ -61,12 +76,8 @@ fn resolve_gemini_model(config: &AiConfig, ctx: &RequestContext) -> String {
     DEFAULT_GEMINI_MODEL.to_string()
 }
 
-fn gemini_headers(config: &AiConfig) -> FxHashMap<String, String> {
-    let mut headers = FxHashMap::default();
-    for (k, v) in &config.headers {
-        headers.insert(k.clone(), v.clone());
-    }
-    headers
+fn gemini_headers() -> FxHashMap<String, String> {
+    FxHashMap::default()
 }
 
 fn upfront_fault_response(
@@ -131,10 +142,14 @@ fn usage_metadata(usage: &ResolvedUsage) -> Value {
     })
 }
 
-async fn handle_gemini(config: &AiConfig, ctx: &RequestContext) -> DynamicStreamOutcome {
-    let headers = gemini_headers(config);
+pub(crate) async fn handle_gemini(
+    config: &AiConfig,
+    ctx: &RequestContext,
+    active_fault: Option<AiFaultConfig>,
+) -> DynamicStreamOutcome {
+    let headers = gemini_headers();
 
-    if let Some(fault) = &config.fault
+    if let Some(ref fault) = active_fault
         && fault.after_tokens.is_none()
     {
         return upfront_fault_response(fault, ctx, headers);
@@ -191,7 +206,7 @@ async fn handle_gemini(config: &AiConfig, ctx: &RequestContext) -> DynamicStream
     let thought_tokens = thought_text
         .as_deref()
         .map_or_default(|t| cadence.tokenize(t, ctx));
-    let fault = config.fault.clone();
+    let fault = active_fault;
     let ctx_owned = ctx.clone();
 
     let (tx, rx) = mpsc::unbounded_channel();

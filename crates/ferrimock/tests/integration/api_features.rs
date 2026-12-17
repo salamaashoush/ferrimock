@@ -30,6 +30,8 @@ fn create_test_mock(id: &str, path: &str) -> MockDefinition {
             header_matchers: smallvec![],
             body_matcher: None,
             graphql_matcher: None,
+            mcp_matcher: None,
+            ai_matcher: None,
             query_matchers: smallvec![],
         },
         response: ResponseGenerator::new(
@@ -103,6 +105,8 @@ fn test_call_tracking_with_different_methods() {
             header_matchers: smallvec![],
             body_matcher: None,
             graphql_matcher: None,
+            mcp_matcher: None,
+            ai_matcher: None,
             query_matchers: smallvec![],
         },
         response: ResponseGenerator::new(StatusCode::OK, BodySource::inline("{}")),

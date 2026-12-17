@@ -776,6 +776,8 @@ impl MockRecorder {
                     file: None,
                     template_file: None,
                     json: Box::new(serde_json::Value::Null),
+                    mcp: None,
+                    ai: None,
                 });
                 (resp, Some(Self::build_sse_config(events, strip_delay)), None)
             } else {
@@ -816,6 +818,8 @@ impl MockRecorder {
                     file: file_ref,
                     template_file: None,
                     json: Box::new(serde_json::Value::Null),
+                    mcp: None,
+                    ai: None,
                 });
                 let delay = if strip_delay {
                     None
@@ -846,6 +850,8 @@ impl MockRecorder {
                     query: FxHashMap::default(),
                     body: FxHashMap::default(),
                     graphql: graphql_config,
+                    mcp: None,
+                    ai: None,
                 }),
                 request: None,
                 response_config,
@@ -1083,6 +1089,8 @@ impl MockRecorder {
                     file: None,
                     template_file: None,
                     json: Box::new(serde_json::Value::Null),
+                    mcp: None,
+                    ai: None,
                 });
                 (
                     resp,
@@ -1114,6 +1122,8 @@ impl MockRecorder {
                     file: file_ref,
                     template_file: None,
                     json: Box::new(serde_json::Value::Null),
+                    mcp: None,
+                    ai: None,
                 });
                 let delay = if self.filter_options.strip_delay {
                     None
@@ -1141,6 +1151,8 @@ impl MockRecorder {
                     query: FxHashMap::default(),
                     body: FxHashMap::default(),
                     graphql: graphql_config,
+                    mcp: None,
+                    ai: None,
                 }),
                 request: None,
                 response_config,

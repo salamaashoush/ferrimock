@@ -61,6 +61,8 @@ fn test_e2e_basic_query_matching() {
             url_patterns: smallvec![UrlPattern::exact("/graphql")],
             header_matchers: smallvec![],
             body_matcher: None,
+            mcp_matcher: None,
+            ai_matcher: None,
             graphql_matcher: Some(
                 GraphQLMatchConfig::Simple("GetUser".to_string())
                     .into_graphql_matcher()
@@ -140,6 +142,8 @@ fn test_e2e_mutation_with_variables() {
             url_patterns: smallvec![UrlPattern::exact("/graphql")],
             header_matchers: smallvec![],
             body_matcher: None,
+            mcp_matcher: None,
+            ai_matcher: None,
             graphql_matcher: Some(
                 GraphQLMatchConfig::Structured {
                     operation: Some("CreateUser".to_string()),
@@ -228,6 +232,8 @@ fn test_e2e_introspection_query() {
             url_patterns: smallvec![UrlPattern::exact("/graphql")],
             header_matchers: smallvec![],
             body_matcher: None,
+            mcp_matcher: None,
+            ai_matcher: None,
             graphql_matcher: Some(
                 GraphQLMatchConfig::Boolean(true)
                     .into_graphql_matcher()
@@ -300,6 +306,8 @@ fn test_e2e_priority_based_error_handling() {
             url_patterns: smallvec![UrlPattern::exact("/graphql")],
             header_matchers: smallvec![],
             body_matcher: None,
+            mcp_matcher: None,
+            ai_matcher: None,
             graphql_matcher: Some(
                 GraphQLMatchConfig::Structured {
                     operation: Some("CreateUser".to_string()),
@@ -351,6 +359,8 @@ fn test_e2e_priority_based_error_handling() {
             url_patterns: smallvec![UrlPattern::exact("/graphql")],
             header_matchers: smallvec![],
             body_matcher: None,
+            mcp_matcher: None,
+            ai_matcher: None,
             graphql_matcher: Some(
                 GraphQLMatchConfig::Simple("CreateUser".to_string())
                     .into_graphql_matcher()
@@ -449,6 +459,8 @@ fn test_e2e_subscription_matching() {
             url_patterns: smallvec![UrlPattern::exact("/graphql")],
             header_matchers: smallvec![],
             body_matcher: None,
+            mcp_matcher: None,
+            ai_matcher: None,
             graphql_matcher: Some(
                 GraphQLMatchConfig::Structured {
                     operation: Some("OnMessageReceived".to_string()),
@@ -529,6 +541,8 @@ fn test_e2e_apollo_client_headers() {
                 HeaderName::from_static("content-type",)
             )],
             body_matcher: None,
+            mcp_matcher: None,
+            ai_matcher: None,
             graphql_matcher: Some(
                 GraphQLMatchConfig::Simple("GetData".to_string())
                     .into_graphql_matcher()
@@ -593,6 +607,8 @@ fn test_e2e_variable_based_routing() {
             url_patterns: smallvec![UrlPattern::exact("/graphql")],
             header_matchers: smallvec![],
             body_matcher: None,
+            mcp_matcher: None,
+            ai_matcher: None,
             graphql_matcher: Some(
                 GraphQLMatchConfig::Structured {
                     operation: Some("ListUsers".to_string()),
@@ -644,6 +660,8 @@ fn test_e2e_variable_based_routing() {
             url_patterns: smallvec![UrlPattern::exact("/graphql")],
             header_matchers: smallvec![],
             body_matcher: None,
+            mcp_matcher: None,
+            ai_matcher: None,
             graphql_matcher: Some(
                 GraphQLMatchConfig::Structured {
                     operation: Some("ListUsers".to_string()),
@@ -694,6 +712,8 @@ fn test_e2e_variable_based_routing() {
             url_patterns: smallvec![UrlPattern::exact("/graphql")],
             header_matchers: smallvec![],
             body_matcher: None,
+            mcp_matcher: None,
+            ai_matcher: None,
             graphql_matcher: Some(
                 GraphQLMatchConfig::Simple("ListUsers".to_string())
                     .into_graphql_matcher()

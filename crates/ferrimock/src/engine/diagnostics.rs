@@ -37,6 +37,10 @@ pub enum Criterion {
     Body,
     /// GraphQL operation matcher.
     GraphQl,
+    /// MCP JSON-RPC matcher.
+    Mcp,
+    /// AI / LLM request matcher.
+    Ai,
 }
 
 impl fmt::Display for Criterion {
@@ -49,6 +53,8 @@ impl fmt::Display for Criterion {
             Self::Query(name) => write!(f, "query {name}"),
             Self::Body => f.write_str("body"),
             Self::GraphQl => f.write_str("graphql"),
+            Self::Mcp => f.write_str("mcp"),
+            Self::Ai => f.write_str("ai"),
         }
     }
 }
@@ -475,6 +481,24 @@ impl MockMatcher {
             });
         }
 
+        if let Some(mcp_matcher) = &mock.request.mcp_matcher {
+            outcomes.push(CriterionOutcome {
+                criterion: Criterion::Mcp,
+                passed: mcp_matcher.matches(method, parsed_body_json),
+                expected: mcp_matcher.describe(),
+                actual: crate::types::McpMatcher::describe_actual(method, parsed_body_json),
+            });
+        }
+
+        if let Some(ai_matcher) = &mock.request.ai_matcher {
+            outcomes.push(CriterionOutcome {
+                criterion: Criterion::Ai,
+                passed: ai_matcher.matches(path, query, parsed_body_json),
+                expected: ai_matcher.describe(),
+                actual: crate::types::AiMatcher::describe_actual(path, query, parsed_body_json),
+            });
+        }
+
         if let Some(matcher) = &mock.request.body_matcher {
             outcomes.push(CriterionOutcome {
                 criterion: Criterion::Body,
@@ -484,11 +508,17 @@ impl MockMatcher {
             });
         }
 
-        let captures = if outcomes.iter().all(|o| o.passed) {
+        let mut captures = if outcomes.iter().all(|o| o.passed) {
             self.extract_url_captures(mock, path)
         } else {
             rustc_hash::FxHashMap::default()
         };
+        if outcomes.iter().all(|o| o.passed)
+            && let Some(mcp_matcher) = &mock.request.mcp_matcher
+            && let Some(mcp_caps) = mcp_matcher.matches_with_captures(method, parsed_body_json)
+        {
+            captures.extend(mcp_caps);
+        }
 
         MatchAttempt {
             mock_id: mock.id.to_string(),

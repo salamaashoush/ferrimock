@@ -32,6 +32,8 @@ fn test_mock_priority_ordering() {
             header_matchers: smallvec![],
             body_matcher: None,
             graphql_matcher: None,
+            mcp_matcher: None,
+            ai_matcher: None,
             query_matchers: smallvec![],
         },
         response: ResponseGenerator::new(
@@ -60,6 +62,8 @@ fn test_mock_priority_ordering() {
             header_matchers: smallvec![],
             body_matcher: None,
             graphql_matcher: None,
+            mcp_matcher: None,
+            ai_matcher: None,
             query_matchers: smallvec![],
         },
         response: ResponseGenerator::new(

@@ -45,6 +45,14 @@ impl SplitMix64 {
             self.next_u64() % span
         }
     }
+
+    /// Uniform `f64` in `[0.0, 1.0)` with 53-bit significand precision.
+    #[must_use]
+    #[allow(clippy::cast_precision_loss)]
+    pub fn next_f64(&mut self) -> f64 {
+        const SCALE: f64 = 1.0 / ((1u64 << 53) as f64);
+        ((self.next_u64() >> 11) as f64) * SCALE
+    }
 }
 
 /// Token chunking strategy for streamed text.

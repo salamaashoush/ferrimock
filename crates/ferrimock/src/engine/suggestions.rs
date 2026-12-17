@@ -194,7 +194,12 @@ fn propose(
     if failed.iter().any(|c| {
         matches!(
             c,
-            Criterion::Method | Criterion::Header(_) | Criterion::Body | Criterion::GraphQl
+            Criterion::Method
+                | Criterion::Header(_)
+                | Criterion::Body
+                | Criterion::GraphQl
+                | Criterion::Mcp
+                | Criterion::Ai
         )
     }) {
         return None;

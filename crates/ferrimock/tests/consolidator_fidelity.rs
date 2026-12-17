@@ -124,6 +124,8 @@ fn recorded_collection(interactions: &[RecordedInteraction]) -> MockCollectionCo
                     file: None,
                     template_file: None,
                     json: Box::new(serde_json::Value::Null),
+                    mcp: None,
+                    ai: None,
                 }),
                 patch: None,
                 delay: None,
@@ -135,8 +137,6 @@ fn recorded_collection(interactions: &[RecordedInteraction]) -> MockCollectionCo
                 states: None,
                 fire: None,
                 on_conflict: None,
-                ai: None,
-                mcp: None,
             }
         })
         .collect();

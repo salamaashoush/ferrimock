@@ -316,6 +316,8 @@ impl MockMatcher {
                     }
                 }
                 let needs_json = entry.mock.request.graphql_matcher.is_some()
+                    || entry.mock.request.mcp_matcher.is_some()
+                    || entry.mock.request.ai_matcher.is_some()
                     || entry
                         .mock
                         .request
@@ -338,7 +340,9 @@ impl MockMatcher {
                     req.query,
                     req.body,
                     json_ref,
-                ) && self.matches_body(&entry.mock, req.body, json_ref)
+                ) && self.matches_mcp(&entry.mock, req.method, json_ref)
+                    && self.matches_ai(&entry.mock, req.path, req.query, json_ref)
+                    && self.matches_body(&entry.mock, req.body, json_ref)
             };
 
             // ---- Tier 1: O(1) exact_line (path?query) and exact_path ----
@@ -684,11 +688,22 @@ impl MockMatcher {
                     req.body,
                 );
             }
-            let captures = if best_captures_resolved {
+            let mut captures = if best_captures_resolved {
                 best_captures.unwrap_or_default()
             } else {
                 self.extract_url_captures(&entry.mock, req.path)
             };
+            if let Some(ref mcp_matcher) = entry.mock.request.mcp_matcher {
+                let json_ref = parsed_body_json
+                    .get_or_insert_with(|| {
+                        req.body
+                            .and_then(|b| serde_json::from_slice::<serde_json::Value>(b).ok())
+                    })
+                    .as_ref();
+                if let Some(mcp_caps) = mcp_matcher.matches_with_captures(req.method, json_ref) {
+                    captures.extend(mcp_caps);
+                }
+            }
             let compiled_headers = entry.compiled_headers.clone();
             let mock = Arc::clone(&entry.mock);
             return Some((MockMatch { mock, captures }, compiled_headers));
@@ -1107,6 +1122,35 @@ impl MockMatcher {
         } else {
             None
         }
+    }
+
+    /// Check if the mock's MCP matcher matches the request.
+    #[allow(clippy::unused_self)]
+    pub(crate) fn matches_mcp(
+        &self,
+        mock: &MockDefinition,
+        method: &Method,
+        parsed_json: Option<&serde_json::Value>,
+    ) -> bool {
+        let Some(ref mcp_matcher) = mock.request.mcp_matcher else {
+            return true;
+        };
+        mcp_matcher.matches(method, parsed_json)
+    }
+
+    /// Check if the mock's AI matcher matches the request.
+    #[allow(clippy::unused_self)]
+    pub(crate) fn matches_ai(
+        &self,
+        mock: &MockDefinition,
+        path: &str,
+        query: Option<&str>,
+        parsed_json: Option<&serde_json::Value>,
+    ) -> bool {
+        let Some(ref ai_matcher) = mock.request.ai_matcher else {
+            return true;
+        };
+        ai_matcher.matches(path, query, parsed_json)
     }
 
     /// Check if the mock's GraphQL matcher matches the request.
@@ -1930,6 +1974,8 @@ mod tests {
                 query_matchers: smallvec![],
                 body_matcher: None,
                 graphql_matcher: None,
+                mcp_matcher: None,
+                ai_matcher: None,
             },
             response: ResponseGenerator::new(StatusCode::OK, BodySource::inline("{}")),
             vars: None,

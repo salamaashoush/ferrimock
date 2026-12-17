@@ -5,14 +5,14 @@
     clippy::panic,
     clippy::indexing_slicing
 )]
-//! End-to-end integration tests for Wave 4 Workstream A:
-//! 2026 AI / LLM / MCP Mock Kit over real loopback TCP + `reqwest`.
+//! End-to-end integration tests for first-class AI / LLM mocking
+//! (`match.ai` + `response.ai` across OpenAI Chat, OpenAI Responses,
+//! Anthropic Messages, Google Gemini, deterministic cadence, multi-turn
+//! agent loops, auto-inferred protocol, and probabilistic fault rates).
 
-use std::sync::Arc;
 use std::time::Duration;
 
 use ferrimock::ai::cadence::{ChunkBy, TokenCadence};
-use ferrimock::config::MockCollectionConfig;
 use ferrimock::engine::{MockMatcher, MockRegistry};
 use ferrimock::streaming::SseFrameParser;
 use ferrimock::types::SseMessage;
@@ -21,6 +21,7 @@ use tokio::sync::oneshot;
 
 struct TestServer {
     base_url: String,
+    registry: MockRegistry,
     shutdown_tx: Option<oneshot::Sender<()>>,
 }
 
@@ -33,16 +34,12 @@ impl Drop for TestServer {
 }
 
 async fn start_server_from_yaml(yaml: &str) -> TestServer {
-    let collection = MockCollectionConfig::from_yaml(yaml).expect("valid YAML collection");
-    let defs = collection
-        .into_mock_definitions()
+    let registry = MockRegistry::isolated();
+    registry
+        .load_yaml_str(yaml)
         .await
-        .expect("lower collection to MockDefinitions");
-    let registry = Arc::new(MockRegistry::isolated());
-    for def in defs {
-        registry.add_mock(def);
-    }
-    let matcher = MockMatcher::new((*registry).clone());
+        .expect("valid YAML collection");
+    let matcher = MockMatcher::new(registry.clone());
 
     let app = axum::Router::new().fallback(axum::routing::any(
         move |req: axum::extract::Request| {
@@ -67,6 +64,7 @@ async fn start_server_from_yaml(yaml: &str) -> TestServer {
 
     TestServer {
         base_url: format!("http://{addr}"),
+        registry,
         shutdown_tx: Some(shutdown_tx),
     }
 }
@@ -89,29 +87,32 @@ mocks:
     match:
       method: POST
       url: /v1/chat/completions
-    ai:
-      protocol: openai_chat
-      stream: auto
-      model: "{{ body_json.model }}"
-      reasoning: "Checking weather for {{ body_json.messages[0].content }}"
-      content: "Sure, checking {{ body_json.messages[0].content }} now."
-      tool_calls:
-        - id: call_weather_1
-          name: get_weather
-          arguments:
-            city: "{{ body_json.messages[0].content }}"
-            unit: celsius
-          argument_chunk_chars: 8
-      rate_limit:
-        limit_requests: 1200
-        remaining_requests: 1199
-        limit_tokens: 250000
-        remaining_tokens: 249900
-        request_id: req_test_openai_1
-      usage:
-        prompt_tokens: 24
-        completion_tokens: 18
-        reasoning_tokens: 9
+    response:
+      headers:
+        x-custom-ai-header: "from-response-headers"
+      ai:
+        protocol: openai_chat
+        stream: auto
+        model: "{{ body_json.model }}"
+        reasoning: "Checking weather for {{ vars.ai.prompt }}"
+        content: "Sure, checking {{ vars.ai.prompt }} now."
+        tool_calls:
+          - id: call_weather_1
+            name: get_weather
+            arguments:
+              city: "{{ vars.ai.prompt }}"
+              unit: celsius
+            argument_chunk_chars: 8
+        rate_limit:
+          limit_requests: 1200
+          remaining_requests: 1199
+          limit_tokens: 250000
+          remaining_tokens: 249900
+          request_id: req_test_openai_1
+        usage:
+          prompt_tokens: 24
+          completion_tokens: 18
+          reasoning_tokens: 9
 "#,
     )
     .await;
@@ -130,6 +131,12 @@ mocks:
         .await
         .expect("non-stream request");
     assert_eq!(resp.status(), 200);
+    assert_eq!(
+        resp.headers()
+            .get("x-custom-ai-header")
+            .and_then(|v| v.to_str().ok()),
+        Some("from-response-headers")
+    );
     assert_eq!(
         resp.headers()
             .get("x-ratelimit-limit-requests")
@@ -197,6 +204,12 @@ mocks:
             .get("content-type")
             .and_then(|v| v.to_str().ok())
             .is_some_and(|ct| ct.contains("text/event-stream"))
+    );
+    assert_eq!(
+        resp.headers()
+            .get("x-custom-ai-header")
+            .and_then(|v| v.to_str().ok()),
+        Some("from-response-headers")
     );
     assert_eq!(
         resp.headers()
@@ -286,32 +299,36 @@ async fn openai_chat_faults_and_deterministic_cadence() {
 mocks:
   - id: openai-429
     match: "POST /v1/chat/rate-limit"
-    ai:
-      protocol: openai_chat
-      fault:
-        kind: rate_limit
-        retry_after: 15
+    response:
+      ai:
+        protocol: openai_chat
+        fault:
+          kind: rate_limit
+          retry_after: 15
   - id: openai-400
     match: "POST /v1/chat/context-length"
-    ai:
-      protocol: openai_chat
-      fault:
-        kind: context_length
+    response:
+      ai:
+        protocol: openai_chat
+        fault:
+          kind: context_length
   - id: openai-500
     match: "POST /v1/chat/server-error"
-    ai:
-      protocol: openai_chat
-      fault:
-        kind: server_error
+    response:
+      ai:
+        protocol: openai_chat
+        fault:
+          kind: server_error
   - id: openai-abort
     match: "POST /v1/chat/mid-abort"
-    ai:
-      protocol: openai_chat
-      stream: true
-      tokens: ["one", " two", " three", " four"]
-      fault:
-        kind: abort
-        after_tokens: 2
+    response:
+      ai:
+        protocol: openai_chat
+        stream: true
+        tokens: ["one", " two", " three", " four"]
+        fault:
+          kind: abort
+          after_tokens: 2
 "#,
     )
     .await;
@@ -410,30 +427,32 @@ async fn openai_responses_monotonic_sequence_stateful_and_failed() {
 mocks:
   - id: openai-responses
     match: "POST /v1/responses"
-    ai:
-      protocol: openai_responses
-      stream: auto
-      stateful: true
-      strict_state: true
-      model: "gpt-4.1"
-      content: "{% if vars.previous_response %}Follow-up after: {{ vars.previous_response.output_text }}{% else %}Initial answer{% endif %}"
-      tool_calls:
-        - id: call_lookup_1
-          name: lookup_order
-          arguments:
-            order_id: "ord_99"
-          argument_chunk_chars: 6
+    response:
+      ai:
+        protocol: openai_responses
+        stream: auto
+        stateful: true
+        strict_state: true
+        model: "gpt-4.1"
+        content: "{% if vars.previous_response %}Follow-up after: {{ vars.previous_response.output_text }}{% else %}Initial answer{% endif %}"
+        tool_calls:
+          - id: call_lookup_1
+            name: lookup_order
+            arguments:
+              order_id: "ord_99"
+            argument_chunk_chars: 6
   - id: openai-responses-fail
     match: "POST /v1/responses/fail"
-    ai:
-      protocol: openai_responses
-      stream: true
-      tokens: ["Part1 ", "Part2 ", "Part3"]
-      fault:
-        kind: mid_stream_error
-        after_tokens: 2
-        code: server_error
-        message: "GPU node preempted"
+    response:
+      ai:
+        protocol: openai_responses
+        stream: true
+        tokens: ["Part1 ", "Part2 ", "Part3"]
+        fault:
+          kind: mid_stream_error
+          after_tokens: 2
+          code: server_error
+          message: "GPU node preempted"
 "#,
     )
     .await;
@@ -486,7 +505,10 @@ mocks:
             .iter()
             .any(|t| t == "response.function_call_arguments.done")
     );
-    assert_eq!(event_types.last().map(String::as_str), Some("response.completed"));
+    assert_eq!(
+        event_types.last().map(String::as_str),
+        Some("response.completed")
+    );
 
     let completed = completed_resp.expect("response.completed payload");
     let resp_id = completed["id"].as_str().expect("response id").to_string();
@@ -547,7 +569,10 @@ mocks:
     assert_eq!(last.event.as_deref(), Some("response.failed"));
     let last_json: Value = serde_json::from_str(&last.data).expect("last json");
     assert_eq!(last_json["response"]["status"], "failed");
-    assert_eq!(last_json["response"]["error"]["message"], "GPU node preempted");
+    assert_eq!(
+        last_json["response"]["error"]["message"],
+        "GPU node preempted"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -561,35 +586,38 @@ async fn anthropic_messages_thinking_tools_and_overloaded_faults() {
 mocks:
   - id: anthropic-ok
     match: "POST /v1/messages"
-    ai:
-      protocol: anthropic
-      stream: auto
-      model: "claude-sonnet-4-5-20250929"
-      reasoning: "Step 1: analyze query."
-      thinking_signature: "sig_test_999"
-      content: "Running search now."
-      tool_calls:
-        - id: toolu_01
-          name: search_docs
-          arguments:
-            query: "streamable http"
-          argument_chunk_chars: 7
+    response:
+      ai:
+        protocol: anthropic
+        stream: auto
+        model: "claude-sonnet-4-5-20250929"
+        reasoning: "Step 1: analyze query."
+        thinking_signature: "sig_test_999"
+        content: "Running search now."
+        tool_calls:
+          - id: toolu_01
+            name: search_docs
+            arguments:
+              query: "streamable http"
+            argument_chunk_chars: 7
   - id: anthropic-529
     match: "POST /v1/messages/overloaded"
-    ai:
-      protocol: anthropic
-      fault:
-        kind: overloaded
-        retry_after: 8
+    response:
+      ai:
+        protocol: anthropic
+        fault:
+          kind: overloaded
+          retry_after: 8
   - id: anthropic-mid-err
     match: "POST /v1/messages/mid-error"
-    ai:
-      protocol: anthropic
-      stream: true
-      tokens: ["Alpha ", "Beta ", "Gamma"]
-      fault:
-        kind: overloaded
-        after_tokens: 2
+    response:
+      ai:
+        protocol: anthropic
+        stream: true
+        tokens: ["Alpha ", "Beta ", "Gamma"]
+        fault:
+          kind: overloaded
+          after_tokens: 2
 "#,
     )
     .await;
@@ -604,7 +632,10 @@ mocks:
         .await
         .expect("anthropic stream");
     assert_eq!(resp.status(), 200);
-    assert!(resp.headers().contains_key("anthropic-ratelimit-requests-limit"));
+    assert!(
+        resp.headers()
+            .contains_key("anthropic-ratelimit-requests-limit")
+    );
     let raw = resp.text().await.expect("anthropic sse");
     let frames = parse_all_sse(&raw);
 
@@ -718,32 +749,33 @@ mocks:
       urls:
         - "/v1beta/models/gemini-2.5-pro:streamGenerateContent"
         - "/v1beta/models/gemini-2.5-pro:generateContent"
-    ai:
-      protocol: gemini
-      stream: auto
-      reasoning: "Weighing options"
-      content: "Calling calculator."
-      tool_calls:
-        - name: calculate
-          arguments:
-            expr: "6 * 7"
-      usage:
-        prompt_tokens: 15
-        completion_tokens: 10
-        reasoning_tokens: 5
+    response:
+      ai:
+        stream: auto
+        reasoning: "Weighing options"
+        content: "Calling calculator."
+        tool_calls:
+          - name: calculate
+            arguments:
+              expr: "6 * 7"
+        usage:
+          prompt_tokens: 15
+          completion_tokens: 10
+          reasoning_tokens: 5
   - id: gemini-429
     match: "POST /v1beta/models/gemini-2.5-pro:quota"
-    ai:
-      protocol: gemini
-      fault:
-        kind: rate_limit
+    response:
+      ai:
+        protocol: gemini
+        fault:
+          kind: rate_limit
 "#,
     )
     .await;
 
     let client = reqwest::Client::new();
 
-    // A) Stream via `:streamGenerateContent?alt=sse`
+    // A) Stream via `:streamGenerateContent?alt=sse` (protocol auto-inferred as Gemini!)
     let resp = client
         .post(format!(
             "{}/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse",
@@ -825,540 +857,156 @@ mocks:
 }
 
 // ---------------------------------------------------------------------------
-// 6. Full MCP Streamable HTTP Lifecycle:
-//    OAuth 2.1 -> 401 -> initialize -> 202 notification -> tools/list ->
-//    tools/call SSE (progress + elicitation correlated via concurrent POST 202 +
-//    structuredContent) -> GET Last-Event-ID replay -> resources/read &
-//    prompts/get -> DELETE -> 404
+// 6. Multi-turn `match.ai` Agent Loop + Auto-Inferred Protocol + Probabilistic Fault Rate
 // ---------------------------------------------------------------------------
 
 #[tokio::test(flavor = "multi_thread")]
-async fn mcp_streamable_http_full_lifecycle_oauth_elicitation_replay_and_delete() {
+async fn match_ai_multi_turn_agent_loop_auto_protocol_and_probabilistic_fault() {
     let server = start_server_from_yaml(
         r#"
 mocks:
-  - id: mcp-prod
+  # Turn 1: user asks to deploy, no tool result yet -> emit tool call
+  # Notice: no explicit `methods` (auto-defaults to POST) and no explicit `protocol` (auto-inferred!)
+  - id: turn1-call-deploy
     match:
-      url: /mcp
-    mcp:
-      server_name: ferrimock-demo-mcp
-      server_version: "2.0.0"
-      instructions: "Use deploy_service carefully."
-      sessions:
-        enabled: true
-        required: true
-        event_buffer_size: 64
-      auth:
-        resource: "https://mcp.example.test/mcp"
-        authorization_servers:
-          - "https://auth.example.test"
-        scopes_supported:
-          - "mcp:tools"
-          - "mcp:resources"
-        require_bearer: true
-        valid_tokens:
-          - "token-2026-ok"
-      tools:
-        - name: deploy_service
-          title: Deploy Service
-          description: Deploy a service with human approval
-          input_schema:
-            type: object
-            properties:
-              target: { type: string }
-            required: [target]
-          logs:
-            - level: info
-              logger: deployer
-              data: "Preparing deployment for {{ vars.args.target }}"
-          progress_steps:
-            - progress: 1
-              total: 2
-              message: "Building artifact for {{ vars.args.target }}"
-            - progress: 2
-              total: 2
-              message: "Awaiting operator confirmation"
-          elicitation:
-            message: "Approve deployment to {{ vars.args.target }}?"
-            requested_schema:
-              type: object
-              properties:
-                approved: { type: string }
-            timeout: "5s"
-          result: "Deployed {{ vars.args.target }} (approval={{ vars.elicitation.content.approved }})"
-          structured_content:
-            target: "{{ vars.args.target }}"
-            approval: "{{ vars.elicitation.content.approved }}"
-            status: deployed
-      resources:
-        - uri: "config://cluster/status"
-          name: Cluster Status
-          mime_type: application/json
-          text: '{"cluster":"prod","method":"{{ method }}"}'
-      resource_templates:
-        - uri_template: "logs://service/{name}"
-          name: Service Logs
-          mime_type: text/plain
-      prompts:
-        - name: incident_brief
-          description: Summarize an incident
-          arguments:
-            - name: service
-              required: true
-          messages:
-            - role: user
-              content:
-                type: text
-                text: "Investigate alerts on {{ vars.args.service }}"
+      url: /v1/chat/completions
+      ai:
+        model: "gpt-4*"
+        prompt: "deploy"
+        has_tool_result: false
+    response:
+      ai:
+        content: "Calling deploy_service for {{ vars.ai.prompt }}"
+        tool_calls:
+          - id: call_deploy_1
+            name: deploy_service
+            arguments:
+              target: prod
+
+  # Turn 2: tool result from `deploy_service` arrived -> emit final answer
+  - id: turn2-final-answer
+    match:
+      url: /v1/chat/completions
+      ai:
+        tool_result: deploy_service
+    response:
+      ai:
+        content: "Deployment completed on {{ vars.ai.model }}: {{ vars.ai.tool_results[0].content }}"
+
+  # Deterministic probabilistic fault (`rate: 0.5` with fixed seed)
+  - id: flaky-llm
+    match:
+      url: /v1/chat/flaky
+      ai:
+        model: "gpt-4o"
+    response:
+      ai:
+        content: "healthy"
+        cadence:
+          seed: 42
+        fault:
+          kind: rate_limit
+          rate: 0.5
 "#,
     )
     .await;
 
     let client = reqwest::Client::new();
-    let mcp_url = format!("{}/mcp", server.base_url);
-    let auth_header = "Bearer token-2026-ok";
 
-    // 1. OAuth 2.1 RFC 9728 Protected Resource Metadata (root + path-suffixed)
-    for well_known in [
-        "/.well-known/oauth-protected-resource",
-        "/.well-known/oauth-protected-resource/mcp",
-    ] {
-        let meta_resp = client
-            .get(format!("{}{}", server.base_url, well_known))
+    // Turn 1: no tool result yet -> matches `turn1-call-deploy`
+    let t1_resp: Value = client
+        .post(format!("{}/v1/chat/completions", server.base_url))
+        .json(&json!({
+            "model": "gpt-4.1-mini",
+            "messages": [
+                { "role": "user", "content": "Please deploy api to prod" }
+            ]
+        }))
+        .send()
+        .await
+        .expect("turn 1")
+        .json()
+        .await
+        .expect("turn 1 json");
+    assert_eq!(t1_resp["object"], "chat.completion");
+    assert_eq!(t1_resp["choices"][0]["finish_reason"], "tool_calls");
+    assert_eq!(
+        t1_resp["choices"][0]["message"]["tool_calls"][0]["function"]["name"],
+        "deploy_service"
+    );
+
+    // Turn 2: conversation includes assistant tool_call + role: "tool" result -> matches `turn2-final-answer`
+    let t2_resp: Value = client
+        .post(format!("{}/v1/chat/completions", server.base_url))
+        .json(&json!({
+            "model": "gpt-4.1-mini",
+            "messages": [
+                { "role": "user", "content": "Please deploy api to prod" },
+                {
+                    "role": "assistant",
+                    "content": null,
+                    "tool_calls": [{
+                        "id": "call_deploy_1",
+                        "type": "function",
+                        "function": { "name": "deploy_service", "arguments": "{\"target\":\"prod\"}" }
+                    }]
+                },
+                {
+                    "role": "tool",
+                    "tool_call_id": "call_deploy_1",
+                    "content": "v2.4.0 live"
+                }
+            ]
+        }))
+        .send()
+        .await
+        .expect("turn 2")
+        .json()
+        .await
+        .expect("turn 2 json");
+    assert_eq!(t2_resp["choices"][0]["finish_reason"], "stop");
+    assert_eq!(
+        t2_resp["choices"][0]["message"]["content"],
+        "Deployment completed on gpt-4.1-mini: v2.4.0 live"
+    );
+
+    // Verify `Criterion::Ai` near-miss explanation when model doesn't match
+    let matcher = MockMatcher::new(server.registry.clone());
+    let miss_body = serde_json::to_vec(&json!({
+        "model": "llama-3",
+        "messages": [{ "role": "user", "content": "Please deploy api" }]
+    }))
+    .unwrap();
+    let report = matcher.explain(
+        &http::Method::POST,
+        "/v1/chat/completions",
+        None,
+        &http::HeaderMap::new(),
+        Some(&miss_body),
+    );
+    assert!(report.matched().is_none());
+    let summary = report.summary();
+    assert!(
+        summary.contains("ai expected"),
+        "expected Criterion::Ai near-miss diagnostic, got: {summary}"
+    );
+
+    // Probabilistic `fault.rate: 0.5`: over 12 calls we must observe both 200 and 429 deterministically
+    let mut ok_count = 0usize;
+    let mut err_count = 0usize;
+    for _ in 0..12 {
+        let r = client
+            .post(format!("{}/v1/chat/flaky", server.base_url))
+            .json(&json!({ "model": "gpt-4o", "messages": [{ "role": "user", "content": "hi" }] }))
             .send()
             .await
-            .expect("oauth metadata");
-        assert_eq!(meta_resp.status(), 200);
-        let meta: Value = meta_resp.json().await.expect("meta json");
-        assert_eq!(meta["resource"], "https://mcp.example.test/mcp");
-        assert_eq!(meta["authorization_servers"][0], "https://auth.example.test");
-        assert_eq!(meta["bearer_methods_supported"][0], "header");
-    }
-
-    // 2. Unauthenticated POST -> 401 + WWW-Authenticate Bearer resource_metadata="..."
-    let unauth = client
-        .post(&mcp_url)
-        .header("accept", "application/json, text/event-stream")
-        .json(&json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} }))
-        .send()
-        .await
-        .expect("unauth request");
-    assert_eq!(unauth.status(), 401);
-    let www_auth = unauth
-        .headers()
-        .get("www-authenticate")
-        .and_then(|v| v.to_str().ok())
-        .expect("WWW-Authenticate header");
-    assert!(www_auth.contains("Bearer resource_metadata="));
-    assert!(www_auth.contains("/.well-known/oauth-protected-resource/mcp"));
-
-    // 3. Invalid Accept -> 406 Not Acceptable
-    let bad_accept = client
-        .post(&mcp_url)
-        .header("authorization", auth_header)
-        .header("accept", "text/plain")
-        .json(&json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" }))
-        .send()
-        .await
-        .expect("bad accept");
-    assert_eq!(bad_accept.status(), 406);
-
-    // 4. Unsupported MCP-Protocol-Version -> 400
-    let bad_ver = client
-        .post(&mcp_url)
-        .header("authorization", auth_header)
-        .header("accept", "application/json")
-        .header("mcp-protocol-version", "2020-01-01")
-        .json(&json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" }))
-        .send()
-        .await
-        .expect("bad version");
-    assert_eq!(bad_ver.status(), 400);
-
-    // 5. Missing Mcp-Session-Id on non-initialize -> 400
-    let no_sid = client
-        .post(&mcp_url)
-        .header("authorization", auth_header)
-        .header("accept", "application/json")
-        .header("mcp-protocol-version", "2025-11-25")
-        .json(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }))
-        .send()
-        .await
-        .expect("missing session id");
-    assert_eq!(no_sid.status(), 400);
-
-    // 6. Initialize (2025-11-25) -> issues Mcp-Session-Id UUID
-    let init_resp = client
-        .post(&mcp_url)
-        .header("authorization", auth_header)
-        .header("accept", "application/json, text/event-stream")
-        .header("mcp-protocol-version", "2025-11-25")
-        .json(&json!({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "initialize",
-            "params": {
-                "protocolVersion": "2025-11-25",
-                "capabilities": { "elicitation": {} },
-                "clientInfo": { "name": "test-client", "version": "1.0" }
-            }
-        }))
-        .send()
-        .await
-        .expect("initialize");
-    assert_eq!(init_resp.status(), 200);
-    let session_id = init_resp
-        .headers()
-        .get("mcp-session-id")
-        .and_then(|v| v.to_str().ok())
-        .expect("Mcp-Session-Id header")
-        .to_string();
-    assert!(!session_id.is_empty());
-    let init_json: Value = init_resp.json().await.expect("init json");
-    assert_eq!(init_json["result"]["protocolVersion"], "2025-11-25");
-    assert_eq!(init_json["result"]["serverInfo"]["name"], "ferrimock-demo-mcp");
-
-    // 7. `notifications/initialized` -> 202 Accepted empty body
-    let notif_resp = client
-        .post(&mcp_url)
-        .header("authorization", auth_header)
-        .header("accept", "application/json, text/event-stream")
-        .header("mcp-protocol-version", "2025-11-25")
-        .header("mcp-session-id", &session_id)
-        .json(&json!({
-            "jsonrpc": "2.0",
-            "method": "notifications/initialized"
-        }))
-        .send()
-        .await
-        .expect("initialized notification");
-    assert_eq!(notif_resp.status(), 202);
-    assert!(notif_resp.bytes().await.expect("empty body").is_empty());
-
-    // 8. `tools/list`, `resources/read`, `resources/templates/list`, `prompts/get`
-    let tools_json: Value = client
-        .post(&mcp_url)
-        .header("authorization", auth_header)
-        .header("accept", "application/json")
-        .header("mcp-session-id", &session_id)
-        .json(&json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }))
-        .send()
-        .await
-        .expect("tools/list")
-        .json()
-        .await
-        .expect("tools json");
-    assert_eq!(tools_json["result"]["tools"][0]["name"], "deploy_service");
-
-    let res_read: Value = client
-        .post(&mcp_url)
-        .header("authorization", auth_header)
-        .header("accept", "application/json")
-        .header("mcp-session-id", &session_id)
-        .json(&json!({
-            "jsonrpc": "2.0",
-            "id": 3,
-            "method": "resources/read",
-            "params": { "uri": "config://cluster/status" }
-        }))
-        .send()
-        .await
-        .expect("resources/read")
-        .json()
-        .await
-        .expect("read json");
-    assert!(
-        res_read["result"]["contents"][0]["text"]
-            .as_str()
-            .is_some_and(|t| t.contains("\"cluster\":\"prod\""))
-    );
-
-    let prompt_get: Value = client
-        .post(&mcp_url)
-        .header("authorization", auth_header)
-        .header("accept", "application/json")
-        .header("mcp-session-id", &session_id)
-        .json(&json!({
-            "jsonrpc": "2.0",
-            "id": 4,
-            "method": "prompts/get",
-            "params": { "name": "incident_brief", "arguments": { "service": "payments" } }
-        }))
-        .send()
-        .await
-        .expect("prompts/get")
-        .json()
-        .await
-        .expect("prompt json");
-    assert_eq!(
-        prompt_get["result"]["messages"][0]["content"]["text"],
-        "Investigate alerts on payments"
-    );
-
-    // 9. `tools/call` over SSE with logs + progress + server-initiated `elicitation/create`
-    //    resolved by concurrent client POST (202 Accepted) -> final `structuredContent`
-    let mut call_resp = client
-        .post(&mcp_url)
-        .header("authorization", auth_header)
-        .header("accept", "application/json, text/event-stream")
-        .header("mcp-protocol-version", "2025-11-25")
-        .header("mcp-session-id", &session_id)
-        .json(&json!({
-            "jsonrpc": "2.0",
-            "id": 10,
-            "method": "tools/call",
-            "params": {
-                "name": "deploy_service",
-                "arguments": { "target": "eu-west-1" },
-                "_meta": { "progressToken": "prog-42" }
-            }
-        }))
-        .send()
-        .await
-        .expect("tools/call sse");
-    assert_eq!(call_resp.status(), 200);
-    assert!(
-        call_resp
-            .headers()
-            .get("content-type")
-            .and_then(|v| v.to_str().ok())
-            .is_some_and(|ct| ct.contains("text/event-stream"))
-    );
-
-    let mut parser = SseFrameParser::default();
-    let mut all_frames: Vec<SseMessage> = Vec::new();
-    let mut replied_elicitation = false;
-
-    while let Some(chunk) = tokio::time::timeout(Duration::from_secs(5), call_resp.chunk())
-        .await
-        .expect("sse chunk timeout")
-        .expect("sse chunk io")
-    {
-        let text = String::from_utf8_lossy(&chunk);
-        for frame in parser.push(&text) {
-            let msg: Value = serde_json::from_str(&frame.data).expect("rpc frame json");
-            if msg.get("method").and_then(Value::as_str) == Some("elicitation/create")
-                && !replied_elicitation
-            {
-                replied_elicitation = true;
-                assert_eq!(msg["params"]["message"], "Approve deployment to eu-west-1?");
-                let srv_req_id = msg["id"].clone();
-                let reply_resp = client
-                    .post(&mcp_url)
-                    .header("authorization", auth_header)
-                    .header("accept", "application/json, text/event-stream")
-                    .header("mcp-protocol-version", "2025-11-25")
-                    .header("mcp-session-id", &session_id)
-                    .json(&json!({
-                        "jsonrpc": "2.0",
-                        "id": srv_req_id,
-                        "result": {
-                            "action": "accept",
-                            "content": { "approved": "yes-ship-it" }
-                        }
-                    }))
-                    .send()
-                    .await
-                    .expect("elicitation reply");
-                assert_eq!(reply_resp.status(), 202);
-            }
-            all_frames.push(frame);
+            .expect("flaky req");
+        match r.status().as_u16() {
+            200 => ok_count += 1,
+            429 => err_count += 1,
+            other => panic!("unexpected status {other}"),
         }
     }
-
-    assert!(replied_elicitation, "must receive and reply to elicitation/create");
-    // Expect: 1 log + 2 progress + 1 elicitation/create + 1 final result = 5 SSE events
-    assert_eq!(all_frames.len(), 5, "expected 5 SSE events: {all_frames:?}");
-    let first_id = all_frames[0].id.clone().expect("event id");
-    assert_eq!(first_id, "1");
-
-    let log_msg: Value = serde_json::from_str(&all_frames[0].data).unwrap();
-    assert_eq!(log_msg["method"], "notifications/message");
-    assert_eq!(log_msg["params"]["data"], "Preparing deployment for eu-west-1");
-
-    let prog_msg: Value = serde_json::from_str(&all_frames[1].data).unwrap();
-    assert_eq!(prog_msg["method"], "notifications/progress");
-    assert_eq!(prog_msg["params"]["progressToken"], "prog-42");
-
-    let final_msg: Value = serde_json::from_str(&all_frames[4].data).unwrap();
-    assert_eq!(final_msg["id"], 10);
-    assert_eq!(
-        final_msg["result"]["structuredContent"]["target"],
-        "eu-west-1"
-    );
-    assert_eq!(
-        final_msg["result"]["structuredContent"]["approval"],
-        "yes-ship-it"
-    );
-    assert_eq!(
-        final_msg["result"]["content"][0]["text"],
-        "Deployed eu-west-1 (approval=yes-ship-it)"
-    );
-
-    // 10. `GET /mcp` reconnect with `Last-Event-ID: 1` replays events 2..=5 from EventRingBuffer
-    let mut get_resp = client
-        .get(&mcp_url)
-        .header("authorization", auth_header)
-        .header("accept", "text/event-stream")
-        .header("mcp-protocol-version", "2025-11-25")
-        .header("mcp-session-id", &session_id)
-        .header("last-event-id", &first_id)
-        .send()
-        .await
-        .expect("GET replay stream");
-    assert_eq!(get_resp.status(), 200);
-
-    let mut replay_parser = SseFrameParser::default();
-    let mut replayed: Vec<SseMessage> = Vec::new();
-    while replayed.len() < 4 {
-        let chunk = tokio::time::timeout(Duration::from_secs(5), get_resp.chunk())
-            .await
-            .expect("replay timeout")
-            .expect("replay io")
-            .expect("replay stream open");
-        replayed.extend(replay_parser.push(&String::from_utf8_lossy(&chunk)));
-    }
-    let replayed_ids: Vec<&str> = replayed
-        .iter()
-        .filter_map(|m| m.id.as_deref())
-        .collect();
-    assert_eq!(replayed_ids, vec!["2", "3", "4", "5"]);
-
-    // 11. `DELETE /mcp` closes session (and terminates the open GET stream)
-    let del_resp = client
-        .delete(&mcp_url)
-        .header("authorization", auth_header)
-        .header("mcp-session-id", &session_id)
-        .send()
-        .await
-        .expect("DELETE session");
-    assert_eq!(del_resp.status(), 200);
-
-    // Open GET stream should end cleanly now
-    let end = tokio::time::timeout(Duration::from_secs(2), get_resp.chunk())
-        .await
-        .expect("GET stream closes promptly on DELETE")
-        .expect("clean EOF");
-    assert!(end.is_none());
-
-    // 12. Subsequent POST with deleted session ID returns 404
-    let after_del = client
-        .post(&mcp_url)
-        .header("authorization", auth_header)
-        .header("accept", "application/json")
-        .header("mcp-session-id", &session_id)
-        .json(&json!({ "jsonrpc": "2.0", "id": 99, "method": "ping" }))
-        .send()
-        .await
-        .expect("post after delete");
-    assert_eq!(after_del.status(), 404);
-}
-
-// ---------------------------------------------------------------------------
-// 7. MCP Bidirectional `sampling/createMessage` Round-Trip
-// ---------------------------------------------------------------------------
-
-#[tokio::test(flavor = "multi_thread")]
-async fn mcp_sampling_create_message_round_trip() {
-    let server = start_server_from_yaml(
-        r#"
-mocks:
-  - id: mcp-sampling
-    match:
-      url: /mcp
-    mcp:
-      tools:
-        - name: summarize
-          description: Ask client LLM to summarize text
-          sampling:
-            system_prompt: "Be concise."
-            max_tokens: 64
-            messages:
-              - role: user
-                content:
-                  type: text
-                  text: "Summarize: {{ vars.args.doc }}"
-          result: "Summary from client LLM: {{ vars.sampling.content.text }}"
-"#,
-    )
-    .await;
-
-    let client = reqwest::Client::new();
-    let mcp_url = format!("{}/mcp", server.base_url);
-
-    let init = client
-        .post(&mcp_url)
-        .header("accept", "application/json")
-        .json(&json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} }))
-        .send()
-        .await
-        .expect("init");
-    let sid = init
-        .headers()
-        .get("mcp-session-id")
-        .and_then(|v| v.to_str().ok())
-        .expect("sid")
-        .to_string();
-
-    let mut resp = client
-        .post(&mcp_url)
-        .header("accept", "application/json, text/event-stream")
-        .header("mcp-session-id", &sid)
-        .json(&json!({
-            "jsonrpc": "2.0",
-            "id": 2,
-            "method": "tools/call",
-            "params": {
-                "name": "summarize",
-                "arguments": { "doc": "Rust is fast." }
-            }
-        }))
-        .send()
-        .await
-        .expect("call summarize");
-
-    let mut parser = SseFrameParser::default();
-    let mut final_text = None;
-    while let Some(chunk) = tokio::time::timeout(Duration::from_secs(5), resp.chunk())
-        .await
-        .expect("timeout")
-        .expect("chunk")
-    {
-        for frame in parser.push(&String::from_utf8_lossy(&chunk)) {
-            let msg: Value = serde_json::from_str(&frame.data).expect("json");
-            if msg.get("method").and_then(Value::as_str) == Some("sampling/createMessage") {
-                assert_eq!(msg["params"]["maxTokens"], 64);
-                assert_eq!(
-                    msg["params"]["messages"][0]["content"]["text"],
-                    "Summarize: Rust is fast."
-                );
-                let reply = client
-                    .post(&mcp_url)
-                    .header("accept", "application/json")
-                    .header("mcp-session-id", &sid)
-                    .json(&json!({
-                        "jsonrpc": "2.0",
-                        "id": msg["id"],
-                        "result": {
-                            "role": "assistant",
-                            "model": "mock-client-llm",
-                            "content": { "type": "text", "text": "Fast language." }
-                        }
-                    }))
-                    .send()
-                    .await
-                    .expect("sampling reply");
-                assert_eq!(reply.status(), 202);
-            } else if msg.get("id") == Some(&json!(2)) {
-                final_text = msg["result"]["content"][0]["text"]
-                    .as_str()
-                    .map(str::to_string);
-            }
-        }
-    }
-
-    assert_eq!(
-        final_text.as_deref(),
-        Some("Summary from client LLM: Fast language.")
-    );
+    assert!(ok_count > 0, "expected some 200 responses with rate=0.5");
+    assert!(err_count > 0, "expected some 429 responses with rate=0.5");
 }

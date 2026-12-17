@@ -206,6 +206,8 @@ fn spec_to_mock(idx: usize, s: &SpecMock) -> MockDefinition {
             query_matchers,
             body_matcher,
             graphql_matcher: None,
+            mcp_matcher: None,
+            ai_matcher: None,
         },
         response: ResponseGenerator::new(StatusCode::OK, BodySource::inline(format!("{idx}"))),
         vars: None,

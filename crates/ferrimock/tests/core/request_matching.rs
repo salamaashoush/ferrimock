@@ -34,6 +34,8 @@ fn test_end_to_end_mock_matching() {
             header_matchers: smallvec![],
             body_matcher: None,
             graphql_matcher: None,
+            mcp_matcher: None,
+            ai_matcher: None,
             query_matchers: smallvec![],
         },
         response: ResponseGenerator::new(
@@ -82,6 +84,8 @@ fn test_mock_with_regex_pattern() {
             header_matchers: smallvec![],
             body_matcher: None,
             graphql_matcher: None,
+            mcp_matcher: None,
+            ai_matcher: None,
             query_matchers: smallvec![],
         },
         response: ResponseGenerator::new(StatusCode::OK, BodySource::inline(r#"{"type":"file"}"#)),
@@ -151,6 +155,8 @@ fn test_mock_with_header_matching() {
             ))],
             body_matcher: None,
             graphql_matcher: None,
+            mcp_matcher: None,
+            ai_matcher: None,
             query_matchers: smallvec![],
         },
         response: ResponseGenerator::new(
@@ -270,6 +276,8 @@ fn test_mock_with_body_matcher() {
             body_matcher: Some(BodyMatcher::contains("special_field")),
             query_matchers: smallvec![],
             graphql_matcher: None,
+            mcp_matcher: None,
+            ai_matcher: None,
         },
         response: ResponseGenerator::new(
             StatusCode::OK,
@@ -332,6 +340,8 @@ fn test_mock_with_conditions() {
             header_matchers: smallvec![],
             body_matcher: None,
             graphql_matcher: None,
+            mcp_matcher: None,
+            ai_matcher: None,
             query_matchers: smallvec![QueryMatcher::exact("filter", "active")],
         },
         response: ResponseGenerator::new(
@@ -395,6 +405,8 @@ fn test_glob_pattern_matching() {
             header_matchers: smallvec![],
             body_matcher: None,
             graphql_matcher: None,
+            mcp_matcher: None,
+            ai_matcher: None,
             query_matchers: smallvec![],
         },
         response: ResponseGenerator::new(
@@ -468,6 +480,8 @@ fn test_complex_conditional_matching() {
             )),
             query_matchers: smallvec![QueryMatcher::exact("confirmed", "true")],
             graphql_matcher: None,
+            mcp_matcher: None,
+            ai_matcher: None,
         },
         response: ResponseGenerator::new(
             StatusCode::OK,
@@ -546,6 +560,8 @@ fn test_complex_priority_matching() {
             header_matchers: smallvec![],
             body_matcher: None,
             graphql_matcher: None,
+            mcp_matcher: None,
+            ai_matcher: None,
             query_matchers: smallvec![],
         },
         response: ResponseGenerator::new(
@@ -574,6 +590,8 @@ fn test_complex_priority_matching() {
             header_matchers: smallvec![],
             body_matcher: None,
             graphql_matcher: None,
+            mcp_matcher: None,
+            ai_matcher: None,
             query_matchers: smallvec![],
         },
         response: ResponseGenerator::new(
@@ -602,6 +620,8 @@ fn test_complex_priority_matching() {
             header_matchers: smallvec![],
             body_matcher: None,
             graphql_matcher: None,
+            mcp_matcher: None,
+            ai_matcher: None,
             query_matchers: smallvec![],
         },
         response: ResponseGenerator::new(

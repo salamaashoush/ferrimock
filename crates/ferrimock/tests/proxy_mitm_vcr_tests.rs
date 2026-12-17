@@ -243,21 +243,24 @@ mocks:
   - id: mock-openai
     match:
       POST: /v1/chat/completions
-    ai:
-      protocol: openai_chat
-      model: gpt-4o-mini
-      stream: auto
-      tokens: ["Hello", " from", " proxy"]
+    response:
+      ai:
+        protocol: openai_chat
+        model: gpt-4o-mini
+        stream: auto
+        tokens: ["Hello", " from", " proxy"]
 
   - id: mock-mcp
     match:
       url: /mcp
-    mcp:
-      server_name: proxy-mcp
-      tools:
-        - name: greet
-          description: Say hello
-          result: "hi from mcp"
+    serve:
+      protocol: mcp
+      mcp:
+        server_name: proxy-mcp
+        tools:
+          - name: greet
+            description: Say hello
+            result: "hi from mcp"
 
   - id: mock-ws
     match:
@@ -682,11 +685,12 @@ mocks:
     match:
       host: api.nonexistent.invalid
       POST: /v1/chat/completions
-    ai:
-      protocol: openai_chat
-      model: gpt-ferrimock
-      stream: auto
-      tokens: ["MITM", " streaming", " works!"]
+    response:
+      ai:
+        protocol: openai_chat
+        model: gpt-ferrimock
+        stream: auto
+        tokens: ["MITM", " streaming", " works!"]
 "#,
     )
     .await;

@@ -271,6 +271,8 @@ mod tests {
                     file: None,
                     template_file: None,
                     json: Box::new(JsonValue::Null),
+                    mcp: None,
+                    ai: None,
                 }),
                 patch: None,
                 delay: None,
@@ -282,8 +284,6 @@ mod tests {
                 states: None,
                 fire: None,
                 on_conflict: None,
-                ai: None,
-                mcp: None,
             },
             Some(body.to_string()),
         )

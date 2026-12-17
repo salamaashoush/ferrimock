@@ -174,6 +174,9 @@ pub struct MockRegistry {
     /// Automatic Persisted Queries (APQ) cache (`sha256 -> query`) scoped to this registry
     #[cfg(feature = "graphql")]
     apq: Arc<crate::graphql::ApqStore>,
+    /// Registry-scoped MCP session store (sessions, policies, dynamic capability catalogs)
+    #[cfg(feature = "mcp")]
+    mcp_sessions: Arc<crate::mcp::McpSessionStore>,
     /// Script engines behind `.js`/`.mjs` mock files (one per file)
     #[cfg(feature = "scripting")]
     script_host: Arc<crate::scripting::ScriptHost>,
@@ -439,6 +442,8 @@ impl MockRegistry {
             streaming_conns: Arc::new(crate::streaming::StreamingConnections::default()),
             #[cfg(feature = "graphql")]
             apq: Arc::new(crate::graphql::ApqStore::new()),
+            #[cfg(feature = "mcp")]
+            mcp_sessions: Arc::new(crate::mcp::McpSessionStore::new()),
             #[cfg(feature = "scripting")]
             script_host: Arc::new(crate::scripting::ScriptHost::new()),
         }
@@ -475,6 +480,13 @@ impl MockRegistry {
     #[must_use]
     pub fn apq_store(&self) -> &Arc<crate::graphql::ApqStore> {
         &self.apq
+    }
+
+    /// Registry-scoped MCP session store shared across `serve: mcp` and `match.mcp` mocks.
+    #[cfg(feature = "mcp")]
+    #[must_use]
+    pub fn mcp_sessions(&self) -> &Arc<crate::mcp::McpSessionStore> {
+        &self.mcp_sessions
     }
 
     /// The host owning the engines behind `.js`/`.mjs` mock files.
@@ -929,7 +941,14 @@ impl MockRegistry {
         let global_vars = self.global_vars.read().clone();
 
         let definitions = collection
-            .into_mock_definitions_in(config_dir, global_vars.as_ref(), Some(&self.world))
+            .into_mock_definitions_with_context(crate::config::CollectionLowerContext {
+                config_dir,
+                global_vars: global_vars.as_ref(),
+                world: Some(&self.world),
+                #[cfg(feature = "mcp")]
+                mcp_sessions: Some(&self.mcp_sessions),
+                template_runtime: Some(self.template_runtime()),
+            })
             .await
             .map_err(|e| {
                 crate::mp_err!("Failed to convert mocks from {}: {}", path.display(), e)
@@ -1002,7 +1021,14 @@ impl MockRegistry {
         self.apply_collection_machines(&collection);
         let global_vars = self.global_vars.read().clone();
         let defs = collection
-            .into_mock_definitions_in(None, global_vars.as_ref(), Some(&self.world))
+            .into_mock_definitions_with_context(crate::config::CollectionLowerContext {
+                config_dir: None,
+                global_vars: global_vars.as_ref(),
+                world: Some(&self.world),
+                #[cfg(feature = "mcp")]
+                mcp_sessions: Some(&self.mcp_sessions),
+                template_runtime: Some(self.template_runtime()),
+            })
             .await?;
         for def in &defs {
             Self::validate_mock_templates(def)?;
@@ -1023,7 +1049,14 @@ impl MockRegistry {
         self.apply_collection_machines(&collection);
         let global_vars = self.global_vars.read().clone();
         let defs = collection
-            .into_mock_definitions_in(None, global_vars.as_ref(), Some(&self.world))
+            .into_mock_definitions_with_context(crate::config::CollectionLowerContext {
+                config_dir: None,
+                global_vars: global_vars.as_ref(),
+                world: Some(&self.world),
+                #[cfg(feature = "mcp")]
+                mcp_sessions: Some(&self.mcp_sessions),
+                template_runtime: Some(self.template_runtime()),
+            })
             .await?;
         for def in &defs {
             Self::validate_mock_templates(def)?;
@@ -1347,7 +1380,7 @@ impl MockRegistry {
         self.tracked_mock_count.load(Ordering::Relaxed) > 0
     }
 
-    /// Clear all mocks from the registry (closing live WS/SSE connections)
+    /// Clear all mocks from the registry (closing live WS/SSE connections and MCP sessions)
     pub fn clear(&self) {
         self.mocks.clear();
         self.insertion_seq.clear();
@@ -1355,6 +1388,8 @@ impl MockRegistry {
         self.chaos_counters.clear();
         self.invalidate_snapshot();
         self.streaming_conns.close_all();
+        #[cfg(feature = "mcp")]
+        self.mcp_sessions.clear();
     }
 
     /// Get the number of mocks in the registry
@@ -2302,6 +2337,8 @@ mod tests {
                 query_matchers: smallvec![],
                 body_matcher: None,
                 graphql_matcher: None,
+                mcp_matcher: None,
+                ai_matcher: None,
             },
             response: ResponseGenerator::new(StatusCode::OK, BodySource::inline("{}")),
             vars: None,
@@ -2333,6 +2370,8 @@ mod tests {
                 query_matchers: smallvec![],
                 body_matcher: None,
                 graphql_matcher: None,
+                mcp_matcher: None,
+                ai_matcher: None,
             },
             response: ResponseGenerator::new(StatusCode::OK, BodySource::inline("{}")),
             vars: None,

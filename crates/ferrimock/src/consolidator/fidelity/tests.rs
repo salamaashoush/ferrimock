@@ -73,6 +73,8 @@ fn recorded_collection(interactions: &[RecordedInteraction]) -> MockCollectionCo
                     file: None,
                     template_file: None,
                     json: Box::new(serde_json::Value::Null),
+                    mcp: None,
+                    ai: None,
                 }),
                 patch: None,
                 delay: None,
@@ -84,8 +86,6 @@ fn recorded_collection(interactions: &[RecordedInteraction]) -> MockCollectionCo
                 states: None,
                 fire: None,
                 on_conflict: None,
-                ai: None,
-                mcp: None,
             }
         })
         .collect();
@@ -345,6 +345,8 @@ async fn a_dropped_field_is_a_shape_divergence_not_a_status_one() {
         file: None,
         template_file: None,
         json: Box::new(serde_json::Value::Null),
+        mcp: None,
+        ai: None,
     });
     let consolidated = MockCollectionConfig {
         mocks: vec![lossy],
@@ -392,6 +394,8 @@ async fn a_changed_status_is_a_status_divergence() {
         file: None,
         template_file: None,
         json: Box::new(serde_json::Value::Null),
+        mcp: None,
+        ai: None,
     });
     let consolidated = MockCollectionConfig {
         mocks: vec![wrong_status],
@@ -441,6 +445,8 @@ async fn a_value_the_group_never_varied_must_not_start_varying() {
         file: None,
         template_file: None,
         json: Box::new(serde_json::Value::Null),
+        mcp: None,
+        ai: None,
     });
     let consolidated = MockCollectionConfig {
         mocks: vec![drifted],
@@ -513,6 +519,8 @@ async fn a_value_every_list_element_agreed_on_must_not_be_invented() {
         file: None,
         template_file: None,
         json: Box::new(serde_json::Value::Null),
+        mcp: None,
+        ai: None,
     });
     let consolidated = MockCollectionConfig {
         mocks: vec![inventive],
@@ -578,6 +586,8 @@ async fn an_element_field_the_group_varied_is_free_to_vary_on_replay() {
         file: None,
         template_file: None,
         json: Box::new(serde_json::Value::Null),
+        mcp: None,
+        ai: None,
     });
     let consolidated = MockCollectionConfig {
         mocks: vec![merged],
@@ -631,6 +641,8 @@ async fn an_element_field_only_some_entries_carried_is_optional_not_constant() {
         file: None,
         template_file: None,
         json: Box::new(serde_json::Value::Null),
+        mcp: None,
+        ai: None,
     });
     let consolidated = MockCollectionConfig {
         mocks: vec![merged],

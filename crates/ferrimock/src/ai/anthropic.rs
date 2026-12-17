@@ -10,11 +10,11 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
 use crate::ai::cadence::{
-    TokenCadence, chunk_string_chars, render_template_str, sleep_if_nonzero,
+    DEFAULT_CADENCE_SEED, TokenCadence, chunk_string_chars, render_template_str, sleep_if_nonzero,
 };
 use crate::ai::{
     ResolvedToolCall, ResolvedUsage, build_json_response, resolve_model, resolve_tool_calls,
-    resolve_usage,
+    resolve_usage, should_fire_fault,
 };
 use crate::config::ai::{AiConfig, AiFaultConfig, AiFaultKind, StreamMode};
 use crate::types::{
@@ -31,7 +31,16 @@ pub fn build_handler(config: Arc<AiConfig>) -> DynamicStreamFn {
     Arc::new(move |ctx: RequestContext| {
         let cfg = Arc::clone(&config);
         let seq = counter.fetch_add(1, Ordering::Relaxed);
-        Box::pin(async move { Ok(handle_anthropic(&cfg, &ctx, seq).await) })
+        Box::pin(async move {
+            let fault = cfg
+                .fault
+                .as_ref()
+                .filter(|f| {
+                    should_fire_fault(f, cfg.cadence.seed.unwrap_or(DEFAULT_CADENCE_SEED), seq)
+                })
+                .cloned();
+            Ok(handle_anthropic(&cfg, &ctx, seq, fault).await)
+        })
     })
 }
 
@@ -88,10 +97,6 @@ fn anthropic_headers(config: &AiConfig, req_seq: u64) -> FxHashMap<String, Strin
         rl.and_then(|r| r.reset_tokens.clone())
             .unwrap_or_else(|| "2026-01-01T00:01:00Z".to_string()),
     );
-
-    for (k, v) in &config.headers {
-        headers.insert(k.clone(), v.clone());
-    }
     headers
 }
 
@@ -146,14 +151,15 @@ fn upfront_fault_response(
     build_json_response(status, headers, &body)
 }
 
-async fn handle_anthropic(
+pub(crate) async fn handle_anthropic(
     config: &AiConfig,
     ctx: &RequestContext,
     req_seq: u64,
+    active_fault: Option<AiFaultConfig>,
 ) -> DynamicStreamOutcome {
     let headers = anthropic_headers(config, req_seq);
 
-    if let Some(fault) = &config.fault
+    if let Some(ref fault) = active_fault
         && fault.after_tokens.is_none()
     {
         return upfront_fault_response(fault, ctx, headers);
@@ -225,7 +231,7 @@ async fn handle_anthropic(
         .map_or_default(|t| cadence.tokenize(t, ctx));
     let has_thinking = thinking_text.is_some();
     let has_text = !tokens.is_empty() || (!has_thinking && tool_calls.is_empty());
-    let fault = config.fault.clone();
+    let fault = active_fault;
     let ctx_owned = ctx.clone();
 
     let (tx, rx) = mpsc::unbounded_channel();

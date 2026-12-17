@@ -656,13 +656,42 @@ impl MockCollectionConfig {
         global_vars: Option<&serde_json::Map<String, serde_json::Value>>,
         world: Option<&std::sync::Arc<crate::core::World>>,
     ) -> crate::Result<Vec<MockDefinition>> {
+        self.into_mock_definitions_with_context(CollectionLowerContext {
+            config_dir,
+            global_vars,
+            world,
+            #[cfg(feature = "mcp")]
+            mcp_sessions: None,
+            template_runtime: None,
+        })
+        .await
+    }
+
+    /// Lower this collection into [`MockDefinition`]s with full registry context
+    /// (`world`, `mcp_sessions`, `template_runtime`).
+    pub async fn into_mock_definitions_with_context(
+        self,
+        ctx: CollectionLowerContext<'_>,
+    ) -> crate::Result<Vec<MockDefinition>> {
         // Merge: global <- collection
-        let collection_merged = merge_vars(global_vars, self.vars.as_ref());
+        let collection_merged = merge_vars(ctx.global_vars, self.vars.as_ref());
         // Lower collection-level chaos once so invalid configs are caught eagerly.
         let collection_chaos = self
             .chaos
             .map(super::chaos::ChaosConfig::into_chaos_profile)
             .transpose()?;
+
+        // Share one fallback McpSessionStore across all mocks in this collection
+        // when the caller did not supply a registry-owned store.
+        #[cfg(feature = "mcp")]
+        let fallback_mcp_sessions: Option<std::sync::Arc<crate::mcp::McpSessionStore>> =
+            if ctx.mcp_sessions.is_none() {
+                Some(std::sync::Arc::new(crate::mcp::McpSessionStore::new()))
+            } else {
+                None
+            };
+        #[cfg(feature = "mcp")]
+        let mcp_sessions = ctx.mcp_sessions.or(fallback_mcp_sessions.as_ref());
 
         let mut definitions = Vec::new();
         for mut config in self.mocks {
@@ -677,9 +706,15 @@ impl MockCollectionConfig {
                 config.check_serve_is_alone(serve)?;
                 config.priority = super::serve::priority_for(config.priority);
             }
-            let mcp_auth = config.mcp.as_ref().and_then(|m| m.auth.clone());
 
-            let mut def = config.into_mock_definition_with_dir(config_dir).await?;
+            let mut def = config
+                .into_mock_definition_with_context(
+                    ctx.config_dir,
+                    #[cfg(feature = "mcp")]
+                    if serve.is_some() { None } else { mcp_sessions },
+                    ctx.template_runtime.clone(),
+                )
+                .await?;
             def.vars.clone_from(&final_vars);
             if def.chaos.is_none()
                 && let Some(ref inherited) = collection_chaos
@@ -689,22 +724,18 @@ impl MockCollectionConfig {
 
             match serve {
                 None => {
-                    if let Some(auth) = mcp_auth {
-                        let oauth_def = build_mcp_oauth_mock_definition(&def, &auth);
-                        definitions.push(oauth_def);
-                    }
                     definitions.push(def);
                 }
                 Some(serve) => {
-                    let world = world.ok_or_else(|| {
-                        crate::mp_err!(
-                            "mock `{}`: `serve:` needs the entity world, which only the \
-                             registry's loader supplies",
-                            def.id
-                        )
-                    })?;
                     let chaos_for_served = def.chaos.clone();
-                    for mut served in super::serve::expand(def, &serve, world)? {
+                    for mut served in super::serve::expand_with_context(
+                        def,
+                        &serve,
+                        ctx.world,
+                        #[cfg(feature = "mcp")]
+                        mcp_sessions,
+                        ctx.template_runtime.as_ref(),
+                    )? {
                         served.vars.clone_from(&final_vars);
                         if served.chaos.is_none() {
                             served.chaos.clone_from(&chaos_for_served);
@@ -716,6 +747,17 @@ impl MockCollectionConfig {
         }
         Ok(definitions)
     }
+}
+
+/// Optional registry-scoped context threaded into [`MockCollectionConfig::into_mock_definitions_with_context`].
+#[derive(Default)]
+pub struct CollectionLowerContext<'a> {
+    pub config_dir: Option<&'a std::path::Path>,
+    pub global_vars: Option<&'a serde_json::Map<String, serde_json::Value>>,
+    pub world: Option<&'a std::sync::Arc<crate::core::World>>,
+    #[cfg(feature = "mcp")]
+    pub mcp_sessions: Option<&'a std::sync::Arc<crate::mcp::McpSessionStore>>,
+    pub template_runtime: Option<crate::template::TemplateRuntime>,
 }
 
 /// A `key:` as a Tera expression.
@@ -753,24 +795,37 @@ fn fragment_of(id: &str, response: &ResponseConfig, default_status: u16) -> crat
             json,
             file,
             template_file,
-            ..
+            mcp,
+            ai,
         } => {
             if file.is_some() || template_file.is_some() {
                 return Err(crate::mp_err!(
                     "mock `{id}`: a per-state response cannot come from a file yet — inline it as \
-                     `body`, `json` or `template`"
+                     `body`, `json`, `template`, or `mcp`"
                 ));
             }
-            let rendered = if !json.is_null() {
-                serde_json::to_string(json)?
-            } else if let Some(text) = template {
-                text.clone()
-            } else if let Some(text) = body {
-                serde_json::to_string(text)?
+            if ai.is_some() {
+                return Err(crate::mp_err!(
+                    "mock `{id}`: `response.ai` is not supported inside `states:` yet"
+                ));
+            }
+            if let Some(mcp_cfg) = mcp {
+                let mut hdrs = headers.clone();
+                hdrs.insert("x-ferrimock-mcp-response".to_string(), "1".to_string());
+                let rendered = serde_json::to_string(mcp_cfg)?;
+                (status.unwrap_or(default_status), hdrs, rendered)
             } else {
-                "{}".to_string()
-            };
-            (status.unwrap_or(default_status), headers.clone(), rendered)
+                let rendered = if !json.is_null() {
+                    serde_json::to_string(json)?
+                } else if let Some(text) = template {
+                    text.clone()
+                } else if let Some(text) = body {
+                    serde_json::to_string(text)?
+                } else {
+                    "{}".to_string()
+                };
+                (status.unwrap_or(default_status), headers.clone(), rendered)
+            }
         }
         ResponseConfig::StatusShortcuts(_) => {
             return Err(crate::mp_err!(
@@ -967,20 +1022,10 @@ pub struct MockConfig {
     /// guard). Defaults to an HTTP 409 Conflict JSON envelope.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on_conflict: Option<Box<ResponseConfig>>,
-
-    /// Declarative AI / LLM protocol mock (`openai_chat`, `openai_responses`,
-    /// `anthropic`, `gemini`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ai: Option<super::ai::AiConfig>,
-
-    /// Declarative MCP Streamable HTTP server mock (`2025-03-26` / `2025-06-18` /
-    /// `2025-11-25`) with optional OAuth 2.1 RFC 9728 metadata.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mcp: Option<super::ai::McpConfig>,
 }
 
 /// Which schema serves a mock's URL, and over which protocol.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(untagged)]
 pub enum ServeConfig {
@@ -998,6 +1043,9 @@ pub enum ServeConfig {
         /// Opt-in per mount, and forced off for replay.
         #[serde(default, skip_serializing_if = "Behaviour::is_none")]
         behaviour: Behaviour,
+        /// Inline MCP protocol options when `protocol: mcp`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mcp: Option<Box<super::mcp::McpServeOptions>>,
     },
 }
 
@@ -1026,6 +1074,14 @@ impl ServeConfig {
                 schema: Some(schema),
                 ..
             } => Some(schema),
+        }
+    }
+
+    #[must_use]
+    pub fn mcp(&self) -> Option<&super::mcp::McpServeOptions> {
+        match self {
+            Self::Protocol(_) | Self::Explicit { mcp: None, .. } => None,
+            Self::Explicit { mcp: Some(opts), .. } => Some(opts),
         }
     }
 }
@@ -1058,8 +1114,6 @@ impl Default for MockConfig {
             states: None,
             fire: None,
             on_conflict: None,
-            ai: None,
-            mcp: None,
         }
     }
 }
@@ -1200,6 +1254,8 @@ impl MockConfig {
             file: None,
             template_file: None,
             json: Box::new(serde_json::Value::Null),
+            mcp: None,
+            ai: None,
         });
         Ok(())
     }
@@ -1211,10 +1267,6 @@ impl MockConfig {
             "sse"
         } else if self.ws.is_some() {
             "ws"
-        } else if self.ai.is_some() {
-            "ai"
-        } else if self.mcp.is_some() {
-            "mcp"
         } else if self.network_error == Some(true) {
             "network_error"
         } else if self.request.is_some() {
@@ -1247,6 +1299,23 @@ impl MockConfig {
     pub async fn into_mock_definition_with_dir(
         self,
         config_dir: Option<&std::path::Path>,
+    ) -> crate::Result<MockDefinition> {
+        self.into_mock_definition_with_context(
+            config_dir,
+            #[cfg(feature = "mcp")]
+            None,
+            None,
+        )
+        .await
+    }
+
+    /// Convert to a MockDefinition with optional config directory, MCP session store,
+    /// and template runtime.
+    pub async fn into_mock_definition_with_context(
+        self,
+        config_dir: Option<&std::path::Path>,
+        #[cfg(feature = "mcp")] mcp_sessions: Option<&std::sync::Arc<crate::mcp::McpSessionStore>>,
+        template_runtime: Option<crate::template::TemplateRuntime>,
     ) -> crate::Result<MockDefinition> {
         let match_config = self
             .match_config
@@ -1286,18 +1355,16 @@ impl MockConfig {
 
         // Resolve the response config
         let network_error = self.network_error.unwrap_or(false);
-        let response_config = if network_error {
+        let mut response_config = if network_error {
             if self.response_config.is_some()
                 || self.patch.is_some()
                 || self.sse.is_some()
                 || self.ws.is_some()
-                || self.ai.is_some()
-                || self.mcp.is_some()
                 || has_request_transforms
             {
                 return Err(crate::mp_err!(
                     "`network_error` cannot be combined with `response`, `patch`, \
-                     `sse`, `ws`, `ai`, `mcp` or request transforms — the connection drops, so \
+                     `sse`, `ws`, or request transforms — the connection drops, so \
                      there is no response to shape"
                 ));
             }
@@ -1316,38 +1383,56 @@ impl MockConfig {
                 file: None,
                 template_file: None,
                 json: Box::new(serde_json::Value::Null),
+                mcp: None,
+                ai: None,
             })
         } else {
             self.response_config
         };
 
-        // Determine if this is a FullMock or PatchUpstream based on the heuristic:
-        // - response.body or response.json set => FullMock
-        // - response = 'template string' => FullMock
-        // - response.NNN = "body" (status shortcut) => FullMock
-        // - request.* set (any field) => PatchUpstream
-        // - patch.* set => PatchUpstream
-        // - Only response.status/delay/headers (no body/json) => FullMock
+        // Enforce mutual exclusivity of response body/protocol producers
+        if let Some(ref rc) = response_config {
+            let producers = rc.body_producer_names();
+            if producers.len() > 1 {
+                return Err(crate::mp_err!(
+                    "mock `{}`: cannot combine multiple response body producers ({}); \
+                     use only one of body, template, file, template_file, json, mcp, ai",
+                    self.id,
+                    producers.join(", ")
+                ));
+            }
+        }
+
+        // Lift protocol response configs (`response.ai`, `response.mcp`) while
+        // keeping `response.status` & `response.headers` intact for merging.
+        let response_ai = response_config
+            .as_mut()
+            .and_then(super::response::ResponseConfig::take_ai);
+        let response_mcp = response_config
+            .as_mut()
+            .and_then(super::response::ResponseConfig::take_mcp);
+
         let is_full_mock = response_config
             .as_ref()
             .is_some_and(super::response::ResponseConfig::is_full_mock);
+        let has_protocol_response = response_ai.is_some() || response_mcp.is_some();
 
-        // Streaming / protocol mocks (`sse`, `ws`, `ai`, `mcp`) are mutually
-        // exclusive with each other and with body-producing / patching modes.
+        // Streaming / protocol mocks (`sse`, `ws`, `response.ai`, `response.mcp`) are
+        // mutually exclusive with each other and with patching / transforms.
         let streaming_count = usize::from(self.sse.is_some())
             + usize::from(self.ws.is_some())
-            + usize::from(self.ai.is_some())
-            + usize::from(self.mcp.is_some());
+            + usize::from(response_ai.is_some())
+            + usize::from(response_mcp.is_some());
         if streaming_count > 1 {
             return Err(crate::mp_err!(
-                "Cannot combine more than one of `sse`, `ws`, `ai`, and `mcp` in one mock"
+                "Cannot combine more than one of `sse`, `ws`, `response.ai`, and `response.mcp` in one mock"
             ));
         }
 
-        let is_mcp = self.mcp.is_some();
         let mut request = request_config.into_request_matcher()?;
 
-        let streaming = if let Some(sse) = self.sse {
+        #[cfg_attr(not(feature = "mcp"), allow(unused_mut))]
+        let mut streaming = if let Some(sse) = self.sse {
             Some(crate::types::StreamingResponse::Sse(std::sync::Arc::new(
                 sse.into_script()?,
             )))
@@ -1355,56 +1440,51 @@ impl MockConfig {
             Some(crate::types::StreamingResponse::Ws(std::sync::Arc::new(
                 ws.into_script()?,
             )))
-        } else if let Some(ai_cfg) = self.ai {
-            Some(crate::types::StreamingResponse::DynamicStream(
-                crate::ai::build_ai_handler(ai_cfg),
-            ))
-        } else if let Some(mcp_cfg) = self.mcp {
-            let mcp_path = extract_mcp_path(&request);
-            Some(crate::types::StreamingResponse::DynamicStream(
-                crate::ai::mcp::build_handler(std::sync::Arc::new(mcp_cfg), mcp_path),
-            ))
         } else {
-            None
+            response_ai.map(|ai_cfg| {
+                crate::types::StreamingResponse::DynamicStream(crate::ai::build_ai_handler(ai_cfg))
+            })
         };
-        if streaming.is_some() {
+
+        if streaming.is_some() || response_mcp.is_some() {
             if is_full_mock {
                 return Err(crate::mp_err!(
-                    "Cannot combine `sse`/`ws`/`ai`/`mcp` with a full mock response body; \
+                    "Cannot combine `sse`/`ws`/`response.ai`/`response.mcp` with a full mock response body; \
                      `response` may only set extra headers"
                 ));
             }
             if self.patch.is_some() {
                 return Err(crate::mp_err!(
-                    "Cannot combine `sse`/`ws`/`ai`/`mcp` with `patch`"
+                    "Cannot combine `sse`/`ws`/`response.ai`/`response.mcp` with `patch`"
                 ));
             }
             if has_request_transforms {
                 return Err(crate::mp_err!(
-                    "Cannot combine `sse`/`ws`/`ai`/`mcp` with request transforms"
+                    "Cannot combine `sse`/`ws`/`response.ai`/`response.mcp` with request transforms"
                 ));
             }
             if self.delay.is_some() {
                 return Err(crate::mp_err!(
-                    "Cannot combine `sse`/`ws`/`ai`/`mcp` with a top-level `delay`; \
-                     use per-event/per-action/cadence delays instead"
+                    "Cannot combine `sse`/`ws`/`response.ai`/`response.mcp` with a top-level `delay`; \
+                     use per-event/per-action/cadence/chaos delays instead"
                 ));
             }
         }
 
         // Validation: conflicting combinations
-        if is_full_mock && has_request_transforms {
+        if (is_full_mock || has_protocol_response) && has_request_transforms {
             return Err(
-        "Cannot combine full mock body (response.body/response.json) with request transforms. \
-         Use either a full mock OR passthrough with request transforms."
-          .to_string().into(),
-      );
+                "Cannot combine full mock body (response.body/response.json) with request transforms. \
+                 Use either a full mock OR passthrough with request transforms."
+                    .to_string()
+                    .into(),
+            );
         }
 
         // Validation: patch + full mock response is invalid
-        if is_full_mock && self.patch.is_some() {
+        if (is_full_mock || has_protocol_response) && self.patch.is_some() {
             return Err("Cannot combine top-level `patch` with full mock response. \
-         Use either `patch` (upstream passthrough) or `response` (full mock), not both."
+                 Use either `patch` (upstream passthrough) or `response` (full mock), not both."
                 .to_string()
                 .into());
         }
@@ -1429,6 +1509,71 @@ impl MockConfig {
             response.context_uses_body = true;
         }
 
+        // Wrap `response.mcp` OR any `match.mcp` override mock with the shared
+        // `McpInvocationDriver` so overrides share sessions, OAuth, protocol
+        // validation, SSE progress/logs/elicitation/sampling, and dynamic
+        // `*/list` catalog merge!
+        #[cfg(feature = "mcp")]
+        if streaming.is_none()
+            && !network_error
+            && (response_mcp.is_some() || request.mcp_matcher.is_some())
+            && self.patch.is_none()
+            && !has_request_transforms
+        {
+            let sessions = match mcp_sessions {
+                Some(store) => std::sync::Arc::clone(store),
+                None => std::sync::Arc::new(crate::mcp::McpSessionStore::new()),
+            };
+            let (endpoint_key, mcp_path) = crate::mcp::http::extract_mcp_endpoint_key(&request);
+            let catalog_guard = request.mcp_matcher.as_ref().and_then(|matcher| {
+                let contrib = crate::mcp::http::catalog_contribution_from_mock(
+                    &self.id,
+                    matcher,
+                    response_mcp.as_ref(),
+                )?;
+                Some(std::sync::Arc::new(
+                    sessions.register_catalog(endpoint_key, contrib),
+                ))
+            });
+
+            let driver = if let Some(mcp_cfg) = response_mcp {
+                let schema = mcp_cfg.input_schema.clone();
+                crate::mcp::http::McpInvocationDriver::declarative(
+                    sessions,
+                    mcp_path,
+                    mcp_cfg,
+                    schema,
+                    template_runtime,
+                    catalog_guard,
+                )
+            } else {
+                // Keep a clean ResponseGenerator clone for headers on MockDefinition
+                // and move the body-producing generator into McpInvocationDriver.
+                let inner_gen = response.clone();
+                crate::mcp::http::McpInvocationDriver::inner_generator(
+                    sessions,
+                    mcp_path,
+                    inner_gen,
+                    template_runtime,
+                    catalog_guard,
+                )
+            };
+            streaming = Some(crate::types::StreamingResponse::DynamicStream(
+                driver.into_handler(),
+            ));
+        }
+
+        #[cfg(not(feature = "mcp"))]
+        {
+            let _ = template_runtime;
+            if response_mcp.is_some() {
+                return Err(crate::mp_err!(
+                    "mock `{}`: `response.mcp` requires the `mcp` feature",
+                    self.id
+                ));
+            }
+        }
+
         // Apply top-level delay
         if let Some(ref delay_str) = self.delay {
             let delay = parse_duration(delay_str)
@@ -1449,7 +1594,12 @@ impl MockConfig {
         // Delay-only passthrough: if top-level delay is set but no full mock body and no patches,
         // enter PatchUpstream mode with empty operations for upstream passthrough
         let entered_patch_mode = matches!(response.mode, crate::types::ResponseMode::Patch { .. });
-        if self.delay.is_some() && !is_full_mock && !entered_patch_mode && !has_request_transforms {
+        if self.delay.is_some()
+            && !is_full_mock
+            && !has_protocol_response
+            && !entered_patch_mode
+            && !has_request_transforms
+        {
             response = response.with_mode(crate::types::ResponseMode::Patch { operations: vec![] });
         }
 
@@ -1462,13 +1612,6 @@ impl MockConfig {
         } else {
             None
         };
-
-        if is_mcp && request.methods.is_empty() {
-            // MCP Streamable HTTP uses POST, GET, and DELETE on the same endpoint.
-            request.methods.push(http::Method::POST);
-            request.methods.push(http::Method::GET);
-            request.methods.push(http::Method::DELETE);
-        }
 
         if streaming
             .as_ref()
@@ -1512,73 +1655,6 @@ pub const DEFAULT_PRIORITY: u32 = 100;
 
 const fn default_priority() -> u32 {
     DEFAULT_PRIORITY
-}
-
-fn extract_mcp_path(request: &crate::types::RequestMatcher) -> String {
-    request
-        .url_patterns
-        .first()
-        .and_then(|p| match p {
-            crate::types::UrlPattern::Exact(s) | crate::types::UrlPattern::Prefix(s) => {
-                Some(s.clone())
-            }
-            _ => None,
-        })
-        .unwrap_or_else(|| "/mcp".to_string())
-}
-
-/// Build the companion OAuth 2.1 RFC 9728 Protected Resource Metadata mock
-/// (`GET /.well-known/oauth-protected-resource` and
-/// `GET /.well-known/oauth-protected-resource<mcp_path>`) for an `mcp:` mock
-/// with `auth:` configured.
-fn build_mcp_oauth_mock_definition(
-    mcp_def: &MockDefinition,
-    auth: &super::ai::McpAuthConfig,
-) -> MockDefinition {
-    let mcp_path = extract_mcp_path(&mcp_def.request);
-    let metadata_json = crate::ai::mcp::build_oauth_metadata_json(auth, &mcp_path);
-
-    let mut url_patterns = crate::types::SmallVec::new();
-    url_patterns.push(crate::types::UrlPattern::Exact(
-        "/.well-known/oauth-protected-resource".to_string(),
-    ));
-    if mcp_path != "/" && mcp_path.starts_with('/') {
-        url_patterns.push(crate::types::UrlPattern::Exact(format!(
-            "/.well-known/oauth-protected-resource{mcp_path}"
-        )));
-    }
-
-    let mut methods = crate::types::SmallVec::new();
-    methods.push(http::Method::GET);
-
-    let request = crate::types::RequestMatcher {
-        methods,
-        host: mcp_def.request.host.clone(),
-        url_patterns,
-        ..crate::types::RequestMatcher::default()
-    };
-
-    let response = crate::types::ResponseGenerator::new(
-        http::StatusCode::OK,
-        crate::types::BodySource::inline(metadata_json.to_string()),
-    )
-    .with_header("content-type", "application/json");
-
-    MockDefinition {
-        id: LeanString::from(format!("{}-oauth-protected-resource", mcp_def.id)),
-        priority: mcp_def.priority,
-        enabled: mcp_def.enabled,
-        once: false,
-        times: None,
-        chaos: None,
-        scope: mcp_def.scope.clone(),
-        source_file: mcp_def.source_file.clone(),
-        request_transforms: None,
-        request,
-        response,
-        vars: mcp_def.vars.clone(),
-        streaming: None,
-    }
 }
 
 /// Convert RequestTransformConfig into ResolvedRequestTransforms

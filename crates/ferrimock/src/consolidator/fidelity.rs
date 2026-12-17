@@ -679,13 +679,17 @@ fn strip_behaviour(collection: &mut MockCollectionConfig) {
 
     for mock in &mut collection.mocks {
         if let Some(ServeConfig::Explicit {
-            protocol, schema, ..
+            protocol,
+            schema,
+            mcp,
+            ..
         }) = &mock.serve
         {
             mock.serve = Some(ServeConfig::Explicit {
                 protocol: protocol.clone(),
                 schema: schema.clone(),
                 behaviour: crate::config::serve::Behaviour::none(),
+                mcp: mcp.clone(),
             });
         }
     }

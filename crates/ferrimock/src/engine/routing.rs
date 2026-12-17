@@ -248,8 +248,10 @@ impl RoutingSnapshot {
                 break;
             };
 
-            let matches_on_body =
-                mock.request.body_matcher.is_some() || mock.request.graphql_matcher.is_some();
+            let matches_on_body = mock.request.body_matcher.is_some()
+                || mock.request.graphql_matcher.is_some()
+                || mock.request.mcp_matcher.is_some()
+                || mock.request.ai_matcher.is_some();
             let response_reads_body = match &mock.response.body {
                 crate::types::BodySource::Template { .. } => mock.response.context_uses_body,
                 crate::types::BodySource::Handler { needs, .. } => needs.body,
@@ -292,6 +294,8 @@ impl RoutingSnapshot {
 
             let mock_has_query = !mock.request.query_matchers.is_empty();
             let mock_has_json_body = mock.request.graphql_matcher.is_some()
+                || mock.request.mcp_matcher.is_some()
+                || mock.request.ai_matcher.is_some()
                 || mock
                     .request
                     .body_matcher

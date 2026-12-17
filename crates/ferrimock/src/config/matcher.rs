@@ -1,5 +1,7 @@
 //! Request matching configuration
 
+use super::ai::AiMatchConfig;
+use super::mcp::McpMatchConfig;
 use super::patterns::{is_valid_http_method, parse_url_pattern};
 use crate::types::{
     BodyMatcher, HeaderMatcher, HostMatcher, QueryMatcher, RequestMatcher, SmallVec, UrlPattern,
@@ -43,6 +45,12 @@ pub struct MatchConfig {
 
     /// GraphQL matcher configuration
     pub graphql: Option<GraphQLMatchConfig>,
+
+    /// MCP JSON-RPC matcher configuration
+    pub mcp: Option<McpMatchConfig>,
+
+    /// AI / LLM request matcher configuration
+    pub ai: Option<AiMatchConfig>,
 }
 
 #[cfg(feature = "schema")]
@@ -72,6 +80,8 @@ impl schemars::JsonSchema for MatchConfig {
                 "query": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Query parameter matching" },
                 "body": { "type": "object", "description": "Body matcher (key prefix: $ for JSONPath, ~ for regex, @ for contains)" },
                 "graphql": { "description": "GraphQL operation matcher" },
+                "mcp": { "description": "MCP JSON-RPC matcher (tool, resource, prompt, method, arguments, params)" },
+                "ai": { "description": "AI / LLM request matcher (protocol, model, prompt, system, tool_result, has_tool_result, stream)" },
                 "GET": { "type": "string", "description": "Method-as-key shortcut" },
                 "POST": { "type": "string", "description": "Method-as-key shortcut" },
                 "PUT": { "type": "string", "description": "Method-as-key shortcut" },
@@ -126,6 +136,12 @@ impl serde::Serialize for MatchConfig {
         if let Some(g) = &self.graphql {
             map.serialize_entry("graphql", g)?;
         }
+        if let Some(m) = &self.mcp {
+            map.serialize_entry("mcp", m)?;
+        }
+        if let Some(a) = &self.ai {
+            map.serialize_entry("ai", a)?;
+        }
 
         map.end()
     }
@@ -166,6 +182,10 @@ impl<'de> serde::Deserialize<'de> for MatchConfig {
                 body: FxHashMap<String, serde_json::Value>,
                 #[serde(default)]
                 graphql: Option<GraphQLMatchConfig>,
+                #[serde(default)]
+                mcp: Option<McpMatchConfig>,
+                #[serde(default)]
+                ai: Option<AiMatchConfig>,
 
                 /// Capture any unknown fields for HTTP method shortcuts
                 #[serde(flatten)]
@@ -219,6 +239,8 @@ impl<'de> serde::Deserialize<'de> for MatchConfig {
                 query,
                 body,
                 graphql,
+                mcp,
+                ai,
                 extra,
             } => {
                 // Check for HTTP method shortcuts (e.g., match.GET = "/url")
@@ -248,6 +270,8 @@ impl<'de> serde::Deserialize<'de> for MatchConfig {
                     query,
                     body,
                     graphql,
+                    mcp,
+                    ai,
                 })
             }
         }
@@ -282,6 +306,8 @@ impl MatchConfig {
             query: self.query,
             body_matcher,
             graphql_matcher: self.graphql,
+            mcp_matcher: self.mcp,
+            ai_matcher: self.ai,
         }
     }
 }
@@ -316,6 +342,14 @@ pub struct RequestConfig {
     /// GraphQL matcher configuration
     #[serde(default)]
     pub graphql_matcher: Option<GraphQLMatchConfig>,
+
+    /// MCP matcher configuration
+    #[serde(default)]
+    pub mcp_matcher: Option<McpMatchConfig>,
+
+    /// AI matcher configuration
+    #[serde(default)]
+    pub ai_matcher: Option<AiMatchConfig>,
 }
 
 impl RequestConfig {
@@ -327,7 +361,7 @@ impl RequestConfig {
             .iter()
             .map(|m| Method::from_str(m).map_err(|e| crate::mp_err!("Invalid method '{m}': {e}")))
             .collect();
-        let methods = methods?;
+        let mut methods = methods?;
 
         // Parse URL patterns.
         //
@@ -412,6 +446,23 @@ impl RequestConfig {
             .map(GraphQLMatchConfig::into_graphql_matcher)
             .transpose()?;
 
+        // Parse MCP matcher
+        let mcp_matcher = self
+            .mcp_matcher
+            .map(McpMatchConfig::into_mcp_matcher)
+            .transpose()?;
+
+        // Parse AI matcher
+        let ai_matcher = self
+            .ai_matcher
+            .map(AiMatchConfig::into_ai_matcher)
+            .transpose()?;
+
+        // Auto-default methods to [POST] when mcp or ai matcher is set and no explicit method was given.
+        if methods.is_empty() && (mcp_matcher.is_some() || ai_matcher.is_some()) {
+            methods.push(Method::POST);
+        }
+
         Ok(RequestMatcher {
             methods,
             host,
@@ -420,6 +471,8 @@ impl RequestConfig {
             query_matchers,
             body_matcher,
             graphql_matcher,
+            mcp_matcher,
+            ai_matcher,
         })
     }
 }
@@ -828,6 +881,8 @@ headers:
             body_matcher: Some(BodyMatcherConfig::Inline(body_map)),
             query: FxHashMap::default(),
             graphql_matcher: None,
+            mcp_matcher: None,
+            ai_matcher: None,
         };
 
         let matcher = config
@@ -858,6 +913,8 @@ headers:
             body_matcher: Some(BodyMatcherConfig::Inline(body_map)),
             query: FxHashMap::default(),
             graphql_matcher: None,
+            mcp_matcher: None,
+            ai_matcher: None,
         };
 
         let matcher = config
@@ -888,6 +945,8 @@ headers:
             body_matcher: Some(BodyMatcherConfig::Inline(body_map)),
             query: FxHashMap::default(),
             graphql_matcher: None,
+            mcp_matcher: None,
+            ai_matcher: None,
         };
 
         let matcher = config
@@ -915,6 +974,8 @@ headers:
             body_matcher: None,
             query: FxHashMap::default(),
             graphql_matcher: None,
+            mcp_matcher: None,
+            ai_matcher: None,
         };
 
         let matcher = config

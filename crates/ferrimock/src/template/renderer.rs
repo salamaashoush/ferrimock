@@ -127,6 +127,9 @@ fn build_tera_context(context: &RequestContext) -> Context {
         tera_context.insert_value("body_json", super::convert::to_tera_ref(body_json));
     }
     if let Some(vars) = &context.vars {
+        if let Some(args) = vars.get("args") {
+            tera_context.insert_value("args", super::convert::to_tera_ref(args));
+        }
         tera_context.insert_value(
             "vars",
             super::convert::to_tera(serde_json::Value::Object(vars.clone())),

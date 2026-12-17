@@ -464,6 +464,38 @@ impl MockValidator {
             });
                     }
                 }
+
+                // Validate match.mcp
+                if let Some(ref mcp_match) = match_config.mcp
+                    && let Err(e) = mcp_match.clone().into_mcp_matcher()
+                {
+                    errors.push(ValidationError {
+                        mock_id: mock_id.clone(),
+                        error_type: ErrorType::ConversionError,
+                        message: format!("Invalid match.mcp configuration: {e}"),
+                        snippet: None,
+                        suggestion: Some(
+                            "Provide a valid MCP method, tool, resource, prompt, arguments, or params matcher".to_string(),
+                        ),
+                        line_number: None,
+                    });
+                }
+
+                // Validate match.ai
+                if let Some(ref ai_match) = match_config.ai
+                    && let Err(e) = ai_match.clone().into_ai_matcher()
+                {
+                    errors.push(ValidationError {
+                        mock_id: mock_id.clone(),
+                        error_type: ErrorType::ConversionError,
+                        message: format!("Invalid match.ai configuration: {e}"),
+                        snippet: None,
+                        suggestion: Some(
+                            "Provide a valid AI protocol, model, prompt, system, tool_result, has_tool_result, or stream matcher".to_string(),
+                        ),
+                        line_number: None,
+                    });
+                }
             } else {
                 errors.push(ValidationError {
                     mock_id: mock_id.clone(),
@@ -499,40 +531,75 @@ impl MockValidator {
 
                 // Validate mutual exclusivity of body type fields
                 {
-                    let mut body_field_count = 0;
-                    let mut body_field_names = Vec::new();
-                    if response_config.body().is_some() {
-                        body_field_count += 1;
-                        body_field_names.push("body");
-                    }
-                    if response_config.template().is_some() {
-                        body_field_count += 1;
-                        body_field_names.push("template");
-                    }
-                    if response_config.file_ref().is_some() {
-                        body_field_count += 1;
-                        body_field_names.push("file");
-                    }
-                    if response_config.template_file_ref().is_some() {
-                        body_field_count += 1;
-                        body_field_names.push("template_file");
-                    }
-                    if response_config.json().is_some_and(|j| !j.is_null()) {
-                        body_field_count += 1;
-                        body_field_names.push("json");
-                    }
-                    if body_field_count > 1 {
+                    let body_field_names = response_config.body_producer_names();
+                    if body_field_names.len() > 1 {
                         errors.push(ValidationError {
-              mock_id: mock_id.clone(),
-              error_type: ErrorType::MutuallyExclusiveFields,
-              message: format!(
-                "Multiple response body fields set: {}. Only one of body, template, file, template_file, json may be used.",
-                body_field_names.join(", ")
-              ),
-              snippet: None,
-              suggestion: Some("Remove all but one response body field.".to_string()),
-              line_number: None,
-            });
+                            mock_id: mock_id.clone(),
+                            error_type: ErrorType::MutuallyExclusiveFields,
+                            message: format!(
+                                "Multiple response body fields set: {}. Only one of body, template, file, template_file, json, mcp, ai may be used.",
+                                body_field_names.join(", ")
+                            ),
+                            snippet: None,
+                            suggestion: Some(
+                                "Remove all but one response body field.".to_string(),
+                            ),
+                            line_number: None,
+                        });
+                    }
+                }
+
+                // Validate response.ai
+                if let Some(ai_resp) = response_config.ai() {
+                    if let Some(ref fault) = ai_resp.fault
+                        && let Some(rate) = fault.rate
+                        && (!rate.is_finite() || !(0.0..=1.0).contains(&rate))
+                    {
+                        errors.push(ValidationError {
+                            mock_id: mock_id.clone(),
+                            error_type: ErrorType::ConversionError,
+                            message: format!(
+                                "Invalid response.ai.fault.rate ({rate}): must be between 0.0 and 1.0"
+                            ),
+                            snippet: None,
+                            suggestion: Some("Set fault.rate to a number in 0.0..=1.0".to_string()),
+                            line_number: None,
+                        });
+                    }
+                    if let Some(tps) = ai_resp.cadence.tokens_per_sec
+                        && (!tps.is_finite() || tps <= 0.0)
+                    {
+                        errors.push(ValidationError {
+                            mock_id: mock_id.clone(),
+                            error_type: ErrorType::ConversionError,
+                            message: format!(
+                                "Invalid response.ai.cadence.tokens_per_sec ({tps}): must be > 0"
+                            ),
+                            snippet: None,
+                            suggestion: Some("Set tokens_per_sec to a positive number".to_string()),
+                            line_number: None,
+                        });
+                    }
+                }
+
+                // Validate response.mcp templates
+                if let Some(mcp_resp) = response_config.mcp() {
+                    for tpl in mcp_resp
+                        .text
+                        .iter()
+                        .chain(mcp_resp.resource_text.iter())
+                        .filter(|s| s.contains("{{") || s.contains("{%"))
+                    {
+                        if let Err(e) = template::validate_template(tpl) {
+                            errors.push(ValidationError {
+                                mock_id: mock_id.clone(),
+                                error_type: ErrorType::TemplateError,
+                                message: format!("Invalid response.mcp template: {e}"),
+                                snippet: None,
+                                suggestion: Some("Check Tera template syntax in response.mcp".to_string()),
+                                line_number: None,
+                            });
+                        }
                     }
                 }
 
@@ -610,11 +677,15 @@ impl MockValidator {
                 let has_patch = mock.patch.is_some();
                 let has_delay = mock.delay.is_some();
                 let has_streaming = mock.sse.is_some() || mock.ws.is_some();
+                let has_serve = mock.serve.is_some();
+                let has_machine = mock.when.is_some() || mock.fire.is_some();
                 let has_network_error = mock.network_error == Some(true);
                 if !has_request_transforms
                     && !has_patch
                     && !has_delay
                     && !has_streaming
+                    && !has_serve
+                    && !has_machine
                     && !has_network_error
                 {
                     errors.push(ValidationError {
@@ -623,8 +694,45 @@ impl MockValidator {
                         message: "Missing 'response' configuration".to_string(),
                         snippet: None,
                         suggestion: Some(
-                            "Add response, sse, ws, patch, delay, network_error, or \
+                            "Add response, serve, sse, ws, patch, delay, network_error, or \
                              request transform configuration"
+                                .to_string(),
+                        ),
+                        line_number: None,
+                    });
+                }
+            }
+
+            // Validate `serve:` configuration
+            if let Some(ref serve) = mock.serve {
+                if !matches!(serve.protocol(), "graphql" | "rest" | "openapi" | "mcp") {
+                    errors.push(ValidationError {
+                        mock_id: mock_id.clone(),
+                        error_type: ErrorType::ConversionError,
+                        message: format!(
+                            "Unknown serve protocol '{}': expected graphql, rest, or mcp",
+                            serve.protocol()
+                        ),
+                        snippet: None,
+                        suggestion: Some("Use serve: graphql, serve: rest, or serve: mcp".to_string()),
+                        line_number: None,
+                    });
+                }
+                if mock
+                    .response_config
+                    .as_ref()
+                    .is_some_and(crate::config::ResponseConfig::is_full_mock)
+                {
+                    errors.push(ValidationError {
+                        mock_id: mock_id.clone(),
+                        error_type: ErrorType::ConflictingModes,
+                        message: format!(
+                            "Cannot combine serve: {} with a full mock response body",
+                            serve.protocol()
+                        ),
+                        snippet: None,
+                        suggestion: Some(
+                            "Write a separate higher-priority mock to override individual operations"
                                 .to_string(),
                         ),
                         line_number: None,
@@ -1081,6 +1189,20 @@ impl MockValidator {
             return false;
         }
 
+        // MCP mocks with disjoint exact tool/resource/prompt/method matchers don't conflict
+        if let (Some(mcp1), Some(mcp2)) = (&mock1.request.mcp_matcher, &mock2.request.mcp_matcher)
+            && Self::mcp_matchers_discriminate(mcp1, mcp2)
+        {
+            return false;
+        }
+
+        // AI mocks with disjoint protocol/has_tool_result/stream matchers don't conflict
+        if let (Some(ai1), Some(ai2)) = (&mock1.request.ai_matcher, &mock2.request.ai_matcher)
+            && Self::ai_matchers_discriminate(ai1, ai2)
+        {
+            return false;
+        }
+
         // Mocks with different body matchers further discriminate
         if let (Some(body1), Some(body2)) =
             (&mock1.request.body_matcher, &mock2.request.body_matcher)
@@ -1273,6 +1395,112 @@ impl MockValidator {
     }
 
     /// Check if two GraphQL matchers are guaranteed to match different requests
+    /// Check if two MCP matchers are provably disjoint.
+    fn mcp_matchers_discriminate(
+        m1: &crate::types::McpMatcher,
+        m2: &crate::types::McpMatcher,
+    ) -> bool {
+        if m1.match_any || m2.match_any {
+            return false;
+        }
+        if let (Some(t1), Some(t2)) = (
+            m1.tool.as_ref().and_then(crate::types::McpPattern::as_exact),
+            m2.tool.as_ref().and_then(crate::types::McpPattern::as_exact),
+        ) && t1 != t2
+        {
+            return true;
+        }
+        if let (Some(r1), Some(r2)) = (
+            m1.resource
+                .as_ref()
+                .and_then(crate::types::McpPattern::as_exact),
+            m2.resource
+                .as_ref()
+                .and_then(crate::types::McpPattern::as_exact),
+        ) && r1 != r2
+        {
+            return true;
+        }
+        if let (Some(p1), Some(p2)) = (
+            m1.prompt
+                .as_ref()
+                .and_then(crate::types::McpPattern::as_exact),
+            m2.prompt
+                .as_ref()
+                .and_then(crate::types::McpPattern::as_exact),
+        ) && p1 != p2
+        {
+            return true;
+        }
+        if let (Some(k1), Some(k2)) = (
+            m1.method
+                .as_ref()
+                .and_then(crate::types::McpPattern::as_exact),
+            m2.method
+                .as_ref()
+                .and_then(crate::types::McpPattern::as_exact),
+        ) && k1 != k2
+        {
+            return true;
+        }
+        // Different capability domains (tool vs resource vs prompt) cannot overlap
+        let kind1 = if m1.tool.is_some() {
+            Some(0u8)
+        } else if m1.resource.is_some() {
+            Some(1u8)
+        } else if m1.prompt.is_some() {
+            Some(2u8)
+        } else {
+            None
+        };
+        let kind2 = if m2.tool.is_some() {
+            Some(0u8)
+        } else if m2.resource.is_some() {
+            Some(1u8)
+        } else if m2.prompt.is_some() {
+            Some(2u8)
+        } else {
+            None
+        };
+        if let (Some(a), Some(b)) = (kind1, kind2)
+            && a != b
+        {
+            return true;
+        }
+        // Disjoint argument values for the same key
+        for (k, v1) in &m1.arguments {
+            if let Some(v2) = m2.arguments.get(k)
+                && v1 != v2
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Check if two AI matchers are provably disjoint.
+    fn ai_matchers_discriminate(
+        a1: &crate::types::AiMatcher,
+        a2: &crate::types::AiMatcher,
+    ) -> bool {
+        if let (Some(p1), Some(p2)) = (a1.protocol, a2.protocol)
+            && p1 != p2
+        {
+            return true;
+        }
+        if let (Some(h1), Some(h2)) = (a1.has_tool_result, a2.has_tool_result)
+            && h1 != h2
+        {
+            return true;
+        }
+        if let (Some(s1), Some(s2)) = (a1.stream, a2.stream)
+            && s1 != s2
+        {
+            return true;
+        }
+        false
+    }
+
     fn graphql_matchers_discriminate(
         gql1: &crate::types::GraphQLMatcher,
         gql2: &crate::types::GraphQLMatcher,
@@ -1887,6 +2115,8 @@ mod tests {
                 query_matchers: smallvec![],
                 body_matcher: None,
                 graphql_matcher: None,
+                mcp_matcher: None,
+                ai_matcher: None,
             },
             response: ResponseGenerator {
                 status: StatusCode::OK,
@@ -1923,6 +2153,8 @@ mod tests {
                 query_matchers: smallvec![],
                 body_matcher: None,
                 graphql_matcher: None,
+                mcp_matcher: None,
+                ai_matcher: None,
             },
             response: ResponseGenerator {
                 status: StatusCode::OK,
@@ -2031,6 +2263,8 @@ mod tests {
                 query_matchers: smallvec![QueryMatcher::exact("role", "admin")],
                 body_matcher: None,
                 graphql_matcher: None,
+                mcp_matcher: None,
+                ai_matcher: None,
             },
             response: ResponseGenerator {
                 status: StatusCode::OK,
@@ -2065,6 +2299,8 @@ mod tests {
                 query_matchers: smallvec![QueryMatcher::exact("role", "user")],
                 body_matcher: None,
                 graphql_matcher: None,
+                mcp_matcher: None,
+                ai_matcher: None,
             },
             response: ResponseGenerator {
                 status: StatusCode::OK,
@@ -2118,6 +2354,8 @@ mod tests {
                 query_matchers: smallvec![],
                 body_matcher: None,
                 graphql_matcher: None,
+                mcp_matcher: None,
+                ai_matcher: None,
             },
             response: ResponseGenerator {
                 status: StatusCode::OK,
@@ -2155,6 +2393,8 @@ mod tests {
                 query_matchers: smallvec![],
                 body_matcher: None,
                 graphql_matcher: None,
+                mcp_matcher: None,
+                ai_matcher: None,
             },
             response: ResponseGenerator {
                 status: StatusCode::OK,

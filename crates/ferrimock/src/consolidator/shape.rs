@@ -456,6 +456,8 @@ mod tests {
                 file: None,
                 template_file: None,
                 json: Box::new(serde_json::Value::Null),
+                mcp: None,
+                ai: None,
             }),
             patch: None,
             delay: None,
@@ -467,8 +469,6 @@ mod tests {
             states: None,
             fire: None,
             on_conflict: None,
-            ai: None,
-            mcp: None,
         }
     }
 

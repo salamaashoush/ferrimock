@@ -947,6 +947,8 @@ impl HarLoader {
                 query: pinned_query,
                 body: FxHashMap::default(),
                 graphql: graphql_matcher(entry),
+                mcp: None,
+                ai: None,
             }),
             request: None,
             response_config: Some(ResponseConfig::Structured {
@@ -959,6 +961,8 @@ impl HarLoader {
                 file: file_value,
                 template_file: None,
                 json: Box::new(serde_json::Value::Null),
+                mcp: None,
+                ai: None,
             }),
             patch: None,
             delay: if self.options.preserve_latency && delay_ms > 0 {
@@ -974,8 +978,6 @@ impl HarLoader {
             states: None,
             fire: None,
             on_conflict: None,
-            ai: None,
-            mcp: None,
         }))
     }
 
@@ -1047,6 +1049,8 @@ impl HarLoader {
                     query: FxHashMap::default(),
                     body: FxHashMap::default(),
                     graphql: None,
+                    mcp: None,
+                    ai: None,
                 }),
                 request: None,
                 response_config: None,
@@ -1060,8 +1064,6 @@ impl HarLoader {
                 states: None,
                 fire: None,
                 on_conflict: None,
-                ai: None,
-                mcp: None,
             });
         }
         Ok(mocks)

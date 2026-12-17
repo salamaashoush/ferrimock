@@ -16,7 +16,7 @@ categories = ["development-tools", "web-programming"]
 exclude = ["tests/"]
 
 [features]
-default = ["engine", "fake-media"]
+default = ["engine", "fake-media", "mcp"]
 
 # Core mock engine (types + config + matching + registry + templates + consolidator)
 # Embedders that do not need procedural image/PDF generation can pass
@@ -70,9 +70,12 @@ codegen = ["type-detector"]
 # GraphQL schema introspection and mock generation
 graphql = ["engine"]
 
+# First-class MCP protocol kernel (Streamable HTTP, sessions, OAuth 2.1, manifests)
+mcp = ["engine"]
+
 # Spec-driven virtual backends: a spec compiles to an entity graph, a seeded
 # store answers queries against it, and protocol bindings serve it.
-spec = ["engine", "graphql", "dep:async-graphql", "dep:async-graphql-parser"]
+spec = ["engine", "graphql", "mcp", "dep:async-graphql", "dep:async-graphql-parser"]
 
 # File-watching hot reload for mock collections (enabled by `server` by default)
 hot-reload = ["dep:notify"]
@@ -83,6 +86,7 @@ upstream-relay = ["dep:reqwest"]
 # HTTP server with hot reload and graceful shutdown
 server = [
   "engine",
+  "mcp",
   "hot-reload",
   "upstream-relay",
   "dep:axum",
@@ -131,7 +135,7 @@ scripting = [
 ]
 
 # Everything
-full = ["engine", "fake-media", "graphql", "spec", "server", "api", "schema", "scripting", "proxy"]
+full = ["engine", "fake-media", "graphql", "mcp", "spec", "server", "api", "schema", "scripting", "proxy"]
 
 [dependencies]
 async-graphql = { workspace = true, optional = true }

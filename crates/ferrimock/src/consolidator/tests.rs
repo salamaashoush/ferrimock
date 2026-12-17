@@ -38,6 +38,8 @@ fn create_test_mock(id: &str, method: &str, url: &str, response_body: &str) -> M
             file: None,
             template_file: None,
             json: Box::new(serde_json::Value::Null),
+            mcp: None,
+            ai: None,
         }),
         patch: None,
         delay: None,
@@ -49,8 +51,6 @@ fn create_test_mock(id: &str, method: &str, url: &str, response_body: &str) -> M
         states: None,
         fire: None,
         on_conflict: None,
-        ai: None,
-        mcp: None,
     }
 }
 
@@ -1181,6 +1181,8 @@ async fn test_fuzzy_pagination_field_detection() {
                 file: None,
                 template_file: None,
                 json: Box::new(serde_json::Value::Null),
+                mcp: None,
+                ai: None,
             }),
             patch: None,
             delay: None,
@@ -1192,8 +1194,6 @@ async fn test_fuzzy_pagination_field_detection() {
             states: None,
             fire: None,
             on_conflict: None,
-            ai: None,
-            mcp: None,
         },
         MockConfig {
             id: "test-2".into(),
@@ -1219,6 +1219,8 @@ async fn test_fuzzy_pagination_field_detection() {
                 file: None,
                 template_file: None,
                 json: Box::new(serde_json::Value::Null),
+                mcp: None,
+                ai: None,
             }),
             patch: None,
             delay: None,
@@ -1230,8 +1232,6 @@ async fn test_fuzzy_pagination_field_detection() {
             states: None,
             fire: None,
             on_conflict: None,
-            ai: None,
-            mcp: None,
         },
     ];
 
@@ -1665,6 +1665,8 @@ mod graphql_identity {
                 file: None,
                 template_file: None,
                 json: Box::new(serde_json::Value::Null),
+                mcp: None,
+                ai: None,
             }),
             ..MockConfig::default()
         }
@@ -1763,6 +1765,8 @@ mod request_echo {
                 file: None,
                 template_file: None,
                 json: Box::new(serde_json::Value::Null),
+                mcp: None,
+                ai: None,
             }),
             ..MockConfig::default()
         }

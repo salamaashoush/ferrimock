@@ -12,11 +12,11 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
 use crate::ai::cadence::{
-    TokenCadence, chunk_string_chars, render_template_str, sleep_if_nonzero,
+    DEFAULT_CADENCE_SEED, TokenCadence, chunk_string_chars, render_template_str, sleep_if_nonzero,
 };
 use crate::ai::{
     ResolvedToolCall, ResolvedUsage, build_json_response, resolve_model, resolve_tool_calls,
-    resolve_usage,
+    resolve_usage, should_fire_fault,
 };
 use crate::config::ai::{AiConfig, AiFaultConfig, AiFaultKind, StreamMode};
 use crate::types::{
@@ -33,7 +33,16 @@ pub fn build_chat_handler(config: Arc<AiConfig>) -> DynamicStreamFn {
     Arc::new(move |ctx: RequestContext| {
         let cfg = Arc::clone(&config);
         let seq = counter.fetch_add(1, Ordering::Relaxed);
-        Box::pin(async move { Ok(handle_chat(&cfg, &ctx, seq).await) })
+        Box::pin(async move {
+            let fault = cfg
+                .fault
+                .as_ref()
+                .filter(|f| {
+                    should_fire_fault(f, cfg.cadence.seed.unwrap_or(DEFAULT_CADENCE_SEED), seq)
+                })
+                .cloned();
+            Ok(handle_chat(&cfg, &ctx, seq, fault).await)
+        })
     })
 }
 
@@ -46,7 +55,16 @@ pub fn build_responses_handler(config: Arc<AiConfig>) -> DynamicStreamFn {
         let cfg = Arc::clone(&config);
         let store = Arc::clone(&state_store);
         let seq = counter.fetch_add(1, Ordering::Relaxed);
-        Box::pin(async move { Ok(handle_responses(&cfg, ctx, &store, seq).await) })
+        Box::pin(async move {
+            let fault = cfg
+                .fault
+                .as_ref()
+                .filter(|f| {
+                    should_fire_fault(f, cfg.cadence.seed.unwrap_or(DEFAULT_CADENCE_SEED), seq)
+                })
+                .cloned();
+            Ok(handle_responses(&cfg, ctx, &store, seq, fault).await)
+        })
     })
 }
 
@@ -103,10 +121,6 @@ fn openai_headers(config: &AiConfig, req_seq: u64) -> FxHashMap<String, String> 
         rl.and_then(|r| r.reset_tokens.clone())
             .unwrap_or_else(|| "1s".to_string()),
     );
-
-    for (k, v) in &config.headers {
-        headers.insert(k.clone(), v.clone());
-    }
     headers
 }
 
@@ -177,10 +191,15 @@ fn upfront_fault_response(
 // OpenAI Chat Completions (`protocol: openai_chat`)
 // ---------------------------------------------------------------------------
 
-async fn handle_chat(config: &AiConfig, ctx: &RequestContext, req_seq: u64) -> DynamicStreamOutcome {
+pub(crate) async fn handle_chat(
+    config: &AiConfig,
+    ctx: &RequestContext,
+    req_seq: u64,
+    active_fault: Option<AiFaultConfig>,
+) -> DynamicStreamOutcome {
     let headers = openai_headers(config, req_seq);
 
-    if let Some(fault) = &config.fault
+    if let Some(ref fault) = active_fault
         && fault.after_tokens.is_none()
     {
         return upfront_fault_response(fault, ctx, headers);
@@ -250,7 +269,7 @@ async fn handle_chat(config: &AiConfig, ctx: &RequestContext, req_seq: u64) -> D
     let reasoning_tokens = reasoning_text
         .as_deref()
         .map_or_default(|r| cadence.tokenize(r, ctx));
-    let fault = config.fault.clone();
+    let fault = active_fault;
     let ctx_owned = ctx.clone();
 
     let (tx, rx) = mpsc::unbounded_channel();
@@ -602,15 +621,16 @@ async fn emit_chat_mid_stream_fault(
 // OpenAI Responses API (`protocol: openai_responses`)
 // ---------------------------------------------------------------------------
 
-async fn handle_responses(
+pub(crate) async fn handle_responses(
     config: &AiConfig,
     mut ctx: RequestContext,
     state_store: &Arc<DashMap<String, Value>>,
     req_seq: u64,
+    active_fault: Option<AiFaultConfig>,
 ) -> DynamicStreamOutcome {
     let headers = openai_headers(config, req_seq);
 
-    if let Some(fault) = &config.fault
+    if let Some(ref fault) = active_fault
         && fault.after_tokens.is_none()
     {
         return upfront_fault_response(fault, &ctx, headers);
@@ -703,7 +723,7 @@ async fn handle_responses(
         return build_json_response(StatusCode::OK, headers, &completed_response);
     }
 
-    let fault = config.fault.clone();
+    let fault = active_fault;
     let stateful = config.stateful;
     let store = Arc::clone(state_store);
 

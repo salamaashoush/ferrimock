@@ -1,7 +1,11 @@
 //! Core types for the mock engine
 
+pub mod ai;
+pub mod mcp;
 pub mod streaming;
 
+pub use ai::*;
+pub use mcp::*;
 pub use streaming::*;
 
 use bytes::Bytes;
@@ -821,6 +825,10 @@ pub struct RequestMatcher {
     pub body_matcher: Option<BodyMatcher>,
     /// GraphQL operation matcher (first-class!)
     pub graphql_matcher: Option<GraphQLMatcher>,
+    /// MCP JSON-RPC matcher (first-class!)
+    pub mcp_matcher: Option<McpMatcher>,
+    /// AI / LLM request matcher (first-class!)
+    pub ai_matcher: Option<AiMatcher>,
 }
 
 /// URL pattern matching strategies
@@ -2550,6 +2558,8 @@ mod tests {
                 query_matchers: SmallVec::new(),
                 body_matcher: None,
                 graphql_matcher: None,
+                mcp_matcher: None,
+                ai_matcher: None,
             },
             response: ResponseGenerator::new(StatusCode::OK, BodySource::inline("{}")),
             vars: None,

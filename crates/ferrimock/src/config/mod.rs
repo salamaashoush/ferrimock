@@ -16,6 +16,7 @@
 pub mod ai;
 pub mod chaos;
 pub mod har;
+pub mod mcp;
 pub mod request_body_match;
 
 pub use request_body_match::discriminate_by_request_body;
@@ -34,12 +35,14 @@ pub mod template_formatter;
 pub use ai::*;
 pub use chaos::{ChaosConfig, DurationSpec, FaultRuleConfig, LatencyConfig};
 pub use har::{DomainFilter, HarLoadOptions, HarLoader, HeaderFilter, UrlMatchingMode, parse_har};
+pub use mcp::*;
 pub use matcher::{
     BodyMatcherConfig, GraphQLMatchConfig, HeaderMatchConfig, MatchConfig, RequestConfig,
 };
 pub use parser::{
-    DEFAULT_PRIORITY, EdgeConfig, FieldOverride, MachineConfig, MockCollectionConfig, MockConfig,
-    NumberRange, ServeConfig, ShapedOverride, StateConfig, StatesConfig, WorldConfig, machine_of,
+    CollectionLowerContext, DEFAULT_PRIORITY, EdgeConfig, FieldOverride, MachineConfig,
+    MockCollectionConfig, MockConfig, NumberRange, ServeConfig, ShapedOverride, StateConfig,
+    StatesConfig, WorldConfig, machine_of,
 };
 pub use patches::{HeaderPatchesConfig, JsonPatchConfig, RegexReplaceConfig};
 pub use patterns::{convert_express_to_regex, is_valid_http_method, parse_url_pattern};

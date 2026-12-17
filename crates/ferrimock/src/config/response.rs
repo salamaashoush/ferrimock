@@ -1,5 +1,7 @@
 //! Response configuration
 
+use super::ai::AiResponseConfig;
+use super::mcp::McpResponseConfig;
 use super::patches::{HeaderPatchesConfig, JsonPatchConfig, RegexReplaceConfig};
 use crate::types::{BodySource, PatchOperation, ResponseGenerator};
 use http::StatusCode;
@@ -80,6 +82,12 @@ pub enum ResponseConfig {
 
         /// Structured JSON object (static, no template processing)
         json: Box<serde_json::Value>,
+
+        /// Declarative MCP protocol response (`response.mcp`)
+        mcp: Option<Box<McpResponseConfig>>,
+
+        /// Declarative AI / LLM protocol response (`response.ai`)
+        ai: Option<Box<AiResponseConfig>>,
     },
 }
 
@@ -125,7 +133,9 @@ impl schemars::JsonSchema for ResponseConfig {
                 "file": { "type": "string", "description": "Path to file for static body content" },
                 "template_file": { "type": "string", "description": "Path to file containing a Tera template (alias: templateFile)" },
                 "templateFile": { "type": "string", "description": "Alias for template_file" },
-                "json": { "description": "Structured JSON body (static, no template processing)" }
+                "json": { "description": "Structured JSON body (static, no template processing)" },
+                "mcp": { "description": "Declarative MCP protocol response (tool/resource/prompt/streaming)" },
+                "ai": { "description": "Declarative AI / LLM streaming/buffered protocol response" }
               }
             }
           ]
@@ -169,6 +179,8 @@ impl serde::Serialize for ResponseConfig {
                 file,
                 template_file,
                 json,
+                mcp,
+                ai,
             } => {
                 let mut map = serializer.serialize_map(None)?;
 
@@ -192,6 +204,12 @@ impl serde::Serialize for ResponseConfig {
                 }
                 if !json.is_null() {
                     map.serialize_entry("json", json)?;
+                }
+                if let Some(m) = mcp {
+                    map.serialize_entry("mcp", m)?;
+                }
+                if let Some(a) = ai {
+                    map.serialize_entry("ai", a)?;
                 }
 
                 map.end()
@@ -253,6 +271,10 @@ impl<'de> serde::Deserialize<'de> for ResponseConfig {
             template_file: Option<String>,
             #[serde(default)]
             json: serde_json::Value,
+            #[serde(default)]
+            mcp: Option<Box<McpResponseConfig>>,
+            #[serde(default)]
+            ai: Option<Box<AiResponseConfig>>,
 
             /// Capture unknown fields for status shortcuts
             #[serde(flatten)]
@@ -271,6 +293,8 @@ impl<'de> serde::Deserialize<'de> for ResponseConfig {
                     file,
                     template_file,
                     json,
+                    mcp,
+                    ai,
                     extra,
                 } = *structured;
                 // Check if there are status code shortcuts (e.g., response.200 = "body")
@@ -281,7 +305,9 @@ impl<'de> serde::Deserialize<'de> for ResponseConfig {
                     || template.is_some()
                     || file.is_some()
                     || template_file.is_some()
-                    || !json.is_null();
+                    || !json.is_null()
+                    || mcp.is_some()
+                    || ai.is_some();
 
                 for (key, value) in extra {
                     // Check if key is a valid status code (100-599)
@@ -317,6 +343,8 @@ impl<'de> serde::Deserialize<'de> for ResponseConfig {
                         file,
                         template_file,
                         json: Box::new(json),
+                        mcp,
+                        ai,
                     }
                 }
             }
@@ -334,6 +362,8 @@ impl Default for ResponseConfig {
             file: None,
             template_file: None,
             json: Box::new(serde_json::Value::Null),
+            mcp: None,
+            ai: None,
         }
     }
 }
@@ -411,6 +441,82 @@ impl ResponseConfig {
         }
     }
 
+    /// Get the `response.mcp` config if present.
+    pub fn mcp(&self) -> Option<&McpResponseConfig> {
+        match self {
+            ResponseConfig::Template(_) | ResponseConfig::StatusShortcuts(_) => None,
+            ResponseConfig::Structured { mcp, .. } => mcp.as_deref(),
+        }
+    }
+
+    /// Get the `response.ai` config if present.
+    pub fn ai(&self) -> Option<&AiResponseConfig> {
+        match self {
+            ResponseConfig::Template(_) | ResponseConfig::StatusShortcuts(_) => None,
+            ResponseConfig::Structured { ai, .. } => ai.as_deref(),
+        }
+    }
+
+    /// Take the `response.mcp` config out of this `ResponseConfig` (leaving headers/status intact).
+    pub fn take_mcp(&mut self) -> Option<McpResponseConfig> {
+        match self {
+            ResponseConfig::Structured { mcp, .. } => mcp.take().map(|b| *b),
+            _ => None,
+        }
+    }
+
+    /// Take the `response.ai` config out of this `ResponseConfig` (leaving headers/status intact).
+    pub fn take_ai(&mut self) -> Option<AiResponseConfig> {
+        match self {
+            ResponseConfig::Structured { ai, .. } => ai.take().map(|b| *b),
+            _ => None,
+        }
+    }
+
+    /// Count how many mutually-exclusive body/protocol producers are set on this response.
+    #[must_use]
+    pub fn body_producer_names(&self) -> Vec<&'static str> {
+        let mut names = Vec::new();
+        match self {
+            ResponseConfig::Template(_) | ResponseConfig::StatusShortcuts(_) => {
+                names.push("body");
+            }
+            ResponseConfig::Structured {
+                body,
+                template,
+                file,
+                template_file,
+                json,
+                mcp,
+                ai,
+                ..
+            } => {
+                if body.is_some() {
+                    names.push("body");
+                }
+                if template.is_some() {
+                    names.push("template");
+                }
+                if file.is_some() {
+                    names.push("file");
+                }
+                if template_file.is_some() {
+                    names.push("template_file");
+                }
+                if !json.is_null() {
+                    names.push("json");
+                }
+                if mcp.is_some() {
+                    names.push("mcp");
+                }
+                if ai.is_some() {
+                    names.push("ai");
+                }
+            }
+        }
+        names
+    }
+
     /// Get the status field (for pattern matching during consolidation)
     pub fn status(&self) -> Option<u16> {
         match self {
@@ -441,6 +547,8 @@ impl ResponseConfig {
                 file,
                 template_file,
                 json,
+                mcp,
+                ai,
                 ..
             } => {
                 body.is_some()
@@ -448,6 +556,8 @@ impl ResponseConfig {
                     || file.is_some()
                     || template_file.is_some()
                     || !json.is_null()
+                    || mcp.is_some()
+                    || ai.is_some()
             }
         }
     }
@@ -492,6 +602,7 @@ impl ResponseConfig {
                 file,
                 template_file,
                 json,
+                ..
             } => {
                 let status = status.unwrap_or(200);
 
