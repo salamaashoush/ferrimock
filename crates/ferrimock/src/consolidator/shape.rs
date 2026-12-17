@@ -12,11 +12,137 @@
 //! status and the same structure.
 
 use crate::config::MockConfig;
+use rustc_hash::{FxHashMap, FxHasher};
 use serde_json::Value as JsonValue;
+use std::hash::{Hash, Hasher};
 
 /// Deepest nesting level compared before two values are assumed compatible.
 /// Real payloads are far shallower; the cap only bounds pathological input.
 const MAX_DEPTH: usize = 16;
+
+/// Pre-parsed body representation so each mock's JSON is parsed at most ONCE
+/// during `partition_by_response` (instead of twice per pair comparison).
+enum ParsedBody {
+    Missing,
+    Opaque,
+    Json {
+        value: JsonValue,
+        /// Exact deterministic shape fingerprint when the payload has no
+        /// `null` or empty-array wildcards outside lists, allowing O(1)
+        /// hash bucketing across thousands of recordings.
+        strict_fingerprint: Option<u64>,
+    },
+}
+
+/// Compute a strict structural fingerprint for a JSON value when it contains
+/// no `null` or empty-array wildcards (which could unify with other shapes).
+/// Returns `None` if any wildcard is encountered so the caller falls back to
+/// exact pairwise `values_compatible` against existing partition representatives.
+fn strict_shape_fingerprint(
+    value: &JsonValue,
+    depth: usize,
+    listed: bool,
+    hasher: &mut FxHasher,
+) -> bool {
+    if depth >= MAX_DEPTH {
+        0u8.hash(hasher);
+        return true;
+    }
+    match value {
+        JsonValue::Null => false,
+        JsonValue::Bool(_) => {
+            1u8.hash(hasher);
+            true
+        }
+        JsonValue::Number(_) => {
+            2u8.hash(hasher);
+            true
+        }
+        JsonValue::String(_) => {
+            3u8.hash(hasher);
+            true
+        }
+        JsonValue::Array(items) => {
+            4u8.hash(hasher);
+            match items.first() {
+                Some(first) => strict_shape_fingerprint(first, depth + 1, true, hasher),
+                None => false,
+            }
+        }
+        JsonValue::Object(map) => {
+            5u8.hash(hasher);
+            if listed {
+                // Inside a list, optional keys make two objects compatible even
+                // with differing key sets, so stop hashing keys here.
+                return false;
+            }
+            map.len().hash(hasher);
+            // Sort keys so object key ordering never splits identical shapes.
+            let mut keys: Vec<&str> = map.keys().map(String::as_str).collect();
+            keys.sort_unstable();
+            for key in keys {
+                key.hash(hasher);
+                let Some(child) = map.get(key) else {
+                    return false;
+                };
+                if !strict_shape_fingerprint(child, depth + 1, false, hasher) {
+                    return false;
+                }
+            }
+            true
+        }
+    }
+}
+
+fn parse_mock_body(mock: &MockConfig) -> (Option<u16>, ParsedBody) {
+    let status = mock
+        .response_config
+        .as_ref()
+        .and_then(crate::config::ResponseConfig::status);
+    let body = mock.response_config.as_ref().and_then(|rc| rc.body());
+    let parsed = match body {
+        None => ParsedBody::Missing,
+        Some(raw) => match serde_json::from_str::<JsonValue>(raw) {
+            Ok(value) => {
+                let mut hasher = FxHasher::default();
+                let strict_fingerprint = strict_shape_fingerprint(&value, 0, false, &mut hasher)
+                    .then(|| hasher.finish());
+                ParsedBody::Json {
+                    value,
+                    strict_fingerprint,
+                }
+            }
+            Err(_) => ParsedBody::Opaque,
+        },
+    };
+    (status, parsed)
+}
+
+fn parsed_compatible(left: &ParsedBody, right: &ParsedBody) -> bool {
+    match (left, right) {
+        (ParsedBody::Missing, ParsedBody::Missing) | (ParsedBody::Opaque, ParsedBody::Opaque) => {
+            true
+        }
+        (
+            ParsedBody::Json {
+                value: lv,
+                strict_fingerprint: lf,
+            },
+            ParsedBody::Json {
+                value: rv,
+                strict_fingerprint: rf,
+            },
+        ) => {
+            if let (Some(a), Some(b)) = (lf, rf)
+                && a != b
+            {
+                return false;
+            }
+            values_compatible(lv, rv, 0, false)
+        }
+        _ => false,
+    }
+}
 
 /// Split a group into subsets whose members answered the same way.
 ///
@@ -24,25 +150,118 @@ const MAX_DEPTH: usize = 16;
 /// can treat it as the majority case and fall back to exact matches for the
 /// rest.
 pub fn partition_by_response(group: &[MockConfig]) -> Vec<Vec<MockConfig>> {
-    let mut partitions: Vec<Vec<MockConfig>> = Vec::new();
+    struct Partition {
+        status: Option<u16>,
+        representative: ParsedBody,
+        mocks: Vec<MockConfig>,
+    }
+
+    let mut partitions: Vec<Partition> = Vec::new();
+    // O(1) lookup for strict (non-wildcard) JSON shapes by (status, fingerprint)
+    // and for Missing/Opaque bodies.
+    let mut strict_index: FxHashMap<(Option<u16>, u64), usize> = FxHashMap::default();
+    let mut missing_index: FxHashMap<Option<u16>, usize> = FxHashMap::default();
+    let mut opaque_index: FxHashMap<Option<u16>, usize> = FxHashMap::default();
+    // Partitions whose representative has null/empty-array/list-object wildcards
+    // (can match across strict fingerprints, so checked in insertion order).
+    let mut wildcard_partitions: Vec<usize> = Vec::new();
 
     'next_mock: for mock in group {
-        for partition in &mut partitions {
-            let Some(representative) = partition.first() else {
-                continue;
-            };
-            if responses_compatible(representative, mock) {
-                partition.push(mock.clone());
-                continue 'next_mock;
+        let (status, parsed) = parse_mock_body(mock);
+
+        // Fast O(1) path for Missing / Opaque bodies.
+        match &parsed {
+            ParsedBody::Missing => {
+                if let Some(&idx) = missing_index.get(&status)
+                    && let Some(p) = partitions.get_mut(idx)
+                {
+                    p.mocks.push(mock.clone());
+                    continue;
+                }
+                let idx = partitions.len();
+                missing_index.insert(status, idx);
+                partitions.push(Partition {
+                    status,
+                    representative: parsed,
+                    mocks: vec![mock.clone()],
+                });
+            }
+            ParsedBody::Opaque => {
+                if let Some(&idx) = opaque_index.get(&status)
+                    && let Some(p) = partitions.get_mut(idx)
+                {
+                    p.mocks.push(mock.clone());
+                    continue;
+                }
+                let idx = partitions.len();
+                opaque_index.insert(status, idx);
+                partitions.push(Partition {
+                    status,
+                    representative: parsed,
+                    mocks: vec![mock.clone()],
+                });
+            }
+            ParsedBody::Json {
+                strict_fingerprint: Some(fp),
+                ..
+            } => {
+                // If an earlier wildcard partition could match, respect input order
+                // by checking earlier wildcard partitions before strict_index.
+                let strict_match = strict_index.get(&(status, *fp)).copied();
+                let limit = strict_match.unwrap_or(usize::MAX);
+                for &w_idx in &wildcard_partitions {
+                    if w_idx >= limit {
+                        break;
+                    }
+                    if let Some(p) = partitions.get_mut(w_idx)
+                        && p.status == status
+                        && parsed_compatible(&p.representative, &parsed)
+                    {
+                        p.mocks.push(mock.clone());
+                        continue 'next_mock;
+                    }
+                }
+                if let Some(idx) = strict_match
+                    && let Some(p) = partitions.get_mut(idx)
+                    && parsed_compatible(&p.representative, &parsed)
+                {
+                    p.mocks.push(mock.clone());
+                    continue;
+                }
+                let idx = partitions.len();
+                strict_index.entry((status, *fp)).or_insert(idx);
+                partitions.push(Partition {
+                    status,
+                    representative: parsed,
+                    mocks: vec![mock.clone()],
+                });
+            }
+            ParsedBody::Json {
+                strict_fingerprint: None,
+                ..
+            } => {
+                // Wildcard body: check existing partitions of the same status in order.
+                for p in &mut partitions {
+                    if p.status == status && parsed_compatible(&p.representative, &parsed) {
+                        p.mocks.push(mock.clone());
+                        continue 'next_mock;
+                    }
+                }
+                let idx = partitions.len();
+                wildcard_partitions.push(idx);
+                partitions.push(Partition {
+                    status,
+                    representative: parsed,
+                    mocks: vec![mock.clone()],
+                });
             }
         }
-        partitions.push(vec![mock.clone()]);
     }
 
     // Stable sort by descending size: the majority partition earns the pattern,
     // and equal-sized partitions keep the order they were recorded in.
-    partitions.sort_by_key(|partition| std::cmp::Reverse(partition.len()));
-    partitions
+    partitions.sort_by_key(|partition| std::cmp::Reverse(partition.mocks.len()));
+    partitions.into_iter().map(|p| p.mocks).collect()
 }
 
 /// Whether two recorded mocks answered the same kind of thing.

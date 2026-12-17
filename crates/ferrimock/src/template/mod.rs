@@ -28,6 +28,7 @@ mod convert;
 mod engine;
 pub mod entities;
 pub mod fake_data;
+pub(crate) mod fast;
 mod filters;
 pub(crate) mod functions;
 pub mod graphql_helpers;

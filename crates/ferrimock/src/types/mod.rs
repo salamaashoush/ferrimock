@@ -1139,6 +1139,7 @@ impl BodyMatcher {
     /// - `"user.name"` -> `[Key("user"), Key("name")]`
     /// - `"users[0].name"` -> `[Key("users"), Index(0), Key("name")]`
     /// - `"data[1][2].value"` -> `[Key("data"), Index(1), Index(2), Key("value")]`
+    #[cfg(test)]
     pub(crate) fn parse_jsonpath_segments(path: &str) -> Vec<PathSegment> {
         let mut segments = Vec::new();
         let mut current_key = String::new();
@@ -1192,6 +1193,7 @@ impl BodyMatcher {
 }
 
 /// Path segment for JSONPath traversal
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum PathSegment {
     /// Object key access
@@ -1200,7 +1202,8 @@ pub(crate) enum PathSegment {
     Index(usize),
 }
 
-/// Resolve a simple JSONPath (`$.a.b[0].c`) against a JSON value.
+/// Resolve a simple JSONPath (`$.a.b[0].c`) against a JSON value without
+/// allocating intermediate `Vec<PathSegment>` or key `String`s.
 ///
 /// Shared by body matchers and WebSocket message rules.
 pub fn json_path_lookup<'a>(
@@ -1208,14 +1211,31 @@ pub fn json_path_lookup<'a>(
     path: &str,
 ) -> Option<&'a serde_json::Value> {
     let path = path.strip_prefix("$.").unwrap_or(path);
-    let path = path.strip_prefix('$').unwrap_or(path);
-
+    let mut rest = path.strip_prefix('$').unwrap_or(path);
     let mut current = json;
-    for segment in BodyMatcher::parse_jsonpath_segments(path) {
-        current = match segment {
-            PathSegment::Key(key) => current.get(key)?,
-            PathSegment::Index(idx) => current.as_array()?.get(idx)?,
-        };
+
+    while !rest.is_empty() {
+        if let Some(after_dot) = rest.strip_prefix('.') {
+            rest = after_dot;
+            continue;
+        }
+        if let Some(after_bracket) = rest.strip_prefix('[') {
+            let (idx_str, tail) = match after_bracket.split_once(']') {
+                Some((idx, t)) => (idx, t),
+                None => (after_bracket, ""),
+            };
+            if let Ok(idx) = idx_str.parse::<usize>() {
+                current = current.as_array()?.get(idx)?;
+            }
+            rest = tail;
+            continue;
+        }
+        let end = rest.find(['.', '[']).unwrap_or(rest.len());
+        let key = rest.get(..end)?;
+        if !key.is_empty() {
+            current = current.get(key)?;
+        }
+        rest = rest.get(end..).unwrap_or("");
     }
     Some(current)
 }

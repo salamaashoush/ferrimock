@@ -891,12 +891,12 @@ impl EntityStore {
     /// Read one instance. `None` means it never existed or was removed.
     #[must_use]
     pub fn get(&self, entity: &str, key: &EntityKey) -> Option<Record> {
-        if self.is_tombstoned(entity, key) {
-            return None;
-        }
         let entity_type = self.graph.get(entity)?;
 
+        // Single delta lookup handles tombstones, creations, replacements, and patches
+        // without paying a separate `is_tombstoned` DashMap lookup beforehand.
         let fields = match self.delta.get(&(entity.into(), key.clone())).as_deref() {
+            Some(Delta::Tombstone) => return None,
             Some(Delta::Created(values) | Delta::Replaced(values)) => values.clone(),
             Some(Delta::Patched(patch)) => {
                 let mut base = self.base_fields(entity_type, key)?;
@@ -905,7 +905,6 @@ impl EntityStore {
                 }
                 base
             }
-            Some(Delta::Tombstone) => return None,
             None => self.base_fields(entity_type, key)?,
         };
 
@@ -988,6 +987,57 @@ impl EntityStore {
     /// and `keys` is already the order `paginate` would have produced, so the
     /// answer is identical to materialising everything first.
     fn page_from_keys(&self, entity: &str, page: &Page) -> PageResult {
+        // O(page_size) fast path when the entity has neither runtime creations
+        // nor tombstones: slice directly out of the immutable census without
+        // cloning the entire `Vec<EntityKey>`.
+        let has_tombstones = self.tombstones.read().get(entity).copied().unwrap_or(0) > 0;
+        let has_created = self.created.read().count(entity) > 0;
+        if !has_tombstones
+            && !has_created
+            && let Some(census) = self.census.get(entity)
+        {
+            let derived = &census.derived;
+            let total = derived.len();
+            let (start, end) = match page {
+                Page::All => (0, total),
+                Page::Offset { skip, take } => {
+                    let start = (*skip).min(total);
+                    (start, start.saturating_add(*take).min(total))
+                }
+                Page::After { cursor, first } => {
+                    let start = cursor
+                        .as_ref()
+                        .and_then(|c| key_position(derived, c).map(|i| i + 1))
+                        .unwrap_or(0)
+                        .min(total);
+                    (start, start.saturating_add(*first).min(total))
+                }
+                Page::Before { cursor, last } => {
+                    let end = cursor
+                        .as_ref()
+                        .and_then(|c| key_position(derived, c))
+                        .unwrap_or(total)
+                        .min(total);
+                    (end.saturating_sub(*last), end)
+                }
+            };
+
+            let window = derived.get(start..end).unwrap_or_default();
+            let records: Vec<Record> = window
+                .iter()
+                .filter_map(|key| self.get(entity, key))
+                .collect();
+
+            return PageResult {
+                has_previous: start > 0,
+                has_next: end < total,
+                start_cursor: window.first().map(|key| Cursor::new(key.to_string())),
+                end_cursor: window.last().map(|key| Cursor::new(key.to_string())),
+                records,
+                total,
+            };
+        }
+
         let keys = self.keys(entity);
         let total = keys.len();
 

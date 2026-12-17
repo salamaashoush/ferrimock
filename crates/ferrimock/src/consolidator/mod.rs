@@ -193,6 +193,27 @@ impl MockConsolidator {
         self.consolidate(collection)
     }
 
+    /// Parse and consolidate a HAR archive directly from an in-memory string
+    /// without writing temporary files to disk.
+    pub async fn consolidate_har_str(
+        &mut self,
+        har: &str,
+        options: crate::config::HarLoadOptions,
+    ) -> Result<MockCollectionConfig> {
+        let loader = crate::config::HarLoader::with_options(options);
+        let mocks = loader.load_from_str(har).await?;
+        let collection = MockCollectionConfig {
+            name: Some("Consolidated HAR".to_string()),
+            description: Some("Generated from in-memory HAR archive".to_string()),
+            enabled: true,
+            vars: None,
+            mocks,
+            world: None,
+            machines: None,
+        };
+        self.consolidate(collection)
+    }
+
     /// Consolidate a mock collection in memory
     #[allow(clippy::cast_precision_loss)] // Mock counts are small enough for f64 to be exact
     pub fn consolidate(

@@ -90,19 +90,43 @@ fn render_to_dynamic(
     context: &RequestContext,
     mock_id: Option<&str>,
     structured_response: bool,
+    may_produce_base64: bool,
+    may_be_envelope: bool,
 ) -> Result<DynamicResponse, crate::FerrimockError> {
     let rendered = crate::template::render_template_with_hash(template, hash, context, mock_id)
         .map_err(|e| crate::mp_err!("Template rendering failed: {e}"))?;
 
-    if let Some(decoded) = try_decode_base64(&rendered) {
+    if may_produce_base64 && let Some(decoded) = try_decode_base64(&rendered) {
         return Ok(DynamicResponse::body_only(decoded));
     }
 
-    if structured_response {
+    if structured_response && may_be_envelope {
         Ok(DynamicResponse::from_rendered_string(rendered))
     } else {
         Ok(DynamicResponse::body_only(bytes::Bytes::from(rendered)))
     }
+}
+
+/// Convert fast-rendered bytes into a `DynamicResponse`, applying base64 /
+/// structured-envelope detection ONLY when compile-time hints say it's possible.
+fn fast_bytes_to_dynamic(
+    output: bytes::Bytes,
+    structured_response: bool,
+    may_produce_base64: bool,
+    may_be_envelope: bool,
+) -> DynamicResponse {
+    if !(may_produce_base64 || structured_response && may_be_envelope) {
+        return DynamicResponse::body_only(output);
+    }
+    if let Ok(rendered) = std::str::from_utf8(&output) {
+        if may_produce_base64 && let Some(decoded) = try_decode_base64(rendered) {
+            return DynamicResponse::body_only(decoded);
+        }
+        if structured_response && may_be_envelope {
+            return DynamicResponse::from_rendered_string(rendered.to_string());
+        }
+    }
+    DynamicResponse::body_only(output)
 }
 
 impl ResponseGeneratorExt for ResponseGenerator {
@@ -127,8 +151,15 @@ impl ResponseGeneratorExt for ResponseGenerator {
                 Ok(bytes::Bytes::from(content))
             }
             BodySource::Template { source, hash } => {
-                let dynamic =
-                    render_to_dynamic(source, *hash, context, None, self.structured_response)?;
+                let dynamic = render_to_dynamic(
+                    source,
+                    *hash,
+                    context,
+                    None,
+                    self.structured_response,
+                    true,
+                    true,
+                )?;
                 Ok(dynamic.body)
             }
             BodySource::Handler { handler, .. } | BodySource::ForeignHandler(handler) => {
@@ -155,18 +186,45 @@ impl ResponseGeneratorExt for ResponseGenerator {
 
         match &self.body {
             BodySource::Template { source, hash } => {
-                let mut context = RequestContext::from_request_selective(
-                    method,
-                    uri,
-                    query,
-                    headers,
-                    body,
-                    self.context_uses_headers,
-                    self.context_uses_body,
-                );
-                context.captures = captures;
-                context.vars = vars.cloned();
-                render_to_dynamic(source, *hash, &context, None, self.structured_response)
+                match crate::template::fast::try_render_fast(
+                    source, *hash, method, uri, query, headers, &captures, vars, None,
+                ) {
+                    crate::template::fast::FastRenderOutcome::Rendered {
+                        output,
+                        may_produce_base64,
+                        may_be_envelope,
+                    } => Ok(fast_bytes_to_dynamic(
+                        output,
+                        self.structured_response,
+                        may_produce_base64,
+                        may_be_envelope,
+                    )),
+                    crate::template::fast::FastRenderOutcome::FallbackToTera {
+                        may_produce_base64,
+                        may_be_envelope,
+                    } => {
+                        let mut context = RequestContext::from_request_selective(
+                            method,
+                            uri,
+                            query,
+                            headers,
+                            body,
+                            self.context_uses_headers,
+                            self.context_uses_body,
+                        );
+                        context.captures = captures;
+                        context.vars = vars.cloned();
+                        render_to_dynamic(
+                            source,
+                            *hash,
+                            &context,
+                            None,
+                            self.structured_response,
+                            may_produce_base64,
+                            may_be_envelope,
+                        )
+                    }
+                }
             }
             BodySource::Handler { handler, needs } => {
                 let mut context = RequestContext::from_request_for_handler_selective(
@@ -210,18 +268,45 @@ impl ResponseGeneratorExt for ResponseGenerator {
                 Err(crate::mp_err!("NEEDS_ASYNC"))
             }
             BodySource::Template { source, hash } => {
-                let mut context = RequestContext::from_request_selective(
-                    method,
-                    uri,
-                    query,
-                    headers,
-                    body,
-                    self.context_uses_headers,
-                    self.context_uses_body,
-                );
-                context.captures = captures;
-                context.vars = vars.cloned();
-                render_to_dynamic(source, *hash, &context, None, self.structured_response)
+                match crate::template::fast::try_render_fast(
+                    source, *hash, method, uri, query, headers, &captures, vars, None,
+                ) {
+                    crate::template::fast::FastRenderOutcome::Rendered {
+                        output,
+                        may_produce_base64,
+                        may_be_envelope,
+                    } => Ok(fast_bytes_to_dynamic(
+                        output,
+                        self.structured_response,
+                        may_produce_base64,
+                        may_be_envelope,
+                    )),
+                    crate::template::fast::FastRenderOutcome::FallbackToTera {
+                        may_produce_base64,
+                        may_be_envelope,
+                    } => {
+                        let mut context = RequestContext::from_request_selective(
+                            method,
+                            uri,
+                            query,
+                            headers,
+                            body,
+                            self.context_uses_headers,
+                            self.context_uses_body,
+                        );
+                        context.captures = captures;
+                        context.vars = vars.cloned();
+                        render_to_dynamic(
+                            source,
+                            *hash,
+                            &context,
+                            None,
+                            self.structured_response,
+                            may_produce_base64,
+                            may_be_envelope,
+                        )
+                    }
+                }
             }
             BodySource::Inline(cached_bytes) | BodySource::FileCached(cached_bytes) => {
                 Ok(DynamicResponse::body_only((**cached_bytes).clone()))

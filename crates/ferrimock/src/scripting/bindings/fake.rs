@@ -16,25 +16,39 @@
 use std::collections::HashMap;
 
 use rquickjs::function::{Func, Opt};
-use rquickjs::{Ctx, Value};
+use rquickjs::{Ctx, Function, Object, Value};
 
-use crate::template::fake_data::Args;
+use crate::template::fake_data::{Args, Generator};
+
+fn extract_args(args: Opt<Value<'_>>) -> rquickjs::Result<Args> {
+    match args.0 {
+        Some(v) if !v.is_undefined() && !v.is_null() => ferrijs_serde::from_value(v).map_err(|e| {
+            rquickjs::Error::new_from_js_message("ferrimock", "TypeError", e.to_string())
+        }),
+        _ => Ok(HashMap::new()),
+    }
+}
+
+fn call_generator<'js>(
+    ctx: &Ctx<'js>,
+    name: &str,
+    generator: Generator,
+    args: Opt<Value<'js>>,
+) -> rquickjs::Result<Value<'js>> {
+    let args = extract_args(args)?;
+    let result = generator(&args).map_err(|e| {
+        rquickjs::Error::new_from_js_message("ferrimock", "Error", format!("fake.{name}: {e}"))
+    })?;
+    // Not `ferrijs_serde::to_value`: safe number walker handles every scalar cleanly.
+    ferrijs::value::json_to_js(ctx, &result)
+}
 
 fn fake_call<'js>(
     ctx: Ctx<'js>,
     name: String,
     args: Opt<Value<'js>>,
 ) -> rquickjs::Result<Value<'js>> {
-    // The proxy forwards its `args` parameter verbatim, so a no-arg
-    // `fake.uuid()` arrives as an explicit `undefined`.
-    let args: Args = match args.0 {
-        Some(v) if !v.is_undefined() && !v.is_null() => {
-            ferrijs_serde::from_value(v).map_err(|e| {
-                rquickjs::Error::new_from_js_message("ferrimock", "TypeError", e.to_string())
-            })?
-        }
-        _ => HashMap::new(),
-    };
+    let args = extract_args(args)?;
 
     let prefixed = format!("fake_{name}");
     let result = if let Some(generator) = crate::template::fake_data::generator(&prefixed)
@@ -57,23 +71,44 @@ fn fake_call<'js>(
         rquickjs::Error::new_from_js_message("ferrimock", "Error", format!("fake.{name}: {e}"))
     })?;
 
-    // Not `ferrijs_serde::to_value`: a generator returning a number
-    // (`fake.price()`, `fake.amount()`) would arrive in JS as the
-    // `$serde_json::private::Number` map under `arbitrary_precision`;
-    // the runtime's walker reads numbers through the safe accessors.
     ferrijs::value::json_to_js(&ctx, &result)
 }
 
 const FAKE_PROXY: &str = r"
-globalThis.fake = new Proxy({}, {
+globalThis.fake = new Proxy(globalThis.__ferrimock_fake_builtins, {
     get: (target, prop) => {
         if (typeof prop !== 'string') { return undefined; }
-        return (args) => __ferrimock_fake(prop, args);
+        const existing = target[prop];
+        if (existing !== undefined) { return existing; }
+        const fn = (args) => __ferrimock_fake(prop, args);
+        target[prop] = fn;
+        return fn;
     },
 });
+delete globalThis.__ferrimock_fake_builtins;
 ";
 
-pub fn install(ctx: &Ctx<'_>) -> rquickjs::Result<()> {
+pub fn install<'js>(ctx: &Ctx<'js>) -> rquickjs::Result<()> {
+    // Pre-bind every built-in generator directly onto the target object so
+    // `fake.email()` / `fake.uuid()` calls the native function pointer directly
+    // without allocating a JS wrapper closure or formatting `fake_{name}` per call.
+    let builtins = Object::new(ctx.clone())?;
+    for (&full_name, &generator) in crate::template::fake_data::registry() {
+        let short_name = full_name.strip_prefix("fake_").unwrap_or(full_name);
+        let bound = Function::new(ctx.clone(), move |ctx: Ctx<'js>, args: Opt<Value<'js>>| {
+            call_generator(&ctx, short_name, generator, args)
+        })?;
+        builtins.set(short_name, bound)?;
+        if short_name != full_name {
+            let bound_full =
+                Function::new(ctx.clone(), move |ctx: Ctx<'js>, args: Opt<Value<'js>>| {
+                    call_generator(&ctx, full_name, generator, args)
+                })?;
+            builtins.set(full_name, bound_full)?;
+        }
+    }
+
+    ctx.globals().set("__ferrimock_fake_builtins", builtins)?;
     ctx.globals()
         .set("__ferrimock_fake", Func::from(fake_call))?;
     ctx.eval::<(), _>(FAKE_PROXY)?;
