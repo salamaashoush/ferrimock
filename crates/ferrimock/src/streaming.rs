@@ -431,19 +431,19 @@ fn parse_block(block: &str) -> Option<SseMessage> {
     })
 }
 
-#[cfg(feature = "server")]
+#[cfg(feature = "upstream-relay")]
 fn sse_client() -> &'static reqwest::Client {
     static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
     CLIENT.get_or_init(reqwest::Client::new)
 }
 
 /// EventSource default reconnection delay, overridden by `retry:` frames.
-#[cfg(feature = "server")]
+#[cfg(feature = "upstream-relay")]
 const SSE_DEFAULT_RETRY_MS: u64 = 3000;
 
 /// Wait out the reconnection delay. Returns false when the client sink
 /// closed — the pump must stop instead of redialing.
-#[cfg(feature = "server")]
+#[cfg(feature = "upstream-relay")]
 async fn sse_reconnect_delay(
     evt_tx: &mpsc::UnboundedSender<SseUpstreamEvent>,
     retry_ms: u64,
@@ -467,7 +467,7 @@ async fn sse_reconnect_delay(
 /// content type on any attempt, or a dial failure before the first open
 /// (so callers can answer 502). Stops as soon as `evt_tx`'s receiver
 /// drops, including mid-wait.
-#[cfg(feature = "server")]
+#[cfg(feature = "upstream-relay")]
 pub async fn run_sse_upstream(
     url: String,
     last_event_id: Option<String>,

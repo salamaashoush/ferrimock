@@ -1051,6 +1051,13 @@ impl MockValidator {
             }
         }
 
+        // Mocks with disjoint pinned hosts cannot overlap
+        if let (Some(h1), Some(h2)) = (&mock1.request.host, &mock2.request.host)
+            && Self::host_matchers_discriminate(h1, h2)
+        {
+            return false;
+        }
+
         // Check if URL patterns might overlap
         let urls_overlap = if !mock1.request.url_patterns.is_empty()
             && !mock2.request.url_patterns.is_empty()
@@ -1099,6 +1106,65 @@ impl MockValidator {
         }
 
         true
+    }
+
+    /// Check if two host matchers are provably disjoint.
+    fn host_matchers_discriminate(
+        h1: &crate::types::HostMatcher,
+        h2: &crate::types::HostMatcher,
+    ) -> bool {
+        use crate::types::HostMatcher;
+
+        fn flatten<'a>(m: &'a HostMatcher, out: &mut Vec<&'a HostMatcher>) {
+            match m {
+                HostMatcher::AnyOf(list) => {
+                    for item in list {
+                        flatten(item, out);
+                    }
+                }
+                other => out.push(other),
+            }
+        }
+
+        fn leaves_may_overlap(a: &HostMatcher, b: &HostMatcher) -> bool {
+            match (a, b) {
+                (HostMatcher::Exact(x), HostMatcher::Exact(y)) => x == y,
+                (
+                    HostMatcher::ExactOrigin {
+                        scheme: sx,
+                        authority: ax,
+                    },
+                    HostMatcher::ExactOrigin {
+                        scheme: sy,
+                        authority: ay,
+                    },
+                ) => {
+                    ax == ay
+                        && match (sx, sy) {
+                            (Some(s1), Some(s2)) => s1 == s2,
+                            _ => true,
+                        }
+                }
+                (
+                    HostMatcher::Exact(exact),
+                    HostMatcher::ExactOrigin { authority, .. },
+                )
+                | (
+                    HostMatcher::ExactOrigin { authority, .. },
+                    HostMatcher::Exact(exact),
+                ) => exact.as_str() == crate::types::normalize_host(authority.as_str()).as_ref(),
+                _ => true,
+            }
+        }
+
+        let mut list1 = Vec::new();
+        let mut list2 = Vec::new();
+        flatten(h1, &mut list1);
+        flatten(h2, &mut list2);
+
+        !list1
+            .iter()
+            .any(|a| list2.iter().any(|b| leaves_may_overlap(a, b)))
     }
 
     /// Check if two sets of URL patterns may overlap
@@ -1799,7 +1865,6 @@ mod tests {
         };
         use http::{Method, StatusCode};
         use rustc_hash::FxHashMap;
-        use std::sync::Arc;
 
         // POST /api/users (exact match)
         let mock1 = MockDefinition {
@@ -1824,7 +1889,7 @@ mod tests {
             response: ResponseGenerator {
                 status: StatusCode::OK,
                 headers: FxHashMap::default(),
-                body: BodySource::Inline(Arc::new(bytes::Bytes::from(""))),
+                body: BodySource::Inline(bytes::Bytes::from("")),
                 delay: None,
                 mode: ResponseMode::Static,
                 structured_response: false,
@@ -1858,7 +1923,7 @@ mod tests {
             response: ResponseGenerator {
                 status: StatusCode::OK,
                 headers: FxHashMap::default(),
-                body: BodySource::Inline(Arc::new(bytes::Bytes::from(""))),
+                body: BodySource::Inline(bytes::Bytes::from("")),
                 delay: None,
                 mode: ResponseMode::Static,
                 structured_response: false,
@@ -1940,7 +2005,6 @@ mod tests {
         };
         use http::{Method, StatusCode};
         use rustc_hash::FxHashMap;
-        use std::sync::Arc;
 
         // Mock 1: GET /api/users?role=admin
         let mock1 = MockDefinition {
@@ -1965,7 +2029,7 @@ mod tests {
             response: ResponseGenerator {
                 status: StatusCode::OK,
                 headers: FxHashMap::default(),
-                body: BodySource::Inline(Arc::new(bytes::Bytes::from(""))),
+                body: BodySource::Inline(bytes::Bytes::from("")),
                 delay: None,
                 mode: ResponseMode::Static,
                 structured_response: false,
@@ -1997,7 +2061,7 @@ mod tests {
             response: ResponseGenerator {
                 status: StatusCode::OK,
                 headers: FxHashMap::default(),
-                body: BodySource::Inline(Arc::new(bytes::Bytes::from(""))),
+                body: BodySource::Inline(bytes::Bytes::from("")),
                 delay: None,
                 mode: ResponseMode::Static,
                 structured_response: false,
@@ -2021,7 +2085,6 @@ mod tests {
         use http::header::HeaderName;
         use http::{Method, StatusCode};
         use rustc_hash::FxHashMap;
-        use std::sync::Arc;
 
         // Mock 1: GET /api/data with X-API-Version: 1
         let mock1 = MockDefinition {
@@ -2049,7 +2112,7 @@ mod tests {
             response: ResponseGenerator {
                 status: StatusCode::OK,
                 headers: FxHashMap::default(),
-                body: BodySource::Inline(Arc::new(bytes::Bytes::from(""))),
+                body: BodySource::Inline(bytes::Bytes::from("")),
                 delay: None,
                 mode: ResponseMode::Static,
                 structured_response: false,
@@ -2084,7 +2147,7 @@ mod tests {
             response: ResponseGenerator {
                 status: StatusCode::OK,
                 headers: FxHashMap::default(),
-                body: BodySource::Inline(Arc::new(bytes::Bytes::from(""))),
+                body: BodySource::Inline(bytes::Bytes::from("")),
                 delay: None,
                 mode: ResponseMode::Static,
                 structured_response: false,

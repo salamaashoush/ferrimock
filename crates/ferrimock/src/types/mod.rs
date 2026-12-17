@@ -239,6 +239,9 @@ impl RequestContext {
         pattern: &regex::Regex,
         path: &str,
     ) -> FxHashMap<String, String> {
+        if pattern.captures_len() <= 1 {
+            return FxHashMap::default();
+        }
         let mut captures = FxHashMap::default();
 
         if let Some(caps) = pattern.captures(path) {
@@ -354,6 +357,33 @@ pub fn normalize_host(raw: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
+/// Normalize a hostname / authority while preserving explicit ports verbatim
+/// (including default `:80` and `:443`, used for `UrlMatchingMode::FullOrigin`).
+/// - trims surrounding whitespace
+/// - strips a trailing FQDN dot on the host portion (`api.example.com.:80` -> `api.example.com:80`)
+/// - lowercases ASCII characters
+#[must_use]
+pub fn normalize_host_preserving_port(raw: &str) -> std::borrow::Cow<'_, str> {
+    let trimmed = raw.trim();
+    let dot_stripped: std::borrow::Cow<'_, str> = if !trimmed.starts_with('[')
+        && let Some((host, port)) = trimmed.rsplit_once(':')
+        && !host.contains(':')
+        && let Some(clean_host) = host.strip_suffix('.')
+    {
+        std::borrow::Cow::Owned(format!("{clean_host}:{port}"))
+    } else if let Some(clean) = trimmed.strip_suffix('.') {
+        std::borrow::Cow::Borrowed(clean)
+    } else {
+        std::borrow::Cow::Borrowed(trimmed)
+    };
+
+    if dot_stripped.bytes().all(|b| !b.is_ascii_uppercase()) {
+        dot_stripped
+    } else {
+        std::borrow::Cow::Owned(dot_stripped.to_ascii_lowercase())
+    }
+}
+
 /// First-class hostname / authority matcher on [`RequestMatcher`].
 ///
 /// Keeping host matching separate from arbitrary [`HeaderMatcher`]s lets the
@@ -362,8 +392,18 @@ pub fn normalize_host(raw: &str) -> std::borrow::Cow<'_, str> {
 /// absolute-URL mock.
 #[derive(Debug, Clone)]
 pub enum HostMatcher {
-    /// Exact normalized host match (e.g. `api.stripe.com`, `localhost:3000`).
+    /// Exact normalized host match (e.g. `api.stripe.com`, `localhost:3000`;
+    /// normalizes case, trailing dot, and default `:80`/`:443`).
     Exact(LeanString),
+    /// Full-origin match preserving optional scheme (`http`/`https`/`ws`/`wss`)
+    /// and explicit port verbatim (e.g. `http://api.test:80` vs `https://api.test:443`).
+    ExactOrigin {
+        scheme: Option<LeanString>,
+        authority: LeanString,
+    },
+    /// Matches if any of the contained host matchers match (used when a mock
+    /// specifies multiple absolute URLs with distinct hosts).
+    AnyOf(Vec<HostMatcher>),
     /// Subdomain wildcard match (e.g. `*.stripe.com` matches `api.stripe.com`
     /// and `v2.api.stripe.com`, stored as normalized suffix `.stripe.com`).
     Wildcard { suffix: LeanString },
@@ -376,6 +416,58 @@ impl HostMatcher {
     #[must_use]
     pub fn exact(host: &str) -> Self {
         Self::Exact(LeanString::from(normalize_host(host).as_ref()))
+    }
+
+    /// Create a full-origin matcher preserving scheme and explicit ports verbatim.
+    #[must_use]
+    pub fn exact_origin(scheme: Option<&str>, authority: &str) -> Self {
+        Self::ExactOrigin {
+            scheme: scheme.map(|s| LeanString::from(s.trim().to_ascii_lowercase())),
+            authority: LeanString::from(normalize_host_preserving_port(authority).as_ref()),
+        }
+    }
+
+    /// Combine multiple host matchers into a single matcher (flattening nested `AnyOf`
+    /// and deduplicating identical exact/origin entries).
+    #[must_use]
+    pub fn any_of(matchers: impl IntoIterator<Item = HostMatcher>) -> Option<Self> {
+        let mut flat: Vec<HostMatcher> = Vec::new();
+        for matcher in matchers {
+            match matcher {
+                Self::AnyOf(inner) => {
+                    for item in inner {
+                        Self::push_dedup(&mut flat, item);
+                    }
+                }
+                other => Self::push_dedup(&mut flat, other),
+            }
+        }
+        match flat.len() {
+            0 => None,
+            1 => flat.into_iter().next(),
+            _ => Some(Self::AnyOf(flat)),
+        }
+    }
+
+    fn push_dedup(out: &mut Vec<HostMatcher>, candidate: HostMatcher) {
+        let duplicate = out.iter().any(|existing| match (existing, &candidate) {
+            (
+                Self::ExactOrigin {
+                    scheme: sa,
+                    authority: aa,
+                },
+                Self::ExactOrigin {
+                    scheme: sb,
+                    authority: ab,
+                },
+            ) => sa == sb && aa == ab,
+            (Self::Exact(a), Self::Exact(b))
+            | (Self::Wildcard { suffix: a }, Self::Wildcard { suffix: b }) => a == b,
+            _ => false,
+        });
+        if !duplicate {
+            out.push(candidate);
+        }
     }
 
     /// Create a wildcard subdomain matcher from `*.example.com` or `.example.com`
@@ -403,6 +495,8 @@ impl HostMatcher {
 
     /// Parse a config string into a [`HostMatcher`]:
     /// - `~<regex>` or `regex:<regex>` -> [`HostMatcher::Regex`]
+    /// - `http(s)://<authority>` / `ws(s)://<authority>` -> [`HostMatcher::ExactOrigin`]
+    /// - `origin:<authority>` -> [`HostMatcher::ExactOrigin`] (scheme-agnostic, port-preserving)
     /// - `*.example.com` -> [`HostMatcher::Wildcard`]
     /// - anything else -> [`HostMatcher::Exact`]
     pub fn parse(pattern: &str) -> Result<Self, regex::Error> {
@@ -412,6 +506,16 @@ impl HostMatcher {
             .or_else(|| trimmed.strip_prefix("regex:"))
         {
             Self::regex(re)
+        } else if let Some((scheme, rest)) = trimmed.split_once("://")
+            && matches!(
+                scheme.to_ascii_lowercase().as_str(),
+                "http" | "https" | "ws" | "wss"
+            )
+        {
+            let authority = rest.split('/').next().unwrap_or(rest);
+            Ok(Self::exact_origin(Some(scheme), authority))
+        } else if let Some(authority) = trimmed.strip_prefix("origin:") {
+            Ok(Self::exact_origin(None, authority))
         } else if trimmed.starts_with("*.") {
             Ok(Self::wildcard(trimmed))
         } else {
@@ -419,28 +523,104 @@ impl HostMatcher {
         }
     }
 
-    /// Return the normalized exact host if this is an [`HostMatcher::Exact`].
+    /// Return the normalized exact host if this is a single [`HostMatcher::Exact`].
     #[must_use]
     pub fn exact_host(&self) -> Option<&str> {
         match self {
             Self::Exact(h) => Some(h.as_str()),
+            Self::ExactOrigin { .. }
+            | Self::AnyOf(_)
+            | Self::Wildcard { .. }
+            | Self::Regex(_) => None,
+        }
+    }
+
+    /// Return all normalized host routing keys if every branch can be indexed in
+    /// Tier 1 / Tier 2 (`Exact`, `ExactOrigin`, or `AnyOf` of those). Returns `None`
+    /// if any branch requires Tier 3 fallback (`Wildcard` or `Regex`).
+    #[must_use]
+    pub fn exact_routing_keys(&self) -> Option<SmallVec<[LeanString; 2]>> {
+        match self {
+            Self::Exact(h) => Some(smallvec::smallvec![h.clone()]),
+            Self::ExactOrigin { authority, .. } => Some(smallvec::smallvec![LeanString::from(
+                normalize_host(authority.as_str()).as_ref()
+            )]),
+            Self::AnyOf(list) => {
+                let mut keys: SmallVec<[LeanString; 2]> = SmallVec::new();
+                for item in list {
+                    let sub = item.exact_routing_keys()?;
+                    for k in sub {
+                        if !keys.contains(&k) {
+                            keys.push(k);
+                        }
+                    }
+                }
+                (!keys.is_empty()).then_some(keys)
+            }
             Self::Wildcard { .. } | Self::Regex(_) => None,
         }
     }
 
-    /// Match against a raw host string (normalizes first).
+    /// Match against a raw host string (normalizing according to matcher mode).
     #[must_use]
     pub fn matches(&self, host: &str) -> bool {
-        let normalized = normalize_host(host);
-        self.matches_normalized(&normalized)
+        match self {
+            Self::Exact(expected) => normalize_host(host) == expected.as_str(),
+            Self::ExactOrigin { authority, .. } => {
+                normalize_host_preserving_port(host) == authority.as_str()
+            }
+            Self::AnyOf(list) => list.iter().any(|m| m.matches(host)),
+            Self::Wildcard { suffix } => {
+                let norm = normalize_host(host);
+                norm.len() > suffix.len() && norm.ends_with(suffix.as_str())
+            }
+            Self::Regex(re) => re.is_match(&normalize_host(host)),
+        }
+    }
+
+    /// Match against a request's raw host/authority and optional scheme.
+    #[must_use]
+    #[inline]
+    pub fn matches_request(&self, raw_host: Option<&str>, scheme: Option<&str>) -> bool {
+        let Some(raw) = raw_host else {
+            return false;
+        };
+        match self {
+            Self::Exact(expected) => normalize_host(raw) == expected.as_str(),
+            Self::ExactOrigin {
+                scheme: expected_scheme,
+                authority,
+            } => {
+                if let Some(exp_s) = expected_scheme {
+                    match scheme {
+                        Some(req_s) if req_s.eq_ignore_ascii_case(exp_s.as_str()) => {}
+                        _ => return false,
+                    }
+                }
+                normalize_host_preserving_port(raw) == authority.as_str()
+            }
+            Self::AnyOf(list) => list.iter().any(|m| m.matches_request(raw_host, scheme)),
+            Self::Wildcard { suffix } => {
+                let norm = normalize_host(raw);
+                norm.len() > suffix.len() && norm.ends_with(suffix.as_str())
+            }
+            Self::Regex(re) => re.is_match(&normalize_host(raw)),
+        }
     }
 
     /// Match against an already-normalized host string (zero allocation).
+    /// Used by [`HostScope::matches_host`] for selective interception checks.
     #[must_use]
     #[inline]
     pub fn matches_normalized(&self, normalized_host: &str) -> bool {
         match self {
             Self::Exact(expected) => normalized_host == expected.as_str(),
+            Self::ExactOrigin { authority, .. } => {
+                normalized_host == normalize_host(authority.as_str()).as_ref()
+            }
+            Self::AnyOf(list) => list
+                .iter()
+                .any(|m| m.matches_normalized(normalized_host)),
             Self::Wildcard { suffix } => {
                 normalized_host.len() > suffix.len() && normalized_host.ends_with(suffix.as_str())
             }
@@ -730,6 +910,9 @@ impl UrlPattern {
     pub fn extract_captures(&self, path: &str) -> Option<FxHashMap<String, String>> {
         match self {
             UrlPattern::Regex(re) => {
+                if re.captures_len() <= 1 {
+                    return None;
+                }
                 if let Some(caps) = re.captures(path) {
                     let mut captures = FxHashMap::default();
 
@@ -1590,37 +1773,123 @@ impl DynamicResponse {
 
     /// Parse a rendered string (potentially JSON) into a DynamicResponse.
     ///
-    /// Tries to parse as JSON first. If successful and has structured format
-    /// (status/headers/body fields), extracts them. Otherwise returns the
-    /// original string as-is without a wasteful parse→re-serialize round-trip.
+    /// Performs a zero-allocation streaming prefix/key check first so normal JSON
+    /// payloads (even those containing `"status"` or `"body"` alongside other
+    /// keys like `{"id": 1, "status": "ok"}`) pay zero full-JSON parse cost.
+    /// Only genuine response envelopes (objects whose top-level keys are solely
+    /// a subset of `status`, `headers`, `body`) are deserialized.
     pub fn from_rendered_string(rendered: String) -> Self {
         // Trim before the shape check: a template whose `{% if %}` blocks leave
         // a leading newline still renders a structured response, and silently
         // serving it as a plain body would drop the status and headers.
         let trimmed = rendered.trim();
 
-        // Quick check: only attempt JSON parse if it looks like a JSON object
-        if trimmed.starts_with('{')
+        if looks_like_response_envelope(trimmed)
             && let Ok(json_value) = serde_json::from_str::<serde_json::Value>(trimmed)
+            && let Ok(dynamic_response) = Self::from_json(&json_value)
         {
-            if let Some(obj) = json_value.as_object()
-                && is_response_envelope(obj)
-                && let Ok(dynamic_response) = Self::from_json(&json_value)
-            {
-                return dynamic_response;
-            }
-            // Valid JSON but not structured -- return original string directly
-            // instead of re-serializing (avoids wasteful Value -> String round-trip)
-            return Self::body_only(bytes::Bytes::from(rendered));
+            return dynamic_response;
         }
 
-        // Not JSON — return as body
+        // Not a structured response envelope — return original string directly
         Self::body_only(bytes::Bytes::from(rendered))
     }
 }
 
 /// Keys that make a rendered JSON object a response envelope rather than a body.
 const ENVELOPE_KEYS: [&str; 3] = ["status", "headers", "body"];
+
+struct EnvelopeKeyCheck(bool);
+
+impl<'de> serde::Deserialize<'de> for EnvelopeKeyCheck {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct Visitor;
+        impl serde::de::Visitor<'_> for Visitor {
+            type Value = EnvelopeKeyCheck;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a JSON object key")
+            }
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(EnvelopeKeyCheck(ENVELOPE_KEYS.contains(&v)))
+            }
+        }
+        deserializer.deserialize_str(Visitor)
+    }
+}
+
+struct EnvelopeProbe;
+
+impl<'de> serde::de::Visitor<'de> for EnvelopeProbe {
+    type Value = bool;
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a JSON object")
+    }
+    fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<bool, A::Error> {
+        let mut count = 0usize;
+        while let Some(EnvelopeKeyCheck(allowed)) = map.next_key::<EnvelopeKeyCheck>()? {
+            if !allowed {
+                return Ok(false);
+            }
+            count += 1;
+            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+        }
+        Ok(count > 0)
+    }
+}
+
+/// Zero-allocation streaming check for whether `raw` is a JSON response envelope
+/// (a non-empty JSON object whose top-level keys are solely drawn from
+/// `["status", "headers", "body"]`).
+///
+/// Rejects in O(1) on the first non-envelope key without allocating a
+/// `serde_json::Value` or parsing the rest of the payload.
+pub(crate) fn looks_like_response_envelope(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if !trimmed.starts_with('{') || !trimmed.ends_with('}') {
+        return false;
+    }
+
+    // Fast O(1) first-key prefix scan: skip `{` and ASCII whitespace.
+    let bytes = trimmed.as_bytes();
+    let mut i = 1usize;
+    while bytes.get(i).is_some_and(u8::is_ascii_whitespace) {
+        i += 1;
+    }
+    if bytes.get(i) != Some(&b'"') {
+        return false;
+    }
+    let key_start = i + 1;
+    // Scan unescaped ASCII key fast; if we hit `\` fall through to the streaming visitor.
+    let mut j = key_start;
+    let mut has_escape = false;
+    while let Some(&b) = bytes.get(j) {
+        if b == b'"' {
+            break;
+        }
+        if b == b'\\' {
+            has_escape = true;
+            break;
+        }
+        j += 1;
+    }
+    if !has_escape {
+        let Some(first_key) = trimmed.get(key_start..j) else {
+            return false;
+        };
+        if !ENVELOPE_KEYS.contains(&first_key) {
+            return false;
+        }
+    }
+
+    // Zero-alloc streaming top-level key probe: skips values via IgnoredAny and
+    // bails immediately on the first unknown top-level key.
+    let mut de = serde_json::Deserializer::from_str(trimmed);
+    matches!(serde::Deserializer::deserialize_map(&mut de, EnvelopeProbe), Ok(true))
+        && de.end().is_ok()
+}
 
 /// Whether a rendered JSON object describes the response itself rather than
 /// being the response.
@@ -1719,8 +1988,8 @@ impl ResponseGenerator {
 
         match &self.body {
             BodySource::Inline(cached_bytes) => {
-                // Zero-copy inline content via Arc
-                Ok((**cached_bytes).clone())
+                // Zero-copy inline content via Bytes (internally ref-counted)
+                Ok(cached_bytes.clone())
             }
             BodySource::File(path) => {
                 let content = tokio::fs::read(path).await?;
@@ -1728,7 +1997,7 @@ impl ResponseGenerator {
             }
             BodySource::FileCached(cached_bytes) => {
                 // Zero-copy cached file content
-                Ok((**cached_bytes).clone())
+                Ok(cached_bytes.clone())
             }
             BodySource::Template { .. } => Err(crate::mp_err!(
                 "Template rendering not available here. Use the engine's ResponseGeneratorExt."
@@ -1792,17 +2061,17 @@ impl ContextNeeds {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum BodySource {
-    /// Inline string content - now uses `Arc<Bytes>` for zero-copy
+    /// Inline string content - uses `Bytes` directly for zero-copy cloning
     #[serde(
         serialize_with = "serialize_inline",
         deserialize_with = "deserialize_inline"
     )]
-    Inline(Arc<bytes::Bytes>),
+    Inline(bytes::Bytes),
     /// Content from a file (path - will be read on demand, not cached)
     File(PathBuf),
     /// Cached file content (pre-loaded into memory for performance)
     #[serde(skip)]
-    FileCached(Arc<bytes::Bytes>),
+    FileCached(bytes::Bytes),
     /// Template string with pre-computed hash for cache lookup
     Template {
         source: String,
@@ -1854,7 +2123,7 @@ impl std::fmt::Debug for BodySource {
 }
 
 // Custom serialization for Inline to maintain serde compatibility
-fn serialize_inline<S>(bytes: &Arc<bytes::Bytes>, serializer: S) -> Result<S::Ok, S::Error>
+fn serialize_inline<S>(bytes: &bytes::Bytes, serializer: S) -> Result<S::Ok, S::Error>
 where
     S: serde::Serializer,
 {
@@ -1862,18 +2131,18 @@ where
     serializer.serialize_str(s)
 }
 
-fn deserialize_inline<'de, D>(deserializer: D) -> Result<Arc<bytes::Bytes>, D::Error>
+fn deserialize_inline<'de, D>(deserializer: D) -> Result<bytes::Bytes, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
     let s = String::deserialize(deserializer)?;
-    Ok(Arc::new(bytes::Bytes::from(s)))
+    Ok(bytes::Bytes::from(s))
 }
 
 impl BodySource {
-    /// Create an inline body source (zero-copy via Arc)
+    /// Create an inline body source (zero-copy via `Bytes`)
     pub fn inline(content: impl Into<String>) -> Self {
-        BodySource::Inline(Arc::new(bytes::Bytes::from(content.into())))
+        BodySource::Inline(bytes::Bytes::from(content.into()))
     }
 
     /// Create a file body source
@@ -1881,9 +2150,20 @@ impl BodySource {
         BodySource::File(path.into())
     }
 
-    /// Create a template body source with pre-computed hash
+    /// Create a template body source with pre-computed hash.
+    ///
+    /// Pure literal templates (containing no `{{`, `{%`, `{#` and not structured
+    /// response envelopes) are automatically demoted to [`BodySource::Inline`]
+    /// at construction time so they take the zero-render static fast path.
     pub fn template(content: impl Into<String>) -> Self {
         let source = content.into();
+        if !source.contains("{{")
+            && !source.contains("{%")
+            && !source.contains("{#")
+            && !looks_like_response_envelope(&source)
+        {
+            return BodySource::Inline(bytes::Bytes::from(source));
+        }
         let hash = template_hash(&source);
         BodySource::Template { source, hash }
     }
@@ -2103,7 +2383,7 @@ mod tests {
     fn test_body_source_inline() {
         let body = BodySource::inline("test content");
         match body {
-            BodySource::Inline(content) => assert_eq!(content.as_ref().as_ref(), b"test content"),
+            BodySource::Inline(content) => assert_eq!(content.as_ref(), b"test content"),
             _ => panic!("Expected inline body source"),
         }
     }
@@ -2461,5 +2741,37 @@ mod tests {
     fn a_status_only_envelope_still_works() {
         let response = DynamicResponse::from_rendered_string(r#"{"status":204}"#.to_string());
         assert_eq!(response.status, Some(http::StatusCode::NO_CONTENT));
+    }
+
+    #[test]
+    fn literal_templates_demote_to_inline_while_envelopes_stay_template() {
+        let plain = BodySource::template("hello world");
+        assert!(matches!(plain, BodySource::Inline(ref b) if b.as_ref() == b"hello world"));
+
+        let normal_json = BodySource::template(r#"{"id": 1, "status": "ok"}"#);
+        assert!(matches!(normal_json, BodySource::Inline(_)));
+
+        let dynamic = BodySource::template(r#"{"id": "{{ captures.id }}"}"#);
+        assert!(matches!(dynamic, BodySource::Template { .. }));
+
+        let literal_envelope =
+            BodySource::template(r#"{"status": 201, "headers": {"x-a": "1"}, "body": {"ok": true}}"#);
+        assert!(matches!(literal_envelope, BodySource::Template { .. }));
+    }
+
+    #[test]
+    fn streaming_envelope_guard_handles_normal_json_and_edge_cases() {
+        for raw in [
+            r#"{"id": 1, "status": "ok"}"#,
+            r#"{"status": "ok", "id": 1, "nested": {"status": 200}}"#,
+            "{}",
+            r#"{"status": 200} trailing"#,
+            r#"[{"status": 200}]"#,
+        ] {
+            let resp = DynamicResponse::from_rendered_string(raw.to_string());
+            assert!(resp.status.is_none(), "should not treat as envelope: {raw}");
+            assert!(resp.headers.is_none());
+            assert_eq!(resp.body.as_ref(), raw.as_bytes());
+        }
     }
 }

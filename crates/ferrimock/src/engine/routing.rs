@@ -108,10 +108,24 @@ pub struct MethodBucket {
     pub radix_by_host: FxHashMap<LeanString, matchit::Router<SmallVec<[u32; 2]>>>,
     /// Lowest precedence rank present in either radix router (`u32::MAX` if empty).
     pub min_radix_precedence: u32,
-    /// Remaining non-exact/non-radix mocks in ascending precedence order.
+    /// Compiled `RegexSet` for pure-regex Tier 3 mocks (single DFA scan skips non-matches).
+    pub regex_set: Option<regex::RegexSet>,
+    /// Pattern index -> precedence index in `all_sorted` (ascending precedence order).
+    pub regex_pattern_to_mock: Vec<u32>,
+    /// Lowest precedence rank in `regex_set` (`u32::MAX` if empty).
+    pub min_regex_precedence: u32,
+    /// Compiled `GlobSet` for pure-glob Tier 3 mocks.
+    pub glob_set: Option<globset::GlobSet>,
+    /// Pattern index -> precedence index in `all_sorted` (ascending precedence order).
+    pub glob_pattern_to_mock: Vec<u32>,
+    /// Lowest precedence rank in `glob_set` (`u32::MAX` if empty).
+    pub min_glob_precedence: u32,
+    /// Remaining non-exact/non-radix/non-set mocks in ascending precedence order.
     pub dynamic: Vec<u32>,
     /// Lowest precedence rank in `dynamic` (`u32::MAX` if empty).
     pub min_dynamic_precedence: u32,
+    /// Lowest precedence rank across all Tier 3 structures (`regex_set`, `glob_set`, `dynamic`).
+    pub min_tier3_precedence: u32,
     /// True if any mock in this bucket has query matchers.
     pub any_query_matchers: bool,
     /// True if any mock in this bucket inspects JSON body (GraphQL or JsonPath/JsonEquals).
@@ -128,8 +142,15 @@ impl Default for MethodBucket {
             radix_any_host: None,
             radix_by_host: FxHashMap::default(),
             min_radix_precedence: u32::MAX,
+            regex_set: None,
+            regex_pattern_to_mock: Vec::new(),
+            min_regex_precedence: u32::MAX,
+            glob_set: None,
+            glob_pattern_to_mock: Vec::new(),
+            min_glob_precedence: u32::MAX,
             dynamic: Vec::new(),
             min_dynamic_precedence: u32::MAX,
+            min_tier3_precedence: u32::MAX,
             any_query_matchers: false,
             any_json_body_matchers: false,
         }
@@ -177,6 +198,13 @@ impl RoutingSnapshot {
         }
     }
 
+    /// Whether any enabled mock in this snapshot reads or matches the request body.
+    #[must_use]
+    #[inline]
+    pub fn has_body_dependent_mocks(&self) -> bool {
+        self.has_body_dependent_mocks
+    }
+
     /// Compile a fresh immutable routing snapshot from already-sorted enabled mocks.
     pub fn build<F>(epoch: u64, sorted_mocks: Vec<Arc<MockDefinition>>, mut counter_for: F) -> Self
     where
@@ -214,12 +242,16 @@ impl RoutingSnapshot {
 
             let matches_on_body =
                 mock.request.body_matcher.is_some() || mock.request.graphql_matcher.is_some();
-            let handler_reads_body = match &mock.response.body {
+            let response_reads_body = match &mock.response.body {
+                crate::types::BodySource::Template { .. } => mock.response.context_uses_body,
                 crate::types::BodySource::Handler { needs, .. } => needs.body,
                 crate::types::BodySource::ForeignHandler(_) => true,
                 _ => false,
             };
-            if matches_on_body || handler_reads_body {
+            let streaming_or_patch_reads_body = mock.streaming.is_some()
+                || mock.request_transforms.is_some()
+                || matches!(mock.response.mode, crate::types::ResponseMode::Patch { .. });
+            if matches_on_body || response_reads_body || streaming_or_patch_reads_body {
                 has_body_dependent = true;
             }
             if !mock.request.header_matchers.is_empty() || mock.response.context_uses_headers {
@@ -273,18 +305,17 @@ impl RoutingSnapshot {
             };
 
             {
-                // Classify host key:
-                // - None => host-agnostic (`""`)
-                // - Some(HostMatcher::Exact(h)) => exact host key
-                // - Some(Wildcard | Regex) => must go to dynamic list
-                let host_key: Option<&str> = match &mock.request.host {
-                    None => Some(""),
-                    Some(HostMatcher::Exact(h)) => Some(h.as_str()),
-                    Some(HostMatcher::Wildcard { .. } | HostMatcher::Regex(_)) => None,
+                // Classify host keys:
+                // - None => host-agnostic (`[""]`)
+                // - Exact / ExactOrigin / AnyOf(exact/origin) => exact routing keys
+                // - Wildcard / Regex (or AnyOf containing them) => dynamic list
+                let host_keys: Option<SmallVec<[LeanString; 2]>> = match &mock.request.host {
+                    None => Some(smallvec::smallvec![LeanString::from_static_str("")]),
+                    Some(hm) => hm.exact_routing_keys(),
                 };
 
                 // Classify URL patterns for routing placement.
-                let placement = classify_url_placement(&mock, host_key);
+                let placement = classify_url_placement(&mock, host_keys);
 
                 for (slot, bucket) in buckets.iter_mut().enumerate() {
                     if (bucket_mask & (1u8 << slot)) == 0 {
@@ -298,29 +329,44 @@ impl RoutingSnapshot {
                     }
 
                     match &placement {
-                        Placement::Exact { host, patterns } => {
-                            for (path, query) in patterns {
-                                if let Some(q) = query {
-                                    let hash = exact_line_hash(host, path, q);
-                                    bucket.exact_line.entry(hash).or_default().push(precedence);
-                                } else {
-                                    let hash = exact_path_hash(host, path);
-                                    bucket.exact_path.entry(hash).or_default().push(precedence);
+                        Placement::Exact { hosts, patterns } => {
+                            for host in hosts {
+                                for (path, query) in patterns {
+                                    if let Some(q) = query {
+                                        let hash = exact_line_hash(host.as_str(), path, q);
+                                        let entry = bucket.exact_line.entry(hash).or_default();
+                                        if entry.last().copied() != Some(precedence) {
+                                            entry.push(precedence);
+                                        }
+                                    } else {
+                                        let hash = exact_path_hash(host.as_str(), path);
+                                        let entry = bucket.exact_path.entry(hash).or_default();
+                                        if entry.last().copied() != Some(precedence) {
+                                            entry.push(precedence);
+                                        }
+                                    }
                                 }
                             }
                         }
-                        Placement::Radix { host, route } => {
-                            if host.is_empty() {
-                                if let Some(map) = radix_any_by_bucket.get_mut(slot) {
-                                    map.entry(route.clone()).or_default().push(precedence);
+                        Placement::Radix { hosts, route } => {
+                            for host in hosts {
+                                if host.is_empty() {
+                                    if let Some(map) = radix_any_by_bucket.get_mut(slot) {
+                                        let entry = map.entry(route.clone()).or_default();
+                                        if entry.last().copied() != Some(precedence) {
+                                            entry.push(precedence);
+                                        }
+                                    }
+                                } else if let Some(host_map) = radix_host_entries.get_mut(slot) {
+                                    let entry = host_map
+                                        .entry(host.clone())
+                                        .or_default()
+                                        .entry(route.clone())
+                                        .or_default();
+                                    if entry.last().copied() != Some(precedence) {
+                                        entry.push(precedence);
+                                    }
                                 }
-                            } else if let Some(host_map) = radix_host_entries.get_mut(slot) {
-                                host_map
-                                    .entry(LeanString::from(*host))
-                                    .or_default()
-                                    .entry(route.clone())
-                                    .or_default()
-                                    .push(precedence);
                             }
                         }
                         Placement::Dynamic => {
@@ -394,7 +440,75 @@ impl RoutingSnapshot {
             if overflow_dynamic {
                 bucket.dynamic.sort_unstable();
                 bucket.dynamic.dedup();
-                bucket.min_dynamic_precedence = bucket.dynamic.first().copied().unwrap_or(u32::MAX);
+            }
+
+            // Compile Tier 3 RegexSet + GlobSet for fast multi-pattern rejection.
+            if !bucket.dynamic.is_empty() {
+                let raw_dynamic = std::mem::take(&mut bucket.dynamic);
+                let mut regex_sources: Vec<&str> = Vec::new();
+                let mut regex_to_mock: Vec<u32> = Vec::new();
+                let mut glob_builder = globset::GlobSetBuilder::new();
+                let mut glob_to_mock: Vec<u32> = Vec::new();
+                let mut other_dynamic: Vec<u32> = Vec::new();
+
+                for idx in raw_dynamic {
+                    let Some(compiled) = all_sorted.get(idx as usize) else {
+                        continue;
+                    };
+                    let patterns = &compiled.mock.request.url_patterns;
+                    if !patterns.is_empty()
+                        && patterns.iter().all(|p| matches!(p, UrlPattern::Regex(_)))
+                    {
+                        for p in patterns {
+                            if let UrlPattern::Regex(re) = p {
+                                regex_sources.push(re.as_str());
+                                regex_to_mock.push(idx);
+                            }
+                        }
+                    } else if !patterns.is_empty()
+                        && patterns.iter().all(|p| matches!(p, UrlPattern::Glob(_)))
+                    {
+                        for p in patterns {
+                            if let UrlPattern::Glob(g) = p {
+                                glob_builder.add(g.glob().clone());
+                                glob_to_mock.push(idx);
+                            }
+                        }
+                    } else {
+                        other_dynamic.push(idx);
+                    }
+                }
+
+                if !regex_sources.is_empty() {
+                    if let Ok(set) = regex::RegexSet::new(&regex_sources) {
+                        bucket.min_regex_precedence =
+                            regex_to_mock.first().copied().unwrap_or(u32::MAX);
+                        bucket.regex_pattern_to_mock = regex_to_mock;
+                        bucket.regex_set = Some(set);
+                    } else {
+                        other_dynamic.extend(regex_to_mock);
+                    }
+                }
+
+                if !glob_to_mock.is_empty() {
+                    if let Ok(set) = glob_builder.build() {
+                        bucket.min_glob_precedence =
+                            glob_to_mock.first().copied().unwrap_or(u32::MAX);
+                        bucket.glob_pattern_to_mock = glob_to_mock;
+                        bucket.glob_set = Some(set);
+                    } else {
+                        other_dynamic.extend(glob_to_mock);
+                    }
+                }
+
+                other_dynamic.sort_unstable();
+                other_dynamic.dedup();
+                bucket.min_dynamic_precedence = other_dynamic.first().copied().unwrap_or(u32::MAX);
+                bucket.dynamic = other_dynamic;
+                bucket.min_tier3_precedence = bucket
+                    .min_regex_precedence
+                    .min(bucket.min_glob_precedence)
+                    .min(bucket.min_dynamic_precedence);
             }
         }
 
@@ -423,21 +537,21 @@ impl RoutingSnapshot {
 
 enum Placement<'a> {
     Exact {
-        host: &'a str,
+        hosts: SmallVec<[LeanString; 2]>,
         patterns: SmallVec<[(&'a str, Option<&'a str>); 1]>,
     },
     Radix {
-        host: &'a str,
+        hosts: SmallVec<[LeanString; 2]>,
         route: String,
     },
     Dynamic,
 }
 
-fn classify_url_placement<'a>(
-    mock: &'a MockDefinition,
-    host_key: Option<&'a str>,
-) -> Placement<'a> {
-    let Some(host) = host_key else {
+fn classify_url_placement(
+    mock: &MockDefinition,
+    host_keys: Option<SmallVec<[LeanString; 2]>>,
+) -> Placement<'_> {
+    let Some(hosts) = host_keys else {
         return Placement::Dynamic;
     };
     if mock.request.url_patterns.is_empty() {
@@ -460,7 +574,7 @@ fn classify_url_placement<'a>(
                 }
             }
         }
-        return Placement::Exact { host, patterns };
+        return Placement::Exact { hosts, patterns };
     }
 
     // Single parameterized regex convertible to a matchit radix route => Tier 2!
@@ -468,7 +582,7 @@ fn classify_url_placement<'a>(
         && let Some(UrlPattern::Regex(re)) = mock.request.url_patterns.first()
         && let Some(route) = regex_to_matchit_route(re.as_str())
     {
-        return Placement::Radix { host, route };
+        return Placement::Radix { hosts, route };
     }
 
     Placement::Dynamic
@@ -575,24 +689,19 @@ fn compile_static_headers(mock: &MockDefinition) -> HeaderMap {
     map
 }
 
-/// Verify that a Tier 1 candidate actually matches the requested host and
-/// exact path/line (guards against 64-bit hash collisions).
+/// Verify that a Tier 1 candidate actually matches the requested host/scheme and
+/// exact path/line (guards against 64-bit hash collisions and verifies `ExactOrigin`
+/// scheme + verbatim port).
 #[inline]
 pub fn verify_exact_candidate(
     mock: &MockDefinition,
-    norm_host: Option<&str>,
+    raw_host: Option<&str>,
+    scheme: Option<&str>,
     path: &str,
     query: Option<&str>,
 ) -> bool {
-    // Check host first
-    match (&mock.request.host, norm_host) {
-        (None, _) => {}
-        (Some(hm), Some(h)) => {
-            if !hm.matches_normalized(h) {
-                return false;
-            }
-        }
-        (Some(_), None) => return false,
+    if !matches_host_and_scheme(mock, raw_host, scheme) {
+        return false;
     }
 
     // Check exact path or exact path?query
@@ -612,13 +721,16 @@ pub fn verify_exact_candidate(
     })
 }
 
-/// Verify host match for a mock against a pre-normalized optional host.
+/// Verify host (and scheme for `ExactOrigin`) match for a mock against raw request host/scheme.
 #[inline]
-pub fn matches_host(mock: &MockDefinition, norm_host: Option<&str>) -> bool {
-    match (&mock.request.host, norm_host) {
-        (None, _) => true,
-        (Some(hm), Some(h)) => hm.matches_normalized(h),
-        (Some(_), None) => false,
+pub fn matches_host_and_scheme(
+    mock: &MockDefinition,
+    raw_host: Option<&str>,
+    scheme: Option<&str>,
+) -> bool {
+    match &mock.request.host {
+        None => true,
+        Some(hm) => hm.matches_request(raw_host, scheme),
     }
 }
 

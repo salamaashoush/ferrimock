@@ -844,11 +844,10 @@ pub fn nearest_entity<'a>(graph: &'a EntityGraph, wanted: &str) -> Option<&'a En
 // GLOBAL WORLD
 // ============================================================================
 
-// Tera's function registry is stateless, so templates cannot be handed a
-// world per render. The persistence store solved this with a process global
-// and the world follows it rather than inventing a second mechanism; see
-// `template::store`. The cost is the same one that store already pays: two
-// registries in one process share it.
+// Tera's function registry is stateless, so templates reach registry-scoped
+// state through `template::ScopedTemplateRuntime` when evaluated via a
+// `MockRegistry`/`MockMatcher`, and fall back to this process-global handle
+// when rendered standalone outside a registry.
 static GLOBAL_WORLD: OnceLock<Arc<World>> = OnceLock::new();
 
 /// The process-wide world, created on first use.

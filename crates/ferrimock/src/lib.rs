@@ -80,7 +80,7 @@ pub mod template;
 pub mod profile;
 
 /// Smart mock consolidation with pattern detection (90%+ reduction)
-#[cfg(feature = "engine")]
+#[cfg(all(feature = "engine", feature = "consolidator"))]
 pub mod consolidator;
 
 /// Core mock engine: registry, matcher, validation, scopes

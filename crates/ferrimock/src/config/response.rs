@@ -618,8 +618,8 @@ impl ResolvedResponse {
 
         let body = match self.body {
             BodyConfig::Inline { inline } => {
-                // Always use Arc for zero-copy
-                BodySource::Inline(std::sync::Arc::new(bytes::Bytes::from(inline)))
+                // Zero-copy inline content via Bytes (internally ref-counted)
+                BodySource::Inline(bytes::Bytes::from(inline))
             }
             BodyConfig::File { file } => {
                 // Resolve file path relative to config directory if provided
@@ -634,7 +634,7 @@ impl ResolvedResponse {
                     match tokio::fs::read(&path).await {
                         Ok(content) => {
                             // Cache the file content in memory
-                            BodySource::FileCached(std::sync::Arc::new(bytes::Bytes::from(content)))
+                            BodySource::FileCached(bytes::Bytes::from(content))
                         }
                         Err(e) => {
                             // Fall back to on-demand loading if file can't be read at config time

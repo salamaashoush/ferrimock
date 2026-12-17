@@ -51,6 +51,33 @@ use constants::DATA_URI_REGEX;
 use features::{check_categorical, extract_features};
 use semantic::calculate_semantic_boost;
 
+/// Maximum number of samples examined by the expensive per-value regex,
+/// entropy, and statistical feature loops in [`TypeDetector`].
+///
+/// Larger slices are reduced via a deterministic strided sample after
+/// null/empty filtering so classification time stays O(1) at any group size
+/// while remaining 100% deterministic across runs.
+pub const MAX_TYPE_DETECT_SAMPLES: usize = 256;
+
+/// Deterministically select `max_samples` evenly spaced items from `values`
+/// spanning `[0, values.len() - 1]`.
+fn strided_sample<'a>(values: &[&'a JsonValue], max_samples: usize) -> Vec<&'a JsonValue> {
+    let n = values.len();
+    if n <= max_samples || max_samples == 0 {
+        return values.to_vec();
+    }
+    let n_u128 = n as u128;
+    let m_u128 = max_samples as u128;
+    let mut sampled = Vec::with_capacity(max_samples);
+    for i in 0..max_samples {
+        let idx = usize::try_from((i as u128 * n_u128) / m_u128).unwrap_or(0);
+        if let Some(&val) = values.get(idx) {
+            sampled.push(val);
+        }
+    }
+    sampled
+}
+
 /// What the detector may consult beyond the values in front of it.
 #[derive(Clone, Copy)]
 pub struct DetectionContext<'a> {
@@ -190,7 +217,14 @@ impl TypeDetector {
             .collect();
         // Unless there is nothing else: a field that only ever held `N/A` is
         // described by that, and pretending it is empty says less.
-        let values = if present.is_empty() { values } else { &present };
+        let active = if present.is_empty() { values } else { &present };
+        let sampled_storage;
+        let values = if active.len() > MAX_TYPE_DETECT_SAMPLES {
+            sampled_storage = strided_sample(active, MAX_TYPE_DETECT_SAMPLES);
+            sampled_storage.as_slice()
+        } else {
+            active
+        };
 
         // Layer 0: the profile knows this API and the heuristics do not.
         if let Some((field_type, confidence)) = self.profile.classify_field(field_name, values) {
@@ -230,6 +264,14 @@ impl TypeDetector {
         if values.is_empty() {
             return (FieldType::RandomString, 0.5);
         }
+
+        let sampled_storage;
+        let values = if values.len() > MAX_TYPE_DETECT_SAMPLES {
+            sampled_storage = strided_sample(values, MAX_TYPE_DETECT_SAMPLES);
+            sampled_storage.as_slice()
+        } else {
+            values
+        };
 
         // Check for JSON primitive types first
         if values.iter().all(|v| v.is_number()) {
@@ -383,21 +425,20 @@ fn is_absent(value: &JsonValue) -> bool {
         return true;
     }
 
-    matches!(
-        trimmed.to_lowercase().as_str(),
-        "-" | "--"
-            | "n/a"
-            | "na"
-            | "null"
-            | "nil"
-            | "none"
-            | "unknown"
-            | "undefined"
-            | "tbd"
-            | "not set"
-            | "not available"
-            | "no value"
-    )
+    trimmed.len() <= 13
+        && (trimmed == "-"
+            || trimmed == "--"
+            || trimmed.eq_ignore_ascii_case("n/a")
+            || trimmed.eq_ignore_ascii_case("na")
+            || trimmed.eq_ignore_ascii_case("null")
+            || trimmed.eq_ignore_ascii_case("nil")
+            || trimmed.eq_ignore_ascii_case("none")
+            || trimmed.eq_ignore_ascii_case("unknown")
+            || trimmed.eq_ignore_ascii_case("undefined")
+            || trimmed.eq_ignore_ascii_case("tbd")
+            || trimmed.eq_ignore_ascii_case("not set")
+            || trimmed.eq_ignore_ascii_case("not available")
+            || trimmed.eq_ignore_ascii_case("no value"))
 }
 
 /// Whether text carries a run of masking characters long enough to be a
@@ -519,3 +560,56 @@ impl Default for TypeDetector {
     clippy::manual_string_new
 )]
 mod tests;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::float_cmp)]
+mod sampling_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn large_slices_classify_accurately_and_deterministically() {
+        let detector = TypeDetector::new();
+
+        // 5,000 emails
+        let emails: Vec<JsonValue> = (0..5_000)
+            .map(|i| json!(format!("user{i}@example{}.org", i % 17)))
+            .collect();
+        let email_refs: Vec<&JsonValue> = emails.iter().collect();
+        let first = detector.detect_type("contact", &email_refs);
+        let second = detector.detect_type("contact", &email_refs);
+        assert_eq!(first, second, "sampled detection must be deterministic");
+        assert!(
+            matches!(first.0, FieldType::Email),
+            "expected Email for 5,000 emails, got {:?}",
+            first.0
+        );
+
+        // 5,000 UUIDs
+        let uuids: Vec<JsonValue> = (0..5_000)
+            .map(|i| json!(format!("550e8400-e29b-41d4-a716-{i:012x}")))
+            .collect();
+        let uuid_refs: Vec<&JsonValue> = uuids.iter().collect();
+        let (uuid_ty, uuid_conf) = detector.detect_type("record_key", &uuid_refs);
+        assert!(matches!(uuid_ty, FieldType::Uuid), "got {uuid_ty:?}");
+        assert!(uuid_conf >= 0.8);
+
+        // 5,000 entries where 4,800 are null/"N/A" and 200 are real emails:
+        // null/empty filtering must run before strided sampling so real values survive.
+        let mut sparse: Vec<JsonValue> = (0..4_800)
+            .map(|i| if i % 2 == 0 { JsonValue::Null } else { json!("N/A") })
+            .collect();
+        sparse.extend((0..200).map(|i| json!(format!("sparse{i}@company.io"))));
+        let sparse_refs: Vec<&JsonValue> = sparse.iter().collect();
+        let (sparse_ty, _) = detector.detect_type("contact", &sparse_refs);
+        assert!(
+            matches!(sparse_ty, FieldType::Email),
+            "null/absent filtering must preserve real values before sampling, got {sparse_ty:?}"
+        );
+
+        // Verify strided_sample length and determinism directly.
+        let sampled = strided_sample(&email_refs, MAX_TYPE_DETECT_SAMPLES);
+        assert_eq!(sampled.len(), MAX_TYPE_DETECT_SAMPLES);
+        assert_eq!(sampled, strided_sample(&email_refs, MAX_TYPE_DETECT_SAMPLES));
+    }
+}

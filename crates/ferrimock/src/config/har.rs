@@ -271,6 +271,26 @@ fn split_request_line(raw_url: &str) -> (String, Option<String>) {
     }
 }
 
+/// Extract `scheme://authority` verbatim from a raw URL string so explicit
+/// default ports (`:80`, `:443`) stripped by `url::Url::port()` are preserved
+/// for [`UrlMatchingMode::FullOrigin`].
+fn extract_raw_origin(raw_url: &str) -> Option<String> {
+    let (scheme, rest) = raw_url.split_once("://")?;
+    let authority_raw = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+    let host_port = authority_raw
+        .rsplit_once('@')
+        .map_or(authority_raw, |(_, hp)| hp);
+    if host_port.is_empty() {
+        return None;
+    }
+    let normalized_authority = crate::types::normalize_host_preserving_port(host_port);
+    Some(format!(
+        "{}://{}",
+        scheme.to_ascii_lowercase(),
+        normalized_authority
+    ))
+}
+
 /// Restate a query string as one matcher per parameter.
 ///
 /// Returns None when doing so would change what the query means:
@@ -453,7 +473,8 @@ pub enum UrlMatchingMode {
     /// Match relative path + normalized host (`match.host`, eliding default `:80`/`:443`).
     /// Ideal for multi-origin browser/proxy replay without collapsing two hosts onto one path.
     HostScoped,
-    /// Match relative path + full authority (`host[:port]` preserved verbatim).
+    /// Match relative path + full origin (`scheme://host[:port]` preserved verbatim,
+    /// including explicit default `:80`/`:443` ports).
     FullOrigin,
 }
 
@@ -739,11 +760,20 @@ impl HarLoader {
                     parsed.path().to_string(),
                     parsed.query().map(str::to_string),
                 ),
-                Some(UrlMatchingMode::FullOrigin) => (
-                    Some(authority.to_ascii_lowercase()),
-                    parsed.path().to_string(),
-                    parsed.query().map(str::to_string),
-                ),
+                Some(UrlMatchingMode::FullOrigin) => {
+                    let origin = extract_raw_origin(raw_url).unwrap_or_else(|| {
+                        format!(
+                            "{}://{}",
+                            parsed.scheme().to_ascii_lowercase(),
+                            authority.to_ascii_lowercase()
+                        )
+                    });
+                    (
+                        Some(origin),
+                        parsed.path().to_string(),
+                        parsed.query().map(str::to_string),
+                    )
+                }
                 None if self.options.normalize_urls => {
                     // `Url::path` and `Url::query` both hand back the string as it
                     // was written, which is what keeps the pattern comparable with

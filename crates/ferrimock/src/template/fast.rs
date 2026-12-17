@@ -104,8 +104,41 @@ fn template_may_produce_base64(template: &str) -> bool {
 /// response envelope (`{"status": ..., "headers": ..., "body": ...}`).
 fn template_may_be_envelope(template: &str) -> bool {
     let trimmed = template.trim_start();
-    if !trimmed.starts_with('{') && !trimmed.starts_with("{{") && !trimmed.starts_with("{%") {
+    if trimmed.starts_with("{{") || trimmed.starts_with("{%") {
+        return true;
+    }
+    if !trimmed.starts_with('{') {
         return false;
+    }
+    // Check if the first top-level JSON key is a literal string outside the
+    // envelope key set (`status`, `headers`, `body`). If so, no rendered output
+    // can ever be a response envelope.
+    let bytes = trimmed.as_bytes();
+    let mut i = 1usize;
+    while bytes.get(i).is_some_and(u8::is_ascii_whitespace) {
+        i += 1;
+    }
+    if bytes.get(i) == Some(&b'"') {
+        let key_start = i + 1;
+        let mut j = key_start;
+        let mut dynamic_or_escaped = false;
+        while let Some(&b) = bytes.get(j) {
+            if b == b'"' {
+                break;
+            }
+            if b == b'\\' || b == b'{' {
+                dynamic_or_escaped = true;
+                break;
+            }
+            j += 1;
+        }
+        if !dynamic_or_escaped
+            && bytes.get(j) == Some(&b'"')
+            && let Some(first_key) = trimmed.get(key_start..j)
+            && !matches!(first_key, "status" | "headers" | "body")
+        {
+            return false;
+        }
     }
     template.contains("\"status\"")
         || template.contains("\"headers\"")

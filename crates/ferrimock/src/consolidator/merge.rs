@@ -56,12 +56,31 @@ const BUILTIN_PAGINATION_NAMES: [&str; 10] = [
 /// measure what they say for a candidate built anywhere else.
 pub struct MergeCandidate<'a> {
     group: &'a [MockConfig],
+    parsed_bodies: Option<&'a [Option<JsonValue>]>,
     profile: &'a dyn ConsolidationProfile,
 }
 
 impl<'a> MergeCandidate<'a> {
     pub fn new(group: &'a [MockConfig], profile: &'a dyn ConsolidationProfile) -> Self {
-        Self { group, profile }
+        Self {
+            group,
+            parsed_bodies: None,
+            profile,
+        }
+    }
+
+    /// Build a candidate that reuses pre-parsed JSON bodies from response-shape
+    /// partitioning instead of re-parsing each mock's response body.
+    pub fn with_parsed_bodies(
+        group: &'a [MockConfig],
+        parsed_bodies: &'a [Option<JsonValue>],
+        profile: &'a dyn ConsolidationProfile,
+    ) -> Self {
+        Self {
+            group,
+            parsed_bodies: Some(parsed_bodies),
+            profile,
+        }
     }
 
     /// The recordings under consideration.
@@ -167,7 +186,20 @@ impl<'a> MergeCandidate<'a> {
         let shapes: Vec<FxHashSet<String>> = self
             .group
             .iter()
-            .map(|mock| top_level_keys(response_json(mock).as_ref()))
+            .enumerate()
+            .map(|(idx, mock)| {
+                if let Some(parsed) = self.parsed_bodies.and_then(|bodies| bodies.get(idx)) {
+                    let value = parsed.as_ref().or_else(|| {
+                        mock.response_config
+                            .as_ref()
+                            .and_then(|r| r.json())
+                            .filter(|json| !json.is_null())
+                    });
+                    top_level_keys(value)
+                } else {
+                    top_level_keys(response_json(mock).as_ref())
+                }
+            })
             .collect();
         mean_pairwise_jaccard(&shapes)
     }
@@ -249,7 +281,7 @@ impl<'a> MergeCandidate<'a> {
             })
         };
 
-        self.group.iter().any(|mock| {
+        self.group.iter().enumerate().any(|(idx, mock)| {
             let in_query = mock
                 .match_config
                 .as_ref()
@@ -262,9 +294,22 @@ impl<'a> MergeCandidate<'a> {
                         .any(known)
                 })
             });
-            let in_response = top_level_keys(response_json(mock).as_ref())
-                .iter()
-                .any(|key| known(key));
+            let in_response =
+                if let Some(parsed) = self.parsed_bodies.and_then(|bodies| bodies.get(idx)) {
+                    let value = parsed.as_ref().or_else(|| {
+                        mock.response_config
+                            .as_ref()
+                            .and_then(|r| r.json())
+                            .filter(|json| !json.is_null())
+                    });
+                    value
+                        .and_then(JsonValue::as_object)
+                        .is_some_and(|object| object.keys().any(|key| known(key)))
+                } else {
+                    top_level_keys(response_json(mock).as_ref())
+                        .iter()
+                        .any(|key| known(key))
+                };
 
             in_query || in_url || in_response
         })
@@ -387,35 +432,73 @@ fn top_level_keys(value: Option<&JsonValue>) -> FxHashSet<String> {
         .map_or_default(|object| object.keys().cloned().collect())
 }
 
+/// Size of the intersection of two strictly sorted string slices, in O(|a| + |b|).
+fn sorted_intersection_len(left: &[&str], right: &[&str]) -> usize {
+    let mut i = 0;
+    let mut j = 0;
+    let mut count = 0;
+    while let (Some(&a), Some(&b)) = (left.get(i), right.get(j)) {
+        match a.cmp(b) {
+            std::cmp::Ordering::Less => i += 1,
+            std::cmp::Ordering::Greater => j += 1,
+            std::cmp::Ordering::Equal => {
+                count += 1;
+                i += 1;
+                j += 1;
+            }
+        }
+    }
+    count
+}
+
 /// Mean Jaccard overlap over every pair of sets, in `[0, 1]`.
 ///
+/// Deduplicates identical key-sets into `(sorted_keys, freq)` buckets so groups
+/// with `U` unique shapes across `N` recordings run in `O(N * K log K + U^2 * K)`
+/// instead of `O(N^2 * K)`. Mathematically identical to brute-force pairwise
+/// Jaccard: `freq * (freq - 1) / 2` self-pairs contribute `1.0` each, and each
+/// unordered distinct pair `(i, j)` contributes `freq_i * freq_j * jaccard(i, j)`.
+///
 /// Two empty sets agree completely: neither carried anything to disagree about.
-#[allow(clippy::cast_precision_loss)] // pair counts are small
+#[allow(clippy::cast_precision_loss)] // pair counts are well within f64 range for consolidator groups
 fn mean_pairwise_jaccard(sets: &[FxHashSet<String>]) -> f64 {
-    if sets.len() < 2 {
+    let n = sets.len();
+    if n < 2 {
         return 1.0;
     }
 
-    let mut pairs = 0_usize;
-    let mut total = 0.0_f64;
-    for (index, left) in sets.iter().enumerate() {
-        for right in sets.iter().skip(index + 1) {
-            let union = left.union(right).count();
+    let mut buckets: FxHashMap<Vec<&str>, usize> = FxHashMap::default();
+    for set in sets {
+        let mut keys: Vec<&str> = set.iter().map(String::as_str).collect();
+        keys.sort_unstable();
+        *buckets.entry(keys).or_insert(0) += 1;
+    }
+
+    let unique: Vec<(Vec<&str>, usize)> = buckets.into_iter().collect();
+    let total_pairs = (n as u128 * (n as u128 - 1)) / 2;
+    let mut weighted_overlap = 0.0_f64;
+
+    for (index, (left_keys, left_freq)) in unique.iter().enumerate() {
+        let lf = *left_freq as u128;
+        if lf > 1 {
+            // Identical sets (including two empty sets) have Jaccard overlap 1.0.
+            let self_pairs = (lf * (lf - 1)) / 2;
+            weighted_overlap += self_pairs as f64;
+        }
+        for (right_keys, right_freq) in unique.iter().skip(index + 1) {
+            let intersection = sorted_intersection_len(left_keys, right_keys);
+            let union = left_keys.len() + right_keys.len() - intersection;
             let overlap = if union == 0 {
                 1.0
             } else {
-                left.intersection(right).count() as f64 / union as f64
+                intersection as f64 / union as f64
             };
-            total += overlap;
-            pairs += 1;
+            let cross_pairs = lf * (*right_freq as u128);
+            weighted_overlap = (cross_pairs as f64).mul_add(overlap, weighted_overlap);
         }
     }
 
-    if pairs == 0 {
-        1.0
-    } else {
-        (total / pairs as f64).clamp(0.0, 1.0)
-    }
+    (weighted_overlap / total_pairs as f64).clamp(0.0, 1.0)
 }
 
 #[cfg(test)]
@@ -645,5 +728,82 @@ mod tests {
 
         let group = [mock("a", "/v2/files/1", 200, "{}")];
         assert!(Quiet.safe_to_merge(&candidate(&group)).is_none());
+    }
+
+    #[test]
+    #[allow(clippy::cast_precision_loss)]
+    fn frequency_weighted_jaccard_matches_brute_force_on_randomized_sets() {
+        fn brute_force(sets: &[FxHashSet<String>]) -> f64 {
+            if sets.len() < 2 {
+                return 1.0;
+            }
+            let mut pairs = 0_usize;
+            let mut total = 0.0_f64;
+            for (i, left) in sets.iter().enumerate() {
+                for right in sets.iter().skip(i + 1) {
+                    let union = left.union(right).count();
+                    let overlap = if union == 0 {
+                        1.0
+                    } else {
+                        left.intersection(right).count() as f64 / union as f64
+                    };
+                    total += overlap;
+                    pairs += 1;
+                }
+            }
+            (total / pairs as f64).clamp(0.0, 1.0)
+        }
+
+        // Deterministic xorshift64 PRNG so the test is reproducible across runs.
+        let mut state: u64 = 0x5EED_CAFE_BABE_1234;
+        let mut next_u64 = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+
+        let vocab = [
+            "id", "name", "email", "status", "created_at", "updated_at", "meta", "items",
+            "total", "cursor",
+        ];
+
+        // Edge cases: empty slice, singleton, all-empty sets, all-identical sets.
+        assert!((mean_pairwise_jaccard(&[]) - brute_force(&[])).abs() < 1e-12);
+        let one = [FxHashSet::from_iter(["id".to_string()])];
+        assert!((mean_pairwise_jaccard(&one) - brute_force(&one)).abs() < 1e-12);
+        let all_empty: Vec<FxHashSet<String>> = (0..5).map(|_| FxHashSet::default()).collect();
+        assert!((mean_pairwise_jaccard(&all_empty) - brute_force(&all_empty)).abs() < 1e-12);
+
+        // 40 randomized trials covering varying cardinalities, duplicates, and empty sets.
+        for trial in 0..40 {
+            let n = 2 + (next_u64() % 45) as usize;
+            let pool_size = 1 + (next_u64() % 8) as usize;
+            let mut pool: Vec<FxHashSet<String>> = Vec::with_capacity(pool_size);
+            for _ in 0..pool_size {
+                let mask = next_u64() % (1_u64 << vocab.len());
+                let mut set = FxHashSet::default();
+                for (bit, &word) in vocab.iter().enumerate() {
+                    if (mask & (1_u64 << bit)) != 0 {
+                        set.insert(word.to_string());
+                    }
+                }
+                pool.push(set);
+            }
+
+            let sets: Vec<FxHashSet<String>> = (0..n)
+                .map(|_| {
+                    let pick = usize::try_from(next_u64() % (pool.len() as u64)).unwrap_or(0);
+                    pool.get(pick).cloned().unwrap_or_default()
+                })
+                .collect();
+
+            let fast = mean_pairwise_jaccard(&sets);
+            let exact = brute_force(&sets);
+            assert!(
+                (fast - exact).abs() < 1e-12,
+                "trial {trial}: frequency-weighted {fast} diverged from brute-force {exact}"
+            );
+        }
     }
 }

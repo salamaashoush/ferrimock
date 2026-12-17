@@ -40,9 +40,39 @@ use crate::recorder::RecordedInteraction;
 use analysis::{ResponseAnalysis, ResponseAnalyzer};
 use pattern::PatternDetector;
 use rustc_hash::FxHashMap;
+use serde_json::Value as JsonValue;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
+
+/// Minimum number of independent request groups before fanning out across
+/// scoped worker threads. Below this threshold sequential execution avoids
+/// thread-spawn overhead.
+const PARALLEL_GROUP_THRESHOLD: usize = 8;
+
+/// Per-group consolidation result collected independently and merged in
+/// deterministic group-index order.
+#[derive(Default)]
+struct GroupOutcome {
+    mocks: Vec<MockConfig>,
+    provenance: Provenance,
+    duplicates_removed: usize,
+    patterns_detected: usize,
+    templates_created: usize,
+}
+
+impl GroupOutcome {
+    fn record_identity_lineage(&mut self, group: &[MockConfig]) {
+        for mock in group {
+            self.provenance.record_identity(mock.id.clone());
+        }
+    }
+
+    fn record_group_lineage(&mut self, consolidated_id: &str, group: &[MockConfig]) {
+        self.provenance
+            .record(consolidated_id, group.iter().map(|mock| mock.id.clone()));
+    }
+}
 
 /// Consolidation statistics
 #[derive(Debug, Clone)]
@@ -235,13 +265,22 @@ impl MockConsolidator {
             .into_iter()
             .partition(|m| m.sse.is_some() || m.ws.is_some());
 
-        let groups = self.pattern_detector.group_similar_mocks(&http_mocks);
-        tracing::debug!(groups = groups.len(), "grouped into request patterns");
+        let groups = self.pattern_detector.group_similar_mocks_owned(http_mocks);
+        let group_count = groups.len();
+        tracing::debug!(groups = group_count, "grouped into request patterns");
+
+        let outcomes = self.process_all_groups(groups)?;
 
         let mut consolidated_mocks = Vec::new();
-        for (group_id, group) in groups.iter().enumerate() {
-            let processed = self.process_mock_group(group_id, group)?;
-            consolidated_mocks.extend(processed);
+        for outcome in outcomes {
+            self.stats.duplicates_removed += outcome.duplicates_removed;
+            self.stats.patterns_detected += outcome.patterns_detected;
+            self.stats.templates_created += outcome.templates_created;
+            for (consolidated_id, origins) in outcome.provenance.entries() {
+                self.provenance
+                    .record(consolidated_id.clone(), origins.iter().cloned());
+            }
+            consolidated_mocks.extend(outcome.mocks);
         }
         for mock in &streaming_mocks {
             self.provenance.record_identity(mock.id.clone());
@@ -272,55 +311,118 @@ impl MockConsolidator {
         })
     }
 
+    /// Process all request groups, fanning out via `std::thread::scope` when
+    /// there are at least `PARALLEL_GROUP_THRESHOLD` groups, and returning
+    /// per-group outcomes in deterministic original group-index order.
+    fn process_all_groups(&self, groups: Vec<Vec<MockConfig>>) -> Result<Vec<GroupOutcome>> {
+        let group_count = groups.len();
+        let worker_count = if group_count >= PARALLEL_GROUP_THRESHOLD {
+            std::thread::available_parallelism()
+                .map_or(4, std::num::NonZeroUsize::get)
+                .min(group_count)
+        } else {
+            1
+        };
+
+        if worker_count <= 1 {
+            let mut outcomes = Vec::with_capacity(group_count);
+            for (group_id, group) in groups.into_iter().enumerate() {
+                outcomes.push(self.process_mock_group(group_id, group)?);
+            }
+            return Ok(outcomes);
+        }
+
+        let work = parking_lot::Mutex::new(groups.into_iter().enumerate());
+        let mut indexed: Vec<(usize, Result<GroupOutcome>)> = Vec::with_capacity(group_count);
+
+        std::thread::scope(|scope| {
+            let mut handles = Vec::with_capacity(worker_count);
+            for _ in 0..worker_count {
+                handles.push(scope.spawn(|| {
+                    let mut local = Vec::new();
+                    loop {
+                        let next = work.lock().next();
+                        let Some((group_id, group)) = next else {
+                            break;
+                        };
+                        local.push((group_id, self.process_mock_group(group_id, group)));
+                    }
+                    local
+                }));
+            }
+
+            for handle in handles {
+                if let Ok(local) = handle.join() {
+                    indexed.extend(local);
+                }
+            }
+        });
+
+        // Restore deterministic original group index order before merging.
+        indexed.sort_by_key(|(group_id, _)| *group_id);
+        let mut outcomes = Vec::with_capacity(indexed.len());
+        for (_, result) in indexed {
+            outcomes.push(result?);
+        }
+        Ok(outcomes)
+    }
+
     /// Process a group of similar mocks using generic data-driven algorithm
-    #[allow(clippy::indexing_slicing)] // `group[0]` guarded by `group.len() == 1` early return above
     fn process_mock_group(
-        &mut self,
+        &self,
         group_id: usize,
-        group: &[MockConfig],
-    ) -> Result<Vec<MockConfig>> {
+        group: Vec<MockConfig>,
+    ) -> Result<GroupOutcome> {
+        let mut outcome = GroupOutcome::default();
+
         // A lone recording is kept as it was unless it is to be generalized, in
         // which case it goes through the same analysis as any other group and
         // comes back as a template.
         if group.len() == 1 && !self.options.generalize {
-            self.record_identity_lineage(group);
-            return Ok(group.to_vec());
+            outcome.record_identity_lineage(&group);
+            outcome.mocks = group;
+            return Ok(outcome);
         }
 
         tracing::debug!(group = group_id, mocks = group.len(), "processing group");
 
-        if PatternDetector::are_duplicates(group) {
-            self.stats.duplicates_removed += group.len() - 1;
-            self.stats.patterns_detected += 1;
+        if PatternDetector::are_duplicates(&group) {
+            outcome.duplicates_removed += group.len().saturating_sub(1);
+            outcome.patterns_detected += 1;
             tracing::debug!(
                 group = group_id,
-                removed = group.len() - 1,
+                removed = group.len().saturating_sub(1),
                 "removed duplicate mocks"
             );
-            self.record_group_lineage(&group[0].id, group);
-            let mut survivor = group[0].clone();
-            // The survivor now answers for all of them, so it must not retire
-            // after the first.
-            survivor.once = false;
-            return Ok(vec![survivor]);
+            if let Some(first) = group.first() {
+                outcome.record_group_lineage(&first.id, &group);
+            }
+            if let Some(mut survivor) = group.into_iter().next() {
+                // The survivor now answers for all of them, so it must not retire
+                // after the first.
+                survivor.once = false;
+                outcome.mocks = vec![survivor];
+            }
+            return Ok(outcome);
         }
 
         if !self.options.enable_consolidation {
             tracing::debug!(group = group_id, "consolidation disabled, keeping separate");
-            self.record_identity_lineage(group);
-            return Ok(group.to_vec());
+            outcome.record_identity_lineage(&group);
+            outcome.mocks = group;
+            return Ok(outcome);
         }
 
         // Requests that look alike can still have answered very differently --
         // a 404 among the 200s, a payload carrying a field the others lack.
         // Templating those together makes a mock that is wrong for every member,
         // so split on what was answered before deciding what to merge.
-        let partitions = shape::partition_by_response(group);
+        let partitions = shape::partition_by_response_owned(group);
         if partitions.len() > 1 {
             tracing::debug!(
                 group = group_id,
                 shapes = partitions.len(),
-                sizes = ?partitions.iter().map(Vec::len).collect::<Vec<_>>(),
+                sizes = ?partitions.iter().map(|p| p.mocks.len()).collect::<Vec<_>>(),
                 "split group by response shape"
             );
         }
@@ -332,8 +434,8 @@ impl MockConsolidator {
         // that specificity binding: a lone 404 outranks the `{id}` pattern that
         // would otherwise swallow it, and a rarer response shape is never
         // shadowed by the common one it was split out of.
-        for partition in &partitions {
-            let mut processed = self.process_partition(partition)?;
+        for partition in partitions {
+            let mut processed = self.process_partition(partition, &mut outcome)?;
             if let Some(floor) = consolidated.iter().map(|mock| mock.priority).max() {
                 for mock in &mut processed {
                     if mock.priority <= floor {
@@ -344,9 +446,10 @@ impl MockConsolidator {
             consolidated.extend(processed);
         }
 
-        self.sequence_identical_matchers(&mut consolidated);
+        Self::sequence_identical_matchers(&outcome.provenance, &mut consolidated);
+        outcome.mocks = consolidated;
 
-        Ok(consolidated)
+        Ok(outcome)
     }
 
     /// Replay partitions that match on exactly the same thing as the sequence
@@ -364,7 +467,7 @@ impl MockConsolidator {
     /// but the last replays them in turn. A mock standing in for several
     /// recordings answers for all of them and cannot retire, so it goes last
     /// and stays.
-    fn sequence_identical_matchers(&self, mocks: &mut [MockConfig]) {
+    fn sequence_identical_matchers(provenance: &Provenance, mocks: &mut [MockConfig]) {
         let mut positions: FxHashMap<String, Vec<usize>> = FxHashMap::default();
         for (index, mock) in mocks.iter().enumerate() {
             positions
@@ -390,7 +493,7 @@ impl MockConsolidator {
             ordered.sort_by_key(|index| {
                 let stands_for_many = mocks
                     .get(*index)
-                    .is_some_and(|mock| self.provenance.origins(&mock.id).len() > 1);
+                    .is_some_and(|mock| provenance.origins(&mock.id).len() > 1);
                 (stands_for_many, *index)
             });
 
@@ -484,9 +587,13 @@ impl MockConsolidator {
     ///
     /// A scorer gets the question first and may decline it; the size threshold
     /// answers whatever is left, which is every group when no scorer is set.
-    fn should_merge(&self, group: &[MockConfig]) -> bool {
+    fn should_merge(&self, group: &[MockConfig], parsed_bodies: &[Option<JsonValue>]) -> bool {
         if let Some(scorer) = self.options.merge_scorer.as_ref() {
-            let candidate = merge::MergeCandidate::new(group, self.options.profile.as_ref());
+            let candidate = merge::MergeCandidate::with_parsed_bodies(
+                group,
+                parsed_bodies,
+                self.options.profile.as_ref(),
+            );
             if let Some(confidence) = scorer.safe_to_merge(&candidate) {
                 let merging = confidence >= self.options.merge_confidence;
                 tracing::debug!(
@@ -514,19 +621,28 @@ impl MockConsolidator {
 
     /// Consolidate one set of mocks that all answered the same way.
     #[allow(clippy::indexing_slicing)] // `group[0]` safe: partitions are never empty
-    fn process_partition(&mut self, group: &[MockConfig]) -> Result<Vec<MockConfig>> {
-        if !self.should_merge(group) {
-            self.record_identity_lineage(group);
-            return Ok(group.to_vec());
+    fn process_partition(
+        &self,
+        partition: shape::PartitionedGroup,
+        outcome: &mut GroupOutcome,
+    ) -> Result<Vec<MockConfig>> {
+        let group = partition.mocks;
+        let parsed_bodies = partition.parsed_bodies;
+
+        if !self.should_merge(&group, &parsed_bodies) {
+            outcome.record_identity_lineage(&group);
+            return Ok(group);
         }
 
-        let url_pattern = self.pattern_detector.generate_smart_url_pattern(group);
-        let response_analysis = self
-            .response_analyzer
-            .analyze_response_patterns(group, &url_pattern)?;
+        let url_pattern = self.pattern_detector.generate_smart_url_pattern(&group);
+        let response_analysis = self.response_analyzer.analyze_response_patterns_with_parsed(
+            &group,
+            &parsed_bodies,
+            &url_pattern,
+        )?;
 
         // Analyze GraphQL variables if this is a GraphQL group
-        let graphql_analysis = ResponseAnalyzer::analyze_graphql_variables(group);
+        let graphql_analysis = ResponseAnalyzer::analyze_graphql_variables(&group);
 
         if graphql_analysis.has_variables {
             tracing::debug!(
@@ -537,7 +653,7 @@ impl MockConsolidator {
         }
 
         if response_analysis.varying_fields.is_empty() {
-            self.stats.patterns_detected += 1;
+            outcome.patterns_detected += 1;
             tracing::debug!(
                 pattern = %url_pattern,
                 "identical responses collapse to a single mock"
@@ -548,37 +664,38 @@ impl MockConsolidator {
             // member's one-shot flag: it would answer the first request and
             // leave every other member of its own group unmatched.
             consolidated.once = false;
-            self.record_group_lineage(&consolidated.id.clone(), group);
+            outcome.record_group_lineage(&consolidated.id, &group);
             if let Some(ref mut match_config) = consolidated.match_config {
                 match_config.urls = vec![url_pattern];
                 match_config.url = None;
             }
-            Self::relax_match_to_group(&mut consolidated, group);
+            Self::relax_match_to_group(&mut consolidated, &group);
             if self.options.generalize {
-                Self::pin_lasting_query(&mut consolidated, group);
+                Self::pin_lasting_query(&mut consolidated, &group);
             }
             Ok(vec![consolidated])
         } else if self.options.enable_templates && response_analysis.is_json {
-            self.stats.patterns_detected += 1;
+            outcome.patterns_detected += 1;
             tracing::debug!(
                 pattern = %url_pattern,
                 varying_fields = response_analysis.varying_fields.len(),
                 "creating smart template"
             );
-            self.stats.templates_created += 1;
+            outcome.templates_created += 1;
             Ok(self.create_smart_template_mock(
                 group,
                 &url_pattern,
                 &response_analysis,
                 &graphql_analysis,
+                outcome,
             ))
         } else {
             tracing::debug!(
                 pattern = %url_pattern,
                 "keeping mocks separate: non-JSON responses or templates disabled"
             );
-            self.record_identity_lineage(group);
-            Ok(group.to_vec())
+            outcome.record_identity_lineage(&group);
+            Ok(group)
         }
     }
 
@@ -727,27 +844,15 @@ impl MockConsolidator {
         }
     }
 
-    /// Every mock in the group survives under its own id.
-    fn record_identity_lineage(&mut self, group: &[MockConfig]) {
-        for mock in group {
-            self.provenance.record_identity(mock.id.clone());
-        }
-    }
-
-    /// One mock now answers for the whole group.
-    fn record_group_lineage(&mut self, consolidated_id: &str, group: &[MockConfig]) {
-        self.provenance
-            .record(consolidated_id, group.iter().map(|mock| mock.id.clone()));
-    }
-
     /// Create a smart template-based mock using Tera templates
     #[allow(clippy::indexing_slicing)] // `group[0]` guarded by callers ensuring non-empty group
     fn create_smart_template_mock(
-        &mut self,
-        group: &[MockConfig],
+        &self,
+        group: Vec<MockConfig>,
         pattern: &str,
         analysis: &ResponseAnalysis,
         graphql_analysis: &analysis::GraphQLVariableAnalysis,
+        outcome: &mut GroupOutcome,
     ) -> Vec<MockConfig> {
         let base_path = PatternDetector::extract_base_path(&group[0]);
 
@@ -767,8 +872,8 @@ impl MockConsolidator {
                 template = %template_body,
                 "generated template does not validate; keeping the group's mocks separate"
             );
-            self.record_identity_lineage(group);
-            return group.to_vec();
+            outcome.record_identity_lineage(&group);
+            return group;
         }
 
         let mut template_mock = group[0].clone();
@@ -776,19 +881,19 @@ impl MockConsolidator {
         // See the identical-response branch: a group's stand-in must outlive the
         // first request it answers.
         template_mock.once = false;
-        self.record_group_lineage(&template_mock.id.clone(), group);
+        outcome.record_group_lineage(&template_mock.id, &group);
         if let Some(ref mut match_config) = template_mock.match_config {
             match_config.urls = vec![pattern.to_string()];
             match_config.url = None;
         }
-        Self::relax_match_to_group(&mut template_mock, group);
+        Self::relax_match_to_group(&mut template_mock, &group);
         if self.options.generalize {
-            Self::pin_lasting_query(&mut template_mock, group);
+            Self::pin_lasting_query(&mut template_mock, &group);
         }
 
         // Extract common headers and status from the group
-        let common_status = Self::extract_common_status(group);
-        let common_headers = Self::extract_common_headers(group);
+        let common_status = Self::extract_common_status(&group);
+        let common_headers = Self::extract_common_headers(&group);
 
         template_mock.response_config = Some(ReturnConfig::Structured {
             status: common_status,

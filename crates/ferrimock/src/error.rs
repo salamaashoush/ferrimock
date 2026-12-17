@@ -86,8 +86,10 @@ from_display!(
     std::str::Utf8Error,
     std::num::ParseIntError,
     std::num::ParseFloatError,
-    json_patch::PatchError,
 );
+
+#[cfg(feature = "patching")]
+from_display!(json_patch::PatchError);
 
 /// Result alias defaulting to [`FerrimockError`].
 pub type Result<T, E = FerrimockError> = std::result::Result<T, E>;

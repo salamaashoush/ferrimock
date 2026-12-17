@@ -26,7 +26,19 @@ engine = [
   "fake-data",
   "type-detector",
   "codegen",
+  "consolidator",
+  "har",
+  "patching",
 ]
+
+# Smart mock consolidation with pattern detection (enabled by `engine` by default)
+consolidator = ["type-detector", "codegen"]
+
+# HAR file parsing, loading, and export (enabled by `engine` by default)
+har = ["dep:har"]
+
+# RFC 6902 JSON Patch and response/request patching (enabled by `engine` by default)
+patching = ["dep:json-patch"]
 
 # Scalar/text/place/distribution fake data generators (pure Rust, no image/PDF deps).
 #
@@ -62,14 +74,20 @@ graphql = ["engine"]
 # store answers queries against it, and protocol bindings serve it.
 spec = ["engine", "graphql", "dep:async-graphql", "dep:async-graphql-parser"]
 
+# File-watching hot reload for mock collections (enabled by `server` by default)
+hot-reload = ["dep:notify"]
+
+# Upstream SSE/HTTP relay client (enabled by `server` by default)
+upstream-relay = ["dep:reqwest"]
+
 # HTTP server with hot reload and graceful shutdown
 server = [
   "engine",
+  "hot-reload",
+  "upstream-relay",
   "dep:axum",
   "dep:tower-http",
-  "dep:notify",
   "dep:tokio-tungstenite",
-  "dep:reqwest",
   "tokio/net",
   "tokio/signal",
   "tokio/rt-multi-thread",
@@ -119,7 +137,7 @@ async-graphql = { workspace = true, optional = true }
 async-graphql-parser = { workspace = true, optional = true }
 # ---- Always required (engine feature) ----
 # Async runtime (minimal features for library embedders; server/proxy add net/signal/rt-multi-thread)
-tokio = { version = "1", default-features = false, features = ["sync", "time", "fs", "macros", "rt"] }
+tokio = { version = "1", default-features = false, features = ["sync", "time", "fs", "io-util", "macros", "rt"] }
 futures = { workspace = true }
 
 # Serialization
@@ -139,8 +157,8 @@ jiff = { workspace = true }
 dashmap = { workspace = true }
 flate2 = { workspace = true }
 globset = { workspace = true }
-har = { workspace = true }
-json-patch = { workspace = true }
+har = { workspace = true, optional = true }
+json-patch = { workspace = true, optional = true }
 lean_string = { workspace = true }
 lru = { workspace = true }
 matchit = { workspace = true }
@@ -262,6 +280,18 @@ required-features = ["proxy"]
 name = "world_performance"
 harness = false
 required-features = ["spec"]
+
+[[bench]]
+name = "matcher_concurrency"
+harness = false
+
+[[bench]]
+name = "try_match_sync"
+harness = false
+
+[[bench]]
+name = "consolidator_scale"
+harness = false
 
 [lints]
 workspace = true

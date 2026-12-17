@@ -20,8 +20,19 @@ use std::hash::{Hash, Hasher};
 /// Real payloads are far shallower; the cap only bounds pathological input.
 const MAX_DEPTH: usize = 16;
 
+/// A partition of mocks sharing a response status and structural shape.
+///
+/// Paired with each member's single pre-parsed JSON body (if valid JSON) so
+/// downstream analysis and merge scoring never re-parse response bodies.
+#[derive(Debug)]
+pub struct PartitionedGroup {
+    pub mocks: Vec<MockConfig>,
+    pub parsed_bodies: Vec<Option<JsonValue>>,
+}
+
 /// Pre-parsed body representation so each mock's JSON is parsed at most ONCE
-/// during `partition_by_response` (instead of twice per pair comparison).
+/// during `partition_by_response_owned` (instead of twice per pair comparison
+/// and again during analysis/merge scoring).
 enum ParsedBody {
     Missing,
     Opaque,
@@ -32,6 +43,25 @@ enum ParsedBody {
         /// hash bucketing across thousands of recordings.
         strict_fingerprint: Option<u64>,
     },
+}
+
+enum RepresentativeKind {
+    Missing,
+    Opaque,
+    Json { strict_fingerprint: Option<u64> },
+}
+
+impl ParsedBody {
+    fn into_parts(self) -> (RepresentativeKind, Option<JsonValue>) {
+        match self {
+            Self::Missing => (RepresentativeKind::Missing, None),
+            Self::Opaque => (RepresentativeKind::Opaque, None),
+            Self::Json {
+                value,
+                strict_fingerprint,
+            } => (RepresentativeKind::Json { strict_fingerprint }, Some(value)),
+        }
+    }
 }
 
 /// Compute a strict structural fingerprint for a JSON value when it contains
@@ -118,14 +148,16 @@ fn parse_mock_body(mock: &MockConfig) -> (Option<u16>, ParsedBody) {
     (status, parsed)
 }
 
-fn parsed_compatible(left: &ParsedBody, right: &ParsedBody) -> bool {
-    match (left, right) {
-        (ParsedBody::Missing, ParsedBody::Missing) | (ParsedBody::Opaque, ParsedBody::Opaque) => {
-            true
-        }
+fn rep_compatible(
+    rep_kind: &RepresentativeKind,
+    rep_json: Option<&JsonValue>,
+    right: &ParsedBody,
+) -> bool {
+    match (rep_kind, right) {
+        (RepresentativeKind::Missing, ParsedBody::Missing)
+        | (RepresentativeKind::Opaque, ParsedBody::Opaque) => true,
         (
-            ParsedBody::Json {
-                value: lv,
+            RepresentativeKind::Json {
                 strict_fingerprint: lf,
             },
             ParsedBody::Json {
@@ -138,22 +170,46 @@ fn parsed_compatible(left: &ParsedBody, right: &ParsedBody) -> bool {
             {
                 return false;
             }
-            values_compatible(lv, rv, 0, false)
+            rep_json.is_some_and(|lv| values_compatible(lv, rv, 0, false))
         }
         _ => false,
     }
 }
 
-/// Split a group into subsets whose members answered the same way.
+/// Split an owned group into subsets whose members answered the same way.
 ///
-/// Subsets keep the input order, and the first subset is the largest, so callers
-/// can treat it as the majority case and fall back to exact matches for the
-/// rest.
-pub fn partition_by_response(group: &[MockConfig]) -> Vec<Vec<MockConfig>> {
+/// Moves each [`MockConfig`] with zero clones and retains the single parsed
+/// JSON body per mock for downstream analysis and merge scoring. Subsets keep
+/// the input order, and the first subset is the largest, so callers can treat
+/// it as the majority case and fall back to exact matches for the rest.
+pub fn partition_by_response_owned(group: Vec<MockConfig>) -> Vec<PartitionedGroup> {
     struct Partition {
         status: Option<u16>,
-        representative: ParsedBody,
+        kind: RepresentativeKind,
         mocks: Vec<MockConfig>,
+        parsed_bodies: Vec<Option<JsonValue>>,
+    }
+
+    impl Partition {
+        fn representative_json(&self) -> Option<&JsonValue> {
+            self.parsed_bodies.first().and_then(Option::as_ref)
+        }
+
+        fn push(&mut self, mock: MockConfig, parsed: ParsedBody) {
+            let (_, json) = parsed.into_parts();
+            self.mocks.push(mock);
+            self.parsed_bodies.push(json);
+        }
+
+        fn single(status: Option<u16>, mock: MockConfig, parsed: ParsedBody) -> Self {
+            let (kind, json) = parsed.into_parts();
+            Self {
+                status,
+                kind,
+                mocks: vec![mock],
+                parsed_bodies: vec![json],
+            }
+        }
     }
 
     let mut partitions: Vec<Partition> = Vec::new();
@@ -167,7 +223,7 @@ pub fn partition_by_response(group: &[MockConfig]) -> Vec<Vec<MockConfig>> {
     let mut wildcard_partitions: Vec<usize> = Vec::new();
 
     'next_mock: for mock in group {
-        let (status, parsed) = parse_mock_body(mock);
+        let (status, parsed) = parse_mock_body(&mock);
 
         // Fast O(1) path for Missing / Opaque bodies.
         match &parsed {
@@ -175,39 +231,32 @@ pub fn partition_by_response(group: &[MockConfig]) -> Vec<Vec<MockConfig>> {
                 if let Some(&idx) = missing_index.get(&status)
                     && let Some(p) = partitions.get_mut(idx)
                 {
-                    p.mocks.push(mock.clone());
+                    p.push(mock, parsed);
                     continue;
                 }
                 let idx = partitions.len();
                 missing_index.insert(status, idx);
-                partitions.push(Partition {
-                    status,
-                    representative: parsed,
-                    mocks: vec![mock.clone()],
-                });
+                partitions.push(Partition::single(status, mock, parsed));
             }
             ParsedBody::Opaque => {
                 if let Some(&idx) = opaque_index.get(&status)
                     && let Some(p) = partitions.get_mut(idx)
                 {
-                    p.mocks.push(mock.clone());
+                    p.push(mock, parsed);
                     continue;
                 }
                 let idx = partitions.len();
                 opaque_index.insert(status, idx);
-                partitions.push(Partition {
-                    status,
-                    representative: parsed,
-                    mocks: vec![mock.clone()],
-                });
+                partitions.push(Partition::single(status, mock, parsed));
             }
             ParsedBody::Json {
                 strict_fingerprint: Some(fp),
                 ..
             } => {
+                let fp = *fp;
                 // If an earlier wildcard partition could match, respect input order
                 // by checking earlier wildcard partitions before strict_index.
-                let strict_match = strict_index.get(&(status, *fp)).copied();
+                let strict_match = strict_index.get(&(status, fp)).copied();
                 let limit = strict_match.unwrap_or(usize::MAX);
                 for &w_idx in &wildcard_partitions {
                     if w_idx >= limit {
@@ -215,26 +264,22 @@ pub fn partition_by_response(group: &[MockConfig]) -> Vec<Vec<MockConfig>> {
                     }
                     if let Some(p) = partitions.get_mut(w_idx)
                         && p.status == status
-                        && parsed_compatible(&p.representative, &parsed)
+                        && rep_compatible(&p.kind, p.representative_json(), &parsed)
                     {
-                        p.mocks.push(mock.clone());
+                        p.push(mock, parsed);
                         continue 'next_mock;
                     }
                 }
                 if let Some(idx) = strict_match
                     && let Some(p) = partitions.get_mut(idx)
-                    && parsed_compatible(&p.representative, &parsed)
+                    && rep_compatible(&p.kind, p.representative_json(), &parsed)
                 {
-                    p.mocks.push(mock.clone());
+                    p.push(mock, parsed);
                     continue;
                 }
                 let idx = partitions.len();
-                strict_index.entry((status, *fp)).or_insert(idx);
-                partitions.push(Partition {
-                    status,
-                    representative: parsed,
-                    mocks: vec![mock.clone()],
-                });
+                strict_index.entry((status, fp)).or_insert(idx);
+                partitions.push(Partition::single(status, mock, parsed));
             }
             ParsedBody::Json {
                 strict_fingerprint: None,
@@ -242,18 +287,16 @@ pub fn partition_by_response(group: &[MockConfig]) -> Vec<Vec<MockConfig>> {
             } => {
                 // Wildcard body: check existing partitions of the same status in order.
                 for p in &mut partitions {
-                    if p.status == status && parsed_compatible(&p.representative, &parsed) {
-                        p.mocks.push(mock.clone());
+                    if p.status == status
+                        && rep_compatible(&p.kind, p.representative_json(), &parsed)
+                    {
+                        p.push(mock, parsed);
                         continue 'next_mock;
                     }
                 }
                 let idx = partitions.len();
                 wildcard_partitions.push(idx);
-                partitions.push(Partition {
-                    status,
-                    representative: parsed,
-                    mocks: vec![mock.clone()],
-                });
+                partitions.push(Partition::single(status, mock, parsed));
             }
         }
     }
@@ -261,7 +304,25 @@ pub fn partition_by_response(group: &[MockConfig]) -> Vec<Vec<MockConfig>> {
     // Stable sort by descending size: the majority partition earns the pattern,
     // and equal-sized partitions keep the order they were recorded in.
     partitions.sort_by_key(|partition| std::cmp::Reverse(partition.mocks.len()));
-    partitions.into_iter().map(|p| p.mocks).collect()
+    partitions
+        .into_iter()
+        .map(|p| PartitionedGroup {
+            mocks: p.mocks,
+            parsed_bodies: p.parsed_bodies,
+        })
+        .collect()
+}
+
+/// Split a group into subsets whose members answered the same way.
+///
+/// Subsets keep the input order, and the first subset is the largest, so callers
+/// can treat it as the majority case and fall back to exact matches for the
+/// rest.
+pub fn partition_by_response(group: &[MockConfig]) -> Vec<Vec<MockConfig>> {
+    partition_by_response_owned(group.to_vec())
+        .into_iter()
+        .map(|p| p.mocks)
+        .collect()
 }
 
 /// Whether two recorded mocks answered the same kind of thing.
@@ -543,5 +604,34 @@ mod tests {
         let partitions = partition_by_response(&group);
         assert_eq!(partitions.len(), 2);
         assert!(partitions.iter().all(|p| p.len() == 2));
+    }
+
+    #[test]
+    fn owned_partitioning_preserves_pre_parsed_json_bodies() {
+        let group = vec![
+            mock("a", "/items/1", 200, r#"{"id":1,"name":"alpha"}"#),
+            mock("b", "/items/2", 200, r#"{"id":2,"name":"beta"}"#),
+            mock("c", "/items/3", 200, "plain text body"),
+        ];
+        let partitions = partition_by_response_owned(group);
+        assert_eq!(partitions.len(), 2);
+        assert_eq!(partitions[0].mocks.len(), 2);
+        assert_eq!(partitions[0].parsed_bodies.len(), 2);
+        assert_eq!(
+            partitions[0].parsed_bodies[0]
+                .as_ref()
+                .and_then(|v| v.get("name"))
+                .and_then(JsonValue::as_str),
+            Some("alpha")
+        );
+        assert_eq!(
+            partitions[0].parsed_bodies[1]
+                .as_ref()
+                .and_then(|v| v.get("name"))
+                .and_then(JsonValue::as_str),
+            Some("beta")
+        );
+        assert_eq!(partitions[1].mocks.len(), 1);
+        assert!(partitions[1].parsed_bodies[0].is_none());
     }
 }

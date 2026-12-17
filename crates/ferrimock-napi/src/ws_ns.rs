@@ -397,9 +397,7 @@ fn build_ws_mock(env: &Env, url: &Unknown) -> Result<(MockDefinition, Option<Str
     // match_request, which never upgrades.
     mock.response = ResponseGenerator::new(
         http::StatusCode::UPGRADE_REQUIRED,
-        BodySource::Inline(Arc::new(bytes::Bytes::from_static(
-            b"WebSocket upgrade required",
-        ))),
+        BodySource::Inline(bytes::Bytes::from_static(b"WebSocket upgrade required")),
     );
 
     // Scope the mock to upgrade handshakes so plain GETs on the same

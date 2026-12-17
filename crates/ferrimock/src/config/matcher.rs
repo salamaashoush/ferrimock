@@ -360,8 +360,9 @@ impl RequestConfig {
             })
             .collect::<Result<_, crate::FerrimockError>>()?;
 
-        // First-class host matcher: explicit `host` field wins, otherwise a
-        // single unambiguous host extracted from an absolute URL pattern.
+        // First-class host matcher: explicit `host` field wins, otherwise
+        // preserve all hosts extracted from absolute URL patterns (single host
+        // -> `HostMatcher::Exact`, multiple distinct hosts -> `HostMatcher::AnyOf`).
         // Keeping host separate from `header_matchers` lets the routing
         // snapshot resolve `(host, path)` in O(1) without tripping the
         // conditional-matcher slow path.
@@ -370,12 +371,12 @@ impl RequestConfig {
                 HostMatcher::parse(&raw_host)
                     .map_err(|e| crate::mp_err!("Invalid host pattern '{raw_host}': {e}"))?,
             )
-        } else if let [single_host] = hosts.as_slice()
+        } else if !hosts.is_empty()
             && !header_matchers
                 .iter()
                 .any(|m| m.name == ::http::header::HOST)
         {
-            Some(HostMatcher::exact(single_host))
+            HostMatcher::any_of(hosts.iter().map(|h| HostMatcher::exact(h)))
         } else {
             None
         };
@@ -899,5 +900,32 @@ headers:
                 .expect("body_matcher should exist")
                 .matches(br#"{"user":{"name":"John"}}"#, None)
         );
+    }
+
+    #[test]
+    fn test_multiple_absolute_urls_preserve_all_hosts() {
+        let config = RequestConfig {
+            methods: vec!["GET".to_string()],
+            url_patterns: vec![
+                "https://api-a.example.com/v1/items".to_string(),
+                "https://api-b.example.com/v1/items".to_string(),
+            ],
+            host: None,
+            headers: FxHashMap::default(),
+            body_matcher: None,
+            query: FxHashMap::default(),
+            graphql_matcher: None,
+        };
+
+        let matcher = config
+            .into_request_matcher()
+            .expect("multi-host request config should parse");
+        let host = matcher
+            .host
+            .expect("hosts from 2+ absolute URLs must be preserved, not silently dropped");
+        assert!(host.matches("api-a.example.com"));
+        assert!(host.matches("api-b.example.com"));
+        assert!(!host.matches("api-c.example.com"));
+        assert_eq!(matcher.url_patterns.len(), 2);
     }
 }

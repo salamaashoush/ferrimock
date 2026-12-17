@@ -2,7 +2,7 @@
 
 use super::registry::MockRegistry;
 use super::routing::{
-    CompiledMock, exact_line_hash, exact_path_hash, matches_host, method_bucket_index,
+    CompiledMock, exact_line_hash, exact_path_hash, matches_host_and_scheme, method_bucket_index,
     normalize_opt_host, verify_exact_candidate,
 };
 use crate::engine::types::LeanString;
@@ -81,6 +81,11 @@ pub enum SyncMatchResult {
     Action(MockAction),
     /// Matched a mock that requires async resolution (delay, file I/O, handler, or streaming).
     NeedsAsync(MockMatch),
+}
+
+enum UrlMatchOutcome {
+    NoMatch,
+    Matched(Option<FxHashMap<String, String>>),
 }
 
 /// What one matched mock did with a request.
@@ -258,7 +263,8 @@ impl MockMatcher {
             return None;
         };
 
-        let norm_host_cow = normalize_opt_host(req.effective_host());
+        let raw_host = req.effective_host();
+        let norm_host_cow = normalize_opt_host(raw_host);
         let norm_host = norm_host_cow.as_deref();
 
         // Lazy query & JSON body parses: only run when a candidate actually needs them.
@@ -267,7 +273,7 @@ impl MockMatcher {
 
         let mut best_idx: u32 = u32::MAX;
         let mut best_captures: Option<FxHashMap<String, String>> = None;
-        let mut best_from_radix = false;
+        let mut best_captures_resolved = false;
 
         // Evaluate conditional matchers for one candidate entry.
         let mut check_conditions = |entry: &CompiledMock| -> bool {
@@ -323,10 +329,18 @@ impl MockMatcher {
                         break;
                     }
                     if let Some(entry) = snap.all_sorted.get(idx as usize)
-                        && verify_exact_candidate(&entry.mock, norm_host, req.path, req.query)
+                        && verify_exact_candidate(
+                            &entry.mock,
+                            raw_host,
+                            req.scheme,
+                            req.path,
+                            req.query,
+                        )
                         && check_conditions(entry)
                     {
                         best_idx = idx;
+                        best_captures = None;
+                        best_captures_resolved = true;
                         break;
                     }
                 }
@@ -337,10 +351,18 @@ impl MockMatcher {
                         break;
                     }
                     if let Some(entry) = snap.all_sorted.get(idx as usize)
-                        && verify_exact_candidate(&entry.mock, norm_host, req.path, req.query)
+                        && verify_exact_candidate(
+                            &entry.mock,
+                            raw_host,
+                            req.scheme,
+                            req.path,
+                            req.query,
+                        )
                         && check_conditions(entry)
                     {
                         best_idx = idx;
+                        best_captures = None;
+                        best_captures_resolved = true;
                         break;
                     }
                 }
@@ -356,10 +378,18 @@ impl MockMatcher {
                         break;
                     }
                     if let Some(entry) = snap.all_sorted.get(idx as usize)
-                        && verify_exact_candidate(&entry.mock, norm_host, req.path, req.query)
+                        && verify_exact_candidate(
+                            &entry.mock,
+                            raw_host,
+                            req.scheme,
+                            req.path,
+                            req.query,
+                        )
                         && check_conditions(entry)
                     {
                         best_idx = idx;
+                        best_captures = None;
+                        best_captures_resolved = true;
                         break;
                     }
                 }
@@ -370,10 +400,18 @@ impl MockMatcher {
                         break;
                     }
                     if let Some(entry) = snap.all_sorted.get(idx as usize)
-                        && verify_exact_candidate(&entry.mock, norm_host, req.path, req.query)
+                        && verify_exact_candidate(
+                            &entry.mock,
+                            raw_host,
+                            req.scheme,
+                            req.path,
+                            req.query,
+                        )
                         && check_conditions(entry)
                     {
                         best_idx = idx;
+                        best_captures = None;
+                        best_captures_resolved = true;
                         break;
                     }
                 }
@@ -391,6 +429,7 @@ impl MockMatcher {
                         break;
                     }
                     if let Some(entry) = snap.all_sorted.get(idx as usize)
+                        && matches_host_and_scheme(&entry.mock, raw_host, req.scheme)
                         && check_conditions(entry)
                     {
                         best_idx = idx;
@@ -399,7 +438,7 @@ impl MockMatcher {
                             caps.insert(k.to_string(), v.to_string());
                         }
                         best_captures = Some(caps);
-                        best_from_radix = true;
+                        best_captures_resolved = true;
                         break;
                     }
                 }
@@ -422,40 +461,169 @@ impl MockMatcher {
                             caps.insert(k.to_string(), v.to_string());
                         }
                         best_captures = Some(caps);
-                        best_from_radix = true;
+                        best_captures_resolved = true;
                         break;
                     }
                 }
             }
         }
 
-        // ---- Tier 3: Early-terminating dynamic fallback ----
-        if bucket.min_dynamic_precedence < best_idx {
-            let try_href = snap.has_href_regex_mocks;
-            for &idx in &bucket.dynamic {
-                if idx >= best_idx {
-                    break;
+        // ---- Tier 3: Indexed RegexSet / GlobSet + early-terminating dynamic fallback ----
+        if bucket.min_tier3_precedence < best_idx {
+            let mut full_line: Option<String> = None;
+
+            // Tier 3a: Compiled RegexSet (single DFA scan skips all non-matching regex mocks).
+            if bucket.min_regex_precedence < best_idx
+                && let Some(ref regex_set) = bucket.regex_set
+            {
+                let mut last_seen = u32::MAX;
+                for pat_idx in regex_set.matches(req.path) {
+                    let Some(&idx) = bucket.regex_pattern_to_mock.get(pat_idx) else {
+                        continue;
+                    };
+                    if idx >= best_idx {
+                        break;
+                    }
+                    if idx == last_seen {
+                        continue;
+                    }
+                    last_seen = idx;
+                    let Some(entry) = snap.all_sorted.get(idx as usize) else {
+                        continue;
+                    };
+                    if !matches_host_and_scheme(&entry.mock, raw_host, req.scheme) {
+                        continue;
+                    }
+                    if check_conditions(entry) {
+                        best_idx = idx;
+                        best_captures = None;
+                        best_captures_resolved = false;
+                        break;
+                    }
                 }
-                let Some(entry) = snap.all_sorted.get(idx as usize) else {
-                    continue;
-                };
-                if !matches_host(&entry.mock, norm_host) {
-                    continue;
+
+                if let Some(q) = req.query
+                    && bucket.min_regex_precedence < best_idx
+                {
+                    let line = full_line.get_or_insert_with(|| format!("{}?{q}", req.path));
+                    let mut last_seen = u32::MAX;
+                    for pat_idx in regex_set.matches(line.as_str()) {
+                        let Some(&idx) = bucket.regex_pattern_to_mock.get(pat_idx) else {
+                            continue;
+                        };
+                        if idx >= best_idx {
+                            break;
+                        }
+                        if idx == last_seen {
+                            continue;
+                        }
+                        last_seen = idx;
+                        let Some(entry) = snap.all_sorted.get(idx as usize) else {
+                            continue;
+                        };
+                        if !matches_host_and_scheme(&entry.mock, raw_host, req.scheme) {
+                            continue;
+                        }
+                        if check_conditions(entry) {
+                            best_idx = idx;
+                            best_captures = None;
+                            best_captures_resolved = false;
+                            break;
+                        }
+                    }
                 }
-                if !self.matches_url(
-                    &entry.mock,
-                    req.path,
-                    req.query,
-                    try_href.then_some(req.headers),
-                    req.scheme,
-                ) {
-                    continue;
+            }
+
+            // Tier 3b: Compiled GlobSet (single multi-glob scan skips all non-matching glob mocks).
+            if bucket.min_glob_precedence < best_idx
+                && let Some(ref glob_set) = bucket.glob_set
+            {
+                let mut last_seen = u32::MAX;
+                for pat_idx in glob_set.matches(req.path) {
+                    let Some(&idx) = bucket.glob_pattern_to_mock.get(pat_idx) else {
+                        continue;
+                    };
+                    if idx >= best_idx {
+                        break;
+                    }
+                    if idx == last_seen {
+                        continue;
+                    }
+                    last_seen = idx;
+                    let Some(entry) = snap.all_sorted.get(idx as usize) else {
+                        continue;
+                    };
+                    if !matches_host_and_scheme(&entry.mock, raw_host, req.scheme) {
+                        continue;
+                    }
+                    if check_conditions(entry) {
+                        best_idx = idx;
+                        best_captures = None;
+                        best_captures_resolved = true;
+                        break;
+                    }
                 }
-                if check_conditions(entry) {
-                    best_idx = idx;
-                    best_captures = None;
-                    best_from_radix = false;
-                    break;
+
+                if let Some(q) = req.query
+                    && bucket.min_glob_precedence < best_idx
+                {
+                    let line = full_line.get_or_insert_with(|| format!("{}?{q}", req.path));
+                    let mut last_seen = u32::MAX;
+                    for pat_idx in glob_set.matches(line.as_str()) {
+                        let Some(&idx) = bucket.glob_pattern_to_mock.get(pat_idx) else {
+                            continue;
+                        };
+                        if idx >= best_idx {
+                            break;
+                        }
+                        if idx == last_seen {
+                            continue;
+                        }
+                        last_seen = idx;
+                        let Some(entry) = snap.all_sorted.get(idx as usize) else {
+                            continue;
+                        };
+                        if !matches_host_and_scheme(&entry.mock, raw_host, req.scheme) {
+                            continue;
+                        }
+                        if check_conditions(entry) {
+                            best_idx = idx;
+                            best_captures = None;
+                            best_captures_resolved = true;
+                            break;
+                        }
+                    }
+                }
+            }
+
+            // Tier 3c: Remaining dynamic mocks (Prefix, Suffix, HrefRegex, empty patterns, mixed).
+            if bucket.min_dynamic_precedence < best_idx {
+                let try_href = snap.has_href_regex_mocks;
+                for &idx in &bucket.dynamic {
+                    if idx >= best_idx {
+                        break;
+                    }
+                    let Some(entry) = snap.all_sorted.get(idx as usize) else {
+                        continue;
+                    };
+                    if !matches_host_and_scheme(&entry.mock, raw_host, req.scheme) {
+                        continue;
+                    }
+                    let UrlMatchOutcome::Matched(caps) = Self::match_url_single_pass(
+                        &entry.mock,
+                        req.path,
+                        req.query,
+                        try_href.then_some(req.headers),
+                        req.scheme,
+                    ) else {
+                        continue;
+                    };
+                    if check_conditions(entry) {
+                        best_idx = idx;
+                        best_captures = caps;
+                        best_captures_resolved = true;
+                        break;
+                    }
                 }
             }
         }
@@ -474,7 +642,7 @@ impl MockMatcher {
                 );
             }
             self.handle_once(&entry.mock);
-            let captures = if best_from_radix {
+            let captures = if best_captures_resolved {
                 best_captures.unwrap_or_default()
             } else {
                 self.extract_url_captures(&entry.mock, req.path)
@@ -570,6 +738,90 @@ impl MockMatcher {
         }
 
         mock.request.methods.contains(method)
+    }
+
+    /// Single-pass URL match + capture extraction for Tier 3 dynamic fallback.
+    ///
+    /// Eliminates double regex execution (`is_match` followed by `captures`) and
+    /// skips capture allocation entirely when `re.captures_len() == 1`.
+    fn match_url_single_pass(
+        mock: &MockDefinition,
+        path: &str,
+        query: Option<&str>,
+        href_headers: Option<&HeaderMap>,
+        scheme: Option<&str>,
+    ) -> UrlMatchOutcome {
+        if mock.request.url_patterns.is_empty() {
+            return UrlMatchOutcome::Matched(None);
+        }
+
+        for pattern in &mock.request.url_patterns {
+            match pattern {
+                crate::types::UrlPattern::Regex(re) => {
+                    if re.captures_len() <= 1 {
+                        if re.is_match(path) {
+                            return UrlMatchOutcome::Matched(None);
+                        }
+                    } else if let Some(caps) = re.captures(path) {
+                        let mut map = FxHashMap::default();
+                        for name in re.capture_names().flatten() {
+                            if let Some(value) = caps.name(name) {
+                                if value.as_str().is_empty()
+                                    && crate::types::repeat_capture_name(name).is_some()
+                                {
+                                    continue;
+                                }
+                                map.insert(
+                                    crate::types::capture_param_key(name).to_string(),
+                                    value.as_str().to_string(),
+                                );
+                            }
+                        }
+                        return UrlMatchOutcome::Matched((!map.is_empty()).then_some(map));
+                    }
+                }
+                other => {
+                    if other.matches(path) {
+                        return UrlMatchOutcome::Matched(None);
+                    }
+                }
+            }
+        }
+
+        let Some(q) = query else {
+            return if href_headers.is_some()
+                && Self::matches_url_fallbacks(mock, path, query, href_headers, scheme)
+            {
+                UrlMatchOutcome::Matched(None)
+            } else {
+                UrlMatchOutcome::NoMatch
+            };
+        };
+
+        if mock
+            .request
+            .url_patterns
+            .iter()
+            .any(|pattern| exact_matches_line(pattern, path, q))
+        {
+            return UrlMatchOutcome::Matched(None);
+        }
+
+        if href_headers.is_none()
+            && mock
+                .request
+                .url_patterns
+                .iter()
+                .all(|pattern| matches!(pattern, crate::types::UrlPattern::Exact(_)))
+        {
+            return UrlMatchOutcome::NoMatch;
+        }
+
+        if Self::matches_url_fallbacks(mock, path, query, href_headers, scheme) {
+            UrlMatchOutcome::Matched(None)
+        } else {
+            UrlMatchOutcome::NoMatch
+        }
     }
 
     /// Check if the mock's URL patterns match the request path.
@@ -695,12 +947,9 @@ impl MockMatcher {
         }
         let snap = self.registry.snapshot();
         let try_href = snap.has_href_regex_mocks;
-        let norm_host_cow = normalize_opt_host(
-            headers
-                .get(http::header::HOST)
-                .and_then(|v| v.to_str().ok()),
-        );
-        let norm_host = norm_host_cow.as_deref();
+        let raw_host = headers
+            .get(http::header::HOST)
+            .and_then(|v| v.to_str().ok());
         snap.all_sorted
             .iter()
             .filter(|entry| {
@@ -709,7 +958,7 @@ impl MockMatcher {
                     .as_ref()
                     .is_some_and(crate::types::StreamingResponse::is_ws)
                     && self.matches_method(mock, &Method::GET)
-                    && matches_host(mock, norm_host)
+                    && matches_host_and_scheme(mock, raw_host, scheme)
                     && self.matches_url(mock, path, query, try_href.then_some(headers), scheme)
                     && self.matches_headers(mock, headers)
             })
@@ -1042,7 +1291,7 @@ impl MockMatcher {
             return SyncMatchResult::NeedsAsync(mock_match);
         }
 
-        match mock_def.response.generate_dynamic_sync(
+        match mock_def.response.generate_dynamic_sync_with_runtime(
             req.method.as_str(),
             req.path,
             req.query,
@@ -1050,6 +1299,7 @@ impl MockMatcher {
             req.body,
             mock_match.captures,
             mock_def.vars.as_ref(),
+            Some(self.registry.template_runtime()),
         ) {
             Ok(dynamic_response) => {
                 if dynamic_response.is_passthrough() {
@@ -1226,7 +1476,7 @@ impl MockMatcher {
         ) || response_generator.body.is_handler()
         {
             response_generator
-                .generate_dynamic(
+                .generate_dynamic_with_runtime(
                     method.as_str(),
                     path,
                     query,
@@ -1234,6 +1484,7 @@ impl MockMatcher {
                     body,
                     captures,
                     mock_def.vars.as_ref(),
+                    Some(self.registry.template_runtime()),
                 )
                 .await
         } else {
@@ -2364,5 +2615,391 @@ mod tests {
             )
             .unwrap();
         assert_eq!(result.mock.id, "low");
+    }
+
+    #[tokio::test]
+    async fn test_multi_host_urls_preserve_hosts_and_host_scope() {
+        let yaml = r#"
+mocks:
+  - id: multi-origin
+    match:
+      methods: ["GET"]
+      urls:
+        - "https://alpha.test/v1/data"
+        - "https://beta.test/v1/data"
+    response:
+      status: 200
+      body: "ok"
+"#;
+        let registry = MockRegistry::isolated();
+        assert_eq!(registry.load_yaml_str(yaml).await.unwrap(), 1);
+
+        assert!(registry.should_intercept_host("alpha.test"));
+        assert!(registry.should_intercept_host("beta.test"));
+        assert!(!registry.should_intercept_host("gamma.test"));
+
+        let matcher = MockMatcher::new(registry);
+        let headers = HeaderMap::new();
+
+        let req_a = MockRequest::from_url(&Method::GET, "https://alpha.test/v1/data", &headers, None);
+        let req_b = MockRequest::from_url(&Method::GET, "https://beta.test/v1/data", &headers, None);
+        let req_c = MockRequest::from_url(&Method::GET, "https://gamma.test/v1/data", &headers, None);
+
+        assert_eq!(
+            matcher.find_match_request(&req_a, &[]).unwrap().mock.id,
+            "multi-origin"
+        );
+        assert_eq!(
+            matcher.find_match_request(&req_b, &[]).unwrap().mock.id,
+            "multi-origin"
+        );
+        assert!(matcher.find_match_request(&req_c, &[]).is_none());
+    }
+
+    #[tokio::test]
+    async fn test_full_origin_distinguishes_scheme_and_explicit_ports() {
+        let har = r#"{
+  "log": {
+    "version": "1.2",
+    "creator": { "name": "test", "version": "1.0" },
+    "entries": [
+      {
+        "startedDateTime": "2026-01-01T00:00:00Z",
+        "time": 1.0,
+        "request": {
+          "method": "GET",
+          "url": "http://api.test:80/v1",
+          "httpVersion": "HTTP/1.1",
+          "cookies": [],
+          "headers": [],
+          "queryString": [],
+          "headersSize": -1,
+          "bodySize": -1
+        },
+        "response": {
+          "status": 200,
+          "statusText": "OK",
+          "httpVersion": "HTTP/1.1",
+          "cookies": [],
+          "headers": [],
+          "content": { "size": 7, "mimeType": "text/plain", "text": "http-80" },
+          "redirectURL": "",
+          "headersSize": -1,
+          "bodySize": 7
+        },
+        "cache": {},
+        "timings": { "send": 0, "wait": 0, "receive": 0 }
+      },
+      {
+        "startedDateTime": "2026-01-01T00:00:01Z",
+        "time": 1.0,
+        "request": {
+          "method": "GET",
+          "url": "https://api.test:443/v1",
+          "httpVersion": "HTTP/1.1",
+          "cookies": [],
+          "headers": [],
+          "queryString": [],
+          "headersSize": -1,
+          "bodySize": -1
+        },
+        "response": {
+          "status": 200,
+          "statusText": "OK",
+          "httpVersion": "HTTP/1.1",
+          "cookies": [],
+          "headers": [],
+          "content": { "size": 9, "mimeType": "text/plain", "text": "https-443" },
+          "redirectURL": "",
+          "headersSize": -1,
+          "bodySize": 9
+        },
+        "cache": {},
+        "timings": { "send": 0, "wait": 0, "receive": 0 }
+      }
+    ]
+  }
+}"#;
+
+        let full_origin_registry = MockRegistry::isolated();
+        let full_opts = crate::config::HarLoadOptions {
+            url_matching: Some(crate::config::UrlMatchingMode::FullOrigin),
+            preserve_latency: false,
+            ..Default::default()
+        };
+        assert_eq!(
+            full_origin_registry
+                .load_har_str(har, full_opts)
+                .await
+                .unwrap(),
+            2
+        );
+        assert!(full_origin_registry.should_intercept_host("api.test"));
+        assert!(full_origin_registry.should_intercept_host("api.test:80"));
+        assert!(full_origin_registry.should_intercept_host("api.test:443"));
+        assert!(!full_origin_registry.should_intercept_host("other.test"));
+
+        let matcher = MockMatcher::new(full_origin_registry);
+        let headers = HeaderMap::new();
+
+        let http_80 = MockRequest::from_url(&Method::GET, "http://api.test:80/v1", &headers, None);
+        let https_443 =
+            MockRequest::from_url(&Method::GET, "https://api.test:443/v1", &headers, None);
+        let http_443 =
+            MockRequest::from_url(&Method::GET, "http://api.test:443/v1", &headers, None);
+        let http_implicit =
+            MockRequest::from_url(&Method::GET, "http://api.test/v1", &headers, None);
+
+        let SyncMatchResult::Action(MockAction::FullMock(resp_http)) =
+            matcher.try_match_request_sync(&http_80)
+        else {
+            panic!("expected FullMock for http://api.test:80/v1");
+        };
+        assert_eq!(resp_http.body().as_ref(), b"http-80");
+
+        let SyncMatchResult::Action(MockAction::FullMock(resp_https)) =
+            matcher.try_match_request_sync(&https_443)
+        else {
+            panic!("expected FullMock for https://api.test:443/v1");
+        };
+        assert_eq!(resp_https.body().as_ref(), b"https-443");
+
+        // Wrong scheme or omitted explicit port must not collide under FullOrigin
+        assert!(matches!(
+            matcher.try_match_request_sync(&http_443),
+            SyncMatchResult::NoMatch
+        ));
+        assert!(matches!(
+            matcher.try_match_request_sync(&http_implicit),
+            SyncMatchResult::NoMatch
+        ));
+
+        // Meanwhile HostScoped still normalizes case / trailing dot / default port
+        let host_scoped_registry = MockRegistry::isolated();
+        let scoped_opts = crate::config::HarLoadOptions {
+            url_matching: Some(crate::config::UrlMatchingMode::HostScoped),
+            preserve_latency: false,
+            ..Default::default()
+        };
+        host_scoped_registry
+            .load_har_str(har, scoped_opts)
+            .await
+            .unwrap();
+        let scoped_matcher = MockMatcher::new(host_scoped_registry);
+        let upper_dot =
+            MockRequest::from_url(&Method::GET, "https://API.TEST.:443/v1", &headers, None);
+        assert!(scoped_matcher.find_match_request(&upper_dot, &[]).is_some());
+    }
+
+    #[test]
+    fn test_tier3_regex_set_glob_set_and_remove_scope_call_tracking() {
+        let registry = MockRegistry::isolated();
+
+        let mut scoped_regex = create_mock(
+            "re-scoped",
+            200,
+            vec![Method::GET],
+            vec![UrlPattern::regex(r"^/orders/(?P<oid>\d+)/items$").unwrap()],
+            vec![],
+        );
+        scoped_regex.scope = Some("temp-scope".into());
+        registry.add_mock(scoped_regex);
+        registry.enable_call_tracking("re-scoped", Some(10));
+
+        let glob_mock = create_mock(
+            "glob-docs",
+            150,
+            vec![Method::GET],
+            vec![UrlPattern::glob("/docs/**/*.md").unwrap()],
+            vec![],
+        );
+        registry.add_mock(glob_mock);
+
+        let matcher = MockMatcher::new(registry.clone());
+        let headers = HeaderMap::new();
+
+        // RegexSet hit with single-pass capture extraction
+        let hit = matcher
+            .find_match(&Method::GET, "/orders/42/items", None, &headers, None)
+            .unwrap();
+        assert_eq!(hit.mock.id, "re-scoped");
+        assert_eq!(hit.captures.get("oid").map(String::as_str), Some("42"));
+        assert!(registry.has_any_call_tracking());
+
+        // GlobSet hit
+        let ghit = matcher
+            .find_match(&Method::GET, "/docs/api/v1/readme.md", None, &headers, None)
+            .unwrap();
+        assert_eq!(ghit.mock.id, "glob-docs");
+
+        // Non-match skips all Tier 3 scans cleanly
+        assert!(
+            matcher
+                .find_match(&Method::GET, "/no/match/here", None, &headers, None)
+                .is_none()
+        );
+
+        // Removing the scope must clean up call_tracking and decrement tracked_mock_count!
+        assert_eq!(registry.remove_mocks_by_scope("temp-scope"), 1);
+        assert!(!registry.has_any_call_tracking());
+        assert!(registry.get_calls("re-scoped").is_none());
+    }
+
+    #[test]
+    fn test_has_body_dependent_mocks_accuracy() {
+        let registry = MockRegistry::isolated();
+        assert!(!registry.has_body_dependent_mocks());
+
+        // Plain static GET mock does not need request body
+        registry.add_mock(create_mock(
+            "plain",
+            100,
+            vec![Method::GET],
+            vec![UrlPattern::exact("/health")],
+            vec![],
+        ));
+        assert!(!registry.has_body_dependent_mocks());
+
+        // Template referencing `body` makes the registry body-dependent
+        let mut tpl_mock = create_mock(
+            "echo",
+            100,
+            vec![Method::POST],
+            vec![UrlPattern::exact("/echo")],
+            vec![],
+        );
+        tpl_mock.response = ResponseGenerator::new(
+            StatusCode::OK,
+            BodySource::template(r#"{"got": "{{ body }}"}"#),
+        );
+        registry.add_mock(tpl_mock);
+        assert!(registry.has_body_dependent_mocks());
+    }
+
+    #[test]
+    fn test_registry_scoped_runtime_isolation_concurrent() {
+        use crate::core::machine::{Edge, Machine, State as MachineState};
+        use crate::core::world::model::{CompositeKey, EntityGraph, EntityType, Provenance, Rule};
+
+        let make_machine = |initial: &str, next: &str| {
+            Machine::new(vec![
+                MachineState {
+                    name: LeanString::from(initial),
+                    weight: 1.0,
+                    empty: Vec::new(),
+                    on: vec![Edge {
+                        event: LeanString::from("advance"),
+                        target: LeanString::from(next),
+                        guard: None,
+                    }],
+                    after: Vec::new(),
+                },
+                MachineState {
+                    name: LeanString::from(next),
+                    weight: 1.0,
+                    empty: Vec::new(),
+                    on: Vec::new(),
+                    after: Vec::new(),
+                },
+            ])
+        };
+
+        let make_graph = |entity_name: &str, seed_count: usize| {
+            let mut graph = EntityGraph::new();
+            let mut entity = EntityType::new(
+                entity_name,
+                CompositeKey::single("id"),
+                Provenance::new(Rule::Explicit, "isolation-test"),
+            );
+            entity.seed_count = Some(seed_count);
+            graph.insert(entity);
+            graph
+        };
+
+        let reg_a = MockRegistry::isolated();
+        reg_a
+            .world()
+            .add_entities(&make_graph("AlphaEntity", 2))
+            .unwrap();
+        reg_a
+            .persistence_store()
+            .set("tenant".to_string(), serde_json::json!("alpha"));
+        reg_a
+            .machines()
+            .declare("flow", make_machine("alpha_start", "alpha_done"));
+        let mut mock_a = create_mock(
+            "a",
+            100,
+            vec![Method::GET],
+            vec![UrlPattern::exact("/state")],
+            vec![],
+        );
+        mock_a.response = ResponseGenerator::new(
+            StatusCode::OK,
+            BodySource::template(
+                r#"{{ store_get(key="tenant") }}:{{ machine_state(machine="flow") }}:{{ entity_types()[0] }}:{{ entity_count(type="AlphaEntity") }}"#,
+            ),
+        );
+        reg_a.add_mock(mock_a);
+
+        let reg_b = MockRegistry::isolated();
+        reg_b
+            .world()
+            .add_entities(&make_graph("BetaEntity", 5))
+            .unwrap();
+        reg_b
+            .persistence_store()
+            .set("tenant".to_string(), serde_json::json!("beta"));
+        reg_b
+            .machines()
+            .declare("flow", make_machine("beta_start", "beta_done"));
+        // Fire machine in reg_b only; reg_a must stay at alpha_start
+        reg_b.machines().fire("flow", "", "advance", |_| true);
+        let mut mock_b = create_mock(
+            "b",
+            100,
+            vec![Method::GET],
+            vec![UrlPattern::exact("/state")],
+            vec![],
+        );
+        mock_b.response = ResponseGenerator::new(
+            StatusCode::OK,
+            BodySource::template(
+                r#"{{ store_get(key="tenant") }}:{{ machine_state(machine="flow") }}:{{ entity_types()[0] }}:{{ entity_count(type="BetaEntity") }}"#,
+            ),
+        );
+        reg_b.add_mock(mock_b);
+
+        let matcher_a = MockMatcher::new(reg_a);
+        let matcher_b = MockMatcher::new(reg_b);
+
+        std::thread::scope(|s| {
+            let ha = s.spawn(|| {
+                let headers = HeaderMap::new();
+                let req = MockRequest::new(&Method::GET, "/state", None, &headers, None);
+                for _ in 0..200 {
+                    let SyncMatchResult::Action(MockAction::FullMock(resp)) =
+                        matcher_a.try_match_request_sync(&req)
+                    else {
+                        panic!("expected FullMock from reg_a");
+                    };
+                    assert_eq!(resp.body().as_ref(), b"alpha:alpha_start:AlphaEntity:2");
+                }
+            });
+            let hb = s.spawn(|| {
+                let headers = HeaderMap::new();
+                let req = MockRequest::new(&Method::GET, "/state", None, &headers, None);
+                for _ in 0..200 {
+                    let SyncMatchResult::Action(MockAction::FullMock(resp)) =
+                        matcher_b.try_match_request_sync(&req)
+                    else {
+                        panic!("expected FullMock from reg_b");
+                    };
+                    assert_eq!(resp.body().as_ref(), b"beta:beta_done:BetaEntity:5");
+                }
+            });
+            ha.join().unwrap();
+            hb.join().unwrap();
+        });
     }
 }

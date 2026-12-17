@@ -155,6 +155,8 @@ pub struct MockRegistry {
     /// untyped scratch state, the other is the world a mocked API pretends
     /// to have, and neither belongs to whatever loaded it.
     world: Arc<crate::core::World>,
+    /// Declared state machines scoped to this registry.
+    machines: Arc<crate::core::machine::Machines>,
     /// Live WS/SSE connections per mock id; removal paths close them so
     /// reloaded definitions never keep serving through stale handlers
     streaming_conns: Arc<crate::streaming::StreamingConnections>,
@@ -340,32 +342,61 @@ impl std::fmt::Display for VerifyError {
 impl std::error::Error for VerifyError {}
 
 impl MockRegistry {
-    /// Create a new empty mock registry
+    /// Create a new empty mock registry backed by the process-global
+    /// [`World`](crate::core::World), [`Machines`](crate::core::machine::Machines),
+    /// and [`PersistenceStore`] handles.
     pub fn new() -> Self {
-        Self::with_world(crate::core::global_world())
+        Self::with_runtime(
+            crate::core::global_world(),
+            crate::template::get_global_machines(),
+            crate::template::get_global_persistence_store(),
+        )
     }
 
-    /// A registry over a world of the caller's choosing.
+    /// Create a fully isolated mock registry with its own private
+    /// [`World`](crate::core::World), [`Machines`](crate::core::machine::Machines),
+    /// and [`PersistenceStore`].
     ///
-    /// Templates and scripts reach the world through the process-global handle,
-    /// so the first registry built this way publishes its world there — without
-    /// that, `entity_*` in a template reads a different world than the routes
-    /// serve, which looks like the world being empty.
+    /// Templates rendered through this registry's [`MockMatcher`](super::MockMatcher)
+    /// or server bind these handles via [`crate::template::ScopedTemplateRuntime`]
+    /// and never collide with other registries or process-global singletons.
+    pub fn isolated() -> Self {
+        Self::with_runtime(
+            Arc::new(crate::core::World::new()),
+            Arc::new(crate::core::machine::Machines::new([])),
+            Arc::new(PersistenceStore::new()),
+        )
+    }
+
+    /// A registry over a world of the caller's choosing, with isolated
+    /// [`Machines`](crate::core::machine::Machines) and [`PersistenceStore`].
     ///
-    /// A *second* registry cannot publish over the first. That one keeps its
-    /// own world for matching and the HTTP API, and templates go on reading the
-    /// world that got there first; the isolation is real, its reach is not.
+    /// Publishes `world` to the process-global handle if none has been
+    /// installed yet so standalone template calls also see it; template renders
+    /// initiated through this registry always bind `world` directly via
+    /// [`crate::template::ScopedTemplateRuntime`].
     pub fn with_world(world: Arc<crate::core::World>) -> Self {
         if crate::core::set_global_world(Arc::clone(&world)).is_err()
             && !Arc::ptr_eq(&crate::core::global_world(), &world)
         {
             tracing::debug!(
-                "a world is already installed process-wide; template and script                  `entity_*` calls will read that one rather than this registry's"
+                "a world is already installed process-wide; standalone `entity_*` calls will read that one while registry renders use this registry's world"
             );
         }
-        // Get or create the global persistence store and share it with templates
-        let persistence_store = crate::template::get_global_persistence_store();
+        Self::with_runtime(
+            world,
+            Arc::new(crate::core::machine::Machines::new([])),
+            Arc::new(PersistenceStore::new()),
+        )
+    }
 
+    /// Create a registry over explicit [`World`](crate::core::World),
+    /// [`Machines`](crate::core::machine::Machines), and [`PersistenceStore`] handles.
+    pub fn with_runtime(
+        world: Arc<crate::core::World>,
+        machines: Arc<crate::core::machine::Machines>,
+        persistence_store: Arc<PersistenceStore>,
+    ) -> Self {
         Self {
             mocks: Arc::new(DashMap::new()),
             insertion_seq: Arc::new(DashMap::new()),
@@ -387,10 +418,32 @@ impl MockRegistry {
             snapshot_rebuild_lock: Arc::new(Mutex::new(())),
             global_vars: Arc::new(RwLock::new(None)),
             world,
+            machines,
             streaming_conns: Arc::new(crate::streaming::StreamingConnections::default()),
             #[cfg(feature = "scripting")]
             script_host: Arc::new(crate::scripting::ScriptHost::new()),
         }
+    }
+
+    /// Bundle of this registry's stateful runtime handles for binding around
+    /// template evaluation via [`crate::template::ScopedTemplateRuntime`].
+    #[must_use]
+    pub fn template_runtime(&self) -> crate::template::TemplateRuntime {
+        crate::template::TemplateRuntime {
+            world: Arc::clone(&self.world),
+            machines: Arc::clone(&self.machines),
+            persistence_store: Arc::clone(&self.persistence_store),
+        }
+    }
+
+    /// The declared state machines owned by this registry.
+    pub fn machines(&self) -> &Arc<crate::core::machine::Machines> {
+        &self.machines
+    }
+
+    /// The persistence store owned by this registry.
+    pub fn persistence_store(&self) -> &Arc<PersistenceStore> {
+        &self.persistence_store
     }
 
     /// Live streaming-connection tracker shared with the serve layer.
@@ -548,9 +601,9 @@ impl MockRegistry {
         // Forgotten once, then redeclared from every collection: a machine
         // deleted from a file has to stop existing, and a machine in the file
         // beside it must not be collateral.
-        crate::template::get_global_machines().forget_declarations();
+        self.machines.forget_declarations();
         for (file, collection) in &collections {
-            Self::apply_collection_machines(collection);
+            self.apply_collection_machines(collection);
             if let Err(e) = self.apply_collection_world(collection, file).await {
                 tracing::warn!(file = %file.display(), error = %e, "failed to build the world");
             }
@@ -738,7 +791,7 @@ impl MockRegistry {
             return Ok(0);
         }
 
-        Self::apply_collection_machines(&collection);
+        self.apply_collection_machines(&collection);
         self.apply_collection_world(&collection, path).await?;
         self.register_collection(collection, path).await
     }
@@ -748,14 +801,13 @@ impl MockRegistry {
     /// Beside the world rather than inside it: a machine is not an entity's
     /// idea, and a collection with no `world:` block at all can still declare
     /// one and drive routes with it.
-    fn apply_collection_machines(collection: &crate::config::MockCollectionConfig) {
+    fn apply_collection_machines(&self, collection: &crate::config::MockCollectionConfig) {
         let Some(declared) = &collection.machines else {
             return;
         };
-        let machines = crate::template::get_global_machines();
         for (name, declared) in declared {
             match crate::config::machine_of(declared) {
-                Ok(built) => machines.declare(name.as_str(), built),
+                Ok(built) => self.machines.declare(name.as_str(), built),
                 Err(e) => {
                     tracing::warn!(machine = %name, error = %e, "machine not declared");
                 }
@@ -921,6 +973,7 @@ impl MockRegistry {
         if !collection.enabled {
             return Ok(0);
         }
+        self.apply_collection_machines(&collection);
         let global_vars = self.global_vars.read().clone();
         let defs = collection
             .into_mock_definitions_in(None, global_vars.as_ref(), Some(&self.world))
@@ -941,6 +994,7 @@ impl MockRegistry {
         if !collection.enabled {
             return Ok(0);
         }
+        self.apply_collection_machines(&collection);
         let global_vars = self.global_vars.read().clone();
         let defs = collection
             .into_mock_definitions_in(None, global_vars.as_ref(), Some(&self.world))
@@ -1188,7 +1242,14 @@ impl MockRegistry {
 
     /// Whether any enabled mock matches on or reads the request body.
     pub fn needs_request_body(&self) -> bool {
-        self.snapshot().has_body_dependent_mocks
+        self.snapshot().has_body_dependent_mocks()
+    }
+
+    /// Whether any enabled mock depends on the request body (body/GraphQL matcher,
+    /// template referencing `body`/`body_json`, handler needing `body`, streaming,
+    /// or upstream patching).
+    pub fn has_body_dependent_mocks(&self) -> bool {
+        self.snapshot().has_body_dependent_mocks()
     }
 
     /// Whether any enabled mock reads or matches request headers.
@@ -1380,6 +1441,9 @@ impl MockRegistry {
         for id in mock_ids {
             self.mocks.remove(&id);
             self.insertion_seq.remove(&id);
+            if self.call_tracking.remove(&id).is_some() {
+                self.tracked_mock_count.fetch_sub(1, Ordering::Relaxed);
+            }
             self.streaming_conns.close_mock(&id);
         }
 
@@ -1536,7 +1600,7 @@ impl MockRegistry {
     pub fn coverage(&self) -> CoverageReport {
         let mut served = Vec::new();
         let mut unused = Vec::new();
-        let missing = crate::template::get_global_machines().unreached();
+        let missing = self.machines.unreached();
         let mut unreached_states: Vec<String> = missing
             .states
             .iter()

@@ -8,6 +8,7 @@ use crate::consolidator::pattern::QueryParamAnalysis;
 use crate::type_detector::{FieldType, TypeDetector};
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde_json::Value as JsonValue;
+use smallvec::SmallVec;
 use std::sync::Arc;
 use url::form_urlencoded;
 
@@ -601,7 +602,7 @@ impl ResponseAnalyzer {
         let url = crate::consolidator::pattern::request_url(mock);
         let (path, query) = url.split_once('?').unwrap_or((url.as_str(), ""));
 
-        let segments: Vec<&str> = path.split('/').collect();
+        let segments: SmallVec<[&str; 8]> = path.split('/').collect();
         if segments.len() == pattern_segments.len() {
             for (pattern, actual) in pattern_segments.iter().zip(segments.iter()) {
                 if let Some(name) = pattern
@@ -685,7 +686,7 @@ impl ResponseAnalyzer {
     fn find_echoed_fields(
         &self,
         group: &[MockConfig],
-        responses: &[JsonValue],
+        responses: &[&JsonValue],
         url_pattern: &str,
     ) -> FxHashMap<String, EchoedCapture> {
         let mut echoes = FxHashMap::default();
@@ -707,13 +708,13 @@ impl ResponseAnalyzer {
         let pattern_path = url_pattern
             .split_once('?')
             .map_or(url_pattern, |(path, _)| path);
-        let pattern_segments: Vec<&str> = pattern_path.split('/').collect();
+        let pattern_segments: SmallVec<[&str; 8]> = pattern_path.split('/').collect();
 
         let requests: Vec<RequestValues> = group
             .iter()
             .map(|mock| Self::request_values(mock, &pattern_segments))
             .collect();
-        let recorded: Vec<RecordedPaths> = responses.iter().map(recorded_values).collect();
+        let recorded: Vec<RecordedPaths> = responses.iter().map(|r| recorded_values(r)).collect();
 
         let (Some(first_request), Some(first_recorded)) = (requests.first(), recorded.first())
         else {
@@ -789,7 +790,6 @@ impl ResponseAnalyzer {
     }
 
     /// Analyze response patterns across a group to detect field types
-    #[allow(clippy::indexing_slicing)] // Indices are bounds-checked: `responses.is_empty()` guard before `responses[0]`
     pub fn analyze_response_patterns(
         &self,
         group: &[MockConfig],
@@ -804,19 +804,41 @@ impl ResponseAnalyzer {
                     .and_then(|body| serde_json::from_str(body).ok())
             })
             .collect();
+        let refs: Vec<&JsonValue> = responses.iter().collect();
+        Ok(self.analyze_parsed_responses(group, &refs, url_pattern))
+    }
 
+    /// Analyze response patterns reusing already-parsed JSON response bodies
+    /// (avoiding redundant `serde_json::from_str` passes across the group).
+    pub fn analyze_response_patterns_with_parsed(
+        &self,
+        group: &[MockConfig],
+        parsed_bodies: &[Option<JsonValue>],
+        url_pattern: &str,
+    ) -> Result<ResponseAnalysis> {
+        let refs: Vec<&JsonValue> = parsed_bodies.iter().filter_map(Option::as_ref).collect();
+        Ok(self.analyze_parsed_responses(group, &refs, url_pattern))
+    }
+
+    #[allow(clippy::indexing_slicing)] // `responses[0]` guarded by `responses.is_empty()` check
+    fn analyze_parsed_responses(
+        &self,
+        group: &[MockConfig],
+        responses: &[&JsonValue],
+        url_pattern: &str,
+    ) -> ResponseAnalysis {
         if responses.is_empty() {
-            return Ok(ResponseAnalysis {
+            return ResponseAnalysis {
                 varying_fields: vec![],
                 constant_fields: vec![],
                 echoed_fields: FxHashMap::default(),
                 is_json: false,
                 top_level_type: "text".to_string(),
                 pagination_pattern: None,
-            });
+            };
         }
 
-        let top_level_type = match &responses[0] {
+        let top_level_type = match responses[0] {
             JsonValue::Object(_) => "object",
             JsonValue::Array(_) => "array",
             _ => "primitive",
@@ -824,34 +846,34 @@ impl ResponseAnalyzer {
         .to_string();
 
         if matches!(responses[0], JsonValue::Array(_)) {
-            return Ok(self.analyze_top_level_array_responses(group, &responses, url_pattern));
+            return self.analyze_top_level_array_responses(group, responses, url_pattern);
         }
 
         if !matches!(responses[0], JsonValue::Object(_)) {
-            return Ok(ResponseAnalysis {
+            return ResponseAnalysis {
                 varying_fields: vec![],
                 constant_fields: vec![],
                 echoed_fields: FxHashMap::default(),
                 is_json: true,
                 top_level_type,
                 pagination_pattern: None,
-            });
+            };
         }
 
-        let evidence = self.distinct_request_responses(group, &responses);
+        let evidence = self.distinct_request_responses(group, responses);
         let (varying_fields, constant_fields) = self.analyze_object_fields(&evidence);
 
-        let echoed_fields = self.find_echoed_fields(group, &responses, url_pattern);
-        let pagination_pattern = self.detect_pagination_pattern(&responses, group);
+        let echoed_fields = self.find_echoed_fields(group, responses, url_pattern);
+        let pagination_pattern = self.detect_pagination_pattern_refs(responses, group);
 
-        Ok(ResponseAnalysis {
+        ResponseAnalysis {
             varying_fields,
             constant_fields,
             echoed_fields,
             is_json: true,
             top_level_type,
             pagination_pattern,
-        })
+        }
     }
 
     /// One response per distinct request.
@@ -868,16 +890,16 @@ impl ResponseAnalyzer {
     fn distinct_request_responses<'a>(
         &self,
         group: &[MockConfig],
-        responses: &'a [JsonValue],
+        responses: &[&'a JsonValue],
     ) -> Vec<&'a JsonValue> {
         if !self.type_detector.generalizes() || group.len() != responses.len() {
-            return responses.iter().collect();
+            return responses.to_vec();
         }
 
         let mut seen = FxHashSet::default();
         group
             .iter()
-            .zip(responses.iter())
+            .zip(responses.iter().copied())
             .filter(|(mock, _)| seen.insert(request_identity(mock)))
             .map(|(_, response)| response)
             .collect()
@@ -887,7 +909,7 @@ impl ResponseAnalyzer {
     fn analyze_top_level_array_responses(
         &self,
         group: &[MockConfig],
-        responses: &[JsonValue],
+        responses: &[&JsonValue],
         url_pattern: &str,
     ) -> ResponseAnalysis {
         let all_objects: Vec<&JsonValue> = responses
@@ -984,10 +1006,19 @@ impl ResponseAnalyzer {
     }
 
     /// Detect pagination patterns in responses with fuzzy field matching
-    #[allow(clippy::indexing_slicing)] // `objects[0]` guarded by `objects.is_empty()` check
     pub fn detect_pagination_pattern(
         &self,
         responses: &[JsonValue],
+        group: &[MockConfig],
+    ) -> Option<PaginationPattern> {
+        let refs: Vec<&JsonValue> = responses.iter().collect();
+        self.detect_pagination_pattern_refs(&refs, group)
+    }
+
+    #[allow(clippy::indexing_slicing)] // `objects[0]` guarded by `objects.is_empty()` check
+    fn detect_pagination_pattern_refs(
+        &self,
+        responses: &[&JsonValue],
         group: &[MockConfig],
     ) -> Option<PaginationPattern> {
         if responses.is_empty() || !self.enable_stateful_pagination {

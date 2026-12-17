@@ -36,6 +36,20 @@ pub trait ResponseGeneratorExt {
         vars: Option<&serde_json::Map<String, serde_json::Value>>,
     ) -> impl std::future::Future<Output = Result<DynamicResponse, crate::FerrimockError>> + Send;
 
+    /// Generate response dynamically with an optional registry-scoped template runtime.
+    #[allow(clippy::too_many_arguments)]
+    fn generate_dynamic_with_runtime(
+        &self,
+        method: &str,
+        uri: &str,
+        query: Option<&str>,
+        headers: &HeaderMap,
+        body: Option<&[u8]>,
+        captures: FxHashMap<String, String>,
+        vars: Option<&serde_json::Map<String, serde_json::Value>>,
+        runtime: Option<crate::template::TemplateRuntime>,
+    ) -> impl std::future::Future<Output = Result<DynamicResponse, crate::FerrimockError>> + Send;
+
     /// Synchronous response generation for Inline, FileCached, and Template bodies.
     ///
     /// Returns `Err` with `"NEEDS_ASYNC"` for `File` bodies (which need tokio::fs::read)
@@ -53,6 +67,20 @@ pub trait ResponseGeneratorExt {
         body: Option<&[u8]>,
         captures: FxHashMap<String, String>,
         vars: Option<&serde_json::Map<String, serde_json::Value>>,
+    ) -> Result<DynamicResponse, crate::FerrimockError>;
+
+    /// Synchronous response generation with an optional registry-scoped template runtime.
+    #[allow(clippy::too_many_arguments)]
+    fn generate_dynamic_sync_with_runtime(
+        &self,
+        method: &str,
+        uri: &str,
+        query: Option<&str>,
+        headers: &HeaderMap,
+        body: Option<&[u8]>,
+        captures: FxHashMap<String, String>,
+        vars: Option<&serde_json::Map<String, serde_json::Value>>,
+        runtime: Option<crate::template::TemplateRuntime>,
     ) -> Result<DynamicResponse, crate::FerrimockError>;
 
     /// Check if this response can be generated synchronously (no file I/O, no delay).
@@ -144,7 +172,7 @@ impl ResponseGeneratorExt for ResponseGenerator {
 
         match &self.body {
             BodySource::Inline(cached_bytes) | BodySource::FileCached(cached_bytes) => {
-                Ok((**cached_bytes).clone())
+                Ok(cached_bytes.clone())
             }
             BodySource::File(path) => {
                 let content = tokio::fs::read(path).await?;
@@ -180,12 +208,30 @@ impl ResponseGeneratorExt for ResponseGenerator {
         captures: FxHashMap<String, String>,
         vars: Option<&serde_json::Map<String, serde_json::Value>>,
     ) -> Result<DynamicResponse, crate::FerrimockError> {
+        self.generate_dynamic_with_runtime(method, uri, query, headers, body, captures, vars, None)
+            .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn generate_dynamic_with_runtime(
+        &self,
+        method: &str,
+        uri: &str,
+        query: Option<&str>,
+        headers: &HeaderMap,
+        body: Option<&[u8]>,
+        captures: FxHashMap<String, String>,
+        vars: Option<&serde_json::Map<String, serde_json::Value>>,
+        runtime: Option<crate::template::TemplateRuntime>,
+    ) -> Result<DynamicResponse, crate::FerrimockError> {
         if let Some(delay) = self.delay {
             tokio::time::sleep(delay).await;
         }
 
         match &self.body {
             BodySource::Template { source, hash } => {
+                // Scoped synchronously around template rendering (never held across .await)
+                let _runtime_guard = runtime.map(crate::template::ScopedTemplateRuntime::enter);
                 match crate::template::fast::try_render_fast(
                     source, *hash, method, uri, query, headers, &captures, vars, None,
                 ) {
@@ -259,6 +305,23 @@ impl ResponseGeneratorExt for ResponseGenerator {
         captures: FxHashMap<String, String>,
         vars: Option<&serde_json::Map<String, serde_json::Value>>,
     ) -> Result<DynamicResponse, crate::FerrimockError> {
+        self.generate_dynamic_sync_with_runtime(
+            method, uri, query, headers, body, captures, vars, None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn generate_dynamic_sync_with_runtime(
+        &self,
+        method: &str,
+        uri: &str,
+        query: Option<&str>,
+        headers: &HeaderMap,
+        body: Option<&[u8]>,
+        captures: FxHashMap<String, String>,
+        vars: Option<&serde_json::Map<String, serde_json::Value>>,
+        runtime: Option<crate::template::TemplateRuntime>,
+    ) -> Result<DynamicResponse, crate::FerrimockError> {
         if self.delay.is_some() {
             return Err(crate::mp_err!("NEEDS_ASYNC"));
         }
@@ -268,6 +331,7 @@ impl ResponseGeneratorExt for ResponseGenerator {
                 Err(crate::mp_err!("NEEDS_ASYNC"))
             }
             BodySource::Template { source, hash } => {
+                let _runtime_guard = runtime.map(crate::template::ScopedTemplateRuntime::enter);
                 match crate::template::fast::try_render_fast(
                     source, *hash, method, uri, query, headers, &captures, vars, None,
                 ) {
@@ -309,7 +373,7 @@ impl ResponseGeneratorExt for ResponseGenerator {
                 }
             }
             BodySource::Inline(cached_bytes) | BodySource::FileCached(cached_bytes) => {
-                Ok(DynamicResponse::body_only((**cached_bytes).clone()))
+                Ok(DynamicResponse::body_only(cached_bytes.clone()))
             }
         }
     }

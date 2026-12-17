@@ -153,6 +153,29 @@ pub enum Written {
     Removed(EntityKey),
 }
 
+/// Live mutation event emitted by [`EntityStore`] to subscribers via
+/// [`EntityStore::subscribe`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EntityChange {
+    Created {
+        entity: LeanString,
+        key: EntityKey,
+        record: Record,
+    },
+    Updated {
+        entity: LeanString,
+        key: EntityKey,
+        record: Record,
+    },
+    Deleted {
+        entity: LeanString,
+        key: EntityKey,
+    },
+}
+
+/// Capacity of the per-store [`EntityChange`] broadcast channel.
+const CHANGE_CHANNEL_CAPACITY: usize = 256;
+
 /// Every write applied to a store, lifted out so a rebuilt store can take them
 /// back on. The base layer is pure, so this is the entire mutable state.
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
@@ -210,7 +233,7 @@ impl std::fmt::Display for DeltaConflict {
 #[derive(Debug, Clone, Default)]
 struct CreatedKeys {
     order: FxHashMap<LeanString, Vec<EntityKey>>,
-    position: FxHashMap<(LeanString, EntityKey), u64>,
+    position: FxHashMap<LeanString, FxHashMap<EntityKey, u64>>,
 }
 
 impl CreatedKeys {
@@ -223,11 +246,13 @@ impl CreatedKeys {
     }
 
     fn position_of(&self, entity: &str, key: &EntityKey) -> Option<u64> {
-        self.position.get(&(entity.into(), key.clone())).copied()
+        self.position.get(entity)?.get(key).copied()
     }
 
     fn contains(&self, entity: &str, key: &EntityKey) -> bool {
-        self.position.contains_key(&(entity.into(), key.clone()))
+        self.position
+            .get(entity)
+            .is_some_and(|map| map.contains_key(key))
     }
 
     /// Append a key, returning the ordinal it takes.
@@ -235,7 +260,10 @@ impl CreatedKeys {
         let slot = self.order.entry(entity.clone()).or_default();
         let position = slot.len() as u64;
         slot.push(key.clone());
-        self.position.insert((entity.clone(), key), position);
+        self.position
+            .entry(entity.clone())
+            .or_default()
+            .insert(key, position);
         position
     }
 
@@ -245,14 +273,15 @@ impl CreatedKeys {
     }
 
     fn replace(&mut self, order: FxHashMap<LeanString, Vec<EntityKey>>) {
-        self.position = order
-            .iter()
-            .flat_map(|(entity, keys)| {
-                keys.iter()
-                    .enumerate()
-                    .map(move |(at, key)| ((entity.clone(), key.clone()), at as u64))
-            })
-            .collect();
+        self.position.clear();
+        for (entity, keys) in &order {
+            let map: FxHashMap<EntityKey, u64> = keys
+                .iter()
+                .enumerate()
+                .map(|(at, key)| (key.clone(), at as u64))
+                .collect();
+            self.position.insert(entity.clone(), map);
+        }
         self.order = order;
     }
 }
@@ -733,11 +762,107 @@ enum Delta {
     Tombstone,
 }
 
+/// One candidate reverse edge stored in [`DeltaReverseIndex`]:
+/// `(child_entity, field_name, child_key)`.
+type ReverseChildRef = (LeanString, LeanString, EntityKey);
+
+/// One forward target edge stored in [`DeltaReverseIndex`]:
+/// `(target_entity, target_key, field_name)`.
+type ReverseTargetRef = (LeanString, EntityKey, LeanString);
+
+/// Per-child reverse target lists keyed by [`EntityKey`].
+type ChildTargetsMap = FxHashMap<EntityKey, Vec<ReverseTargetRef>>;
+
+/// Delta-maintained reverse index for to-one links originating from written
+/// records (created, patched, or replaced).
+///
+/// Combined with [`Ownership::children_of`] for unwritten derived records, this
+/// makes `dependents_of` O(children) instead of O(total census) on cascade
+/// deletes.
+#[derive(Debug, Default)]
+struct DeltaReverseIndex {
+    /// `target_entity -> target_key -> {(child_entity, field_name, child_key)}`
+    by_target: FxHashMap<LeanString, FxHashMap<EntityKey, FxHashSet<ReverseChildRef>>>,
+    /// `child_entity -> child_key -> [(target_entity, target_key, field_name)]`
+    by_child: FxHashMap<LeanString, ChildTargetsMap>,
+}
+
+impl DeltaReverseIndex {
+    fn remove_child(&mut self, child_entity: &str, child_key: &EntityKey) {
+        let Some(old_targets) = self
+            .by_child
+            .get_mut(child_entity)
+            .and_then(|map| map.remove(child_key))
+        else {
+            return;
+        };
+        let child_name = LeanString::from(child_entity);
+        for (target_entity, target_key, field_name) in old_targets {
+            if let Some(target_map) = self.by_target.get_mut(target_entity.as_str()) {
+                let empty_bucket = if let Some(bucket) = target_map.get_mut(&target_key) {
+                    bucket.remove(&(child_name.clone(), field_name, child_key.clone()));
+                    bucket.is_empty()
+                } else {
+                    false
+                };
+                if empty_bucket {
+                    target_map.remove(&target_key);
+                }
+            }
+        }
+    }
+
+    fn set_child_targets(
+        &mut self,
+        child_entity: &LeanString,
+        child_key: &EntityKey,
+        targets: Vec<(LeanString, EntityKey, LeanString)>,
+    ) {
+        self.remove_child(child_entity.as_str(), child_key);
+        if targets.is_empty() {
+            return;
+        }
+        for (target_entity, target_key, field_name) in &targets {
+            self.by_target
+                .entry(target_entity.clone())
+                .or_default()
+                .entry(target_key.clone())
+                .or_default()
+                .insert((child_entity.clone(), field_name.clone(), child_key.clone()));
+        }
+        self.by_child
+            .entry(child_entity.clone())
+            .or_default()
+            .insert(child_key.clone(), targets);
+    }
+
+    fn candidates_for(&self, target_entity: &str, target_key: &EntityKey) -> Vec<ReverseChildRef> {
+        self.by_target
+            .get(target_entity)
+            .and_then(|map| map.get(target_key))
+            .map_or_default(|set| set.iter().cloned().collect())
+    }
+
+    fn clear(&mut self) {
+        self.by_target.clear();
+        self.by_child.clear();
+    }
+}
+
 pub struct EntityStore {
     graph: Arc<EntityGraph>,
     config: StoreConfig,
     census: FxHashMap<LeanString, Census>,
-    delta: DashMap<(LeanString, EntityKey), Delta>,
+    /// Per-entity mutable delta maps initialized from `graph` so lookups borrow
+    /// `(&str, &EntityKey)` with zero tuple or string allocation.
+    delta: FxHashMap<LeanString, DashMap<EntityKey, Delta>>,
+    /// Precomputed schema adjacency: `target_entity -> [(child_entity, field_name)]`
+    /// for all to-one relations whose concrete targets include `target_entity`.
+    incoming_to_one: FxHashMap<LeanString, Vec<(LeanString, LeanString)>>,
+    /// Reverse index for to-one links originating from written records in `delta`.
+    reverse_links: RwLock<DeltaReverseIndex>,
+    /// Broadcast channel for live entity mutations (`Created`, `Updated`, `Deleted`).
+    changes: tokio::sync::broadcast::Sender<EntityChange>,
     /// Keys created at runtime, in creation order, per entity. Their namespace
     /// is disjoint from the derived one so a creation can never collide with a
     /// key the base layer would hand out.
@@ -805,17 +930,45 @@ impl EntityStore {
             );
         }
 
+        let mut delta = FxHashMap::default();
+        let mut incoming_to_one: FxHashMap<LeanString, Vec<(LeanString, LeanString)>> =
+            FxHashMap::default();
+        for entity in graph.entities() {
+            delta.insert(entity.name.clone(), DashMap::new());
+            for (field, relation) in entity.relations() {
+                if relation.cardinality != Cardinality::One {
+                    continue;
+                }
+                for target in relation.concrete_targets() {
+                    incoming_to_one
+                        .entry(target.clone())
+                        .or_default()
+                        .push((entity.name.clone(), field.name.clone()));
+                }
+            }
+        }
+        let (changes, _) = tokio::sync::broadcast::channel(CHANGE_CHANNEL_CAPACITY);
+
         Self {
             graph,
             config,
             census,
-            delta: DashMap::new(),
+            delta,
+            incoming_to_one,
+            reverse_links: RwLock::new(DeltaReverseIndex::default()),
+            changes,
             created: RwLock::new(CreatedKeys::default()),
             next_created: AtomicU64::new(0),
             tombstones: RwLock::new(FxHashMap::default()),
             ownership: RwLock::new(FxHashMap::default()),
             memberships: RwLock::new(FxHashMap::default()),
         }
+    }
+
+    /// Subscribe to live entity mutations (`Created`, `Updated`, `Deleted`).
+    #[must_use]
+    pub fn subscribe(&self) -> tokio::sync::broadcast::Receiver<EntityChange> {
+        self.changes.subscribe()
     }
 
     #[must_use]
@@ -864,7 +1017,8 @@ impl EntityStore {
     /// and could resurrect records that had already become visible.
     #[must_use]
     pub fn writes(&self) -> u64 {
-        self.next_created.load(Ordering::Relaxed) + self.delta.len() as u64
+        let delta_len: usize = self.delta.values().map(DashMap::len).sum();
+        self.next_created.load(Ordering::Relaxed) + delta_len as u64
     }
 
     /// When a created record joined the world, in writes.
@@ -893,9 +1047,15 @@ impl EntityStore {
     pub fn get(&self, entity: &str, key: &EntityKey) -> Option<Record> {
         let entity_type = self.graph.get(entity)?;
 
-        // Single delta lookup handles tombstones, creations, replacements, and patches
-        // without paying a separate `is_tombstoned` DashMap lookup beforehand.
-        let fields = match self.delta.get(&(entity.into(), key.clone())).as_deref() {
+        // Single per-entity delta lookup borrows `&EntityKey` with zero tuple
+        // or string allocation and handles tombstones, creations, replacements,
+        // and patches in one shot.
+        let fields = match self
+            .delta
+            .get(entity)
+            .and_then(|map| map.get(key))
+            .as_deref()
+        {
             Some(Delta::Tombstone) => return None,
             Some(Delta::Created(values) | Delta::Replaced(values)) => values.clone(),
             Some(Delta::Patched(patch)) => {
@@ -1283,12 +1443,12 @@ impl EntityStore {
     /// Its size is the number of writes, not the size of the world, which is
     /// what lets a collection reconcile writes without walking every record.
     fn written_keys(&self, entity: &str) -> Vec<EntityKey> {
-        self.delta
-            .iter()
-            .filter(|entry| entry.key().0 == entity)
-            .filter(|entry| !matches!(entry.value(), Delta::Tombstone))
-            .map(|entry| entry.key().1.clone())
-            .collect()
+        self.delta.get(entity).map_or_default(|map| {
+            map.iter()
+                .filter(|entry| !matches!(entry.value(), Delta::Tombstone))
+                .map(|entry| entry.key().clone())
+                .collect()
+        })
     }
 
     /// Every key of an entity that a write brought into being.
@@ -1511,16 +1671,25 @@ impl EntityStore {
         // of the record — that is what the caller asked for.
         values::wire(&entity.fields, &mut fields, &stated);
 
-        self.delta.insert(
-            (entity.name.clone(), key.clone()),
-            Delta::Created(fields.clone()),
-        );
+        if let Some(map) = self.delta.get(entity.name.as_str()) {
+            map.insert(key.clone(), Delta::Created(fields.clone()));
+        }
+        self.index_written_links(entity, &key, &fields);
 
-        Ok(Written::Created(Record {
+        let record = Record {
             entity: entity.name.clone(),
             key,
             fields,
-        }))
+        };
+        if self.changes.receiver_count() > 0 {
+            let _ = self.changes.send(EntityChange::Created {
+                entity: record.entity.clone(),
+                key: record.key.clone(),
+                record: record.clone(),
+            });
+        }
+
+        Ok(Written::Created(record))
     }
 
     fn patch(
@@ -1559,20 +1728,34 @@ impl EntityStore {
         // `PUT` that dropped a field got that field back on the next `GET`,
         // while on a created record the delta was returned verbatim and the
         // replacement really replaced.
-        let slot = (entity.name.clone(), key.clone());
-        let created = matches!(self.delta.get(&slot).as_deref(), Some(Delta::Created(_)));
+        let created = self
+            .delta
+            .get(entity.name.as_str())
+            .is_some_and(|map| matches!(map.get(key).as_deref(), Some(Delta::Created(_))));
         let held = match (created, replace) {
             (true, _) => Delta::Created(fields.clone()),
             (false, true) => Delta::Replaced(fields.clone()),
             (false, false) => Delta::Patched(fields.clone()),
         };
-        self.delta.insert(slot, held);
+        if let Some(map) = self.delta.get(entity.name.as_str()) {
+            map.insert(key.clone(), held);
+        }
+        self.index_written_links(entity, key, &fields);
 
-        Ok(Written::Updated(Record {
+        let record = Record {
             entity: entity.name.clone(),
             key: key.clone(),
             fields,
-        }))
+        };
+        if self.changes.receiver_count() > 0 {
+            let _ = self.changes.send(EntityChange::Updated {
+                entity: record.entity.clone(),
+                key: record.key.clone(),
+                record: record.clone(),
+            });
+        }
+
+        Ok(Written::Updated(record))
     }
 
     fn remove(&self, entity: &EntityType, key: &EntityKey) -> crate::Result<Written> {
@@ -1597,6 +1780,7 @@ impl EntityStore {
         // below them pointing at a record that is gone — the dangling key this
         // store exists to make impossible. `seen` is what stops a link a write
         // retargeted from walking in a circle.
+        let notify = self.changes.receiver_count() > 0;
         let mut seen: FxHashSet<(LeanString, EntityKey)> = FxHashSet::default();
         seen.insert((entity.name.clone(), key.clone()));
         let mut pending = dependents;
@@ -1605,46 +1789,176 @@ impl EntityStore {
                 continue;
             }
             pending.extend(self.dependents_of(child_entity.as_str(), &child_key));
-            self.tombstone(child_entity, child_key);
+            if self.tombstone(child_entity.clone(), &child_key) && notify {
+                let _ = self.changes.send(EntityChange::Deleted {
+                    entity: child_entity,
+                    key: child_key,
+                });
+            }
         }
 
-        self.tombstone(entity.name.clone(), key.clone());
+        if self.tombstone(entity.name.clone(), key) && notify {
+            let _ = self.changes.send(EntityChange::Deleted {
+                entity: entity.name.clone(),
+                key: key.clone(),
+            });
+        }
         Ok(Written::Removed(key.clone()))
     }
 
-    /// Mark a record removed, keeping the per-entity tally `count` reads.
-    fn tombstone(&self, entity: LeanString, key: EntityKey) {
-        let replaced = self.delta.insert((entity.clone(), key), Delta::Tombstone);
+    /// Mark a record removed, keeping the per-entity tally `count` reads and
+    /// clearing any reverse-link entries originating from it. Returns `true`
+    /// when the record was newly tombstoned.
+    fn tombstone(&self, entity: LeanString, key: &EntityKey) -> bool {
+        let replaced = self
+            .delta
+            .get(entity.as_str())
+            .and_then(|map| map.insert(key.clone(), Delta::Tombstone));
         // Removing something already removed must not count twice.
         if matches!(replaced, Some(Delta::Tombstone)) {
-            return;
+            return false;
         }
+        self.reverse_links
+            .write()
+            .remove_child(entity.as_str(), key);
         *self.tombstones.write().entry(entity).or_default() += 1;
+        true
     }
 
-    /// Records that point at `key` through a to-one relation.
+    /// Update the delta reverse-link index for a written (created, patched, or
+    /// replaced) record so `dependents_of` finds it in O(children).
+    fn index_written_links(
+        &self,
+        entity: &EntityType,
+        key: &EntityKey,
+        fields: &JsonMap<String, JsonValue>,
+    ) {
+        let mut targets: Vec<(LeanString, EntityKey, LeanString)> = Vec::new();
+        let child_index = self.index_of(entity.name.as_str(), key);
+        let child_ordinal = child_index.and_then(|_| self.ordinal_of(entity.name.as_str(), key));
+
+        for (field, relation) in entity.relations() {
+            if relation.cardinality != Cardinality::One {
+                continue;
+            }
+            let carrier = relation.carrier.key_field(&field.name);
+            if let Some(stated) = fields.get(carrier.as_str()).and_then(values::key_text) {
+                let target_key = self.entity_key_of(relation.target.as_str(), &stated);
+                for concrete in relation.concrete_targets() {
+                    targets.push((concrete.clone(), target_key.clone(), field.name.clone()));
+                }
+            }
+            // Derived records with a written delta fall back to their derived
+            // owner in `link_key` whenever the carrier is null/absent or does
+            // not resolve, so index that derived target as a candidate too.
+            if let (Some(idx), Some(ord)) = (child_index, child_ordinal)
+                && let Some(derived_target) =
+                    self.chosen_member(entity.name.as_str(), ord, field.name.as_str(), relation)
+                && let Some(derived_owner) = self.owner_key(
+                    entity.name.as_str(),
+                    idx,
+                    field.name.as_str(),
+                    derived_target.as_str(),
+                )
+            {
+                targets.push((derived_target, derived_owner, field.name.clone()));
+            }
+        }
+
+        self.reverse_links
+            .write()
+            .set_child_targets(&entity.name, key, targets);
+    }
+
+    /// Records that point at `key` through a to-one relation, in O(children).
     ///
-    /// Costs a scan of each referencing entity's census, which is the honest
-    /// price of deriving relations rather than storing an index for them.
+    /// Unwritten derived dependents come straight from each incoming relation's
+    /// [`Ownership`] partition range; written (created/retargeted) dependents
+    /// come from [`DeltaReverseIndex`] verified against [`Self::link_key`].
     fn dependents_of(&self, entity: &str, key: &EntityKey) -> Vec<(LeanString, EntityKey)> {
         let mut found = Vec::new();
-        for candidate in self.graph.entities() {
-            for (field, relation) in candidate.relations() {
-                if relation.cardinality != Cardinality::One
-                    || !relation.concrete_targets().iter().any(|t| t == entity)
-                {
+
+        // 1. Derived (unwritten) dependents via Ownership reverse partition ranges.
+        if let Some(parent_index) = self.index_of(entity, key)
+            && let Some(incoming) = self.incoming_to_one.get(entity)
+        {
+            for (child_entity, field_name) in incoming {
+                let (Some(candidate), Some(child_census)) = (
+                    self.graph.get(child_entity.as_str()),
+                    self.census.get(child_entity.as_str()),
+                ) else {
                     continue;
-                }
-                for child_key in self.keys(candidate.name.as_str()) {
-                    let points_at = self
-                        .link_key(candidate.name.as_str(), &child_key, &field.name, relation)
-                        .is_some_and(|(target, target_key)| target == entity && &target_key == key);
-                    if points_at {
-                        found.push((candidate.name.clone(), child_key));
+                };
+                let Some(relation) = candidate
+                    .field(field_name.as_str())
+                    .and_then(FieldDef::relation)
+                else {
+                    continue;
+                };
+                let polymorphic = relation.concrete_targets().len() > 1;
+                let ownership =
+                    self.ownership(child_entity.as_str(), entity, field_name.as_str());
+
+                for child_index in ownership.children_of(parent_index) {
+                    let Some(child_key) = usize::try_from(child_index)
+                        .ok()
+                        .and_then(|at| child_census.derived.get(at))
+                    else {
+                        continue;
+                    };
+                    // Written records (including tombstones) are handled via
+                    // `reverse_links` below.
+                    if self.is_written(child_entity.as_str(), child_key) {
+                        continue;
                     }
+                    if polymorphic {
+                        let Some(slot) = child_census.slots.get(child_key) else {
+                            continue;
+                        };
+                        let matches_target = self
+                            .chosen_member(
+                                child_entity.as_str(),
+                                slot.ordinal,
+                                field_name.as_str(),
+                                relation,
+                            )
+                            .is_some_and(|chosen| chosen == entity);
+                        if !matches_target {
+                            continue;
+                        }
+                    }
+                    found.push((child_entity.clone(), child_key.clone()));
                 }
             }
         }
+
+        // 2. Written (created/patched/replaced) dependents via DeltaReverseIndex.
+        let written_candidates = self.reverse_links.read().candidates_for(entity, key);
+        for (child_entity, field_name, child_key) in written_candidates {
+            if self.is_tombstoned(child_entity.as_str(), &child_key) {
+                continue;
+            }
+            let Some(relation) = self
+                .graph
+                .get(child_entity.as_str())
+                .and_then(|candidate| candidate.field(field_name.as_str()))
+                .and_then(FieldDef::relation)
+            else {
+                continue;
+            };
+            let points_at = self
+                .link_key(
+                    child_entity.as_str(),
+                    &child_key,
+                    field_name.as_str(),
+                    relation,
+                )
+                .is_some_and(|(target, target_key)| target == entity && &target_key == key);
+            if points_at {
+                found.push((child_entity, child_key));
+            }
+        }
+
         found
     }
 
@@ -1692,9 +2006,11 @@ impl EntityStore {
         let mut entries: Vec<(LeanString, EntityKey, Delta)> = self
             .delta
             .iter()
-            .map(|e| {
-                let (entity, key) = e.key();
-                (entity.clone(), key.clone(), e.value().clone())
+            .flat_map(|(entity, map)| {
+                let entity = entity.clone();
+                map.iter()
+                    .map(move |e| (entity.clone(), e.key().clone(), e.value().clone()))
+                    .collect::<Vec<_>>()
             })
             .collect();
         // DashMap iterates arbitrarily; a snapshot that reorders writes would
@@ -1717,6 +2033,7 @@ impl EntityStore {
     /// a silent hole.
     pub fn import_delta(&self, snapshot: DeltaSnapshot) -> Vec<DeltaConflict> {
         let mut conflicts = Vec::new();
+        let mut to_index: Vec<(LeanString, EntityKey, JsonMap<String, JsonValue>)> = Vec::new();
 
         for (entity, key, delta) in snapshot.entries {
             // Both layer over a record the census still has to hold.
@@ -1731,22 +2048,39 @@ impl EntityStore {
                 continue;
             }
             if matches!(delta, Delta::Tombstone) {
-                self.tombstone(entity, key);
+                self.tombstone(entity, &key);
                 continue;
             }
-            self.delta.insert((entity, key), delta);
+            if let Delta::Created(ref fields)
+            | Delta::Patched(ref fields)
+            | Delta::Replaced(ref fields) = delta
+            {
+                to_index.push((entity.clone(), key.clone(), fields.clone()));
+            }
+            if let Some(map) = self.delta.get(entity.as_str()) {
+                map.insert(key, delta);
+            }
         }
 
         self.created.write().replace(snapshot.created);
         self.next_created
             .store(snapshot.next_created, Ordering::Relaxed);
 
+        for (entity, key, fields) in to_index {
+            if let Some(entity_type) = self.graph.get(entity.as_str()) {
+                self.index_written_links(entity_type, &key, &fields);
+            }
+        }
+
         conflicts
     }
 
     /// Drop every write, leaving exactly what the seed derives.
     pub fn reset(&self) {
-        self.delta.clear();
+        for map in self.delta.values() {
+            map.clear();
+        }
+        self.reverse_links.write().clear();
         self.created.write().clear();
         self.tombstones.write().clear();
         self.next_created.store(0, Ordering::Relaxed);
@@ -1763,10 +2097,10 @@ impl EntityStore {
     }
 
     fn is_tombstoned(&self, entity: &str, key: &EntityKey) -> bool {
-        matches!(
-            self.delta.get(&(entity.into(), key.clone())).as_deref(),
-            Some(Delta::Tombstone)
-        )
+        self.delta
+            .get(entity)
+            .and_then(|map| map.get(key))
+            .is_some_and(|entry| matches!(entry.value(), Delta::Tombstone))
     }
 
     /// The ordinal an instance derives from: its census ordinal, or — for a
@@ -1914,7 +2248,9 @@ impl EntityStore {
     /// Whether a record has been written to, so its own fields are the answer
     /// rather than what its ordinal derives.
     fn is_written(&self, entity: &str, key: &EntityKey) -> bool {
-        self.delta.contains_key(&(entity.into(), key.clone()))
+        self.delta
+            .get(entity)
+            .is_some_and(|map| map.contains_key(key))
     }
 
     /// The base layer: derived values plus derived relation keys. Pure, so it
@@ -2148,21 +2484,21 @@ impl EntityStore {
         entity: &str,
         carrier: Option<&LeanString>,
     ) -> Vec<(EntityKey, Option<String>)> {
-        self.delta
-            .iter()
-            .filter(|entry| entry.key().0 == entity)
-            .map(|entry| {
-                let stated = match entry.value() {
-                    Delta::Created(fields) | Delta::Patched(fields) | Delta::Replaced(fields) => {
-                        { carrier }
+        self.delta.get(entity).map_or_default(|map| {
+            map.iter()
+                .map(|entry| {
+                    let stated = match entry.value() {
+                        Delta::Created(fields)
+                        | Delta::Patched(fields)
+                        | Delta::Replaced(fields) => carrier
                             .and_then(|carrier| fields.get(carrier.as_str()))
-                            .and_then(values::key_text)
-                    }
-                    Delta::Tombstone => None,
-                };
-                (entry.key().1.clone(), stated)
-            })
-            .collect()
+                            .and_then(values::key_text),
+                        Delta::Tombstone => None,
+                    };
+                    (entry.key().clone(), stated)
+                })
+                .collect()
+        })
     }
 
     /// Write the fields that count a relation rather than holding one.
@@ -2743,3 +3079,207 @@ fn position_of(records: &[Record], cursor: &Cursor) -> Option<usize> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+mod wave3_store_tests {
+    use super::*;
+    use crate::core::world::model::{
+        Carrier, CompositeKey, Confidence, EntityType, FieldDef, Provenance, Relation, Rule,
+        Scalar, ScalarKind,
+    };
+
+    fn make_blog_store(users: usize, posts: usize, cascade: bool) -> EntityStore {
+        let mut graph = EntityGraph::new();
+        let id_field = |name: &str| FieldDef::new(name, ValueSpec::Scalar(Scalar::new(ScalarKind::Id)), false);
+        let str_field = |name: &str| FieldDef::new(name, ValueSpec::Scalar(Scalar::new(ScalarKind::String)), false);
+
+        let user = EntityType::new(
+            "User",
+            CompositeKey::single("id"),
+            Provenance::new(Rule::GraphQLSchema, "User"),
+        )
+        .with_field(id_field("id"))
+        .with_field(str_field("name"))
+        .with_field(FieldDef::new(
+            "posts",
+            ValueSpec::List(Box::new(ValueSpec::Relation(Box::new(Relation::new(
+                "Post",
+                Cardinality::Many,
+                Carrier::Embedded,
+                Confidence::STRUCTURAL,
+                Provenance::new(Rule::GraphQLSchema, "posts"),
+            ))))),
+            true,
+        ));
+
+        let post = EntityType::new(
+            "Post",
+            CompositeKey::single("id"),
+            Provenance::new(Rule::GraphQLSchema, "Post"),
+        )
+        .with_field(id_field("id"))
+        .with_field(str_field("title"))
+        .with_field(FieldDef::new(
+            "author",
+            ValueSpec::Relation(Box::new(Relation::new(
+                "User",
+                Cardinality::One,
+                Carrier::Embedded,
+                Confidence::STRUCTURAL,
+                Provenance::new(Rule::GraphQLSchema, "author"),
+            ))),
+            true,
+        ));
+
+        graph.insert(user);
+        graph.insert(post);
+
+        let mut cfg = StoreConfig::seeded(42)
+            .with_count("User", users)
+            .with_count("Post", posts);
+        cfg.cascade_delete = cascade;
+        EntityStore::new(Arc::new(graph), cfg)
+    }
+
+    #[test]
+    fn subscribe_receives_created_updated_and_deleted_events() {
+        let store = make_blog_store(3, 12, true);
+        let mut rx = store.subscribe();
+
+        // Create
+        let Written::Created(created) = store
+            .apply(
+                "User",
+                Mutation::Insert {
+                    values: serde_json::json!({ "name": "Grace" }),
+                },
+            )
+            .unwrap()
+        else {
+            panic!("expected Created");
+        };
+        let ev1 = rx.try_recv().unwrap();
+        assert_eq!(
+            ev1,
+            EntityChange::Created {
+                entity: LeanString::from("User"),
+                key: created.key.clone(),
+                record: created.clone(),
+            }
+        );
+
+        // Update (Patch)
+        let Written::Updated(updated) = store
+            .apply(
+                "User",
+                Mutation::Patch {
+                    key: created.key.clone(),
+                    values: serde_json::json!({ "name": "Grace Hopper" }),
+                },
+            )
+            .unwrap()
+        else {
+            panic!("expected Updated");
+        };
+        let ev2 = rx.try_recv().unwrap();
+        assert_eq!(
+            ev2,
+            EntityChange::Updated {
+                entity: LeanString::from("User"),
+                key: created.key.clone(),
+                record: updated,
+            }
+        );
+
+        // Create a Post pointing at the created User, then cascade-delete the User
+        let Written::Created(child_post) = store
+            .apply(
+                "Post",
+                Mutation::Insert {
+                    values: serde_json::json!({
+                        "title": "Compilers",
+                        "author": created.key.to_string(),
+                    }),
+                },
+            )
+            .unwrap()
+        else {
+            panic!("expected Created post");
+        };
+        let _ = rx.try_recv().unwrap(); // Created Post
+
+        store
+            .apply("User", Mutation::Remove { key: created.key.clone() })
+            .unwrap();
+
+        let mut deleted = Vec::new();
+        while let Ok(ev) = rx.try_recv() {
+            if let EntityChange::Deleted { entity, key } = ev {
+                deleted.push((entity, key));
+            }
+        }
+        assert!(deleted.contains(&(LeanString::from("Post"), child_post.key)));
+        assert!(deleted.contains(&(LeanString::from("User"), created.key)));
+    }
+
+    #[test]
+    fn dependents_of_handles_retargeted_created_and_tombstoned_links() {
+        let store = make_blog_store(4, 20, true);
+        let users = store.keys("User");
+        let u0 = users[0].clone();
+        let u1 = users[1].clone();
+
+        // Find a derived post belonging to u0 and retarget it to u1
+        let u0_posts = store
+            .related("User", &u0, "posts", &Selection::new())
+            .unwrap()
+            .records;
+        let moved_key = u0_posts[0].key.clone();
+        store
+            .apply(
+                "Post",
+                Mutation::Patch {
+                    key: moved_key.clone(),
+                    values: serde_json::json!({ "author": u1.to_string() }),
+                },
+            )
+            .unwrap();
+
+        // Create a new post pointing at u0
+        let Written::Created(new_post) = store
+            .apply(
+                "Post",
+                Mutation::Insert {
+                    values: serde_json::json!({
+                        "title": "Fresh",
+                        "author": u0.to_string(),
+                    }),
+                },
+            )
+            .unwrap()
+        else {
+            panic!("expected Created");
+        };
+
+        // Delete u0: should delete new_post and remaining u0 derived posts,
+        // while keeping moved_key (which now belongs to u1)!
+        store
+            .apply("User", Mutation::Remove { key: u0 })
+            .unwrap();
+
+        assert!(
+            store.get("Post", &new_post.key).is_none(),
+            "created child of deleted parent must be cascade deleted"
+        );
+        assert!(
+            store.get("Post", &moved_key).is_some(),
+            "retargeted child moved to another parent must survive"
+        );
+    }
+}

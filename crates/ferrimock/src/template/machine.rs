@@ -24,6 +24,10 @@ pub fn get_global_machines() -> Arc<Machines> {
     Arc::clone(MACHINES.get_or_init(|| Arc::new(Machines::new([]))))
 }
 
+fn active_machines() -> Arc<Machines> {
+    super::renderer::current_machines()
+}
+
 fn instance(kwargs: &Kwargs) -> TeraResult<(String, String)> {
     let machine = kwargs.must_get::<&str>("machine")?.to_string();
     // Keyless is a machine with one instance, which is what a rate limiter or
@@ -35,7 +39,7 @@ fn instance(kwargs: &Kwargs) -> TeraResult<(String, String)> {
 }
 
 fn unknown(machine: &str) -> tera::Error {
-    let known = get_global_machines()
+    let known = active_machines()
         .names()
         .iter()
         .map(std::string::ToString::to_string)
@@ -54,7 +58,7 @@ pub fn register_all_functions(tera: &mut tera::Tera) {
         "machine_state",
         |kwargs: Kwargs, _: &State<'_>| -> TeraResult<String> {
             let (machine, key) = instance(&kwargs)?;
-            get_global_machines()
+            active_machines()
                 .state_of(&machine, &key)
                 .map(|state| state.to_string())
                 .ok_or_else(|| unknown(&machine))
@@ -67,7 +71,7 @@ pub fn register_all_functions(tera: &mut tera::Tera) {
         |kwargs: Kwargs, _: &State<'_>| -> TeraResult<bool> {
             let (machine, key) = instance(&kwargs)?;
             let event = kwargs.must_get::<&str>("event")?;
-            let machines = get_global_machines();
+            let machines = active_machines();
             let declared = machines.get(&machine).ok_or_else(|| unknown(&machine))?;
             let at = machines
                 .state_of(&machine, &key)
@@ -82,7 +86,7 @@ pub fn register_all_functions(tera: &mut tera::Tera) {
         |kwargs: Kwargs, _: &State<'_>| -> TeraResult<String> {
             let (machine, key) = instance(&kwargs)?;
             let event = kwargs.must_get::<&str>("event")?;
-            match get_global_machines().fire(&machine, &key, event, |_| true) {
+            match active_machines().fire(&machine, &key, event, |_| true) {
                 Fired::Moved { to, .. } => Ok(to.to_string()),
                 // A refused move is the mock's answer, not a render failure: a
                 // template branching on it is how a 409 gets written.
@@ -101,7 +105,7 @@ pub fn register_all_functions(tera: &mut tera::Tera) {
     tera.register_function(
         "machine_reset",
         |_: Kwargs, _: &State<'_>| -> TeraResult<String> {
-            get_global_machines().reset();
+            active_machines().reset();
             Ok(String::new())
         },
     );

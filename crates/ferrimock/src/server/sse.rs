@@ -180,6 +180,7 @@ pub fn declarative_response(
 
 /// Declarative SSE upstream passthrough: relay the real endpoint's
 /// frames to the client until either side ends.
+#[cfg(feature = "upstream-relay")]
 #[allow(clippy::implicit_hasher)]
 pub async fn upstream_response(
     mock: &MockDefinition,
@@ -249,6 +250,21 @@ pub async fn upstream_response(
                 .into_response()
         });
     finalize(mock, response)
+}
+
+/// Fallback when the `upstream-relay` feature is disabled.
+#[cfg(not(feature = "upstream-relay"))]
+#[allow(clippy::implicit_hasher, clippy::unused_async)]
+pub async fn upstream_response(
+    _mock: &MockDefinition,
+    _script: Arc<SseScript>,
+    _tracker: &Arc<StreamingConnections>,
+) -> Response {
+    (
+        http::StatusCode::NOT_IMPLEMENTED,
+        "SSE upstream relay requires the `upstream-relay` feature",
+    )
+        .into_response()
 }
 
 /// Encode one SSE frame (MSW wire shape: no space after the colon,

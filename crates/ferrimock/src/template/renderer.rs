@@ -1,11 +1,86 @@
 //! Template rendering API
 
+use crate::core::PersistenceStore;
+use crate::core::World;
+use crate::core::machine::Machines;
 use crate::types::RequestContext;
 use rustc_hash::FxHashMap;
+use std::cell::RefCell;
+use std::sync::Arc;
 use tera::Context;
 
 use super::engine::{TEMPLATE_ENGINE, VALIDATION_ENGINE};
 use super::error::TemplateError;
+
+/// Registry-scoped state handles bound during template rendering.
+///
+/// Installed per-thread via [`ScopedTemplateRuntime::enter`] around synchronous
+/// template evaluation so `entity_*`, `machine_*`, and `store_*` template
+/// functions read and mutate the active registry's isolated state instead of
+/// colliding on process-global singletons.
+#[derive(Clone)]
+pub struct TemplateRuntime {
+    pub world: Arc<World>,
+    pub machines: Arc<Machines>,
+    pub persistence_store: Arc<PersistenceStore>,
+}
+
+thread_local! {
+    static ACTIVE_RUNTIME: RefCell<Option<TemplateRuntime>> = const { RefCell::new(None) };
+}
+
+/// Thread-local RAII guard that binds a [`TemplateRuntime`] for the duration of
+/// a synchronous template render and restores any outer binding on drop.
+pub struct ScopedTemplateRuntime {
+    previous: Option<TemplateRuntime>,
+}
+
+impl ScopedTemplateRuntime {
+    /// Bind `runtime` as the active template runtime on the current thread.
+    #[must_use]
+    pub fn enter(runtime: TemplateRuntime) -> Self {
+        let previous = ACTIVE_RUNTIME.with(|slot| slot.borrow_mut().replace(runtime));
+        Self { previous }
+    }
+}
+
+impl Drop for ScopedTemplateRuntime {
+    fn drop(&mut self) {
+        let previous = self.previous.take();
+        ACTIVE_RUNTIME.with(|slot| {
+            *slot.borrow_mut() = previous;
+        });
+    }
+}
+
+/// Active [`World`] for template functions: registry-scoped if bound, else process-global.
+pub fn current_world() -> Arc<World> {
+    ACTIVE_RUNTIME.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .map_or_else(crate::core::global_world, |rt| Arc::clone(&rt.world))
+    })
+}
+
+/// Active [`Machines`] for template functions: registry-scoped if bound, else process-global.
+pub fn current_machines() -> Arc<Machines> {
+    ACTIVE_RUNTIME.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .map_or_else(super::get_global_machines, |rt| Arc::clone(&rt.machines))
+    })
+}
+
+/// Active [`PersistenceStore`] for template functions: registry-scoped if bound, else process-global.
+pub fn current_persistence_store() -> Arc<PersistenceStore> {
+    ACTIVE_RUNTIME.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .map_or_else(super::get_global_persistence_store, |rt| {
+                Arc::clone(&rt.persistence_store)
+            })
+    })
+}
 
 /// Build a Tera context from a RequestContext, skipping empty/None fields.
 fn build_tera_context(context: &RequestContext) -> Context {

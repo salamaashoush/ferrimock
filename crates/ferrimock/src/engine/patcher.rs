@@ -590,43 +590,14 @@ fn apply_jsonpath_patch(
 
     // Check if any segment is a wildcard, multi-index, or range - requires special handling
     for (i, segment) in segments.iter().enumerate() {
-        // Get indices to apply based on segment type
-        let (field, indices): (&str, Vec<usize>) = match segment {
-            PathSegment::ArrayWildcard(field) => {
-                // Navigate to get array length first
-                let mut current = json.clone();
-                for seg in segments.iter().take(i) {
-                    if let Some(obj) = current.as_object() {
-                        match seg {
-                            PathSegment::Field(f) => {
-                                current = obj.get(*f).cloned().unwrap_or(serde_json::Value::Null);
-                            }
-                            PathSegment::ArrayIndex(f, idx) => {
-                                if let Some(arr) = obj.get(*f).and_then(|v| v.as_array()) {
-                                    current =
-                                        arr.get(*idx).cloned().unwrap_or(serde_json::Value::Null);
-                                }
-                            }
-                            _ => {}
-                        }
-                    }
-                }
-                let arr_len = current
-                    .as_object()
-                    .and_then(|o| o.get(*field))
-                    .and_then(|v| v.as_array())
-                    .map_or(0, std::vec::Vec::len);
-                (*field, (0..arr_len).collect())
-            }
-            PathSegment::ArrayMultiIndex(field, indices) => (*field, indices.clone()),
-            PathSegment::ArrayRange(field, start, end, inclusive) => {
-                let end_idx = if *inclusive { *end + 1 } else { *end };
-                (*field, (*start..end_idx).collect())
-            }
+        let field = match segment {
+            PathSegment::ArrayWildcard(field)
+            | PathSegment::ArrayMultiIndex(field, _)
+            | PathSegment::ArrayRange(field, _, _, _) => *field,
             _ => continue, // Not a multi-element selector, skip
         };
 
-        // Navigate to the parent containing the array
+        // Navigate to the parent containing the array (zero-clone: mutable traversal directly)
         let mut current = json;
         for (seg_idx, seg) in segments.iter().take(i).enumerate() {
             current = navigate_segment(current, seg, true).map_err(|e| {
@@ -644,7 +615,8 @@ fn apply_jsonpath_patch(
                     "Field '{field}' not found. Available keys: {available}"
                 ));
             }
-            obj.get_mut(field).unwrap()
+            obj.get_mut(field)
+                .ok_or_else(|| crate::mp_err!("Field '{field}' not found"))?
         } else {
             return Err(crate::mp_err!(
                 "Cannot access '{field}': current value is {current_type} (expected object)"
@@ -655,6 +627,17 @@ fn apply_jsonpath_patch(
         let arr = arr
             .as_array_mut()
             .ok_or_else(|| crate::mp_err!("Field '{field}' is {arr_type} (expected array)"))?;
+
+        let arr_len = arr.len();
+        let indices: Vec<usize> = match segment {
+            PathSegment::ArrayWildcard(_) => (0..arr_len).collect(),
+            PathSegment::ArrayMultiIndex(_, idxs) => idxs.clone(),
+            PathSegment::ArrayRange(_, start, end, inclusive) => {
+                let end_idx = if *inclusive { *end + 1 } else { *end };
+                (*start..end_idx).collect()
+            }
+            _ => Vec::new(),
+        };
 
         // Build remaining path after the selector
         let remaining_parts: Vec<&str> = parts.iter().skip(i + 1).copied().collect();

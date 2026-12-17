@@ -13,10 +13,10 @@
 use serde_json::Value as JsonValue;
 use tera::{Kwargs, State, TeraResult, Value as TeraValue};
 
-use crate::core::{EntityPage, EntityQuery, World, global_world};
+use crate::core::{EntityPage, EntityQuery, World};
 
 fn world() -> std::sync::Arc<World> {
-    global_world()
+    super::renderer::current_world()
 }
 
 /// Register every `entity_*` function with a Tera instance.

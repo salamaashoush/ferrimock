@@ -244,6 +244,7 @@ fn build_router(
     app.with_state(state)
 }
 
+#[cfg(feature = "hot-reload")]
 fn init_hot_reload(
     collections_dir: &str,
     registry: Arc<MockRegistry>,
@@ -261,6 +262,16 @@ fn init_hot_reload(
     manager.start_watching()?;
     manager.spawn();
     Ok(())
+}
+
+#[cfg(not(feature = "hot-reload"))]
+fn init_hot_reload(
+    _collections_dir: &str,
+    _registry: Arc<MockRegistry>,
+) -> Result<(), crate::FerrimockError> {
+    Err(crate::mp_err!(
+        "Hot reload requires the `hot-reload` feature"
+    ))
 }
 
 // -- Internal server implementation --
@@ -350,7 +361,21 @@ async fn buffered_respond(
 ) -> axum::response::Response {
     let (parts, body) = req.into_parts();
 
-    let body_bytes = axum::body::to_bytes(body, 10 * 1024 * 1024).await.ok();
+    let is_bodyless_method = matches!(
+        parts.method,
+        http::Method::GET | http::Method::HEAD | http::Method::OPTIONS
+    ) && !parts.headers.contains_key(http::header::CONTENT_LENGTH)
+        && !parts.headers.contains_key(http::header::TRANSFER_ENCODING);
+
+    let skip_body = is_bodyless_method
+        || (!matcher.registry().has_body_dependent_mocks()
+            && !matcher.registry().has_any_call_tracking());
+
+    let body_bytes = if skip_body {
+        None
+    } else {
+        axum::body::to_bytes(body, 10 * 1024 * 1024).await.ok()
+    };
     let body_ref = body_bytes
         .as_ref()
         .filter(|b| !b.is_empty())
@@ -539,7 +564,7 @@ pub async fn respond(
 
         let dynamic = mock_def
             .response
-            .generate_dynamic(
+            .generate_dynamic_with_runtime(
                 method.as_str(),
                 path,
                 query,
@@ -547,6 +572,7 @@ pub async fn respond(
                 body,
                 mock_match.captures,
                 mock_def.vars.as_ref(),
+                Some(matcher.registry().template_runtime()),
             )
             .await;
 

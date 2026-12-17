@@ -4,6 +4,7 @@ use crate::config::MockConfig;
 use crate::profile::{ConsolidationProfile, Placeholder, SegmentContext};
 use regex::Regex;
 use rustc_hash::{FxHashMap, FxHashSet};
+use smallvec::SmallVec;
 use std::sync::{Arc, LazyLock};
 use url::Url;
 
@@ -29,9 +30,9 @@ fn apply_profile_normalizers<'a>(
     path: &str,
     profile: &dyn ConsolidationProfile,
     siblings: &[Vec<&'a str>],
-) -> (Vec<String>, Vec<bool>) {
-    let mut rewritten = Vec::with_capacity(segments.len());
-    let mut settled = vec![false; segments.len()];
+) -> (SmallVec<[String; 8]>, SmallVec<[bool; 8]>) {
+    let mut rewritten = SmallVec::with_capacity(segments.len());
+    let mut settled = smallvec::smallvec![false; segments.len()];
 
     for (index, segment) in segments.iter().enumerate() {
         if segment.is_empty() || segment.starts_with('{') {
@@ -214,16 +215,31 @@ impl PatternDetector {
         self
     }
 
-    /// Group mocks by similar URL patterns
+    /// Group mocks by similar URL patterns (borrowing slice; clones each mock).
     pub fn group_similar_mocks(&self, mocks: &[MockConfig]) -> Vec<Vec<MockConfig>> {
-        let mut groups: FxHashMap<String, Vec<MockConfig>> = FxHashMap::default();
+        self.group_similar_mocks_owned(mocks.to_vec())
+    }
+
+    /// Group owned mocks by similar URL patterns without cloning any [`MockConfig`],
+    /// preserving deterministic first-seen group order.
+    pub fn group_similar_mocks_owned(&self, mocks: Vec<MockConfig>) -> Vec<Vec<MockConfig>> {
+        let mut group_indices: FxHashMap<String, usize> = FxHashMap::default();
+        let mut groups: Vec<Vec<MockConfig>> = Vec::new();
 
         for mock in mocks {
-            let key = self.extract_pattern_key(mock);
-            groups.entry(key).or_default().push(mock.clone());
+            let key = self.extract_pattern_key(&mock);
+            if let Some(&idx) = group_indices.get(&key) {
+                if let Some(bucket) = groups.get_mut(idx) {
+                    bucket.push(mock);
+                }
+            } else {
+                let idx = groups.len();
+                group_indices.insert(key, idx);
+                groups.push(vec![mock]);
+            }
         }
 
-        groups.into_values().collect()
+        groups
     }
 
     /// Extract a pattern key for grouping similar requests
@@ -389,7 +405,7 @@ impl PatternDetector {
     /// [`Self::normalize_path_for_grouping`], told what the rest of the group
     /// had in each position so a profile can judge whether a segment varies.
     fn normalize_path_with_siblings(&self, path: &str, siblings: &[Vec<&str>]) -> String {
-        let segments: Vec<&str> = path.split('/').collect();
+        let segments: SmallVec<[&str; 8]> = path.split('/').collect();
 
         // The profile speaks first: only it can know that `/v2/` is a version
         // rather than an id, and a segment it settles is never reconsidered.
@@ -397,7 +413,7 @@ impl PatternDetector {
             apply_profile_normalizers(&segments, path, self.profile.as_ref(), siblings);
 
         let mut counters: FxHashMap<&'static str, usize> = FxHashMap::default();
-        let normalized: Vec<String> = rewritten
+        let normalized: SmallVec<[String; 8]> = rewritten
             .into_iter()
             .enumerate()
             .map(|(index, segment)| {
@@ -452,13 +468,14 @@ impl PatternDetector {
             .split_once('?')
             .map_or((url, None), |(path, query)| (path, Some(query)));
 
-        let segments: Vec<&str> = path.split('/').collect();
-        let siblings: Vec<Vec<&str>> = segments.iter().map(|segment| vec![*segment]).collect();
+        let segments: SmallVec<[&str; 8]> = path.split('/').collect();
+        let siblings: SmallVec<[Vec<&str>; 8]> =
+            segments.iter().map(|segment| vec![*segment]).collect();
         let (rewritten, settled) =
             apply_profile_normalizers(&segments, path, self.profile.as_ref(), &siblings);
 
         let mut counters: FxHashMap<&'static str, usize> = FxHashMap::default();
-        let generalized: Vec<String> = rewritten
+        let generalized: SmallVec<[String; 8]> = rewritten
             .into_iter()
             .enumerate()
             .map(|(index, segment)| {
@@ -549,27 +566,28 @@ impl PatternDetector {
     /// leaves no sensible segment-wise alignment.
     pub fn generate_evidence_pattern(&self, group: &[MockConfig]) -> Option<String> {
         let paths: Vec<String> = group.iter().map(Self::extract_base_path).collect();
-        let segment_count = paths.first()?.split('/').count();
-        if paths
-            .iter()
-            .any(|path| path.split('/').count() != segment_count)
-        {
-            return None;
+        let first_path = paths.first()?;
+        let first_segments: SmallVec<[&str; 8]> = first_path.split('/').collect();
+        let segment_count = first_segments.len();
+
+        // Single-pass transposition: collect every recording's value at each
+        // position while verifying uniform segment count in one pass per path.
+        let mut siblings: SmallVec<[Vec<&str>; 8]> = (0..segment_count)
+            .map(|_| Vec::with_capacity(paths.len()))
+            .collect();
+        for path in &paths {
+            let mut count = 0_usize;
+            for (index, seg) in path.split('/').enumerate() {
+                if let Some(column) = siblings.get_mut(index) {
+                    column.push(seg);
+                }
+                count += 1;
+            }
+            if count != segment_count {
+                return None;
+            }
         }
 
-        // What every recording had in each position. The profile sees this, so
-        // it can answer about a segment knowing whether the group varied there.
-        let siblings: Vec<Vec<&str>> = (0..segment_count)
-            .map(|index| {
-                paths
-                    .iter()
-                    .filter_map(|path| path.split('/').nth(index))
-                    .collect()
-            })
-            .collect();
-
-        let first_path = paths.first()?;
-        let first_segments: Vec<&str> = first_path.split('/').collect();
         let (rewritten, settled) = apply_profile_normalizers(
             &first_segments,
             first_path,
@@ -578,7 +596,7 @@ impl PatternDetector {
         );
 
         let mut counters: FxHashMap<&'static str, usize> = FxHashMap::default();
-        let mut segments = Vec::with_capacity(segment_count);
+        let mut segments: SmallVec<[String; 8]> = SmallVec::with_capacity(segment_count);
 
         for index in 0..segment_count {
             if settled.get(index).copied().unwrap_or(false) {

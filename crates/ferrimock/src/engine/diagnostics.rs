@@ -210,6 +210,23 @@ fn quote(value: &str) -> String {
     format!("\"{}\"", excerpt(value))
 }
 
+fn describe_host_matcher(matcher: &crate::types::HostMatcher) -> String {
+    match matcher {
+        crate::types::HostMatcher::Exact(h) => quote(h.as_str()),
+        crate::types::HostMatcher::ExactOrigin { scheme, authority } => match scheme {
+            Some(s) => quote(&format!("{s}://{authority}")),
+            None => quote(authority.as_str()),
+        },
+        crate::types::HostMatcher::AnyOf(list) => list
+            .iter()
+            .map(describe_host_matcher)
+            .collect::<Vec<_>>()
+            .join(" or "),
+        crate::types::HostMatcher::Wildcard { suffix } => format!("*{suffix}"),
+        crate::types::HostMatcher::Regex(re) => format!("~/{}/", re.as_str()),
+    }
+}
+
 fn describe_url_pattern(pattern: &UrlPattern) -> String {
     match pattern {
         UrlPattern::Exact(s) => format!("exact {}", quote(s)),
@@ -399,11 +416,7 @@ impl MockMatcher {
                 .get(http::header::HOST)
                 .and_then(|v| v.to_str().ok());
             let passed = actual_host.is_some_and(|h| host_matcher.matches(h));
-            let expected = match host_matcher {
-                crate::types::HostMatcher::Exact(h) => quote(h.as_str()),
-                crate::types::HostMatcher::Wildcard { suffix } => format!("*{suffix}"),
-                crate::types::HostMatcher::Regex(re) => format!("~/{}/", re.as_str()),
-            };
+            let expected = describe_host_matcher(host_matcher);
             outcomes.push(CriterionOutcome {
                 criterion: Criterion::Host,
                 passed,
