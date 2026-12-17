@@ -7,9 +7,11 @@
 
 use std::sync::{Arc, OnceLock};
 
-use tera::{Kwargs, State, TeraResult};
+use rustc_hash::FxHashMap;
+use tera::{Kwargs, State, TeraResult, Value as TeraValue};
 
 use crate::core::machine::{Fired, Machines};
+use crate::types::RequestContext;
 
 /// The machines every template shares.
 ///
@@ -24,8 +26,54 @@ pub fn get_global_machines() -> Arc<Machines> {
     Arc::clone(MACHINES.get_or_init(|| Arc::new(Machines::new([]))))
 }
 
-fn active_machines() -> Arc<Machines> {
+/// Active [`Machines`] handle for the current render or script call:
+/// registry-scoped when inside [`super::ScopedTemplateRuntime`], else the
+/// process-global instance.
+#[must_use]
+pub fn active_machines() -> Arc<Machines> {
     super::renderer::current_machines()
+}
+
+fn string_map_from_state(state: &State<'_>, name: &str) -> FxHashMap<String, String> {
+    let Ok(Some(val)) = state.get::<TeraValue>(name) else {
+        return FxHashMap::default();
+    };
+    let Some(map) = val.as_map() else {
+        return FxHashMap::default();
+    };
+    map.iter()
+        .filter_map(|(k, v)| v.as_str().map(|s| (k.to_string(), s.to_string())))
+        .collect()
+}
+
+/// Reconstruct a [`RequestContext`] from the live Tera template evaluation
+/// state so declarative and callback machine guards see the real HTTP request.
+fn request_context_from_state(state: &State<'_>) -> RequestContext {
+    let mut ctx = RequestContext::new();
+    if let Ok(Some(method)) = state.get::<String>("method") {
+        ctx.method = method;
+    }
+    if let Ok(Some(uri)) = state.get::<String>("uri") {
+        ctx.uri = uri;
+    }
+    if let Ok(Some(path)) = state.get::<String>("path") {
+        ctx.path = path;
+    }
+    ctx.captures = string_map_from_state(state, "captures");
+    ctx.query = string_map_from_state(state, "query");
+    ctx.headers = string_map_from_state(state, "headers");
+    if let Ok(Some(body)) = state.get::<String>("body") {
+        ctx.body = Some(body);
+    }
+    if let Ok(Some(body_json)) = state.get::<TeraValue>("body_json") {
+        ctx.body_json = Some(super::convert::to_json(&body_json));
+    }
+    if let Ok(Some(vars)) = state.get::<TeraValue>("vars")
+        && let serde_json::Value::Object(map) = super::convert::to_json(&vars)
+    {
+        ctx.vars = Some(map);
+    }
+    ctx
 }
 
 fn instance(kwargs: &Kwargs) -> TeraResult<(String, String)> {
@@ -65,28 +113,29 @@ pub fn register_all_functions(tera: &mut tera::Tera) {
         },
     );
 
-    // machine_can(machine, event, key=None) — whether the edge exists from here
+    // machine_can(machine, event, key=None) — whether the edge exists and its guard holds
     tera.register_function(
         "machine_can",
-        |kwargs: Kwargs, _: &State<'_>| -> TeraResult<bool> {
+        |kwargs: Kwargs, state: &State<'_>| -> TeraResult<bool> {
             let (machine, key) = instance(&kwargs)?;
             let event = kwargs.must_get::<&str>("event")?;
             let machines = active_machines();
-            let declared = machines.get(&machine).ok_or_else(|| unknown(&machine))?;
-            let at = machines
-                .state_of(&machine, &key)
-                .ok_or_else(|| unknown(&machine))?;
-            Ok(declared.edge(at.as_str(), event).is_some())
+            if machines.get(&machine).is_none() {
+                return Err(unknown(&machine));
+            }
+            let req_ctx = request_context_from_state(state);
+            Ok(machines.can_fire(&machine, &key, event, Some(&req_ctx)))
         },
     );
 
     // machine_fire(machine, event, key=None) — move, and answer where it landed
     tera.register_function(
         "machine_fire",
-        |kwargs: Kwargs, _: &State<'_>| -> TeraResult<String> {
+        |kwargs: Kwargs, state: &State<'_>| -> TeraResult<String> {
             let (machine, key) = instance(&kwargs)?;
             let event = kwargs.must_get::<&str>("event")?;
-            match active_machines().fire(&machine, &key, event, |_| true) {
+            let req_ctx = request_context_from_state(state);
+            match active_machines().fire_with_context(&machine, &key, event, Some(&req_ctx)) {
                 Fired::Moved { to, .. } => Ok(to.to_string()),
                 // A refused move is the mock's answer, not a render failure: a
                 // template branching on it is how a 409 gets written.
@@ -98,6 +147,42 @@ pub fn register_all_functions(tera: &mut tera::Tera) {
                 ))),
                 Fired::NoSuchMachine => Err(unknown(&machine)),
             }
+        },
+    );
+
+    // machine_try_fire(machine, event, key=None) — non-throwing transition result object
+    //
+    // NEVER returns Err on NoEdge/Refused so templates and `fire:` bindings can
+    // branch cleanly into 409 Conflict responses instead of HTTP 500 render errors.
+    tera.register_function(
+        "machine_try_fire",
+        |kwargs: Kwargs, state: &State<'_>| -> TeraResult<TeraValue> {
+            let (machine, key) = instance(&kwargs)?;
+            let event = kwargs.must_get::<&str>("event")?;
+            let machines = active_machines();
+            let req_ctx = request_context_from_state(state);
+            let outcome = match machines.fire_with_context(&machine, &key, event, Some(&req_ctx)) {
+                Fired::Moved { from, to } => serde_json::json!({
+                    "ok": true,
+                    "status": "moved",
+                    "from": from.as_str(),
+                    "to": to.as_str(),
+                }),
+                Fired::NoEdge { from } => serde_json::json!({
+                    "ok": false,
+                    "status": "no_edge",
+                    "from": from.as_str(),
+                    "allowed": machines.allowed_events(&machine, &key),
+                }),
+                Fired::Refused { from, guard } => serde_json::json!({
+                    "ok": false,
+                    "status": "refused",
+                    "from": from.as_str(),
+                    "guard": guard.as_str(),
+                }),
+                Fired::NoSuchMachine => return Err(unknown(&machine)),
+            };
+            Ok(super::convert::to_tera(outcome))
         },
     );
 

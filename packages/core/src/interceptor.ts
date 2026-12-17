@@ -56,6 +56,20 @@ export interface CoverageReport {
   untakenEdges: string[];
 }
 
+/** Result of firing a state machine event. */
+export type MachineFireResult =
+  | { ok: true; status: "moved"; from: string; to: string }
+  | { ok: false; status: "no_edge"; from: string; allowed: string[] }
+  | { ok: false; status: "refused"; from: string; guard: string };
+
+/** State and transition coverage report across all declared machines. */
+export interface MachineCoverageReport {
+  reachedStates: string[];
+  unreachedStates: string[];
+  takenEdges: string[];
+  untakenEdges: string[];
+}
+
 /** One distinct unmatched request line recorded by the engine. */
 export interface UnmatchedRequest {
   method: string;
@@ -1356,6 +1370,41 @@ export class FerrimockInterceptor {
       mode: scope.mode as InterceptScope["mode"],
       hosts: scope.hosts,
     };
+  }
+
+  /** Reset all state machine instances and transition coverage. */
+  resetMachines(): void {
+    this.server.resetMachines();
+  }
+
+  /** Reset all per-mock chaos sequence counters so seeded faults replay identically. */
+  resetChaos(): void {
+    this.server.resetChaos();
+  }
+
+  /** Current state of a machine instance, or `undefined` if the machine is not declared. */
+  machineState(machine: string, key?: string): string | undefined {
+    return this.server.machineState(machine, key ?? null) ?? undefined;
+  }
+
+  /** Whether an event can fire from a machine instance's current state. */
+  machineCan(machine: string, event: string, key?: string): boolean {
+    return this.server.machineCan(machine, event, key ?? null);
+  }
+
+  /** Fire an event on a machine instance, returning the transition outcome. */
+  machineFire(machine: string, event: string, key?: string): MachineFireResult {
+    return this.server.machineFire(machine, event, key ?? null) as MachineFireResult;
+  }
+
+  /** Force-set a machine instance to a declared state. */
+  machineSet(machine: string, key: string, state: string): void {
+    this.server.machineSet(machine, key, state);
+  }
+
+  /** State and transition coverage across all declared machines. */
+  machineCoverage(): MachineCoverageReport {
+    return this.server.machineCoverage() as MachineCoverageReport;
   }
 
   // ===== Unhandled request handling =====

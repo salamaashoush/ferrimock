@@ -371,6 +371,7 @@ fn recorded_collection(interactions: &[RecordedInteraction]) -> MockCollectionCo
             when: None,
             states: None,
             fire: None,
+            on_conflict: None,
             ai: None,
             mcp: None,
         })

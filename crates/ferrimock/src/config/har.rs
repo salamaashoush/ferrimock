@@ -973,6 +973,7 @@ impl HarLoader {
             when: None,
             states: None,
             fire: None,
+            on_conflict: None,
             ai: None,
             mcp: None,
         }))
@@ -1058,6 +1059,7 @@ impl HarLoader {
                 when: None,
                 states: None,
                 fire: None,
+                on_conflict: None,
                 ai: None,
                 mcp: None,
             });

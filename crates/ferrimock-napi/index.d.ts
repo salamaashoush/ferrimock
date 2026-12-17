@@ -177,6 +177,23 @@ export declare class FerrimockServer {
   resetMatchCounts(): void
   /** Coverage report across all registered mocks (served vs unused). */
   coverage(): any
+  /** Current state of a machine instance, or `null` if the machine is not declared. */
+  machineState(machine: string, key?: string | undefined | null): string | null
+  /** Whether `event` can fire from the machine instance's current state. */
+  machineCan(machine: string, event: string, key?: string | undefined | null): boolean
+  /** Fire `event` on a machine instance, returning `{ ok, status, from, to?, guard?, allowed? }`. */
+  machineFire(machine: string, event: string, key?: string | undefined | null): any
+  /** Force-set a machine instance to a declared state (bypasses edges and guards). */
+  machineSet(machine: string, key: string, state: string): void
+  /** State and transition coverage across all declared machines. */
+  machineCoverage(): any
+  /** Reset all machine instances and transition coverage — call between tests. */
+  resetMachines(): void
+  /**
+   * Reset all per-mock chaos PRNG sequence counters back to 0 so seeded chaos
+   * replays identically.
+   */
+  resetChaos(): void
   /** Unmatched requests recorded so far (requires `trackUnmatched` enabled). */
   unmatched(): any
   /** Clear recorded unmatched requests. */

@@ -9,6 +9,8 @@ export type {
   ExplainRequest,
   InterceptScope,
   ListedHandler,
+  MachineCoverageReport,
+  MachineFireResult,
   MatchedAction,
   MatchedResult,
   MockCallInfo,

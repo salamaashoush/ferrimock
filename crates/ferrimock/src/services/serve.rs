@@ -348,6 +348,33 @@ pub async fn handle_request(
             let req = axum::extract::Request::from_parts(parts, body);
             return buffered_respond(matcher, req).await;
         }
+
+        // GraphQL subscriptions over WebSocket (`Sec-WebSocket-Protocol: graphql-transport-ws`)
+        // backed by any `serve: graphql` mock at this path.
+        #[cfg(feature = "spec")]
+        if let Some(gql_match) = matcher.find_graphql_endpoint_match(
+            None,
+            req.uri().path(),
+            req.uri().query(),
+            req.headers(),
+        ) && let Some(backend) = crate::spec::emit::live::graphql_backend_for(&gql_match.mock)
+        {
+            let (mut parts, body) = req.into_parts();
+            if let Ok(upgrade) =
+                axum::extract::ws::WebSocketUpgrade::from_request_parts(&mut parts, &()).await
+            {
+                return crate::server::graphql_sub::ws_upgrade_response(
+                    upgrade,
+                    backend,
+                    Arc::clone(matcher.registry().apq_store()),
+                    gql_match.mock.id.as_str(),
+                    &parts.headers,
+                    &matcher.streaming_connections(),
+                );
+            }
+            let req = axum::extract::Request::from_parts(parts, body);
+            return buffered_respond(matcher, req).await;
+        }
         // No WS mock matched: 426 when the upgrade hit a non-WS mock is
         // handled inside respond(); unmatched upgrades 404 like any request.
     }
@@ -480,12 +507,130 @@ fn throttled_body(body: bytes::Bytes, bytes_per_sec: u64) -> axum::body::Body {
     axum::body::Body::from_stream(stream)
 }
 
+/// Whether a parsed JSON array looks like a GraphQL batch request
+/// (`[{ "query": ... }, { "extensions": { "persistedQuery": ... } }]`).
+fn is_graphql_batch_items(items: &[serde_json::Value]) -> bool {
+    !items.is_empty()
+        && items.iter().all(|item| {
+            item.is_object()
+                && (item.get("query").is_some()
+                    || item.get("operationName").is_some()
+                    || item
+                        .get("extensions")
+                        .and_then(|e| e.get("persistedQuery"))
+                        .is_some())
+        })
+}
+
+/// Detect whether a GraphQL query string selects a `mutation` operation.
+fn is_graphql_mutation_query(query: &str, operation_name: Option<&str>) -> bool {
+    #[cfg(feature = "graphql")]
+    {
+        crate::graphql::document::ParsedDocument::parse(query)
+            .is_ok_and(|doc| doc.is_mutation(operation_name))
+    }
+    #[cfg(not(feature = "graphql"))]
+    {
+        let _ = operation_name;
+        let mut s = query;
+        loop {
+            s = s.trim_start();
+            if let Some(rest) = s.strip_prefix('#') {
+                match rest.find('\n') {
+                    Some(idx) => s = rest.get(idx + 1..).unwrap_or(""),
+                    None => return false,
+                }
+            } else {
+                break;
+            }
+        }
+        s.starts_with("mutation ") || s.starts_with("mutation{") || s.starts_with("mutation(")
+    }
+}
+
+/// Build a GraphQL-over-HTTP `405 Method Not Allowed` response for mutations sent over `GET`.
+fn graphql_get_mutation_not_allowed() -> axum::response::Response {
+    use axum::response::IntoResponse;
+    use http::header;
+
+    let body = serde_json::json!({
+        "errors": [{ "message": "Mutations are not allowed over HTTP GET" }]
+    });
+    (
+        http::StatusCode::METHOD_NOT_ALLOWED,
+        [
+            (header::ALLOW, "POST"),
+            (header::CONTENT_TYPE, "application/json"),
+        ],
+        body.to_string(),
+    )
+        .into_response()
+}
+
 /// Canonical mock-response builder shared by every mock server.
 ///
 /// Used by this service, the NAPI `FerrimockServer.listen()` path, and the CLI:
 /// matches the request, generates the dynamic response, and builds an axum
 /// response with the `X-Mock-Id` header. Single source of truth — do not reimplement.
 pub async fn respond(
+    matcher: &MockMatcher,
+    method: &http::Method,
+    path: &str,
+    query: Option<&str>,
+    headers: &http::HeaderMap,
+    body: Option<&[u8]>,
+) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    use http::header;
+
+    // GraphQL JSON array batching: `POST` with `[{...}, {...}]` fans out each
+    // element independently through `respond_single` so a single HTTP request
+    // can hit mixed hand-written GraphQL mocks and `serve: graphql` backends.
+    if *method == http::Method::POST
+        && let Some(raw) = body
+        && raw.iter().copied().find(|b| !b.is_ascii_whitespace()) == Some(b'[')
+        && let Ok(serde_json::Value::Array(items)) = serde_json::from_slice::<serde_json::Value>(raw)
+        && is_graphql_batch_items(&items)
+        && matcher
+            .find_graphql_endpoint_match(Some(method), path, query, headers)
+            .is_some()
+    {
+        let mut results = Vec::with_capacity(items.len());
+        for item in &items {
+            let item_bytes = match serde_json::to_vec(item) {
+                Ok(b) => b,
+                Err(e) => {
+                    results.push(serde_json::json!({
+                        "errors": [{ "message": format!("Failed to encode batch item: {e}") }]
+                    }));
+                    continue;
+                }
+            };
+            let sub_resp =
+                respond_single(matcher, method, path, query, headers, Some(&item_bytes)).await;
+            let bytes = axum::body::to_bytes(sub_resp.into_body(), 10 * 1024 * 1024)
+                .await
+                .unwrap_or_default();
+            let parsed = serde_json::from_slice::<serde_json::Value>(&bytes).unwrap_or_else(|_| {
+                let text = String::from_utf8_lossy(&bytes);
+                serde_json::json!({ "errors": [{ "message": text }] })
+            });
+            results.push(parsed);
+        }
+        let payload = serde_json::to_string(&results).unwrap_or_else(|_| "[]".to_string());
+        return (
+            http::StatusCode::OK,
+            [(header::CONTENT_TYPE, "application/json")],
+            payload,
+        )
+            .into_response();
+    }
+
+    respond_single(matcher, method, path, query, headers, body).await
+}
+
+#[allow(clippy::too_many_lines)]
+async fn respond_single(
     matcher: &MockMatcher,
     method: &http::Method,
     path: &str,
@@ -554,17 +699,122 @@ pub async fn respond(
         response
     }
 
+    // GraphQL pre-processing: resolve APQ hashes (injecting resolved query for
+    // downstream handlers/templates) and enforce HTTP 405 for mutations over GET.
+    #[cfg_attr(not(feature = "graphql"), allow(unused_mut))]
+    let mut resolved_body_owned: Option<Vec<u8>> = None;
+    #[cfg_attr(not(feature = "graphql"), allow(unused_mut))]
+    let mut resolved_query_owned: Option<String> = None;
+
+    let graphql_envelope: Option<serde_json::Value> = if *method == http::Method::GET {
+        MockMatcher::extract_graphql_from_query(query)
+    } else if *method == http::Method::POST {
+        body.and_then(|b| {
+            b.iter()
+                .copied()
+                .find(|byte| !byte.is_ascii_whitespace())
+                .filter(|&first| first == b'{')
+                .and_then(|_| serde_json::from_slice::<serde_json::Value>(b).ok())
+                .filter(|v| {
+                    v.is_object()
+                        && (v.get("query").is_some()
+                            || v.get("extensions")
+                                .and_then(|e| e.get("persistedQuery"))
+                                .is_some())
+                })
+        })
+    } else {
+        None
+    };
+
+    #[cfg_attr(not(feature = "graphql"), allow(unused_mut))]
+    if let Some(mut env) = graphql_envelope {
+        let is_gql_endpoint = matcher
+            .find_graphql_endpoint_match(None, path, query, headers)
+            .is_some();
+
+        if is_gql_endpoint {
+            #[cfg(feature = "graphql")]
+            if env
+                .get("extensions")
+                .and_then(|e| e.get("persistedQuery"))
+                .is_some()
+            {
+                let had_query = env
+                    .get("query")
+                    .and_then(serde_json::Value::as_str)
+                    .is_some_and(|s| !s.is_empty());
+
+                match matcher.registry().apq_store().resolve_json_request(&env) {
+                    Ok(Some(resolved_q)) => {
+                        if !had_query {
+                            if let Some(obj) = env.as_object_mut() {
+                                obj.insert(
+                                    "query".to_string(),
+                                    serde_json::Value::String(resolved_q.clone()),
+                                );
+                            }
+                            if *method == http::Method::GET {
+                                let encoded: String = url::form_urlencoded::Serializer::new(
+                                    query.unwrap_or_default().to_string(),
+                                )
+                                .append_pair("query", &resolved_q)
+                                .finish();
+                                resolved_query_owned = Some(encoded);
+                            } else if let Ok(bytes) = serde_json::to_vec(&env) {
+                                resolved_body_owned = Some(bytes);
+                            }
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(apq_err) => {
+                        return (
+                            http::StatusCode::OK,
+                            [(header::CONTENT_TYPE, "application/json")],
+                            apq_err.to_graphql_error_json().to_string(),
+                        )
+                            .into_response();
+                    }
+                }
+            }
+
+            // GraphQL-over-HTTP forbids mutations over GET (`405 Method Not Allowed`).
+            if *method == http::Method::GET
+                && let Some(q) = env.get("query").and_then(serde_json::Value::as_str)
+            {
+                let op_name = env
+                    .get("operationName")
+                    .and_then(serde_json::Value::as_str);
+                if is_graphql_mutation_query(q, op_name) {
+                    return graphql_get_mutation_not_allowed();
+                }
+            }
+        }
+    }
+
+    let effective_query = resolved_query_owned.as_deref().or(query);
+    let effective_body = resolved_body_owned.as_deref().or(body);
+
     // Fall-through loop: a handler returning undefined excludes its mock
     // and re-matches, so the next candidate (or the 404) gets the request
     // (MSW semantics). Bounded by the number of registered mocks.
     let mut exclude: Vec<String> = Vec::new();
-    let req = crate::types::MockRequest::new(method, path, query, headers, body);
+    let req =
+        crate::types::MockRequest::new(method, path, effective_query, headers, effective_body);
 
     loop {
         let Some((mock_match, compiled_headers)) =
             matcher.find_match_request_with_headers(&req, &exclude)
         else {
-            return unmatched(matcher, method, path, query, headers, body, false);
+            return unmatched(
+                matcher,
+                method,
+                path,
+                effective_query,
+                headers,
+                effective_body,
+                false,
+            );
         };
 
         let mock_def = &mock_match.mock;
@@ -598,6 +848,43 @@ pub async fn respond(
                 }
                 _ => {}
             }
+        }
+
+        // GraphQL-over-SSE (`graphql-sse`) when `Accept: text/event-stream` hits
+        // a `serve: graphql` mock.
+        #[cfg(feature = "spec")]
+        if crate::server::graphql_sub::accepts_event_stream(headers)
+            && let Some(backend) = crate::spec::emit::live::graphql_backend_for(mock_def)
+        {
+            let header_map: rustc_hash::FxHashMap<String, String> = headers
+                .iter()
+                .filter_map(|(k, v)| v.to_str().ok().map(|s| (k.to_string(), s.to_string())))
+                .collect();
+            let credential = crate::core::world::viewer::Credential::read(&header_map);
+            let parsed_req = if *method == http::Method::GET {
+                crate::spec::bind::graphql::parse_get_request(effective_query.unwrap_or_default())
+            } else {
+                crate::spec::bind::graphql::parse_request(effective_body.unwrap_or_default())
+            };
+            return match parsed_req {
+                Ok(gql_req) => crate::server::graphql_sub::sse_response(
+                    backend,
+                    gql_req.data(credential),
+                    mock_def,
+                    &matcher.streaming_connections(),
+                ),
+                Err(error) => {
+                    let err_body = serde_json::json!({
+                        "errors": [{ "message": error.to_string() }]
+                    });
+                    (
+                        http::StatusCode::BAD_REQUEST,
+                        [(header::CONTENT_TYPE, "application/json")],
+                        err_body.to_string(),
+                    )
+                        .into_response()
+                }
+            };
         }
 
         if let Some(streaming) = &mock_def.streaming {
@@ -635,9 +922,9 @@ pub async fn respond(
                         std::sync::Arc::clone(script),
                         method,
                         path,
-                        query,
+                        effective_query,
                         headers,
-                        body,
+                        effective_body,
                         mock_match.captures,
                         &matcher.streaming_connections(),
                         sse_abort,
@@ -649,9 +936,9 @@ pub async fn respond(
                         std::sync::Arc::clone(handler),
                         method,
                         path,
-                        query,
+                        effective_query,
                         headers,
-                        body,
+                        effective_body,
                         mock_match.captures,
                         &matcher.streaming_connections(),
                         sse_abort,
@@ -664,9 +951,9 @@ pub async fn respond(
                         compiled_headers,
                         method,
                         path,
-                        query,
+                        effective_query,
                         headers,
-                        body,
+                        effective_body,
                         mock_match.captures,
                         &matcher.streaming_connections(),
                         sse_abort,
@@ -700,9 +987,9 @@ pub async fn respond(
             .generate_dynamic_with_runtime(
                 method.as_str(),
                 path,
-                query,
+                effective_query,
                 headers,
-                body,
+                effective_body,
                 mock_match.captures,
                 mock_def.vars.as_ref(),
                 Some(matcher.registry().template_runtime()),
@@ -719,7 +1006,15 @@ pub async fn respond(
                     continue;
                 }
                 if resp.is_passthrough() {
-                    return unmatched(matcher, method, path, query, headers, body, true);
+                    return unmatched(
+                        matcher,
+                        method,
+                        path,
+                        effective_query,
+                        headers,
+                        effective_body,
+                        true,
+                    );
                 }
                 if resp.is_network_error() {
                     return network_error_response(mock_def.id.as_str());

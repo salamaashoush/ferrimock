@@ -48,6 +48,7 @@ fn create_test_mock(id: &str, method: &str, url: &str, response_body: &str) -> M
         when: None,
         states: None,
         fire: None,
+        on_conflict: None,
         ai: None,
         mcp: None,
     }
@@ -1190,6 +1191,7 @@ async fn test_fuzzy_pagination_field_detection() {
             when: None,
             states: None,
             fire: None,
+            on_conflict: None,
             ai: None,
             mcp: None,
         },
@@ -1227,6 +1229,7 @@ async fn test_fuzzy_pagination_field_detection() {
             when: None,
             states: None,
             fire: None,
+            on_conflict: None,
             ai: None,
             mcp: None,
         },

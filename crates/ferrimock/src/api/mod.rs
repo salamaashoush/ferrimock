@@ -6,6 +6,7 @@
 mod bulk;
 mod handlers;
 mod inspector;
+pub mod machines;
 mod query;
 mod reload;
 mod status;
@@ -105,6 +106,12 @@ pub fn create_mock_router_with_prefix(prefix: &str) -> Router<MockApiState> {
             verify::router()
         } else {
             verify::router_with_prefix(&p)
+        })
+        // State machine inspection and control
+        .merge(if p == DEFAULT_PREFIX {
+            machines::router()
+        } else {
+            machines::router_with_prefix(&p)
         })
         // Persistence store debugging
         // Entity world: typed, relational state, beside the untyped store

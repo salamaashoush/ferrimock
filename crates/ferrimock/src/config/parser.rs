@@ -342,6 +342,11 @@ pub struct MachineConfig {
     /// entry/exit ordering that make coverage hard to answer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on: Option<std::collections::BTreeMap<String, EdgeConfig>>,
+
+    /// Declarative Tera boolean guard expressions keyed by guard name
+    /// (e.g. `has_stock: "body_json.qty <= 10"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guards: Option<std::collections::BTreeMap<String, String>>,
 }
 
 /// Which machine a mock reads, and which instance of it.
@@ -402,7 +407,16 @@ fn parse_target(target: &str) -> crate::core::world::overrides::RuleKey {
 /// version of this.
 pub fn machine_of(declared: &MachineConfig) -> crate::Result<crate::core::machine::Machine> {
     match lifecycle_of("machine", &declared.states, declared.on.as_ref())? {
-        crate::core::world::overrides::FieldRule::Lifecycle(machine) => Ok(machine),
+        crate::core::world::overrides::FieldRule::Lifecycle(mut machine) => {
+            if let Some(guards) = &declared.guards {
+                machine = machine.with_guards(
+                    guards
+                        .iter()
+                        .map(|(name, expr)| (LeanString::from(name.as_str()), LeanString::from(expr.as_str()))),
+                );
+            }
+            Ok(machine)
+        }
         _ => Err(crate::mp_err!("a machine is states")),
     }
 }
@@ -723,12 +737,14 @@ fn key_expression(key: Option<&str>) -> String {
 
 /// One state's response, as the `{status, headers, body}` a structured
 /// template emits.
-fn fragment_of(id: &str, response: &ResponseConfig) -> crate::Result<String> {
+fn fragment_of(id: &str, response: &ResponseConfig, default_status: u16) -> crate::Result<String> {
     let (status, headers, body) = match response {
         // A bare string is a body, and it is the author's to make valid JSON in
         // this position — the same contract the structured-template form has
         // always had.
-        ResponseConfig::Template(text) => (200u16, rustc_hash::FxHashMap::default(), text.clone()),
+        ResponseConfig::Template(text) => {
+            (default_status, rustc_hash::FxHashMap::default(), text.clone())
+        }
         ResponseConfig::Structured {
             status,
             headers,
@@ -754,7 +770,7 @@ fn fragment_of(id: &str, response: &ResponseConfig) -> crate::Result<String> {
             } else {
                 "{}".to_string()
             };
-            (status.unwrap_or(200), headers.clone(), rendered)
+            (status.unwrap_or(default_status), headers.clone(), rendered)
         }
         ResponseConfig::StatusShortcuts(_) => {
             return Err(crate::mp_err!(
@@ -947,6 +963,11 @@ pub struct MockConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fire: Option<FireConfig>,
 
+    /// Custom response emitted when `fire:` is refused (missing edge or failing
+    /// guard). Defaults to an HTTP 409 Conflict JSON envelope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_conflict: Option<Box<ResponseConfig>>,
+
     /// Declarative AI / LLM protocol mock (`openai_chat`, `openai_responses`,
     /// `anthropic`, `gemini`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1036,6 +1057,7 @@ impl Default for MockConfig {
             when: None,
             states: None,
             fire: None,
+            on_conflict: None,
             ai: None,
             mcp: None,
         }
@@ -1057,6 +1079,12 @@ impl MockConfig {
         use std::fmt::Write as _;
 
         if self.when.is_none() && self.fire.is_none() {
+            if self.on_conflict.is_some() {
+                return Err(crate::mp_err!(
+                    "mock `{}`: `on_conflict:` requires `fire:`",
+                    self.id
+                ));
+            }
             return Ok(());
         }
         if self.states.is_some() && self.when.is_none() {
@@ -1067,39 +1095,28 @@ impl MockConfig {
             ));
         }
 
-        let mut body = String::new();
-        if let Some(fire) = &self.fire {
-            // Moved before answering, so the response can describe where it
-            // landed rather than where it was.
-            let _ = writeln!(
-                body,
-                "{{%- set _fired = machine_fire(machine=\"{}\", key={}, event=\"{}\") -%}}",
-                fire.machine,
-                key_expression(fire.key.as_deref()),
-                fire.event
-            );
-        }
-
+        let mut success_body = String::new();
         match (self.when.clone(), self.states.clone()) {
             (Some(when), Some(states)) => {
                 let _ = writeln!(
-                    body,
+                    success_body,
                     "{{%- set _at = machine_state(machine=\"{}\", key={}) -%}}",
-                    when.machine,
+                    when.machine.replace('\\', "\\\\").replace('"', "\\\""),
                     key_expression(when.key.as_deref())
                 );
                 let mut first = true;
                 for (at, response) in &states {
-                    body.push_str(if first { "{%- if " } else { "{%- elif " });
+                    success_body.push_str(if first { "{%- if " } else { "{%- elif " });
                     first = false;
-                    let _ = writeln!(body, "_at == \"{at}\" -%}}");
-                    body.push_str(&fragment_of(&self.id, response)?);
-                    body.push('\n');
+                    let escaped_at = at.replace('\\', "\\\\").replace('"', "\\\"");
+                    let _ = writeln!(success_body, "_at == \"{escaped_at}\" -%}}");
+                    success_body.push_str(&fragment_of(&self.id, response, 200)?);
+                    success_body.push('\n');
                 }
                 // A state with no response is the declaration disagreeing with
                 // itself; saying so beats answering an arbitrary one.
                 let _ = write!(
-                    body,
+                    success_body,
                     "{{%- else -%}}\n{{\"status\": 501, \"body\": {{\"error\": \"mock `{}` has no \
                      response for this state\", \"state\": \"{{{{ _at }}}}\"}}}}\n{{%- endif -%}}",
                     self.id
@@ -1108,8 +1125,8 @@ impl MockConfig {
             // A bare `fire:` keeps whatever response was already written.
             (_, None) => {
                 let held = self.response_config.take();
-                body.push_str(&match held {
-                    Some(response) => fragment_of(&self.id, &response)?,
+                success_body.push_str(&match held {
+                    Some(response) => fragment_of(&self.id, &response, 200)?,
                     None => "{\"status\": 200, \"body\": {}}".to_string(),
                 });
             }
@@ -1123,9 +1140,55 @@ impl MockConfig {
             }
         }
 
+        let body = if let Some(fire) = &self.fire {
+            let escaped_machine = fire.machine.replace('\\', "\\\\").replace('"', "\\\"");
+            let escaped_event = fire.event.replace('\\', "\\\\").replace('"', "\\\"");
+            let machine_json = serde_json::to_string(&fire.machine)?;
+            let event_json = serde_json::to_string(&fire.event)?;
+
+            let conflict_fragment = match self.on_conflict.as_deref() {
+                Some(conflict_response) => fragment_of(&self.id, conflict_response, 409)?,
+                None => format!(
+                    "{{\"status\": 409, \"headers\": {{\"content-type\": \"application/json\"}}, \
+                     \"body\": {{\"error\": \"{{%- if _fire_result.status == 'refused' -%}}\
+                     machine `{escaped_machine}` refused `{escaped_event}` from `{{{{ _fire_result.from }}}}`: \
+                     guard `{{{{ _fire_result.guard }}}}`\
+                     {{%- else -%}}\
+                     machine `{escaped_machine}` has no `{escaped_event}` transition from `{{{{ _fire_result.from }}}}`\
+                     {{%- endif -%}}\", \
+                     \"machine\": {machine_json}, \
+                     \"event\": {event_json}, \
+                     \"from\": {{{{ _fire_result.from | json_encode }}}}, \
+                     \"reason\": {{{{ _fire_result.status | json_encode }}}}, \
+                     \"guard\": {{%- if _fire_result.status == 'refused' -%}}{{{{ _fire_result.guard | json_encode }}}}{{%- else -%}}null{{%- endif -%}}, \
+                     \"allowed\": {{%- if _fire_result.status == 'no_edge' -%}}{{{{ _fire_result.allowed | json_encode }}}}{{%- else -%}}[]{{%- endif -%}}}}}}"
+                ),
+            };
+
+            let mut wrapped = String::new();
+            let _ = writeln!(
+                wrapped,
+                "{{%- set _fire_result = machine_try_fire(machine=\"{escaped_machine}\", key={}, event=\"{escaped_event}\") -%}}",
+                key_expression(fire.key.as_deref()),
+            );
+            let _ = writeln!(wrapped, "{{%- if not _fire_result.ok -%}}");
+            let _ = writeln!(wrapped, "{{%- set _fired = _fire_result -%}}");
+            wrapped.push_str(&conflict_fragment);
+            wrapped.push('\n');
+            let _ = writeln!(wrapped, "{{%- else -%}}");
+            let _ = writeln!(wrapped, "{{%- set _fired = _fire_result.to -%}}");
+            wrapped.push_str(&success_body);
+            wrapped.push('\n');
+            wrapped.push_str("{%- endif -%}");
+            wrapped
+        } else {
+            success_body
+        };
+
         self.when = None;
         self.fire = None;
         self.states = None;
+        self.on_conflict = None;
         // `Structured { template }` rather than the bare-string form: a bare
         // string is a static body by definition, so the branches would have
         // been served verbatim instead of chosen between.
@@ -1353,6 +1416,18 @@ impl MockConfig {
         let mut response = resolved_response
             .into_response_generator_with_dir(config_dir)
             .await?;
+
+        // Machine transition/guard functions evaluate declarative and callback
+        // guards against the live HTTP request (`body_json`, `headers`, etc.),
+        // even when the template itself does not reference those variables.
+        if let crate::types::BodySource::Template { ref source, .. } = response.body
+            && (source.contains("machine_try_fire")
+                || source.contains("machine_fire")
+                || source.contains("machine_can"))
+        {
+            response.context_uses_headers = true;
+            response.context_uses_body = true;
+        }
 
         // Apply top-level delay
         if let Some(ref delay_str) = self.delay {

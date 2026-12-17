@@ -171,6 +171,9 @@ pub struct MockRegistry {
     /// Live WS/SSE connections per mock id; removal paths close them so
     /// reloaded definitions never keep serving through stale handlers
     streaming_conns: Arc<crate::streaming::StreamingConnections>,
+    /// Automatic Persisted Queries (APQ) cache (`sha256 -> query`) scoped to this registry
+    #[cfg(feature = "graphql")]
+    apq: Arc<crate::graphql::ApqStore>,
     /// Script engines behind `.js`/`.mjs` mock files (one per file)
     #[cfg(feature = "scripting")]
     script_host: Arc<crate::scripting::ScriptHost>,
@@ -434,6 +437,8 @@ impl MockRegistry {
             world,
             machines,
             streaming_conns: Arc::new(crate::streaming::StreamingConnections::default()),
+            #[cfg(feature = "graphql")]
+            apq: Arc::new(crate::graphql::ApqStore::new()),
             #[cfg(feature = "scripting")]
             script_host: Arc::new(crate::scripting::ScriptHost::new()),
         }
@@ -463,6 +468,13 @@ impl MockRegistry {
     /// Live streaming-connection tracker shared with the serve layer.
     pub fn streaming_connections(&self) -> Arc<crate::streaming::StreamingConnections> {
         Arc::clone(&self.streaming_conns)
+    }
+
+    /// Automatic Persisted Queries (APQ) store scoped to this registry.
+    #[cfg(feature = "graphql")]
+    #[must_use]
+    pub fn apq_store(&self) -> &Arc<crate::graphql::ApqStore> {
+        &self.apq
     }
 
     /// The host owning the engines behind `.js`/`.mjs` mock files.

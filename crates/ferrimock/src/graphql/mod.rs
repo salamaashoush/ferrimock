@@ -19,7 +19,13 @@
 //! }
 //! ```
 
+pub mod apq;
+pub mod document;
 pub mod introspection;
+
+// Re-export APQ & document AST types
+pub use apq::{ApqError, ApqStore, PersistedQueryExtension};
+pub use document::{IntrospectionFlags, ParsedDocument, ParsedOperation};
 
 // Re-export introspection types
 pub use introspection::{

@@ -402,6 +402,89 @@ impl FerrimockServer {
             .map_err(|e| Error::from_reason(format!("Failed to serialize coverage: {e}")))
     }
 
+    /// Current state of a machine instance, or `null` if the machine is not declared.
+    #[napi]
+    pub fn machine_state(&self, machine: String, key: Option<String>) -> Option<String> {
+        let key = key.unwrap_or_default();
+        self.registry
+            .machines()
+            .state_of(&machine, &key)
+            .map(|s| s.to_string())
+    }
+
+    /// Whether `event` can fire from the machine instance's current state.
+    #[napi]
+    pub fn machine_can(&self, machine: String, event: String, key: Option<String>) -> bool {
+        let key = key.unwrap_or_default();
+        self.registry
+            .machines()
+            .can_fire(&machine, &key, &event, None)
+    }
+
+    /// Fire `event` on a machine instance, returning `{ ok, status, from, to?, guard?, allowed? }`.
+    #[napi]
+    pub fn machine_fire(
+        &self,
+        machine: String,
+        event: String,
+        key: Option<String>,
+    ) -> Result<serde_json::Value> {
+        let key = key.unwrap_or_default();
+        let machines = self.registry.machines();
+        match machines.fire_with_context(&machine, &key, &event, None) {
+            ferrimock::core::machine::Fired::Moved { from, to } => Ok(serde_json::json!({
+                "ok": true,
+                "status": "moved",
+                "from": from.as_str(),
+                "to": to.as_str(),
+            })),
+            ferrimock::core::machine::Fired::NoEdge { from } => Ok(serde_json::json!({
+                "ok": false,
+                "status": "no_edge",
+                "from": from.as_str(),
+                "allowed": machines.allowed_events(&machine, &key),
+            })),
+            ferrimock::core::machine::Fired::Refused { from, guard } => Ok(serde_json::json!({
+                "ok": false,
+                "status": "refused",
+                "from": from.as_str(),
+                "guard": guard.as_str(),
+            })),
+            ferrimock::core::machine::Fired::NoSuchMachine => Err(Error::from_reason(format!(
+                "no machine `{machine}` is declared"
+            ))),
+        }
+    }
+
+    /// Force-set a machine instance to a declared state (bypasses edges and guards).
+    #[napi]
+    pub fn machine_set(&self, machine: String, key: String, state: String) -> Result<()> {
+        self.registry
+            .machines()
+            .force_state(&machine, &key, &state)
+            .map_err(|e| Error::from_reason(e.to_string()))
+    }
+
+    /// State and transition coverage across all declared machines.
+    #[napi]
+    pub fn machine_coverage(&self) -> Result<serde_json::Value> {
+        serde_json::to_value(self.registry.machines().coverage())
+            .map_err(|e| Error::from_reason(format!("Failed to serialize machine coverage: {e}")))
+    }
+
+    /// Reset all machine instances and transition coverage — call between tests.
+    #[napi]
+    pub fn reset_machines(&self) {
+        self.registry.machines().reset();
+    }
+
+    /// Reset all per-mock chaos PRNG sequence counters back to 0 so seeded chaos
+    /// replays identically.
+    #[napi]
+    pub fn reset_chaos(&self) {
+        self.registry.reset_chaos();
+    }
+
     /// Unmatched requests recorded so far (requires `trackUnmatched` enabled).
     #[napi]
     pub fn unmatched(&self) -> Result<serde_json::Value> {

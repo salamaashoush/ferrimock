@@ -81,6 +81,7 @@ fn build_synthetic_collection(entry_count: usize) -> MockCollectionConfig {
             when: None,
             states: None,
             fire: None,
+            on_conflict: None,
             ai: None,
             mcp: None,
             ..Default::default()

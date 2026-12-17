@@ -9,6 +9,7 @@
 mod ai;
 mod delay;
 mod fake;
+pub mod machine;
 mod register;
 pub mod request;
 pub mod response;
@@ -83,6 +84,7 @@ pub fn install_all(ctx: &Ctx<'_>) -> rquickjs::Result<()> {
     ws::install(ctx)?;
     fake::install(ctx)?;
     world::install(ctx)?;
+    machine::install(ctx)?;
     delay::install(ctx)?;
     ai::install(ctx)?;
     Ok(())

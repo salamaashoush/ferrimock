@@ -13,11 +13,14 @@
 
 use async_graphql::dynamic::{
     Enum, EnumItem, Field, FieldFuture, FieldValue, InputObject, InputValue, Interface,
-    InterfaceField, Object, ResolverContext, Scalar, Schema, TypeRef as DynTypeRef, Union,
+    InterfaceField, Object, ResolverContext, Scalar, Schema, Subscription, SubscriptionField,
+    SubscriptionFieldFuture, TypeRef as DynTypeRef, Union,
 };
 use async_graphql::{Request, Response, Value as GqlValue};
+use futures::Stream;
 use lean_string::LeanString;
 use serde_json::{Map as JsonMap, Value as JsonValue};
+use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -27,11 +30,11 @@ use crate::core::World;
 use crate::core::world::algebra::{Cursor, Mutation, Page, Predicate, Selection, SortKey};
 use crate::core::world::model::{Carrier, EntityGraph, EntityKey, ValueSpec};
 use crate::core::world::store::values::{ValueSeed, generate};
-use crate::core::world::store::{EntityStore, PageResult, Record, Written};
+use crate::core::world::store::{EntityChange, EntityStore, PageResult, Record, Written};
 use crate::graphql::introspection::{
     FieldDefinition, ParsedSchema, TypeDefinition, TypeKind, TypeRef,
 };
-use crate::spec::infer::graphql::entities::{SchemaFacts, value_spec_of};
+use crate::spec::infer::graphql::entities::{SchemaFacts, members_of, value_spec_of};
 
 /// How many instances a list returns when the query does not say.
 const DEFAULT_PAGE_SIZE: usize = 10;
@@ -118,6 +121,7 @@ pub struct GraphQLBackend {
     schema: Schema,
     coverage: Arc<Coverage>,
     world: Arc<World>,
+    has_subscriptions: bool,
 }
 
 impl std::fmt::Debug for GraphQLBackend {
@@ -138,18 +142,18 @@ impl GraphQLBackend {
             .clone()
             .ok_or_else(|| crate::mp_err!("Schema has no query root"))?;
 
-        // Subscriptions are not served: async-graphql needs a subscription
-        // root built from `dynamic::Subscription`, and the store has no
-        // change-notification mechanism to drive one. Dropping the root is
-        // what lets a schema that declares subscriptions still serve its
-        // queries and mutations, instead of refusing the whole file.
-        if let Some(root) = parsed.subscription_type.as_deref() {
-            coverage
-                .unsupported
-                .push(format!("{root} (subscriptions are not served)"));
-        }
+        let subscription_root = parsed.subscription_type.as_deref().filter(|name| {
+            parsed
+                .types
+                .get(*name)
+                .is_some_and(|def| def.kind == TypeKind::Object && !def.fields.is_empty())
+        });
 
-        let mut builder = Schema::build(query_root.as_str(), parsed.mutation_type.as_deref(), None);
+        let mut builder = Schema::build(
+            query_root.as_str(),
+            parsed.mutation_type.as_deref(),
+            subscription_root,
+        );
 
         // Sorted so a schema always registers in the same order; a build that
         // depends on hash iteration order is a build that fails intermittently.
@@ -160,6 +164,16 @@ impl GraphQLBackend {
         let facts = SchemaFacts::of(parsed);
         for definition in definitions {
             if definition.name.starts_with("__") {
+                continue;
+            }
+            if Some(definition.name.as_str()) == subscription_root {
+                builder = builder.register(subscription_object(
+                    definition,
+                    parsed,
+                    graph,
+                    &facts,
+                    &mut coverage,
+                ));
                 continue;
             }
             if Some(definition.name.as_str()) == parsed.subscription_type.as_deref() {
@@ -238,11 +252,27 @@ impl GraphQLBackend {
             schema,
             coverage,
             world,
+            has_subscriptions: subscription_root.is_some(),
         })
     }
 
     pub async fn execute(&self, request: Request) -> Response {
         self.schema.execute(request).await
+    }
+
+    /// Execute a GraphQL operation (including live subscriptions) as a stream
+    /// of execution results.
+    pub fn execute_stream(
+        &self,
+        request: Request,
+    ) -> Pin<Box<dyn Stream<Item = Response> + Send + '_>> {
+        Box::pin(self.schema.execute_stream(request))
+    }
+
+    /// Whether this schema declares a live `Subscription` root.
+    #[must_use]
+    pub const fn has_subscriptions(&self) -> bool {
+        self.has_subscriptions
     }
 
     /// The schema as SDL, which is what a client's codegen reads.
@@ -700,6 +730,317 @@ fn root_field(
         ));
     }
     field
+}
+
+// ---------------------------------------------------------------------------
+// Live GraphQL Subscriptions backed by `EntityStore::subscribe()`
+// ---------------------------------------------------------------------------
+
+/// Which [`EntityChange`] variants a subscription field listens for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SubscriptionFilter {
+    Created,
+    Updated,
+    Deleted,
+    Any,
+}
+
+impl SubscriptionFilter {
+    fn from_field_name(name: &str) -> Self {
+        let lower = name.to_ascii_lowercase();
+        if lower.ends_with("created")
+            || lower.ends_with("added")
+            || lower.starts_with("oncreate")
+            || lower.starts_with("create")
+        {
+            Self::Created
+        } else if lower.ends_with("updated")
+            || lower.ends_with("changed")
+            || lower.starts_with("onupdate")
+            || lower.starts_with("update")
+        {
+            Self::Updated
+        } else if lower.ends_with("deleted")
+            || lower.ends_with("removed")
+            || lower.starts_with("ondelete")
+            || lower.starts_with("delete")
+        {
+            Self::Deleted
+        } else {
+            Self::Any
+        }
+    }
+
+    const fn matches(self, change: &EntityChange) -> bool {
+        matches!(
+            (self, change),
+            (Self::Created, EntityChange::Created { .. })
+                | (Self::Updated, EntityChange::Updated { .. })
+                | (Self::Deleted, EntityChange::Deleted { .. })
+                | (Self::Any, _)
+        )
+    }
+}
+
+/// Resolved subscription target & filtering plan built once per subscription field.
+#[derive(Debug, Clone)]
+struct SubscriptionPlan {
+    filter: SubscriptionFilter,
+    /// Concrete entity names this subscription listens to (empty = any entity).
+    targets: Vec<LeanString>,
+    /// Optional argument name used to filter by entity key (e.g. `id`, `userId`).
+    key_arg: Option<LeanString>,
+    /// True when the field returns a scalar (e.g. `ID!` on `userDeleted: ID!`).
+    returns_scalar: bool,
+}
+
+fn classify_subscription_field(
+    field_def: &FieldDefinition,
+    parsed: &ParsedSchema,
+    graph: &EntityGraph,
+    facts: &SchemaFacts<'_>,
+) -> SubscriptionPlan {
+    let filter = SubscriptionFilter::from_field_name(&field_def.name);
+    let named = field_def.field_type.name();
+    let returns_scalar = parsed
+        .types
+        .get(named)
+        .map_or(
+            matches!(named, "ID" | "String" | "Int" | "Float" | "Boolean"),
+            |def| def.kind == TypeKind::Scalar,
+        );
+
+    let (primary_entity, targets) = subscription_targets(field_def, parsed, graph, facts);
+    let key_arg = find_subscription_key_arg(field_def, primary_entity.as_deref(), graph);
+
+    SubscriptionPlan {
+        filter,
+        targets,
+        key_arg,
+        returns_scalar,
+    }
+}
+
+fn subscription_targets(
+    field_def: &FieldDefinition,
+    parsed: &ParsedSchema,
+    graph: &EntityGraph,
+    facts: &SchemaFacts<'_>,
+) -> (Option<LeanString>, Vec<LeanString>) {
+    let named = field_def.field_type.name();
+    let members = members_of(parsed, facts, named);
+    if graph.contains(named) {
+        let entity = LeanString::from(named);
+        return (Some(entity.clone()), vec![entity]);
+    }
+    if !members.is_empty() {
+        return (Some(LeanString::from(named)), members);
+    }
+
+    // Payload object wrapping a single entity field (e.g. `UserEvent { user: User }`).
+    if let Some(def) = parsed.types.get(named)
+        && def.kind == TypeKind::Object
+    {
+        let mut entity_fields = def.fields.iter().filter(|f| {
+            let f_name = f.field_type.name();
+            graph.contains(f_name) || !members_of(parsed, facts, f_name).is_empty()
+        });
+        if let Some(only) = entity_fields.next()
+            && entity_fields.next().is_none()
+        {
+            let target_name = only.field_type.name();
+            let target_members = members_of(parsed, facts, target_name);
+            let targets = if target_members.is_empty() {
+                vec![LeanString::from(target_name)]
+            } else {
+                target_members
+            };
+            return (Some(LeanString::from(target_name)), targets);
+        }
+    }
+
+    // Fallback for scalar return types (e.g. `userDeleted: ID!`): infer entity from field name.
+    let lower = field_def.name.to_ascii_lowercase();
+    let stripped = lower
+        .strip_prefix("on")
+        .unwrap_or(&lower);
+    let stem = [
+        "created", "added", "updated", "changed", "deleted", "removed", "events", "event",
+    ]
+    .iter()
+    .find_map(|suffix| stripped.strip_suffix(suffix))
+    .unwrap_or(stripped)
+    .trim_matches('_');
+
+    if !stem.is_empty() {
+        let singular = stem.strip_suffix('s').unwrap_or(stem);
+        if let Some(entity) = graph.entities().find(|e| {
+            e.name.eq_ignore_ascii_case(stem) || e.name.eq_ignore_ascii_case(singular)
+        }) {
+            return (Some(entity.name.clone()), vec![entity.name.clone()]);
+        }
+    }
+
+    (None, Vec::new())
+}
+
+fn find_subscription_key_arg(
+    field_def: &FieldDefinition,
+    entity: Option<&str>,
+    graph: &EntityGraph,
+) -> Option<LeanString> {
+    let declared_key = entity
+        .and_then(|name| graph.get(name))
+        .and_then(|e| e.key.as_single().cloned());
+    let entity_id = entity.map(|name| format!("{}Id", lower_first(name)));
+
+    field_def
+        .args
+        .iter()
+        .find(|arg| {
+            arg.name.eq_ignore_ascii_case("id")
+                || declared_key
+                    .as_deref()
+                    .is_some_and(|k| arg.name.eq_ignore_ascii_case(k))
+                || entity_id
+                    .as_deref()
+                    .is_some_and(|k| arg.name.eq_ignore_ascii_case(k))
+        })
+        .map(|arg| LeanString::from(arg.name.as_str()))
+}
+
+fn subscription_object(
+    definition: &TypeDefinition,
+    parsed: &ParsedSchema,
+    graph: &EntityGraph,
+    facts: &SchemaFacts<'_>,
+    coverage: &mut Coverage,
+) -> Subscription {
+    let mut sub = Subscription::new(definition.name.as_str());
+    for field_def in &definition.fields {
+        let plan = classify_subscription_field(field_def, parsed, graph, facts);
+        let label = format!("{}.{}", definition.name, field_def.name);
+        if plan.targets.is_empty() {
+            coverage.unclassified_fields.push(label);
+        } else {
+            coverage.classified_fields.push(label);
+        }
+        sub = sub.field(subscription_field(field_def, plan, parsed, graph, facts));
+    }
+    sub
+}
+
+fn subscription_field(
+    field_def: &FieldDefinition,
+    plan: SubscriptionPlan,
+    parsed: &ParsedSchema,
+    graph: &EntityGraph,
+    facts: &SchemaFacts<'_>,
+) -> SubscriptionField {
+    let type_ref = dyn_type_ref(&field_def.field_type);
+    let shape = ReturnShape::of(field_def, parsed, graph, facts);
+
+    let mut field = SubscriptionField::new(field_def.name.as_str(), type_ref, move |ctx| {
+        let plan = plan.clone();
+        let shape = shape.clone();
+        SubscriptionFieldFuture::new(async move {
+            let world = Arc::clone(ctx.data::<Arc<World>>()?);
+            let store = world.store();
+            let filter_id = plan
+                .key_arg
+                .as_deref()
+                .and_then(|arg| argument_string(&ctx, arg));
+            let rx = store.subscribe();
+
+            let stream = futures::stream::unfold(
+                (rx, world, plan, shape, filter_id),
+                |(mut rx, world, plan, shape, filter_id)| async move {
+                    loop {
+                        match rx.recv().await {
+                            Ok(change) => {
+                                if !plan.filter.matches(&change) {
+                                    continue;
+                                }
+                                let (entity_name, key) = match &change {
+                                    EntityChange::Created { entity, key, .. }
+                                    | EntityChange::Updated { entity, key, .. }
+                                    | EntityChange::Deleted { entity, key } => (entity, key),
+                                };
+                                if !plan.targets.is_empty()
+                                    && !plan.targets.iter().any(|t| t == entity_name)
+                                {
+                                    continue;
+                                }
+                                if let Some(ref wanted_id) = filter_id
+                                    && key.to_string() != *wanted_id
+                                {
+                                    continue;
+                                }
+
+                                let value = change_to_field_value(&world, &plan, &shape, change);
+                                return Some((Ok(value), (rx, world, plan, shape, filter_id)));
+                            }
+                            Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
+                                tracing::debug!(
+                                    skipped,
+                                    "GraphQL subscription lagged behind EntityStore change stream"
+                                );
+                            }
+                            Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                                return None;
+                            }
+                        }
+                    }
+                },
+            );
+
+            Ok(stream)
+        })
+    });
+
+    for arg in &field_def.args {
+        field = field.argument(InputValue::new(
+            arg.name.as_str(),
+            dyn_type_ref(&arg.value_type),
+        ));
+    }
+    field
+}
+
+fn change_to_field_value(
+    world: &World,
+    plan: &SubscriptionPlan,
+    shape: &ReturnShape,
+    change: EntityChange,
+) -> FieldValue<'static> {
+    match change {
+        EntityChange::Created { key, record, .. } | EntityChange::Updated { key, record, .. } => {
+            if plan.returns_scalar {
+                FieldValue::value(GqlValue::String(key.to_string()))
+            } else {
+                wrap_payload(shape, Parent::Entity(record))
+            }
+        }
+        EntityChange::Deleted { entity, key } => {
+            if plan.returns_scalar {
+                FieldValue::value(GqlValue::String(key.to_string()))
+            } else {
+                let key_field = world
+                    .graph()
+                    .get(entity.as_str())
+                    .and_then(|e| e.key.as_single().cloned())
+                    .unwrap_or_else(|| LeanString::from("id"));
+                let mut fields = JsonMap::new();
+                fields.insert(key_field.to_string(), JsonValue::String(key.to_string()));
+                let record = Record {
+                    entity,
+                    key,
+                    fields,
+                };
+                wrap_payload(shape, Parent::Entity(record))
+            }
+        }
+    }
 }
 
 /// Enough about a root field's return type to answer it without the store.

@@ -9,6 +9,8 @@
 pub mod debouncer;
 #[cfg(feature = "hot-reload")]
 pub mod file_watcher;
+#[cfg(feature = "spec")]
+pub mod graphql_sub;
 #[cfg(feature = "hot-reload")]
 pub mod hot_reload;
 pub mod serve;

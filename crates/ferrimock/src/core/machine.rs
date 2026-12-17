@@ -14,6 +14,8 @@
 //! answerable, and an ordering cannot be, because its edges are implied rather
 //! than written.
 
+use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use lean_string::LeanString;
@@ -23,6 +25,53 @@ use serde_json::Value as JsonValue;
 
 use crate::core::PersistenceStore;
 use crate::fake_data::distribution;
+use crate::types::RequestContext;
+
+/// Callback guard evaluated when an edge names a guard.
+///
+/// Receives the machine instance key and the optional live HTTP [`RequestContext`].
+pub type GuardFn = Arc<dyn Fn(&str, Option<&RequestContext>) -> bool + Send + Sync>;
+
+/// Error returned when forcing a machine instance into an invalid state or
+/// targeting an undeclared machine.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum MachineError {
+    #[error("no machine `{0}` is declared")]
+    NoSuchMachine(String),
+    #[error("machine `{machine}` has no state `{state}`")]
+    NoSuchState { machine: String, state: String },
+}
+
+/// Snapshot of a single live machine instance.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstanceSnapshot {
+    pub key: String,
+    pub state: String,
+    pub since_ms: u64,
+    pub allowed_events: Vec<String>,
+}
+
+/// Summary of one declared machine for inspection APIs.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MachineSummary {
+    pub name: String,
+    pub initial: Option<String>,
+    pub states: Vec<String>,
+    pub instance_count: usize,
+    pub guards: Vec<String>,
+}
+
+/// State and edge coverage across all declared machines.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MachineCoverage {
+    pub reached_states: Vec<String>,
+    pub unreached_states: Vec<String>,
+    pub taken_edges: Vec<String>,
+    pub untaken_edges: Vec<String>,
+}
 
 /// A set of named states, and the moves between them.
 #[derive(Debug, Clone, PartialEq)]
@@ -38,6 +87,9 @@ pub struct Machine {
     /// reached" hard to answer — and answering that is the reason the edges are
     /// declared at all.
     on: Vec<Edge>,
+    /// Declarative Tera boolean guard expressions authored alongside the
+    /// machine (`guards: { has_stock: "body_json.qty <= 10" }`).
+    guards: FxHashMap<LeanString, LeanString>,
 }
 
 /// One state, and what being in it means for everything else.
@@ -98,6 +150,7 @@ impl Machine {
         Self {
             states,
             on: Vec::new(),
+            guards: FxHashMap::default(),
         }
     }
 
@@ -106,6 +159,26 @@ impl Machine {
     pub fn with_global(mut self, on: Vec<Edge>) -> Self {
         self.on = on;
         self
+    }
+
+    /// The same machine, with declarative Tera boolean guard expressions.
+    #[must_use]
+    pub fn with_guards(
+        mut self,
+        guards: impl IntoIterator<Item = (LeanString, LeanString)>,
+    ) -> Self {
+        self.guards = guards.into_iter().collect();
+        self
+    }
+
+    #[must_use]
+    pub fn guards(&self) -> &FxHashMap<LeanString, LeanString> {
+        &self.guards
+    }
+
+    #[must_use]
+    pub fn guard_expr(&self, name: &str) -> Option<&str> {
+        self.guards.get(name).map(LeanString::as_str)
     }
 
     #[must_use]
@@ -278,7 +351,6 @@ pub struct Seen {
 /// is a known population derived from a seed, and a machine instance does not
 /// exist until a request asks for one, with no meaningful count and a key the
 /// caller chose.
-#[derive(Debug)]
 pub struct Machines {
     /// Behind a lock and merged rather than replaced, because a directory holds
     /// several collections and each may declare its own: installing one
@@ -289,6 +361,22 @@ pub struct Machines {
     declared: RwLock<FxHashMap<LeanString, Arc<Machine>>>,
     instances: PersistenceStore,
     seen: RwLock<Seen>,
+    /// Programmatic callback guards keyed by `(machine, guard_name)`.
+    guards: RwLock<FxHashMap<(LeanString, LeanString), GuardFn>>,
+    /// Declarative Tera boolean expression guards keyed by `(machine, guard_name)`.
+    expr_guards: RwLock<FxHashMap<(LeanString, LeanString), LeanString>>,
+}
+
+impl std::fmt::Debug for Machines {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Machines")
+            .field("declared", &self.declared)
+            .field("instances", &self.instances)
+            .field("seen", &self.seen)
+            .field("guards_count", &self.guards.read().len())
+            .field("expr_guards_count", &self.expr_guards.read().len())
+            .finish()
+    }
 }
 
 impl Machines {
@@ -303,6 +391,299 @@ impl Machines {
             ),
             instances: PersistenceStore::new(),
             seen: RwLock::new(Seen::default()),
+            guards: RwLock::new(FxHashMap::default()),
+            expr_guards: RwLock::new(FxHashMap::default()),
+        }
+    }
+
+    /// Register a programmatic callback guard for `(machine, name)`.
+    ///
+    /// Takes precedence over any declarative expression guard of the same name.
+    pub fn register_guard(
+        &self,
+        machine: impl Into<LeanString>,
+        name: impl Into<LeanString>,
+        f: GuardFn,
+    ) {
+        self.guards.write().insert((machine.into(), name.into()), f);
+    }
+
+    /// Register a declarative Tera boolean expression guard for `(machine, name)`.
+    ///
+    /// Evaluated against the live [`RequestContext`] (`body_json`, `headers`,
+    /// `captures`, `query`, `method`, `uri`, `path`, `body`, `vars`) plus `key`.
+    pub fn register_expr_guard(
+        &self,
+        machine: impl Into<LeanString>,
+        name: impl Into<LeanString>,
+        expr: impl Into<LeanString>,
+    ) {
+        self.expr_guards
+            .write()
+            .insert((machine.into(), name.into()), expr.into());
+    }
+
+    /// Evaluate a named guard on `machine` for instance `key`.
+    ///
+    /// Resolution order:
+    /// 1. Programmatic [`GuardFn`] registered via [`Self::register_guard`].
+    /// 2. Runtime declarative expression registered via [`Self::register_expr_guard`].
+    /// 3. Declarative expression declared on the [`Machine`] itself (e.g. YAML `guards:`).
+    ///
+    /// Fails closed (`false`) if the guard is unregistered or if expression
+    /// evaluation errors (for instance when `body_json` is missing).
+    #[must_use]
+    pub fn evaluate_guard(
+        &self,
+        machine: &str,
+        name: &str,
+        key: &str,
+        ctx: Option<&RequestContext>,
+    ) -> bool {
+        let lookup = (LeanString::from(machine), LeanString::from(name));
+
+        let callback = self.guards.read().get(&lookup).map(Arc::clone);
+        if let Some(guard_fn) = callback {
+            return guard_fn(key, ctx);
+        }
+
+        let expr = self
+            .expr_guards
+            .read()
+            .get(&lookup)
+            .cloned()
+            .or_else(|| {
+                self.declared
+                    .read()
+                    .get(machine)
+                    .and_then(|m| m.guard_expr(name).map(LeanString::from))
+            });
+
+        let Some(expr) = expr else {
+            return false;
+        };
+
+        evaluate_guard_expr(expr.as_str(), key, ctx)
+    }
+
+    /// Move one instance along the edge an event names, evaluating any guard on
+    /// that edge via [`Self::evaluate_guard`] with the live request context.
+    pub fn fire_with_context(
+        &self,
+        machine: &str,
+        key: &str,
+        event: &str,
+        ctx: Option<&RequestContext>,
+    ) -> Fired {
+        self.fire(machine, key, event, |guard| {
+            self.evaluate_guard(machine, guard, key, ctx)
+        })
+    }
+
+    /// Whether `event` can currently fire on `(machine, key)` under `ctx`,
+    /// checking both edge existence and any guard on that edge.
+    #[must_use]
+    pub fn can_fire(
+        &self,
+        machine: &str,
+        key: &str,
+        event: &str,
+        ctx: Option<&RequestContext>,
+    ) -> bool {
+        let Some(declared) = self.get(machine) else {
+            return false;
+        };
+        let Some(at) = self.state_of(machine, key) else {
+            return false;
+        };
+        let Some(edge) = declared.edge(at.as_str(), event) else {
+            return false;
+        };
+        edge.guard
+            .as_deref()
+            .is_none_or(|guard| self.evaluate_guard(machine, guard, key, ctx))
+    }
+
+    /// Every event declared out of the instance's current state.
+    #[must_use]
+    pub fn allowed_events(&self, machine: &str, key: &str) -> Vec<String> {
+        let Some(declared) = self.get(machine) else {
+            return Vec::new();
+        };
+        let Some(at) = self.state_of(machine, key) else {
+            return Vec::new();
+        };
+        declared
+            .edges_from(at.as_str())
+            .map(|edge| edge.event.to_string())
+            .collect()
+    }
+
+    /// Snapshot of one instance, initializing it at the machine's initial state
+    /// if unobserved. Returns `None` if `machine` is not declared.
+    #[must_use]
+    pub fn instance_snapshot(&self, machine: &str, key: &str) -> Option<InstanceSnapshot> {
+        let declared = self.get(machine)?;
+        let state = self.state_of(machine, key)?;
+        let (_, since) = self.held(machine, key);
+        let allowed_events = declared
+            .edges_from(state.as_str())
+            .map(|edge| edge.event.to_string())
+            .collect();
+        Some(InstanceSnapshot {
+            key: key.to_string(),
+            state: state.to_string(),
+            since_ms: since.unwrap_or(0),
+            allowed_events,
+        })
+    }
+
+    /// Snapshots of every live instance currently tracked for `machine`, sorted
+    /// by instance key.
+    #[must_use]
+    pub fn instances_of(&self, machine: &str) -> Vec<InstanceSnapshot> {
+        let Some(declared) = self.get(machine) else {
+            return Vec::new();
+        };
+        let prefix = format!("{machine}#");
+        let mut snapshots = Vec::new();
+        for slot in self.instances.keys() {
+            let Some(key) = slot.strip_prefix(&prefix) else {
+                continue;
+            };
+            let Some(state) = self.state_of(machine, key) else {
+                continue;
+            };
+            let (_, since) = self.held(machine, key);
+            let allowed_events = declared
+                .edges_from(state.as_str())
+                .map(|edge| edge.event.to_string())
+                .collect();
+            snapshots.push(InstanceSnapshot {
+                key: key.to_string(),
+                state: state.to_string(),
+                since_ms: since.unwrap_or(0),
+                allowed_events,
+            });
+        }
+        snapshots.sort_by(|a, b| a.key.cmp(&b.key));
+        snapshots
+    }
+
+    /// Force an instance directly into a declared state, bypassing edges and
+    /// guards. Useful for test setup and inspection APIs.
+    pub fn force_state(&self, machine: &str, key: &str, state: &str) -> Result<(), MachineError> {
+        let declared = self
+            .get(machine)
+            .ok_or_else(|| MachineError::NoSuchMachine(machine.to_string()))?;
+        let target = declared
+            .get(state)
+            .ok_or_else(|| MachineError::NoSuchState {
+                machine: machine.to_string(),
+                state: state.to_string(),
+            })?;
+        self.remember(machine, key, &target.name, now_millis());
+        self.saw_state(machine, &target.name);
+        Ok(())
+    }
+
+    /// All guard names known for `machine` (declarative + runtime registered),
+    /// sorted and deduplicated.
+    #[must_use]
+    pub fn guard_names(&self, machine: &str) -> Vec<String> {
+        let mut names = BTreeSet::new();
+        if let Some(declared) = self.get(machine) {
+            for name in declared.guards().keys() {
+                names.insert(name.to_string());
+            }
+        }
+        for (m, name) in self.expr_guards.read().keys() {
+            if m.as_str() == machine {
+                names.insert(name.to_string());
+            }
+        }
+        for (m, name) in self.guards.read().keys() {
+            if m.as_str() == machine {
+                names.insert(name.to_string());
+            }
+        }
+        names.into_iter().collect()
+    }
+
+    /// Summaries of every declared machine, sorted by name.
+    #[must_use]
+    pub fn list_machines(&self) -> Vec<MachineSummary> {
+        let mut instance_counts: FxHashMap<String, usize> = FxHashMap::default();
+        for slot in self.instances.keys() {
+            if let Some((machine, _)) = slot.split_once('#') {
+                *instance_counts.entry(machine.to_string()).or_insert(0) += 1;
+            }
+        }
+
+        let declared_entries: Vec<(LeanString, Arc<Machine>)> = {
+            let guard = self.declared.read();
+            let mut entries: Vec<(LeanString, Arc<Machine>)> = guard
+                .iter()
+                .map(|(k, v)| (k.clone(), Arc::clone(v)))
+                .collect();
+            entries.sort_by(|a, b| a.0.cmp(&b.0));
+            entries
+        };
+
+        declared_entries
+            .into_iter()
+            .map(|(name, machine)| {
+                let name_str = name.to_string();
+                let instance_count = instance_counts.get(&name_str).copied().unwrap_or(0);
+                let guards = self.guard_names(name.as_str());
+                MachineSummary {
+                    name: name_str,
+                    initial: machine.initial().map(|s| s.name.to_string()),
+                    states: machine.states().iter().map(|s| s.name.to_string()).collect(),
+                    instance_count,
+                    guards,
+                }
+            })
+            .collect()
+    }
+
+    /// State and transition coverage report across all declared machines.
+    #[must_use]
+    pub fn coverage(&self) -> MachineCoverage {
+        let seen = self.seen.read();
+        let missing = self.unreached();
+
+        let mut reached_states: Vec<String> = seen
+            .states
+            .iter()
+            .map(|(machine, state)| format!("{machine}.{state}"))
+            .collect();
+        let mut unreached_states: Vec<String> = missing
+            .states
+            .iter()
+            .map(|(machine, state)| format!("{machine}.{state}"))
+            .collect();
+        let mut taken_edges: Vec<String> = seen
+            .edges
+            .iter()
+            .map(|(machine, state, event)| format!("{machine}.{state} --{event}->"))
+            .collect();
+        let mut untaken_edges: Vec<String> = missing
+            .edges
+            .iter()
+            .map(|(machine, state, event)| format!("{machine}.{state} --{event}->"))
+            .collect();
+
+        reached_states.sort_unstable();
+        unreached_states.sort_unstable();
+        taken_edges.sort_unstable();
+        untaken_edges.sort_unstable();
+
+        MachineCoverage {
+            reached_states,
+            unreached_states,
+            taken_edges,
+            untaken_edges,
         }
     }
 
@@ -520,6 +901,124 @@ fn now_millis() -> u64 {
         .map_or(0, |since| {
             u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
         })
+}
+
+const GUARD_CACHE_CAPACITY: usize = 256;
+const GUARD_TEMPLATE_NAME: &str = "guard";
+
+thread_local! {
+    static GUARD_TERA_CACHE: RefCell<FxHashMap<LeanString, tera::Tera>> =
+        RefCell::new(FxHashMap::default());
+}
+
+/// Convert `serde_json::Value` to `tera::Value` directly without going through
+/// serde (which would emit `$serde_json::private::Number` markers when
+/// `serde_json/arbitrary_precision` is unified across the workspace).
+fn json_to_tera(value: &JsonValue) -> tera::Value {
+    match value {
+        JsonValue::Null => tera::Value::none(),
+        JsonValue::Bool(b) => tera::Value::from(*b),
+        JsonValue::Number(n) => n.as_i64().map_or_else(
+            || {
+                n.as_u64().map_or_else(
+                    || n.as_f64().map_or_else(tera::Value::none, tera::Value::from),
+                    tera::Value::from,
+                )
+            },
+            tera::Value::from,
+        ),
+        JsonValue::String(s) => tera::Value::from(s.as_str()),
+        JsonValue::Array(items) => {
+            let converted: Vec<tera::Value> = items.iter().map(json_to_tera).collect();
+            tera::Value::from(converted.as_slice())
+        }
+        JsonValue::Object(fields) => {
+            let mut out = tera::value::Map::new();
+            for (k, v) in fields {
+                out.insert(k.clone().into(), json_to_tera(v));
+            }
+            tera::Value::from(out)
+        }
+    }
+}
+
+fn build_guard_context(key: &str, ctx: Option<&RequestContext>) -> tera::Context {
+    let mut tera_ctx = tera::Context::new();
+    tera_ctx.insert("key", key);
+
+    let Some(req) = ctx else {
+        let empty: FxHashMap<String, String> = FxHashMap::default();
+        tera_ctx.insert("headers", &empty);
+        tera_ctx.insert("query", &empty);
+        tera_ctx.insert("captures", &empty);
+        return tera_ctx;
+    };
+
+    if !req.method.is_empty() {
+        tera_ctx.insert("method", &req.method);
+    }
+    if !req.uri.is_empty() {
+        tera_ctx.insert("uri", &req.uri);
+    }
+    if !req.path.is_empty() {
+        tera_ctx.insert("path", &req.path);
+    }
+    if req
+        .captures
+        .keys()
+        .any(|k| crate::types::repeat_capture_name(k).is_some())
+    {
+        let normalized: FxHashMap<&str, &String> = req
+            .captures
+            .iter()
+            .map(|(k, v)| (crate::types::repeat_capture_name(k).unwrap_or(k), v))
+            .collect();
+        tera_ctx.insert("captures", &normalized);
+    } else {
+        tera_ctx.insert("captures", &req.captures);
+    }
+    tera_ctx.insert("query", &req.query);
+    tera_ctx.insert("headers", &req.headers);
+    if let Some(body) = &req.body {
+        tera_ctx.insert("body", body);
+    }
+    if let Some(body_json) = &req.body_json {
+        tera_ctx.insert_value("body_json", json_to_tera(body_json));
+    }
+    if let Some(vars) = &req.vars {
+        tera_ctx.insert_value("vars", json_to_tera(&JsonValue::Object(vars.clone())));
+    }
+    tera_ctx
+}
+
+fn evaluate_guard_expr(expr: &str, key: &str, ctx: Option<&RequestContext>) -> bool {
+    let tera_ctx = build_guard_context(key, ctx);
+    GUARD_TERA_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if !cache.contains_key(expr) {
+            if cache.len() >= GUARD_CACHE_CAPACITY {
+                cache.clear();
+            }
+            let mut tera = tera::Tera::default();
+            let tpl = format!("{{%- if {expr} -%}}true{{%- else -%}}false{{%- endif -%}}");
+            if let Err(err) = tera.add_raw_template(GUARD_TEMPLATE_NAME, &tpl) {
+                tracing::debug!(expr = %expr, error = %err, "guard expression failed to compile");
+                return false;
+            }
+            cache.insert(LeanString::from(expr), tera);
+        }
+
+        let Some(tera) = cache.get(expr) else {
+            return false;
+        };
+        match tera.render(GUARD_TEMPLATE_NAME, &tera_ctx) {
+            Ok(rendered) => rendered.trim() == "true",
+            Err(err) => {
+                tracing::debug!(expr = %expr, error = %err, "guard expression evaluation failed closed");
+                false
+            }
+        }
+    })
 }
 
 #[cfg(test)]

@@ -332,6 +332,7 @@ async fn test_into_mock_definitions_with_dir() {
             when: None,
             states: None,
             fire: None,
+            on_conflict: None,
             ai: None,
             mcp: None,
         }],
@@ -383,6 +384,7 @@ async fn test_mock_config_missing_match() {
         when: None,
         states: None,
         fire: None,
+        on_conflict: None,
         ai: None,
         mcp: None,
     };
@@ -431,6 +433,7 @@ async fn test_mock_config_missing_return() {
         when: None,
         states: None,
         fire: None,
+        on_conflict: None,
         ai: None,
         mcp: None,
     };
@@ -1886,6 +1889,7 @@ async fn test_body_file_with_config_dir() {
         when: None,
         states: None,
         fire: None,
+        on_conflict: None,
         ai: None,
         mcp: None,
     };
@@ -1938,6 +1942,7 @@ async fn test_body_file_not_found_fallback() {
         when: None,
         states: None,
         fire: None,
+        on_conflict: None,
         ai: None,
         mcp: None,
     };

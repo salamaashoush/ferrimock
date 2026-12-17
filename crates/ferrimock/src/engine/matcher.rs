@@ -332,8 +332,13 @@ impl MockMatcher {
                 } else {
                     None
                 };
-                self.matches_graphql(&entry.mock, req.body, json_ref)
-                    && self.matches_body(&entry.mock, req.body, json_ref)
+                self.matches_graphql_with_query(
+                    &entry.mock,
+                    req.method,
+                    req.query,
+                    req.body,
+                    json_ref,
+                ) && self.matches_body(&entry.mock, req.body, json_ref)
             };
 
             // ---- Tier 1: O(1) exact_line (path?query) and exact_path ----
@@ -1019,6 +1024,91 @@ impl MockMatcher {
             .all(|matcher| matcher.matches(headers))
     }
 
+    /// Find the highest-priority enabled GraphQL mock matching URL, host,
+    /// headers, and (optionally) HTTP method — ignoring GraphQL body/query
+    /// predicates. Used by the serve layer for `graphql-transport-ws` WebSocket
+    /// upgrades, JSON array batching, GET mutation `405` checks, and APQ error
+    /// routing.
+    #[must_use]
+    pub fn find_graphql_endpoint_match(
+        &self,
+        method: Option<&Method>,
+        path: &str,
+        query: Option<&str>,
+        headers: &HeaderMap,
+    ) -> Option<MockMatch> {
+        if !self.registry.is_enabled() {
+            return None;
+        }
+        let snap = self.registry.snapshot();
+        let try_href = snap.has_href_regex_mocks;
+        let raw_host = headers
+            .get(http::header::HOST)
+            .and_then(|v| v.to_str().ok());
+        snap.all_sorted.iter().find_map(|entry| {
+            let mock = &entry.mock;
+            mock.request.graphql_matcher.as_ref()?;
+            if let Some(m) = method
+                && !self.matches_method(mock, m)
+            {
+                return None;
+            }
+            if !matches_host_and_scheme(mock, raw_host, None) {
+                return None;
+            }
+            if !self.matches_url(mock, path, query, try_href.then_some(headers), None) {
+                return None;
+            }
+            if !self.matches_headers(mock, headers) {
+                return None;
+            }
+            Some(MockMatch {
+                mock: Arc::clone(mock),
+                captures: self.extract_url_captures(mock, path),
+            })
+        })
+    }
+
+    /// Extract a GraphQL request JSON envelope from a URL query string
+    /// (`?query=...&operationName=...&variables=...&extensions=...`).
+    #[must_use]
+    pub(crate) fn extract_graphql_from_query(query: Option<&str>) -> Option<serde_json::Value> {
+        let q = query.filter(|s| !s.is_empty())?;
+        let mut map = serde_json::Map::new();
+        for (key, value) in url::form_urlencoded::parse(q.as_bytes()) {
+            match key.as_ref() {
+                "query" => {
+                    map.insert("query".to_string(), serde_json::Value::String(value.into_owned()));
+                }
+                "operationName" if !value.is_empty() => {
+                    map.insert(
+                        "operationName".to_string(),
+                        serde_json::Value::String(value.into_owned()),
+                    );
+                }
+                "variables" if !value.is_empty() => {
+                    if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&value) {
+                        map.insert("variables".to_string(), parsed);
+                    }
+                }
+                "extensions" if !value.is_empty() => {
+                    if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&value) {
+                        map.insert("extensions".to_string(), parsed);
+                    }
+                }
+                _ => {}
+            }
+        }
+        if map.contains_key("query")
+            || map.contains_key("operationName")
+            || map.contains_key("extensions")
+        {
+            Some(serde_json::Value::Object(map))
+        } else {
+            None
+        }
+    }
+
     /// Check if the mock's GraphQL matcher matches the request.
     /// `parsed_json` is the request body parsed once per request (shared).
     pub(crate) fn matches_graphql(
@@ -1027,38 +1117,109 @@ impl MockMatcher {
         body: Option<&[u8]>,
         parsed_json: Option<&serde_json::Value>,
     ) -> bool {
+        self.matches_graphql_with_query(mock, &Method::POST, None, body, parsed_json)
+    }
+
+    /// Check if the mock's GraphQL matcher matches the request, supporting
+    /// POST JSON bodies, GraphQL-over-GET query parameters, AST parsing
+    /// (`ParsedDocument`), and APQ hash resolution via `registry.apq_store()`.
+    #[cfg_attr(not(feature = "graphql"), allow(clippy::unused_self))]
+    pub(crate) fn matches_graphql_with_query(
+        &self,
+        mock: &MockDefinition,
+        method: &Method,
+        query_str: Option<&str>,
+        body: Option<&[u8]>,
+        parsed_json: Option<&serde_json::Value>,
+    ) -> bool {
         // If no GraphQL matcher is specified, match all
         let Some(graphql_matcher) = &mock.request.graphql_matcher else {
             return true;
         };
 
-        // GraphQL requires a JSON body; reuse the shared parse, parsing on demand
-        // only when a caller did not supply it.
-        if body.is_none() {
-            return false;
-        }
+        // Extract the GraphQL envelope from POST JSON body or GET query params.
         let owned;
-        let json = match parsed_json {
-            Some(json) => json,
-            None => match body.and_then(|b| serde_json::from_slice::<serde_json::Value>(b).ok()) {
+        let json = if let Some(json) = parsed_json {
+            json
+        } else {
+            let from_body = body.and_then(|b| serde_json::from_slice::<serde_json::Value>(b).ok());
+            match from_body {
                 Some(j) => {
                     owned = j;
                     &owned
                 }
+                None if *method == Method::GET || body.is_none() => {
+                    let Some(j) = Self::extract_graphql_from_query(query_str) else {
+                        return false;
+                    };
+                    owned = j;
+                    &owned
+                }
                 None => return false,
-            },
+            }
         };
 
-        // Wildcard match - any GraphQL operation
-        if graphql_matcher.match_any {
-            return json.get("query").is_some() || json.get("operationName").is_some();
+        // Support JSON array batches for wildcard GraphQL mocks (e.g. `serve: graphql`).
+        if let Some(items) = json.as_array() {
+            return graphql_matcher.match_any
+                && !items.is_empty()
+                && items.iter().all(|item| {
+                    item.is_object()
+                        && (item.get("query").is_some()
+                            || item.get("operationName").is_some()
+                            || item.get("extensions").is_some())
+                });
         }
 
-        // Check introspection matcher if specified
-        if let Some(introspection_matcher) = &graphql_matcher.introspection_matcher
-            && !self.matches_introspection(introspection_matcher, json)
-        {
+        if !json.is_object() {
             return false;
+        }
+
+        // Resolve Automatic Persisted Queries (APQ) when the `graphql` feature is enabled.
+        let resolved_query: Option<String> = {
+            #[cfg(feature = "graphql")]
+            {
+                match self.registry.apq_store().resolve_json_request(json) {
+                    Ok(q) => q,
+                    Err(_) => return false,
+                }
+            }
+            #[cfg(not(feature = "graphql"))]
+            {
+                json.get("query")
+                    .and_then(serde_json::Value::as_str)
+                    .map(ToString::to_string)
+            }
+        };
+
+        let explicit_op_name = json
+            .get("operationName")
+            .and_then(serde_json::Value::as_str)
+            .filter(|s| !s.is_empty());
+
+        // Wildcard match - any GraphQL operation (including APQ-resolved ones)
+        if graphql_matcher.match_any {
+            return resolved_query.is_some() || explicit_op_name.is_some();
+        }
+
+        #[cfg(feature = "graphql")]
+        let parsed_doc = resolved_query
+            .as_deref()
+            .and_then(|q| crate::graphql::document::ParsedDocument::parse(q).ok());
+
+        // Check introspection matcher if specified
+        if let Some(introspection_matcher) = &graphql_matcher.introspection_matcher {
+            #[cfg(feature = "graphql")]
+            let matched = parsed_doc
+                .as_ref()
+                .is_some_and(|doc| doc.matches_introspection(introspection_matcher, explicit_op_name));
+            #[cfg(not(feature = "graphql"))]
+            let matched = resolved_query.as_deref().is_some_and(|q| {
+                Self::matches_introspection_fallback(introspection_matcher, q)
+            });
+            if !matched {
+                return false;
+            }
         }
 
         // Check operation name if specified. Clients often omit the
@@ -1067,14 +1228,28 @@ impl MockMatcher {
         if graphql_matcher.operation_name.is_some()
             || graphql_matcher.operation_name_regex.is_some()
         {
-            let actual_name = json
-                .get("operationName")
-                .and_then(|v| v.as_str())
+            #[cfg(feature = "graphql")]
+            let actual_name = parsed_doc
+                .as_ref()
+                .and_then(|doc| doc.operation_name(explicit_op_name))
                 .or_else(|| {
-                    json.get("query")
-                        .and_then(|v| v.as_str())
-                        .and_then(Self::operation_name_from_query)
+                    if parsed_doc.is_none() {
+                        explicit_op_name.or_else(|| {
+                            resolved_query
+                                .as_deref()
+                                .and_then(Self::operation_name_from_query)
+                        })
+                    } else {
+                        None
+                    }
                 });
+
+            #[cfg(not(feature = "graphql"))]
+            let actual_name = explicit_op_name.or_else(|| {
+                resolved_query
+                    .as_deref()
+                    .and_then(Self::operation_name_from_query)
+            });
 
             let Some(actual) = actual_name else {
                 return false;
@@ -1093,19 +1268,18 @@ impl MockMatcher {
 
         // Check operation type if specified
         if let Some(expected_type) = graphql_matcher.operation_type {
-            let query = json.get("query").and_then(|v| v.as_str());
+            #[cfg(feature = "graphql")]
+            let detected_type = parsed_doc
+                .as_ref()
+                .and_then(|doc| doc.operation_type(explicit_op_name));
+            #[cfg(not(feature = "graphql"))]
+            let detected_type = resolved_query
+                .as_deref()
+                .and_then(Self::detect_operation_type);
 
-            if let Some(q) = query {
-                let detected_type = Self::detect_operation_type(q);
-                match detected_type {
-                    Some(detected) if detected == expected_type => {
-                        // Type matches, continue
-                    }
-                    _ => return false,
-                }
-            } else {
-                // No query string, can't verify type
-                return false;
+            match detected_type {
+                Some(detected) if detected == expected_type => {}
+                _ => return false,
             }
         }
 
@@ -1126,38 +1300,23 @@ impl MockMatcher {
         true
     }
 
-    /// Match introspection queries
-    #[allow(clippy::unused_self)]
-    fn matches_introspection(
-        &self,
+    /// Fallback introspection check when the `graphql` feature is disabled.
+    #[cfg(not(feature = "graphql"))]
+    fn matches_introspection_fallback(
         matcher: &crate::types::IntrospectionMatcher,
-        json: &serde_json::Value,
+        query: &str,
     ) -> bool {
-        // Get the query string
-        let Some(query) = json.get("query").and_then(|v| v.as_str()) else {
-            return false;
-        };
-
-        // Check if query contains introspection fields
         match matcher {
             crate::types::IntrospectionMatcher::Any => {
-                // Match any introspection query (__schema, __type, __typename)
                 query.contains("__schema")
                     || query.contains("__type")
                     || query.contains("__typename")
             }
-            crate::types::IntrospectionMatcher::Schema => {
-                // Match only __schema queries
-                query.contains("__schema")
-            }
+            crate::types::IntrospectionMatcher::Schema => query.contains("__schema"),
             crate::types::IntrospectionMatcher::Type => {
-                // Match only __type queries (not __typename)
                 query.contains("__type") && !query.contains("__typename")
             }
-            crate::types::IntrospectionMatcher::TypeName => {
-                // Match only __typename queries
-                query.contains("__typename")
-            }
+            crate::types::IntrospectionMatcher::TypeName => query.contains("__typename"),
         }
     }
 
@@ -1176,21 +1335,44 @@ impl MockMatcher {
         Some(current)
     }
 
-    /// Simple operation type detection without full parsing
-    /// Uses string prefix matching for fast detection
-    fn detect_operation_type(query: &str) -> Option<crate::types::GraphQLOperationType> {
-        let trimmed = query.trim();
+    /// Skip leading GraphQL whitespace and `# ...` line comments.
+    fn skip_graphql_leading_trivia(mut s: &str) -> &str {
+        loop {
+            s = s.trim_start();
+            if let Some(rest) = s.strip_prefix('#') {
+                match rest.find('\n') {
+                    Some(idx) => s = rest.get(idx + 1..).unwrap_or(""),
+                    None => return "",
+                }
+            } else {
+                return s;
+            }
+        }
+    }
 
-        // Check for explicit type keywords
-        if trimmed.starts_with("query ") || trimmed.starts_with("query{") {
+    /// Simple operation type detection fallback without full AST parsing.
+    #[cfg(not(feature = "graphql"))]
+    fn detect_operation_type(query: &str) -> Option<crate::types::GraphQLOperationType> {
+        let trimmed = Self::skip_graphql_leading_trivia(query);
+
+        if trimmed.starts_with("query ")
+            || trimmed.starts_with("query{")
+            || trimmed.starts_with("query(")
+        {
             return Some(crate::types::GraphQLOperationType::Query);
         }
 
-        if trimmed.starts_with("mutation ") || trimmed.starts_with("mutation{") {
+        if trimmed.starts_with("mutation ")
+            || trimmed.starts_with("mutation{")
+            || trimmed.starts_with("mutation(")
+        {
             return Some(crate::types::GraphQLOperationType::Mutation);
         }
 
-        if trimmed.starts_with("subscription ") || trimmed.starts_with("subscription{") {
+        if trimmed.starts_with("subscription ")
+            || trimmed.starts_with("subscription{")
+            || trimmed.starts_with("subscription(")
+        {
             return Some(crate::types::GraphQLOperationType::Subscription);
         }
 
@@ -1205,7 +1387,7 @@ impl MockMatcher {
     /// Extract the operation name declared in a GraphQL document
     /// (`query GetUser(...) {` -> `GetUser`). Anonymous operations return None.
     pub fn operation_name_from_query(query: &str) -> Option<&str> {
-        let trimmed = query.trim_start();
+        let trimmed = Self::skip_graphql_leading_trivia(query);
         let rest = trimmed
             .strip_prefix("query")
             .or_else(|| trimmed.strip_prefix("mutation"))

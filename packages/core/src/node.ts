@@ -21,6 +21,8 @@ import {
   type ExplainRequest,
   type InterceptScope,
   type ListedHandler,
+  type MachineCoverageReport,
+  type MachineFireResult,
   type MockCallInfo,
   type Suggestion,
   type UnhandledRequestStrategy,
@@ -55,6 +57,13 @@ export interface SetupServerApi {
   explain(req: ExplainRequest): ExplainReport;
   suggestions(): Suggestion[];
   interceptScope(): InterceptScope;
+  resetMachines(): void;
+  resetChaos(): void;
+  machineState(machine: string, key?: string): string | undefined;
+  machineCan(machine: string, event: string, key?: string): boolean;
+  machineFire(machine: string, event: string, key?: string): MachineFireResult;
+  machineSet(machine: string, key: string, state: string): void;
+  machineCoverage(): MachineCoverageReport;
   boundary<Args extends unknown[], R>(
     callback: (...args: Args) => R
   ): (...args: Args) => R;
@@ -140,6 +149,27 @@ export function setupServer(...handlers: AnyHandler[]): SetupServerApi {
     },
     interceptScope() {
       return interceptor.interceptScope();
+    },
+    resetMachines() {
+      interceptor.resetMachines();
+    },
+    resetChaos() {
+      interceptor.resetChaos();
+    },
+    machineState(machine: string, key?: string) {
+      return interceptor.machineState(machine, key);
+    },
+    machineCan(machine: string, event: string, key?: string) {
+      return interceptor.machineCan(machine, event, key);
+    },
+    machineFire(machine: string, event: string, key?: string) {
+      return interceptor.machineFire(machine, event, key);
+    },
+    machineSet(machine: string, key: string, state: string) {
+      interceptor.machineSet(machine, key, state);
+    },
+    machineCoverage() {
+      return interceptor.machineCoverage();
     },
     boundary(callback) {
       return interceptor.boundary(callback);

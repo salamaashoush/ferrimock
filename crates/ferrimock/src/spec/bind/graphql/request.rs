@@ -22,6 +22,65 @@ pub fn parse_request(body: &[u8]) -> crate::Result<Request> {
     request_from_json(&root)
 }
 
+/// Build a JSON GraphQL request object from a URL query string
+/// (`?query=...&operationName=...&variables=...&extensions=...`).
+pub fn json_from_query_str(query: &str) -> crate::Result<JsonValue> {
+    let mut map = serde_json::Map::new();
+    for (key, value) in url::form_urlencoded::parse(query.as_bytes()) {
+        match key.as_ref() {
+            "query" => {
+                map.insert("query".to_string(), JsonValue::String(value.into_owned()));
+            }
+            "operationName" if !value.is_empty() => {
+                map.insert(
+                    "operationName".to_string(),
+                    JsonValue::String(value.into_owned()),
+                );
+            }
+            "variables" if !value.is_empty() => {
+                let parsed: JsonValue = serde_json::from_str(&value)
+                    .map_err(|e| crate::mp_err!("GraphQL `variables` query param is not valid JSON: {e}"))?;
+                map.insert("variables".to_string(), parsed);
+            }
+            "extensions" if !value.is_empty() => {
+                let parsed: JsonValue = serde_json::from_str(&value)
+                    .map_err(|e| crate::mp_err!("GraphQL `extensions` query param is not valid JSON: {e}"))?;
+                map.insert("extensions".to_string(), parsed);
+            }
+            _ => {}
+        }
+    }
+    Ok(JsonValue::Object(map))
+}
+
+/// Parse a GraphQL GET query string (`?query=...&operationName=...&variables=...`).
+pub fn parse_get_request(query: &str) -> crate::Result<Request> {
+    let root = json_from_query_str(query)?;
+    request_from_json(&root)
+}
+
+/// Resolve Automatic Persisted Queries (`extensions.persistedQuery`) on a
+/// decoded GraphQL request JSON object, returning a copy with `"query"`
+/// populated when resolved from the APQ cache.
+pub fn resolve_apq_json(
+    root: &JsonValue,
+    apq: &crate::graphql::ApqStore,
+) -> Result<JsonValue, crate::graphql::ApqError> {
+    let Some(map) = root.as_object() else {
+        return Ok(root.clone());
+    };
+    let resolved_query = apq.resolve_json_request(root)?;
+    if map.get("query").and_then(JsonValue::as_str).is_some_and(|s| !s.is_empty()) {
+        return Ok(root.clone());
+    }
+    let Some(query) = resolved_query else {
+        return Ok(root.clone());
+    };
+    let mut updated = map.clone();
+    updated.insert("query".to_string(), JsonValue::String(query));
+    Ok(JsonValue::Object(updated))
+}
+
 /// Build a request from an already-decoded body.
 pub fn request_from_json(root: &JsonValue) -> crate::Result<Request> {
     let JsonValue::Object(map) = root else {
