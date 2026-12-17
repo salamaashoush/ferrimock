@@ -591,7 +591,7 @@ impl MockCollectionConfig {
     /// Converts HAR entries to static mocks with exact URL matching.
     /// Use consolidator afterwards for pattern detection and optimization.
     pub async fn from_har(content: &str) -> Result<Self, crate::FerrimockError> {
-        let har = serde_json::from_str(content)?;
+        let har = crate::config::har::parse_har(content)?;
         let loader = HarLoader::new();
         let mocks = loader.convert_har_to_mocks(har).await?;
 

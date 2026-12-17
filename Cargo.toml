@@ -126,7 +126,7 @@ multiple_crate_versions = "allow"
 [workspace.dependencies]
 # Async runtime
 futures = "0.3"
-tokio = { version = "1.54", features = ["full"] }
+tokio = { version = "1", features = ["full"] }
 
 # Web framework
 axum = { version = "0.8", features = ["ws"] }
@@ -232,9 +232,6 @@ async-graphql-parser = "7.2"
 
 # Template engine
 tera = "2.4"
-# Tera 2 moved its dependency-heavy built-ins out of core; json_encode, date,
-# now and get_random are part of the documented mock template surface.
-tera-contrib = { version = "0.3", features = ["json", "date", "rand"] }
 
 # QuickJS scripting (scripting feature): the ferrijs runtime owns the VM,
 # its event loop, the resource limits, the standard globals and the

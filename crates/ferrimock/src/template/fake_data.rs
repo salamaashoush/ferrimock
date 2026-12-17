@@ -45,6 +45,7 @@ fn now_offset(args: &Args, sign: i64) -> Result<Value> {
 
 /// Parse one document argument, naming it in the error the way the caller
 /// spelled it. A closure would monomorphise to a single target type.
+#[cfg(feature = "fake-media")]
 fn parse_arg<T>(key: &str, value: &str) -> Result<T>
 where
     T: std::str::FromStr<Err = String>,
@@ -60,6 +61,7 @@ where
 /// Every argument is optional and an unknown value is an error rather than a
 /// silent fallback: a template that misspells a preset wants to be told, not to
 /// be handed a plain document.
+#[cfg(feature = "fake-media")]
 fn document_from_args(args: &Args) -> Result<crate::fake_data::pdf::Composed> {
     use crate::fake_data::document::{Extras, PdfSpec, fake_pdf_document};
     use crate::fake_data::pdf::{ChartKind, Meta, Rgb};
@@ -681,298 +683,341 @@ fn build_registry() -> HashMap<&'static str, Generator> {
     });
 
     // ========== File Generation (PDF, Images) ==========
-    register("fake_pdf", |args: &Args| -> Result<Value> {
-        let text = args.get("text").and_then(Value::as_str);
-        let pages = args.get("pages").and_then(Value::as_u64).map(|v| v as u32);
-        Ok(Value::from(crate::fake_data::files::fake_pdf(text, pages)))
-    });
+    #[cfg(feature = "fake-media")]
+    {
+        register("fake_pdf", |args: &Args| -> Result<Value> {
+            let text = args.get("text").and_then(Value::as_str);
+            let pages = args.get("pages").and_then(Value::as_u64).map(|v| v as u32);
+            Ok(Value::from(crate::fake_data::files::fake_pdf(text, pages)))
+        });
 
-    register("fake_png", |args: &Args| -> Result<Value> {
-        let width = args.get("width").and_then(Value::as_u64).map(|v| v as u32);
-        let height = args.get("height").and_then(Value::as_u64).map(|v| v as u32);
-        let color = args.get("color").and_then(Value::as_str);
-        Ok(Value::from(crate::fake_data::files::fake_png(
-            width, height, color,
-        )))
-    });
+        register("fake_png", |args: &Args| -> Result<Value> {
+            let width = args.get("width").and_then(Value::as_u64).map(|v| v as u32);
+            let height = args.get("height").and_then(Value::as_u64).map(|v| v as u32);
+            let color = args.get("color").and_then(Value::as_str);
+            Ok(Value::from(crate::fake_data::files::fake_png(
+                width, height, color,
+            )))
+        });
 
-    register("fake_jpeg", |args: &Args| -> Result<Value> {
-        let width = args.get("width").and_then(Value::as_u64).map(|v| v as u32);
-        let height = args.get("height").and_then(Value::as_u64).map(|v| v as u32);
-        let color = args.get("color").and_then(Value::as_str);
-        let quality = args.get("quality").and_then(Value::as_u64).map(|v| v as u8);
-        Ok(Value::from(crate::fake_data::files::fake_jpeg(
-            width, height, color, quality,
-        )))
-    });
+        register("fake_jpeg", |args: &Args| -> Result<Value> {
+            let width = args.get("width").and_then(Value::as_u64).map(|v| v as u32);
+            let height = args.get("height").and_then(Value::as_u64).map(|v| v as u32);
+            let color = args.get("color").and_then(Value::as_str);
+            let quality = args.get("quality").and_then(Value::as_u64).map(|v| v as u8);
+            Ok(Value::from(crate::fake_data::files::fake_jpeg(
+                width, height, color, quality,
+            )))
+        });
 
-    register("fake_pdf_data_uri", |args: &Args| -> Result<Value> {
-        let text = args.get("text").and_then(Value::as_str);
-        let pages = args.get("pages").and_then(Value::as_u64).map(|v| v as u32);
-        Ok(Value::from(crate::fake_data::files::fake_pdf_data_uri(
-            text, pages,
-        )))
-    });
+        register("fake_pdf_data_uri", |args: &Args| -> Result<Value> {
+            let text = args.get("text").and_then(Value::as_str);
+            let pages = args.get("pages").and_then(Value::as_u64).map(|v| v as u32);
+            Ok(Value::from(crate::fake_data::files::fake_pdf_data_uri(
+                text, pages,
+            )))
+        });
 
-    register("fake_png_data_uri", |args: &Args| -> Result<Value> {
-        let width = args.get("width").and_then(Value::as_u64).map(|v| v as u32);
-        let height = args.get("height").and_then(Value::as_u64).map(|v| v as u32);
-        let color = args.get("color").and_then(Value::as_str);
-        Ok(Value::from(crate::fake_data::files::fake_png_data_uri(
-            width, height, color,
-        )))
-    });
+        register("fake_png_data_uri", |args: &Args| -> Result<Value> {
+            let width = args.get("width").and_then(Value::as_u64).map(|v| v as u32);
+            let height = args.get("height").and_then(Value::as_u64).map(|v| v as u32);
+            let color = args.get("color").and_then(Value::as_str);
+            Ok(Value::from(crate::fake_data::files::fake_png_data_uri(
+                width, height, color,
+            )))
+        });
 
-    register("fake_jpeg_data_uri", |args: &Args| -> Result<Value> {
-        let width = args.get("width").and_then(Value::as_u64).map(|v| v as u32);
-        let height = args.get("height").and_then(Value::as_u64).map(|v| v as u32);
-        let color = args.get("color").and_then(Value::as_str);
-        let quality = args.get("quality").and_then(Value::as_u64).map(|v| v as u8);
-        Ok(Value::from(crate::fake_data::files::fake_jpeg_data_uri(
-            width, height, color, quality,
-        )))
-    });
+        register("fake_jpeg_data_uri", |args: &Args| -> Result<Value> {
+            let width = args.get("width").and_then(Value::as_u64).map(|v| v as u32);
+            let height = args.get("height").and_then(Value::as_u64).map(|v| v as u32);
+            let color = args.get("color").and_then(Value::as_str);
+            let quality = args.get("quality").and_then(Value::as_u64).map(|v| v as u8);
+            Ok(Value::from(crate::fake_data::files::fake_jpeg_data_uri(
+                width, height, color, quality,
+            )))
+        });
 
-    register("fake_image_with_text", |args: &Args| -> Result<Value> {
-        let text = args.get("text").and_then(Value::as_str);
-        let width = args.get("width").and_then(Value::as_u64).map(|v| v as u32);
-        let height = args.get("height").and_then(Value::as_u64).map(|v| v as u32);
-        let bg_color = args.get("bg_color").and_then(Value::as_str);
-        let text_color = args.get("text_color").and_then(Value::as_str);
-        let font_size = args
-            .get("font_size")
-            .and_then(Value::as_f64)
-            .map(|v| v as f32);
-        Ok(Value::from(crate::fake_data::files::fake_image_with_text(
-            text, width, height, bg_color, text_color, font_size,
-        )))
-    });
+        register("fake_image_with_text", |args: &Args| -> Result<Value> {
+            let text = args.get("text").and_then(Value::as_str);
+            let width = args.get("width").and_then(Value::as_u64).map(|v| v as u32);
+            let height = args.get("height").and_then(Value::as_u64).map(|v| v as u32);
+            let bg_color = args.get("bg_color").and_then(Value::as_str);
+            let text_color = args.get("text_color").and_then(Value::as_str);
+            let font_size = args
+                .get("font_size")
+                .and_then(Value::as_f64)
+                .map(|v| v as f32);
+            Ok(Value::from(crate::fake_data::files::fake_image_with_text(
+                text, width, height, bg_color, text_color, font_size,
+            )))
+        });
 
-    register("fake_image_gradient", |args: &Args| -> Result<Value> {
-        let width = args.get("width").and_then(Value::as_u64).map(|v| v as u32);
-        let height = args.get("height").and_then(Value::as_u64).map(|v| v as u32);
-        let start_color = args.get("start_color").and_then(Value::as_str);
-        let end_color = args.get("end_color").and_then(Value::as_str);
-        let direction = args.get("direction").and_then(Value::as_str);
-        Ok(Value::from(crate::fake_data::files::fake_image_gradient(
-            width,
-            height,
-            start_color,
-            end_color,
-            direction,
-        )))
-    });
+        register("fake_image_gradient", |args: &Args| -> Result<Value> {
+            let width = args.get("width").and_then(Value::as_u64).map(|v| v as u32);
+            let height = args.get("height").and_then(Value::as_u64).map(|v| v as u32);
+            let start_color = args.get("start_color").and_then(Value::as_str);
+            let end_color = args.get("end_color").and_then(Value::as_str);
+            let direction = args.get("direction").and_then(Value::as_str);
+            Ok(Value::from(crate::fake_data::files::fake_image_gradient(
+                width,
+                height,
+                start_color,
+                end_color,
+                direction,
+            )))
+        });
 
-    // ---- Structured imagery ----
-    register("fake_image_plasma", |args: &Args| -> Result<Value> {
-        let width = args.get("width").and_then(Value::as_u64).map(|v| v as u32);
-        let height = args.get("height").and_then(Value::as_u64).map(|v| v as u32);
-        let octaves = args
-            .get("octaves")
-            .and_then(Value::as_u64)
-            .map(|v| v as u32);
-        let palette = args.get("color").and_then(Value::as_str);
-        Ok(Value::from(crate::fake_data::files::fake_image_plasma(
-            width, height, octaves, palette,
-        )))
-    });
+        // ---- Structured imagery ----
+        register("fake_image_plasma", |args: &Args| -> Result<Value> {
+            let width = args.get("width").and_then(Value::as_u64).map(|v| v as u32);
+            let height = args.get("height").and_then(Value::as_u64).map(|v| v as u32);
+            let octaves = args
+                .get("octaves")
+                .and_then(Value::as_u64)
+                .map(|v| v as u32);
+            let palette = args.get("color").and_then(Value::as_str);
+            Ok(Value::from(crate::fake_data::files::fake_image_plasma(
+                width, height, octaves, palette,
+            )))
+        });
 
-    register("fake_image_mesh", |args: &Args| -> Result<Value> {
-        let width = args.get("width").and_then(Value::as_u64).map(|v| v as u32);
-        let height = args.get("height").and_then(Value::as_u64).map(|v| v as u32);
-        Ok(Value::from(crate::fake_data::files::fake_image_mesh(
-            width, height,
-        )))
-    });
+        register("fake_image_mesh", |args: &Args| -> Result<Value> {
+            let width = args.get("width").and_then(Value::as_u64).map(|v| v as u32);
+            let height = args.get("height").and_then(Value::as_u64).map(|v| v as u32);
+            Ok(Value::from(crate::fake_data::files::fake_image_mesh(
+                width, height,
+            )))
+        });
 
-    register("fake_image_photo", |args: &Args| -> Result<Value> {
-        let width = args.get("width").and_then(Value::as_u64).map(|v| v as u32);
-        let height = args.get("height").and_then(Value::as_u64).map(|v| v as u32);
-        Ok(Value::from(crate::fake_data::files::fake_image_photo(
-            width, height,
-        )))
-    });
+        register("fake_image_photo", |args: &Args| -> Result<Value> {
+            let width = args.get("width").and_then(Value::as_u64).map(|v| v as u32);
+            let height = args.get("height").and_then(Value::as_u64).map(|v| v as u32);
+            Ok(Value::from(crate::fake_data::files::fake_image_photo(
+                width, height,
+            )))
+        });
 
-    register("fake_image_scan", |args: &Args| -> Result<Value> {
-        let width = args.get("width").and_then(Value::as_u64).map(|v| v as u32);
-        let height = args.get("height").and_then(Value::as_u64).map(|v| v as u32);
-        let lines = args.get("lines").and_then(Value::as_u64).map(|v| v as u32);
-        Ok(Value::from(crate::fake_data::files::fake_image_scan(
-            width, height, lines,
-        )))
-    });
+        register("fake_image_scan", |args: &Args| -> Result<Value> {
+            let width = args.get("width").and_then(Value::as_u64).map(|v| v as u32);
+            let height = args.get("height").and_then(Value::as_u64).map(|v| v as u32);
+            let lines = args.get("lines").and_then(Value::as_u64).map(|v| v as u32);
+            Ok(Value::from(crate::fake_data::files::fake_image_scan(
+                width, height, lines,
+            )))
+        });
 
-    register("fake_image_chart", |args: &Args| -> Result<Value> {
-        let width = args.get("width").and_then(Value::as_u64).map(|v| v as u32);
-        let height = args.get("height").and_then(Value::as_u64).map(|v| v as u32);
-        let kind = args.get("kind").and_then(Value::as_str);
-        let points = args.get("points").and_then(Value::as_u64).map(|v| v as u32);
-        let color = args.get("color").and_then(Value::as_str);
-        Ok(Value::from(crate::fake_data::files::fake_image_chart(
-            width, height, kind, points, color,
-        )))
-    });
+        register("fake_image_chart", |args: &Args| -> Result<Value> {
+            let width = args.get("width").and_then(Value::as_u64).map(|v| v as u32);
+            let height = args.get("height").and_then(Value::as_u64).map(|v| v as u32);
+            let kind = args.get("kind").and_then(Value::as_str);
+            let points = args.get("points").and_then(Value::as_u64).map(|v| v as u32);
+            let color = args.get("color").and_then(Value::as_str);
+            Ok(Value::from(crate::fake_data::files::fake_image_chart(
+                width, height, kind, points, color,
+            )))
+        });
 
-    register("fake_image_qr", |args: &Args| -> Result<Value> {
-        let size = args.get("size").and_then(Value::as_u64).map(|v| v as u32);
-        let modules = args
-            .get("modules")
-            .and_then(Value::as_u64)
-            .map(|v| v as u32);
-        Ok(Value::from(crate::fake_data::files::fake_image_qr(
-            size, modules,
-        )))
-    });
+        register("fake_image_qr", |args: &Args| -> Result<Value> {
+            let size = args.get("size").and_then(Value::as_u64).map(|v| v as u32);
+            let modules = args
+                .get("modules")
+                .and_then(Value::as_u64)
+                .map(|v| v as u32);
+            Ok(Value::from(crate::fake_data::files::fake_image_qr(
+                size, modules,
+            )))
+        });
 
-    register("fake_image_barcode", |args: &Args| -> Result<Value> {
-        let width = args.get("width").and_then(Value::as_u64).map(|v| v as u32);
-        let height = args.get("height").and_then(Value::as_u64).map(|v| v as u32);
-        let digits = args.get("digits").and_then(Value::as_u64).map(|v| v as u32);
-        Ok(Value::from(crate::fake_data::files::fake_image_barcode(
-            width, height, digits,
-        )))
-    });
+        register("fake_image_barcode", |args: &Args| -> Result<Value> {
+            let width = args.get("width").and_then(Value::as_u64).map(|v| v as u32);
+            let height = args.get("height").and_then(Value::as_u64).map(|v| v as u32);
+            let digits = args.get("digits").and_then(Value::as_u64).map(|v| v as u32);
+            Ok(Value::from(crate::fake_data::files::fake_image_barcode(
+                width, height, digits,
+            )))
+        });
 
-    register("fake_image_identicon", |args: &Args| -> Result<Value> {
-        let seed = args.get("seed").and_then(Value::as_str);
-        let size = args.get("size").and_then(Value::as_u64).map(|v| v as u32);
-        let cells = args.get("cells").and_then(Value::as_u64).map(|v| v as u32);
-        Ok(Value::from(crate::fake_data::files::fake_image_identicon(
-            seed, size, cells,
-        )))
-    });
+        register("fake_image_identicon", |args: &Args| -> Result<Value> {
+            let seed = args.get("seed").and_then(Value::as_str);
+            let size = args.get("size").and_then(Value::as_u64).map(|v| v as u32);
+            let cells = args.get("cells").and_then(Value::as_u64).map(|v| v as u32);
+            Ok(Value::from(crate::fake_data::files::fake_image_identicon(
+                seed, size, cells,
+            )))
+        });
 
-    register("fake_image_screenshot", |args: &Args| -> Result<Value> {
-        let width = args.get("width").and_then(Value::as_u64).map(|v| v as u32);
-        let height = args.get("height").and_then(Value::as_u64).map(|v| v as u32);
-        let dark = args.get("dark").and_then(Value::as_bool);
-        Ok(Value::from(crate::fake_data::files::fake_image_screenshot(
-            width, height, dark,
-        )))
-    });
+        register("fake_image_screenshot", |args: &Args| -> Result<Value> {
+            let width = args.get("width").and_then(Value::as_u64).map(|v| v as u32);
+            let height = args.get("height").and_then(Value::as_u64).map(|v| v as u32);
+            let dark = args.get("dark").and_then(Value::as_bool);
+            Ok(Value::from(crate::fake_data::files::fake_image_screenshot(
+                width, height, dark,
+            )))
+        });
 
-    register("fake_image_heatmap", |args: &Args| -> Result<Value> {
-        let width = args.get("width").and_then(Value::as_u64).map(|v| v as u32);
-        let height = args.get("height").and_then(Value::as_u64).map(|v| v as u32);
-        let columns = args
-            .get("columns")
-            .and_then(Value::as_u64)
-            .map(|v| v as u32);
-        let rows = args.get("rows").and_then(Value::as_u64).map(|v| v as u32);
-        Ok(Value::from(crate::fake_data::files::fake_image_heatmap(
-            width, height, columns, rows,
-        )))
-    });
+        register("fake_image_heatmap", |args: &Args| -> Result<Value> {
+            let width = args.get("width").and_then(Value::as_u64).map(|v| v as u32);
+            let height = args.get("height").and_then(Value::as_u64).map(|v| v as u32);
+            let columns = args
+                .get("columns")
+                .and_then(Value::as_u64)
+                .map(|v| v as u32);
+            let rows = args.get("rows").and_then(Value::as_u64).map(|v| v as u32);
+            Ok(Value::from(crate::fake_data::files::fake_image_heatmap(
+                width, height, columns, rows,
+            )))
+        });
 
-    register("fake_image_waveform", |args: &Args| -> Result<Value> {
-        let width = args.get("width").and_then(Value::as_u64).map(|v| v as u32);
-        let height = args.get("height").and_then(Value::as_u64).map(|v| v as u32);
-        let color = args.get("color").and_then(Value::as_str);
-        Ok(Value::from(crate::fake_data::files::fake_image_waveform(
-            width, height, color,
-        )))
-    });
+        register("fake_image_waveform", |args: &Args| -> Result<Value> {
+            let width = args.get("width").and_then(Value::as_u64).map(|v| v as u32);
+            let height = args.get("height").and_then(Value::as_u64).map(|v| v as u32);
+            let color = args.get("color").and_then(Value::as_str);
+            Ok(Value::from(crate::fake_data::files::fake_image_waveform(
+                width, height, color,
+            )))
+        });
 
-    register("fake_image_map", |args: &Args| -> Result<Value> {
-        let width = args.get("width").and_then(Value::as_u64).map(|v| v as u32);
-        let height = args.get("height").and_then(Value::as_u64).map(|v| v as u32);
-        Ok(Value::from(crate::fake_data::files::fake_image_map(
-            width, height,
-        )))
-    });
+        register("fake_image_map", |args: &Args| -> Result<Value> {
+            let width = args.get("width").and_then(Value::as_u64).map(|v| v as u32);
+            let height = args.get("height").and_then(Value::as_u64).map(|v| v as u32);
+            Ok(Value::from(crate::fake_data::files::fake_image_map(
+                width, height,
+            )))
+        });
 
-    register("fake_image_blueprint", |args: &Args| -> Result<Value> {
-        let width = args.get("width").and_then(Value::as_u64).map(|v| v as u32);
-        let height = args.get("height").and_then(Value::as_u64).map(|v| v as u32);
-        Ok(Value::from(crate::fake_data::files::fake_image_blueprint(
-            width, height,
-        )))
-    });
+        register("fake_image_blueprint", |args: &Args| -> Result<Value> {
+            let width = args.get("width").and_then(Value::as_u64).map(|v| v as u32);
+            let height = args.get("height").and_then(Value::as_u64).map(|v| v as u32);
+            Ok(Value::from(crate::fake_data::files::fake_image_blueprint(
+                width, height,
+            )))
+        });
 
-    // ---- Stock documents ----
-    // The whole `PdfSpec` behind one function, so a template can ask for an
-    // invoice without reaching for the CLI.
-    register("fake_document", |args: &Args| -> Result<Value> {
-        Ok(Value::from(document_from_args(args)?.base64))
-    });
+        // ---- Stock documents ----
+        // The whole `PdfSpec` behind one function, so a template can ask for an
+        // invoice without reaching for the CLI.
+        register("fake_document", |args: &Args| -> Result<Value> {
+            Ok(Value::from(document_from_args(args)?.base64))
+        });
 
-    register("fake_document_data_uri", |args: &Args| -> Result<Value> {
-        let composed = document_from_args(args)?;
-        Ok(Value::from(format!(
-            "data:application/pdf;base64,{}",
-            composed.base64
-        )))
-    });
+        register("fake_document_data_uri", |args: &Args| -> Result<Value> {
+            let composed = document_from_args(args)?;
+            Ok(Value::from(format!(
+                "data:application/pdf;base64,{}",
+                composed.base64
+            )))
+        });
 
-    register("fake_image_checkerboard", |args: &Args| -> Result<Value> {
-        let width = args.get("width").and_then(Value::as_u64).map(|v| v as u32);
-        let height = args.get("height").and_then(Value::as_u64).map(|v| v as u32);
-        let color1 = args.get("color1").and_then(Value::as_str);
-        let color2 = args.get("color2").and_then(Value::as_str);
-        let square_size = args
-            .get("square_size")
-            .and_then(Value::as_u64)
-            .map(|v| v as u32);
-        Ok(Value::from(
-            crate::fake_data::files::fake_image_checkerboard(
+        register("fake_image_checkerboard", |args: &Args| -> Result<Value> {
+            let width = args.get("width").and_then(Value::as_u64).map(|v| v as u32);
+            let height = args.get("height").and_then(Value::as_u64).map(|v| v as u32);
+            let color1 = args.get("color1").and_then(Value::as_str);
+            let color2 = args.get("color2").and_then(Value::as_str);
+            let square_size = args
+                .get("square_size")
+                .and_then(Value::as_u64)
+                .map(|v| v as u32);
+            Ok(Value::from(
+                crate::fake_data::files::fake_image_checkerboard(
+                    width,
+                    height,
+                    color1,
+                    color2,
+                    square_size,
+                ),
+            ))
+        });
+
+        register("fake_image_noise", |args: &Args| -> Result<Value> {
+            let width = args.get("width").and_then(Value::as_u64).map(|v| v as u32);
+            let height = args.get("height").and_then(Value::as_u64).map(|v| v as u32);
+            let colored = args.get("colored").and_then(Value::as_bool);
+            Ok(Value::from(crate::fake_data::files::fake_image_noise(
+                width, height, colored,
+            )))
+        });
+
+        register("fake_image_stripes", |args: &Args| -> Result<Value> {
+            let width = args.get("width").and_then(Value::as_u64).map(|v| v as u32);
+            let height = args.get("height").and_then(Value::as_u64).map(|v| v as u32);
+            let color1 = args.get("color1").and_then(Value::as_str);
+            let color2 = args.get("color2").and_then(Value::as_str);
+            let stripe_width = args
+                .get("stripe_width")
+                .and_then(Value::as_u64)
+                .map(|v| v as u32);
+            let direction = args.get("direction").and_then(Value::as_str);
+            Ok(Value::from(crate::fake_data::files::fake_image_stripes(
                 width,
                 height,
                 color1,
                 color2,
-                square_size,
-            ),
-        ))
-    });
+                stripe_width,
+                direction,
+            )))
+        });
 
-    register("fake_image_noise", |args: &Args| -> Result<Value> {
-        let width = args.get("width").and_then(Value::as_u64).map(|v| v as u32);
-        let height = args.get("height").and_then(Value::as_u64).map(|v| v as u32);
-        let colored = args.get("colored").and_then(Value::as_bool);
-        Ok(Value::from(crate::fake_data::files::fake_image_noise(
-            width, height, colored,
-        )))
-    });
+        register("fake_placeholder", |args: &Args| -> Result<Value> {
+            let width = args.get("width").and_then(Value::as_u64).map(|v| v as u32);
+            let height = args.get("height").and_then(Value::as_u64).map(|v| v as u32);
+            let text = args.get("text").and_then(Value::as_str);
+            let bg_color = args.get("bg_color").and_then(Value::as_str);
+            let text_color = args.get("text_color").and_then(Value::as_str);
+            Ok(Value::from(crate::fake_data::files::fake_placeholder(
+                width, height, text, bg_color, text_color,
+            )))
+        });
 
-    register("fake_image_stripes", |args: &Args| -> Result<Value> {
-        let width = args.get("width").and_then(Value::as_u64).map(|v| v as u32);
-        let height = args.get("height").and_then(Value::as_u64).map(|v| v as u32);
-        let color1 = args.get("color1").and_then(Value::as_str);
-        let color2 = args.get("color2").and_then(Value::as_str);
-        let stripe_width = args
-            .get("stripe_width")
-            .and_then(Value::as_u64)
-            .map(|v| v as u32);
-        let direction = args.get("direction").and_then(Value::as_str);
-        Ok(Value::from(crate::fake_data::files::fake_image_stripes(
-            width,
-            height,
-            color1,
-            color2,
-            stripe_width,
-            direction,
-        )))
-    });
+        register("fake_avatar", |args: &Args| -> Result<Value> {
+            let initials = args.get("initials").and_then(Value::as_str);
+            let size = args.get("size").and_then(Value::as_u64).map(|v| v as u32);
+            let bg_color = args.get("bg_color").and_then(Value::as_str);
+            let text_color = args.get("text_color").and_then(Value::as_str);
+            Ok(Value::from(crate::fake_data::files::fake_avatar(
+                initials, size, bg_color, text_color,
+            )))
+        });
+    }
 
-    register("fake_placeholder", |args: &Args| -> Result<Value> {
-        let width = args.get("width").and_then(Value::as_u64).map(|v| v as u32);
-        let height = args.get("height").and_then(Value::as_u64).map(|v| v as u32);
-        let text = args.get("text").and_then(Value::as_str);
-        let bg_color = args.get("bg_color").and_then(Value::as_str);
-        let text_color = args.get("text_color").and_then(Value::as_str);
-        Ok(Value::from(crate::fake_data::files::fake_placeholder(
-            width, height, text, bg_color, text_color,
-        )))
-    });
+    // Minimal valid PNG/JPEG/PDF fallbacks when `fake-media` is disabled so
+    // consolidated templates calling `fake_*_data_uri()` still validate and
+    // render valid binary/data-URI payloads without pulling `image`/`lopdf`.
+    #[cfg(not(feature = "fake-media"))]
+    {
+        const MINIMAL_PNG_B64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
+        const MINIMAL_JPEG_B64: &str = "/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA=";
+        const MINIMAL_PDF_BYTES: &[u8] = b"%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Count 1/Kids[3 0 R]>>endobj\n3 0 obj<</Type/Page/MediaBox[0 0 612 792]/Parent 2 0 R>>endobj\nxref\n0 4\n0000000000 65535 f \n0000000009 00000 n \n0000000052 00000 n \n0000000101 00000 n \ntrailer<</Size 4/Root 1 0 R>>\nstartxref\n169\n%%EOF\n";
 
-    register("fake_avatar", |args: &Args| -> Result<Value> {
-        let initials = args.get("initials").and_then(Value::as_str);
-        let size = args.get("size").and_then(Value::as_u64).map(|v| v as u32);
-        let bg_color = args.get("bg_color").and_then(Value::as_str);
-        let text_color = args.get("text_color").and_then(Value::as_str);
-        Ok(Value::from(crate::fake_data::files::fake_avatar(
-            initials, size, bg_color, text_color,
-        )))
-    });
+        register("fake_png", |_: &Args| -> Result<Value> {
+            Ok(Value::from(MINIMAL_PNG_B64))
+        });
+        register("fake_png_data_uri", |_: &Args| -> Result<Value> {
+            Ok(Value::from(format!(
+                "data:image/png;base64,{MINIMAL_PNG_B64}"
+            )))
+        });
+        register("fake_jpeg", |_: &Args| -> Result<Value> {
+            Ok(Value::from(MINIMAL_JPEG_B64))
+        });
+        register("fake_jpeg_data_uri", |_: &Args| -> Result<Value> {
+            Ok(Value::from(format!(
+                "data:image/jpeg;base64,{MINIMAL_JPEG_B64}"
+            )))
+        });
+        register("fake_pdf", |_: &Args| -> Result<Value> {
+            use base64::Engine as _;
+            Ok(Value::from(
+                base64::engine::general_purpose::STANDARD.encode(MINIMAL_PDF_BYTES),
+            ))
+        });
+        register("fake_pdf_data_uri", |_: &Args| -> Result<Value> {
+            use base64::Engine as _;
+            Ok(Value::from(format!(
+                "data:application/pdf;base64,{}",
+                base64::engine::general_purpose::STANDARD.encode(MINIMAL_PDF_BYTES)
+            )))
+        });
+    }
 
     // ========== Date Arithmetic ==========
 

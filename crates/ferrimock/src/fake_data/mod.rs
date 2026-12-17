@@ -32,13 +32,16 @@ pub mod company;
 pub mod contact;
 pub mod datetime;
 pub mod distribution;
+#[cfg(feature = "fake-media")]
 pub mod document;
+#[cfg(feature = "fake-media")]
 pub mod files;
 pub mod finance;
 pub mod identifiers;
 pub mod identity;
 pub mod internet;
 pub mod location;
+#[cfg(feature = "fake-media")]
 pub mod pdf;
 pub mod place;
 pub mod prose;
@@ -50,7 +53,9 @@ pub mod web;
 pub use company::*;
 pub use contact::*;
 pub use datetime::*;
+#[cfg(feature = "fake-media")]
 pub use document::{Extras as PdfExtras, PdfPreset, PdfSpec, fake_pdf_document};
+#[cfg(feature = "fake-media")]
 pub use files::*;
 pub use finance::*;
 pub use identifiers::*;

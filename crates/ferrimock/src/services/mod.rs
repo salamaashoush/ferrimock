@@ -39,7 +39,9 @@ pub mod convert;
 pub mod create;
 pub mod export;
 pub mod fake_data;
+#[cfg(feature = "fake-media")]
 pub mod fake_image;
+#[cfg(feature = "fake-media")]
 pub mod fake_pdf;
 pub mod format;
 pub mod list;

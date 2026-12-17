@@ -1,21 +1,18 @@
 //! Plugging a trained model into consolidation.
 //!
 //! A model reaches the engine the same way any other domain knowledge does: as a
-//! [`ConsolidationProfile`]. It answers `classify_field` and declines everything
-//! else, so it composes with a hand-written profile through
+//! [`ConsolidationProfile`]. It answers `fallback_classify_field` and declines
+//! everything else, so it composes with a hand-written profile through
 //! [`ferrimock::profile::CompositeProfile`] -- hand-written rules first, the
-//! model behind them.
+//! built-in detector second, and the model only on the residual.
 //!
 //! ## Only the residual
 //!
-//! The model is not asked about fields the built-in detector already places.
-//! Two reasons, and the second is the important one.
-//!
 //! The detector is a regex away from certain on a UUID, and no model improves on
-//! that. But `classify_field` is consulted *before* the detector, so answering
-//! everything would mean overriding it everywhere -- including where it is
-//! right. Declining unless the detector would have said `RandomString` keeps the
-//! model to the ground the detector conceded, which is the ground it was trained
+//! that. By implementing [`ConsolidationProfile::fallback_classify_field`]
+//! instead of `classify_field`, `TypeDetector` only consults the model when the
+//! built-in detector falls through to `RandomString` -- avoiding double
+//! classification while keeping the model strictly on the ground it was trained
 //! to cover.
 
 // A classifier answering `name()` with a literal reads as needlessly bound
@@ -25,13 +22,12 @@
 
 use crate::{Classifier, label::FieldLabel};
 use ferrimock::profile::ConsolidationProfile;
-use ferrimock::type_detector::{FieldType, TypeDetector};
+use ferrimock::type_detector::FieldType;
 use serde_json::Value as JsonValue;
 
 /// A trained classifier, as a profile.
 pub struct LearnedProfile<C: Classifier> {
     classifier: C,
-    detector: TypeDetector,
     minimum_confidence: f64,
     name: String,
 }
@@ -49,7 +45,6 @@ impl<C: Classifier> LearnedProfile<C> {
         let name = format!("learned:{}", classifier.name());
         Self {
             classifier,
-            detector: TypeDetector::new(),
             minimum_confidence: Self::DEFAULT_MINIMUM_CONFIDENCE,
             name,
         }
@@ -60,12 +55,6 @@ impl<C: Classifier> LearnedProfile<C> {
         self.minimum_confidence = minimum;
         self
     }
-
-    /// Whether the built-in detector already has an answer worth keeping.
-    fn detector_placed_it(&self, field: &str, values: &[&JsonValue]) -> bool {
-        let (field_type, _) = self.detector.detect_type(field, values);
-        !matches!(field_type, FieldType::RandomString)
-    }
 }
 
 impl<C: Classifier + Send + Sync> ConsolidationProfile for LearnedProfile<C> {
@@ -73,8 +62,12 @@ impl<C: Classifier + Send + Sync> ConsolidationProfile for LearnedProfile<C> {
         &self.name
     }
 
-    fn classify_field(&self, field: &str, values: &[&JsonValue]) -> Option<(FieldType, f64)> {
-        if values.is_empty() || self.detector_placed_it(field, values) {
+    fn fallback_classify_field(
+        &self,
+        field: &str,
+        values: &[&JsonValue],
+    ) -> Option<(FieldType, f64)> {
+        if values.is_empty() {
             return None;
         }
 
@@ -105,6 +98,8 @@ impl<C: Classifier + Send + Sync> ConsolidationProfile for LearnedProfile<C> {
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
+    use ferrimock::type_detector::TypeDetector;
+    use std::sync::Arc;
 
     struct Fixed(FieldLabel, f64);
     impl Classifier for Fixed {
@@ -124,12 +119,16 @@ mod tests {
 
     #[test]
     fn the_model_is_not_asked_about_fields_the_detector_places() {
-        let profile = LearnedProfile::new(Fixed(FieldLabel::PhoneNumber, 0.99));
+        let profile = Arc::new(LearnedProfile::new(Fixed(FieldLabel::PhoneNumber, 0.99)));
         let owned = values(&["a@b.com", "c@d.org"]);
         let refs: Vec<&JsonValue> = owned.iter().collect();
 
-        assert!(
-            profile.classify_field("email", &refs).is_none(),
+        assert!(profile.classify_field("email", &refs).is_none());
+        let detector = TypeDetector::with_profile(profile);
+        let (detected, _) = detector.detect_type("email", &refs);
+        assert_eq!(
+            detected,
+            FieldType::Email,
             "the detector already knows an email; overriding it is how a model \
              makes things worse"
         );
@@ -137,14 +136,16 @@ mod tests {
 
     #[test]
     fn the_model_answers_where_the_detector_gave_up() {
-        let profile = LearnedProfile::new(Fixed(FieldLabel::Token, 0.9));
+        let profile = Arc::new(LearnedProfile::new(Fixed(FieldLabel::Token, 0.9)));
         let owned = values(&["zx8k2", "pq4m9", "tt7b1"]);
         let refs: Vec<&JsonValue> = owned.iter().collect();
 
         assert_eq!(
-            profile.classify_field("blob", &refs),
+            profile.fallback_classify_field("blob", &refs),
             Some((FieldType::Token, 0.9))
         );
+        let detector = TypeDetector::with_profile(profile);
+        assert_eq!(detector.detect_type("blob", &refs), (FieldType::Token, 0.9));
     }
 
     #[test]
@@ -153,7 +154,7 @@ mod tests {
         let owned = values(&["zx8k2", "pq4m9"]);
         let refs: Vec<&JsonValue> = owned.iter().collect();
 
-        assert!(profile.classify_field("blob", &refs).is_none());
+        assert!(profile.fallback_classify_field("blob", &refs).is_none());
     }
 
     #[test]
@@ -162,13 +163,13 @@ mod tests {
         let owned = values(&["zx8k2", "pq4m9"]);
         let refs: Vec<&JsonValue> = owned.iter().collect();
 
-        assert!(profile.classify_field("blob", &refs).is_none());
+        assert!(profile.fallback_classify_field("blob", &refs).is_none());
     }
 
     #[test]
     fn a_field_with_no_samples_is_not_guessed_at() {
         let profile = LearnedProfile::new(Fixed(FieldLabel::Email, 0.99));
-        assert!(profile.classify_field("anything", &[]).is_none());
+        assert!(profile.fallback_classify_field("anything", &[]).is_none());
     }
 
     #[test]
@@ -177,11 +178,11 @@ mod tests {
         let refs: Vec<&JsonValue> = owned.iter().collect();
 
         let strict = LearnedProfile::new(Fixed(FieldLabel::Token, 0.5));
-        assert!(strict.classify_field("blob", &refs).is_none());
+        assert!(strict.fallback_classify_field("blob", &refs).is_none());
 
         let lenient =
             LearnedProfile::new(Fixed(FieldLabel::Token, 0.5)).with_minimum_confidence(0.4);
-        assert!(lenient.classify_field("blob", &refs).is_some());
+        assert!(lenient.fallback_classify_field("blob", &refs).is_some());
     }
 
     #[test]

@@ -244,7 +244,6 @@ fn build_router(
     app.with_state(state)
 }
 
-#[cfg(feature = "server")]
 fn init_hot_reload(
     collections_dir: &str,
     registry: Arc<MockRegistry>,
@@ -262,14 +261,6 @@ fn init_hot_reload(
     manager.start_watching()?;
     manager.spawn();
     Ok(())
-}
-
-#[cfg(not(feature = "server"))]
-fn init_hot_reload(
-    _collections_dir: &str,
-    _registry: Arc<MockRegistry>,
-) -> Result<(), crate::FerrimockError> {
-    Ok(()) // Hot reload requires the "server" feature
 }
 
 // -- Internal server implementation --

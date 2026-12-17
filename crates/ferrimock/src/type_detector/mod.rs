@@ -211,8 +211,18 @@ impl TypeDetector {
         // Apply semantic boost based on field name
         let boost = calculate_semantic_boost(field_name, &field_type);
         let boosted_confidence = (base_confidence * (1.0 + boost)).clamp(0.0, 1.0);
+        let placed = keep_kind(field_type, values);
 
-        (keep_kind(field_type, values), boosted_confidence)
+        // Fallback profile hook (e.g. LearnedProfile) runs ONLY when heuristics
+        // fell through to `RandomString`, avoiding double heuristic execution.
+        if matches!(placed, FieldType::RandomString)
+            && let Some((fallback_type, confidence)) =
+                self.profile.fallback_classify_field(field_name, values)
+        {
+            return (keep_kind(fallback_type, values), confidence);
+        }
+
+        (placed, boosted_confidence)
     }
 
     /// Detect type without field name context (pattern-based only)

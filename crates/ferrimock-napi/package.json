@@ -53,12 +53,12 @@
     "@napi-rs/cli": "~3.7.4"
   },
   "optionalDependencies": {
-    "@ferrimock/node-linux-x64-gnu": "0.4.1",
-    "@ferrimock/node-linux-arm64-gnu": "0.4.1",
-    "@ferrimock/node-darwin-arm64": "0.4.1",
-    "@ferrimock/node-darwin-x64": "0.4.1",
-    "@ferrimock/node-win32-x64-msvc": "0.4.1",
-    "@ferrimock/node-win32-arm64-msvc": "0.4.1"
+    "@ferrimock/node-linux-x64-gnu": "0.11.0",
+    "@ferrimock/node-linux-arm64-gnu": "0.11.0",
+    "@ferrimock/node-darwin-arm64": "0.11.0",
+    "@ferrimock/node-darwin-x64": "0.11.0",
+    "@ferrimock/node-win32-x64-msvc": "0.11.0",
+    "@ferrimock/node-win32-arm64-msvc": "0.11.0"
   },
   "repository": {
     "type": "git",

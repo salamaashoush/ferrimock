@@ -30,14 +30,19 @@ import { collectHandlers } from "./registration.js";
 import { isWsHandler, type WebSocketHandler } from "./ws.js";
 import type { FerrimockInterceptor } from "./interceptor.js";
 
-const RUST_EXTENSIONS = new Set([".yaml", ".yml", ".json", ".har"]);
 const JS_EXTENSIONS = new Set([".ts", ".js", ".mts", ".mjs"]);
 
-// Single jiti instance for loading TS mock files on plain Node
-const jiti = createJiti(import.meta.url, {
-  // Use native ESM when possible, fallback to transpilation for TS
-  interopDefault: true,
-});
+// Lazily initialized jiti instance for loading TS mock files on plain Node.
+let jitiInstance: ReturnType<typeof createJiti> | undefined;
+function getJiti(): ReturnType<typeof createJiti> {
+  if (!jitiInstance) {
+    jitiInstance = createJiti(import.meta.url, {
+      // Use native ESM when possible, fallback to transpilation for TS
+      interopDefault: true,
+    });
+  }
+  return jitiInstance;
+}
 
 /**
  * Prefer the runtime's own `import()` so mock files share this process's
@@ -52,7 +57,7 @@ async function importMockFile(file: string): Promise<unknown> {
   if (ext === ".js" || ext === ".mjs" || nativeTs) {
     return import(pathToFileURL(file).href);
   }
-  return jiti.import(file);
+  return getJiti().import(file);
 }
 
 /**

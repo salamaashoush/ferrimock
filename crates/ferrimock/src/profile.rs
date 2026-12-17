@@ -128,6 +128,20 @@ pub trait ConsolidationProfile: Send + Sync {
         None
     }
 
+    /// Fallback field classifier consulted ONLY after the built-in detector
+    /// fails to place a field (returns `FieldType::RandomString`).
+    ///
+    /// Learned ML classifiers implement this hook instead of `classify_field`
+    /// so built-in heuristics never run twice on the same field.
+    fn fallback_classify_field(
+        &self,
+        field: &str,
+        values: &[&JsonValue],
+    ) -> Option<(FieldType, f64)> {
+        let _ = (field, values);
+        None
+    }
+
     /// Whether a URL serves file content.
     fn is_download_url(&self, url: &str) -> bool {
         let _ = url;
@@ -253,6 +267,16 @@ impl ConsolidationProfile for CompositeProfile {
         self.profiles
             .iter()
             .find_map(|profile| profile.classify_field(field, values))
+    }
+
+    fn fallback_classify_field(
+        &self,
+        field: &str,
+        values: &[&JsonValue],
+    ) -> Option<(FieldType, f64)> {
+        self.profiles
+            .iter()
+            .find_map(|profile| profile.fallback_classify_field(field, values))
     }
 
     fn is_download_url(&self, url: &str) -> bool {

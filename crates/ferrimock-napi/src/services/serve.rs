@@ -1,5 +1,13 @@
+use ferrimock::services::serve::ServeHandle;
 use napi::bindgen_prelude::*;
 use napi_derive::napi;
+use std::sync::{Mutex, OnceLock};
+
+static RUNNING_SERVERS: OnceLock<Mutex<Vec<ServeHandle>>> = OnceLock::new();
+
+fn server_handles() -> &'static Mutex<Vec<ServeHandle>> {
+    RUNNING_SERVERS.get_or_init(|| Mutex::new(Vec::new()))
+}
 
 #[napi(object, namespace = "services")]
 pub struct JsServeInput {
@@ -23,8 +31,9 @@ pub struct JsServeResult {
 
 /// Start a standalone mock server using the service layer.
 ///
-/// Returns the URL and port. The server runs until the process exits.
-/// For more control (stop/restart), use the FerrimockServer class instead.
+/// Returns the URL and port. The handle is retained until `stopAllServers()` is
+/// called or the process exits so `ServeHandle::drop` can flush persisted state.
+/// For per-server control, use the `FerrimockServer` class instead.
 #[napi(namespace = "services")]
 pub async fn serve(input: JsServeInput) -> Result<JsServeResult> {
     let handle = ferrimock::services::serve::start(ferrimock::services::serve::ServeInput {
@@ -47,9 +56,21 @@ pub async fn serve(input: JsServeInput) -> Result<JsServeResult> {
         url: handle.url.clone(),
     };
 
-    // Leak the handle so the server keeps running until process exits.
-    // For controlled lifecycle, use the FerrimockServer class instead.
-    std::mem::forget(handle);
+    if let Ok(mut guard) = server_handles().lock() {
+        guard.push(handle);
+    }
 
     Ok(result)
+}
+
+/// Stop and drop all servers started via `services.serve()`.
+#[napi(namespace = "services")]
+pub fn stop_all_servers() -> u32 {
+    if let Ok(mut guard) = server_handles().lock() {
+        let count = u32::try_from(guard.len()).unwrap_or(u32::MAX);
+        guard.clear();
+        count
+    } else {
+        0
+    }
 }

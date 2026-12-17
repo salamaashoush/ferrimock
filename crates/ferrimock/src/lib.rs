@@ -23,15 +23,18 @@
 //!
 //! | Feature | Default | Description |
 //! |---------|---------|-------------|
-//! | `engine` | yes | Core mock engine (types, config, matching, registry, templates) |
-//! | `fake-data` | yes | Fake data generators (names, emails, UUIDs, etc.) |
-//! | `type-detector` | no | Semantic type detection from field names and JSON values |
-//! | `codegen` | no | Template code generation from detected types |
+//! | `engine` | yes | Core mock engine (types, config, matching, registry, templates, consolidator, scalar fake data) |
+//! | `fake-data` | yes (via `engine`) | Scalar/text/place/distribution fake data generators (no image/PDF deps) |
+//! | `fake-media` | yes | Procedural PNG/JPEG image and multi-page PDF generation (+ embedded font) |
+//! | `type-detector` | yes (via `engine`) | Semantic type detection from field names and JSON values |
+//! | `codegen` | yes (via `engine`) | Template code generation from detected types |
 //! | `graphql` | no | GraphQL schema introspection and mock generation |
+//! | `spec` | no | Spec-driven virtual backends (OpenAPI + GraphQL Entity World) |
 //! | `server` | no | HTTP server with hot reload and graceful shutdown |
 //! | `api` | no | Mock management HTTP API (axum router) |
+//! | `proxy` | no | Streaming reverse proxy (mocks first, upstream fallback) |
 //! | `schema` | no | JSON schema generation for config validation |
-//! | `scripting` | no | JS-scripted mock handlers on an embedded QuickJS engine |
+//! | `scripting` | no | JS/TS-scripted mock handlers on the embedded QuickJS (`ferrijs`) runtime |
 //! | `full` | no | Enable everything |
 
 // `load_from_directory` joins futures over an `async fn` that itself returns
