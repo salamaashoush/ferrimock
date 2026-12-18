@@ -28,7 +28,7 @@ import { resolve, extname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { collectHandlers } from "./registration.js";
 import { isWsHandler, type WebSocketHandler } from "./ws.js";
-import type { FerrimockInterceptor } from "./interceptor.js";
+import type { FerrimockInterceptor, HarLoadOptions } from "./interceptor.js";
 
 const JS_EXTENSIONS = new Set([".ts", ".js", ".mts", ".mjs"]);
 
@@ -71,7 +71,8 @@ async function importMockFile(file: string): Promise<unknown> {
  */
 export async function loadMocksDir(
   server: FerrimockServer | FerrimockInterceptor,
-  dir: string
+  dir: string,
+  options?: HarLoadOptions
 ): Promise<{
   declarativeCount: number;
   handlerCount: number;
@@ -96,7 +97,7 @@ export async function loadMocksDir(
 
   // 1. Load declarative mocks via Rust (fast, parallel)
   try {
-    declarativeCount = await server.loadMocks(resolvedDir);
+    declarativeCount = await server.loadMocks(resolvedDir, options);
   } catch {
     // Directory might have no yaml/json/har files
   }

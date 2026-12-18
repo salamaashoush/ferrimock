@@ -11,8 +11,8 @@ pub mod provenance;
 pub mod shape;
 
 pub use crate::profile::{
-    CompositeProfile, ConsolidationProfile, DefaultProfile, PaginationDialect, Placeholder,
-    SegmentContext,
+    CompositeProfile, ConsolidationProfile, DeclarativeConsolidationProfile, DeclarativeProfile,
+    DefaultProfile, PaginationDialect, Placeholder, PlaceholderRule, SegmentContext,
 };
 pub use fidelity::{FidelityOptions, FidelityReport, FidelityScore};
 pub use merge::{MergeCandidate, MergeScorer, SizeThreshold};
@@ -250,10 +250,14 @@ impl MockConsolidator {
     #[allow(clippy::cast_precision_loss)] // Mock counts are small enough for f64 to be exact
     pub fn consolidate(
         &mut self,
-        collection: MockCollectionConfig,
+        mut collection: MockCollectionConfig,
     ) -> Result<MockCollectionConfig> {
         self.stats.original_count = collection.mocks.len();
         self.provenance = Provenance::new();
+
+        // Apply profile redaction hooks before analysis or template emission so
+        // credentials and sensitive fields never leak into consolidated mocks.
+        redact_mocks(self.options.profile.as_ref(), &mut collection.mocks);
 
         tracing::debug!(
             mocks = self.stats.original_count,
@@ -2008,4 +2012,78 @@ impl Default for MockConsolidator {
     fn default() -> Self {
         Self::new()
     }
+}
+
+fn redact_mocks(profile: &dyn ConsolidationProfile, mocks: &mut [MockConfig]) {
+    for mock in mocks {
+        let Some(ref mut response) = mock.response_config else {
+            continue;
+        };
+        match response {
+            ReturnConfig::Structured { body, json, .. } => {
+                if !json.is_null() {
+                    let _ = redact_json_value(profile, json, "");
+                }
+                if let Some(body_str) = body.as_mut()
+                    && let Ok(mut parsed) = serde_json::from_str::<JsonValue>(body_str)
+                    && redact_json_value(profile, &mut parsed, "")
+                    && let Ok(serialized) = serde_json::to_string(&parsed)
+                {
+                    *body_str = serialized;
+                }
+            }
+            ReturnConfig::Template(body_str) => {
+                if let Ok(mut parsed) = serde_json::from_str::<JsonValue>(body_str)
+                    && redact_json_value(profile, &mut parsed, "")
+                    && let Ok(serialized) = serde_json::to_string(&parsed)
+                {
+                    *body_str = serialized;
+                }
+            }
+            ReturnConfig::StatusShortcuts(map) => {
+                for body_str in map.values_mut() {
+                    if let Ok(mut parsed) = serde_json::from_str::<JsonValue>(body_str)
+                        && redact_json_value(profile, &mut parsed, "")
+                        && let Ok(serialized) = serde_json::to_string(&parsed)
+                    {
+                        *body_str = serialized;
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn redact_json_value(
+    profile: &dyn ConsolidationProfile,
+    value: &mut JsonValue,
+    prefix: &str,
+) -> bool {
+    let mut changed = false;
+    match value {
+        JsonValue::Object(map) => {
+            for (key, child) in map.iter_mut() {
+                let path = if prefix.is_empty() {
+                    key.clone()
+                } else {
+                    format!("{prefix}.{key}")
+                };
+                if let Some(replacement) = profile.redact(&path, child) {
+                    *child = replacement;
+                    changed = true;
+                } else if redact_json_value(profile, child, &path) {
+                    changed = true;
+                }
+            }
+        }
+        JsonValue::Array(items) => {
+            for item in items.iter_mut() {
+                if redact_json_value(profile, item, prefix) {
+                    changed = true;
+                }
+            }
+        }
+        _ => {}
+    }
+    changed
 }

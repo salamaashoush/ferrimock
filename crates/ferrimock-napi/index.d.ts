@@ -127,16 +127,18 @@ export declare class FerrimockServer {
    * Load declarative mocks from a directory containing YAML/JSON/HAR files.
    *
    * @param dirPath - Path to a directory containing mock definition files.
+   * @param options - Optional HAR loading options applied to `.har`, `.har.gz`, and `.har.zip` files.
    * @returns Number of mocks loaded.
    */
-  loadMocks(dirPath: string | Buffer | URL): Promise<number>
+  loadMocks(dirPath: string | Buffer | URL, options?: JsHarLoadOptions | undefined | null): Promise<number>
   /**
-   * Load mocks from a single file (YAML, JSON, or HAR).
+   * Load mocks from a single file (YAML, JSON, or HAR / `.har.gz` / `.har.zip`).
    *
-   * @param filePath - Path to a .yaml, .yml, .json, or .har file.
+   * @param filePath - Path to a `.yaml`, `.yml`, `.json`, `.har`, `.har.gz`, or `.har.zip` file.
+   * @param options - Optional HAR loading options (used when loading HAR files/archives).
    * @returns Number of mocks loaded.
    */
-  loadMockFile(filePath: string | Buffer | URL): Promise<number>
+  loadMockFile(filePath: string | Buffer | URL, options?: JsHarLoadOptions | undefined | null): Promise<number>
   /**
    * Add a single mock from a JSON configuration object.
    *
@@ -579,6 +581,65 @@ export interface HandlerResponseInit {
   headers?: Record<string, string>
 }
 
+/**
+ * Options for loading HAR files (`.har`, `.har.gz`, `.har.zip`) via
+ * `loadMockFile()` or `loadMocks()`.
+ */
+export interface JsHarLoadOptions {
+  /** Exclude OPTIONS preflight requests (default: true). */
+  excludePreflight?: boolean
+  /** Exclude redirect responses (3xx) (default: true). */
+  excludeRedirects?: boolean
+  /** Strip browser-specific headers (default: true). */
+  stripBrowserHeaders?: boolean
+  /**
+   * Convert absolute URLs to relative paths (default: true).
+   * Superseded when `urlMatching` / `urlMatchingMode` is set.
+   */
+  normalizeUrls?: boolean
+  /** Explicit multi-origin URL matching strategy: `"pathOnly"`, `"hostScoped"`, or `"fullOrigin"`. */
+  urlMatching?: string
+  /** Alias for `urlMatching`: `"pathOnly"`, `"hostScoped"`, or `"fullOrigin"`. */
+  urlMatchingMode?: string
+  /** Restrict loaded entries to matching hostnames (exact host or subdomain match). */
+  domainFilter?: Array<string>
+  /** Alias for `domainFilter` (consistent with `services.convert`). */
+  allowedDomains?: Array<string>
+  /** Skip static asset entries like `.js`, `.css`, `.png` (default: true). */
+  excludeStaticAssets?: boolean
+  /** Alias for `excludeStaticAssets` (default: true). */
+  skipStaticAssets?: boolean
+  /**
+   * Shorthand toggle controlling `stripBrowserHeaders`, `stripSensitiveHeaders`,
+   * and `stripInfrastructureHeaders` unless overridden individually.
+   */
+  stripHeaders?: boolean
+  /** Remove `Authorization`, `Cookie`, `Set-Cookie` headers (default: true). */
+  stripSensitiveHeaders?: boolean
+  /** Remove `date`, `server`, `x-envoy-*`, `alt-svc`, etc. (default: true). */
+  stripInfrastructureHeaders?: boolean
+  /**
+   * Additional infrastructure header names or trailing-`*` prefixes to strip
+   * when `stripInfrastructureHeaders` is enabled.
+   */
+  extraInfrastructureHeaders?: Array<string>
+  /** Remove `access_token`, `api_key`, etc. from query strings (default: true). */
+  stripSensitiveQueryParams?: boolean
+  /** Replay repeated requests with differing answers in recorded order (default: true). */
+  sequenceRepeatedRequests?: boolean
+  /** Alias for `sequenceRepeatedRequests` (default: true). */
+  sequenceDuplicates?: boolean
+  /** Directory for extracted large response body files (default: inline all bodies). */
+  bodyOutputDir?: string
+  /** Size threshold in bytes for body extraction (default: 102400). */
+  bodySizeThreshold?: number
+  /**
+   * Keep each entry's recorded latency as a response delay (default: true).
+   * Set to `false` for fast deterministic test replay.
+   */
+  preserveLatency?: boolean
+}
+
 /** Host scope of enabled mocks returned by `interceptScope()`. */
 export interface JsInterceptScope {
   /** One of `"empty"`, `"all"`, or `"hosts"`. */
@@ -978,8 +1039,10 @@ export declare namespace services {
   export function create(input: services.JsCreateInput): services.JsCreateResult
   export function exportHar(input: services.JsExportInput): Promise<services.JsExportResult>
   export function fakeData(input: services.JsFakeDataInput): Array<string>
-  export function fakeImage(input: services.JsFakeImageInput): services.JsFakeImageResult
-  export function fakePdf(input: services.JsFakePdfInput): services.JsFakePdfResult
+  export function fakeImage(input?: services.JsFakeImageInput | undefined | null): services.JsFakeImageResult
+  export function fakeImages(input?: services.JsFakeImageInput | undefined | null): Array<services.JsFakeImageItem>
+  export function fakePdf(input?: services.JsFakePdfInput | undefined | null): services.JsFakePdfResult
+  export function fakePdfs(input?: services.JsFakePdfInput | undefined | null): Array<services.JsFakePdfItem>
   export function format(input: services.JsFormatInput): services.JsFormatOutput
   export function formatContent(content: string, fileFormat: string): string
   export interface JsConsolidateInput {
@@ -987,6 +1050,14 @@ export declare namespace services {
     format?: string
     minPattern?: number
     enableTemplates?: boolean
+    /** Generalize lone recordings instead of reproducing them verbatim. */
+    generalize?: boolean
+    /** Inline declarative consolidation profile: JSON string, YAML string, or plain object. */
+    profile?: any
+    /** Explicit JSON/YAML string for a declarative consolidation profile (alias for `profile`). */
+    profileJson?: string
+    /** Path to a JSON or YAML declarative consolidation profile file. */
+    profilePath?: string
   }
   export interface JsConsolidateResult {
     content: string
@@ -1046,7 +1117,15 @@ export declare namespace services {
     length?: number
   }
   export interface JsFakeImageInput {
+    /**
+     * Image kind: any of the 21 supported kinds (`placeholder`, `avatar`, `gradient`,
+     * `mesh`, `checkerboard`, `noise`, `stripes`, `text`, `solid`, `plasma`, `photo`,
+     * `scan`, `chart`, `qr`, `barcode`, `identicon`, `screenshot`, `heatmap`,
+     * `waveform`, `map`, `blueprint`).
+     */
     imageType?: string
+    /** Shorthand alias for `imageType`. */
+    type?: string
     width?: number
     height?: number
     bgColor?: string
@@ -1056,20 +1135,94 @@ export declare namespace services {
     startColor?: string
     endColor?: string
     direction?: string
+    /** Output format: `"png"` (default) or `"jpeg"` / `"jpg"`. */
     imageFormat?: string
+    /** Shorthand alias for `imageFormat`. */
+    format?: string
     quality?: number
     colored?: boolean
+    /** Detail octaves for `plasma`. */
+    octaves?: number
+    /** Grid or module count for `qr`, `heatmap`, `identicon`, `scan`. */
+    cells?: number
+    /** Row count for `heatmap`. */
+    rows?: number
+    /** Chart shape for `chart`: `"bar"`, `"line"`, or `"area"`. */
+    kind?: string
+    /** Data points for `chart`, digits for `barcode`. */
+    points?: number
+    /** Seed string for `identicon`. */
+    seed?: string
+    /** Dark chrome for `screenshot`. */
+    dark?: boolean
+    /** Number of images to generate (clamped to >= 1). */
+    count?: number
+  }
+  export interface JsFakeImageItem {
+    base64: string
+    mimeType: string
   }
   export interface JsFakeImageResult {
     base64: string
     mimeType: string
+    /** All generated items (`length === Math.max(1, count ?? 1)`). */
+    items: Array<services.JsFakeImageItem>
   }
   export interface JsFakePdfInput {
+    /** Lower bound on pages; longer content flows past it. */
     pages?: number
     text?: string
+    title?: string
+    /** Document preset (e.g. `"plain"`, `"invoice"`, `"contract"`, `"report"`, etc.). */
+    preset?: string
+    /** Repeat the preset body to fill `pages` rather than padding blanks. */
+    repeat?: boolean
+    paragraphs?: number
+    /** Tables to add, each formatted as `ROWSxCOLS` (e.g. `"6x3"`). */
+    tables?: Array<string>
+    /** Images to embed, each formatted as `WIDTHxHEIGHT` in pixels. */
+    images?: Array<string>
+    /** Charts to draw, each formatted as `KIND:POINTS` (e.g. `"bar:8"`). */
+    charts?: Array<string>
+    /** Bulleted lists, by item count. */
+    lists?: Array<number>
+    /** Label/value blocks, by pair count. */
+    keyValues?: Array<number>
+    callouts?: number
+    /** Newspaper columns, formatted as `COLUMNSxPARAGRAPHS`. */
+    columns?: string
+    /** Paper size: `"a4"`, `"letter"`, `"legal"`, `"a3"`, `"a5"`, or `"tabloid"`. */
+    pageSize?: string
+    /** `"portrait"` or `"landscape"`; unset uses the preset's default. */
+    orientation?: string
+    /** `"helvetica"`, `"times"`, or `"courier"`; unset uses the preset's default. */
+    font?: string
+    /** Accent colour as hex (e.g. `"#2563EB"`). */
+    accent?: string
+    margin?: number
+    watermark?: string
+    /** Running header; empty string suppresses the preset's header. */
+    header?: string
+    /** Running footer; empty string suppresses the preset's footer. */
+    footer?: string
+    noPageNumbers?: boolean
+    author?: string
+    subject?: string
+    keywords?: string
+    /** Number of documents to compose (clamped to >= 1). */
+    count?: number
+  }
+  export interface JsFakePdfItem {
+    base64: string
+    pages: number
+    overflowedPages: Array<number>
   }
   export interface JsFakePdfResult {
     base64: string
+    pages: number
+    overflowedPages: Array<number>
+    /** All composed PDFs (`length === Math.max(1, count ?? 1)`). */
+    items: Array<services.JsFakePdfItem>
   }
   export interface JsFormatFileResult {
     path: string
@@ -1091,6 +1244,7 @@ export declare namespace services {
     category: string
     description: string
     example: string
+    params: string
   }
   export interface JsListInput {
     mocksDir?: string

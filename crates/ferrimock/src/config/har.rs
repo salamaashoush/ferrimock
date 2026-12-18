@@ -11,11 +11,14 @@ use crate::Result;
 use crate::error::Context;
 use har::{Har, Spec, v1_2};
 use rustc_hash::FxHashMap;
+use sha2::{Digest, Sha256};
 use std::borrow::Cow;
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use url::{Url, form_urlencoded};
 
+pub use super::har_archive::is_har_path;
 use super::{GraphQLMatchConfig, MatchConfig, MockConfig, ResponseConfig};
 
 /// Parse HAR text robustly under `serde_json/arbitrary_precision`.
@@ -98,16 +101,110 @@ fn graphql_operation(entry: &v1_2::Entries) -> Option<String> {
     (!name.is_empty()).then(|| name.to_string())
 }
 
+/// Recursively rebuild a JSON value with all object keys sorted
+/// lexicographically so structurally identical objects compare and serialize
+/// deterministically regardless of original key insertion order.
+pub fn canonicalize_json_value(value: &serde_json::Value) -> serde_json::Value {
+    match value {
+        serde_json::Value::Object(map) => {
+            let mut entries: Vec<(&String, &serde_json::Value)> = map.iter().collect();
+            entries.sort_unstable_by_key(|(a, _)| *a);
+            let mut sorted = serde_json::Map::with_capacity(entries.len());
+            for (k, v) in entries {
+                sorted.insert(k.clone(), canonicalize_json_value(v));
+            }
+            serde_json::Value::Object(sorted)
+        }
+        serde_json::Value::Array(items) => {
+            serde_json::Value::Array(items.iter().map(canonicalize_json_value).collect())
+        }
+        other => other.clone(),
+    }
+}
+
+/// Produce a deterministic compact canonical JSON representation of `value`
+/// with all nested object keys sorted lexicographically.
+pub fn canonical_json(value: &serde_json::Value) -> String {
+    let mut out = String::new();
+    write_canonical_json(value, &mut out);
+    out
+}
+
+fn write_canonical_json(value: &serde_json::Value, out: &mut String) {
+    match value {
+        serde_json::Value::Null => out.push_str("null"),
+        serde_json::Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+        serde_json::Value::Number(n) => {
+            let _ = write!(out, "{n}");
+        }
+        serde_json::Value::String(s) => {
+            if let Ok(encoded) = serde_json::to_string(s) {
+                out.push_str(&encoded);
+            }
+        }
+        serde_json::Value::Array(items) => {
+            out.push('[');
+            for (idx, item) in items.iter().enumerate() {
+                if idx > 0 {
+                    out.push(',');
+                }
+                write_canonical_json(item, out);
+            }
+            out.push(']');
+        }
+        serde_json::Value::Object(map) => {
+            let mut entries: Vec<(&String, &serde_json::Value)> = map.iter().collect();
+            entries.sort_unstable_by_key(|(a, _)| *a);
+            out.push('{');
+            for (idx, (k, v)) in entries.into_iter().enumerate() {
+                if idx > 0 {
+                    out.push(',');
+                }
+                if let Ok(encoded) = serde_json::to_string(k) {
+                    out.push_str(&encoded);
+                }
+                out.push(':');
+                write_canonical_json(v, out);
+            }
+            out.push('}');
+        }
+    }
+}
+
+/// Compute a deterministic lowercase SHA-256 hex digest over the canonical JSON
+/// representation of `value` (sorted object keys recursively).
+pub fn canonical_json_hash(value: &serde_json::Value) -> String {
+    let canonical = canonical_json(value);
+    let digest = Sha256::digest(canonical.as_bytes());
+    let mut hex = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        let _ = write!(hex, "{byte:02x}");
+    }
+    hex
+}
+
+fn canonical_variables_hash(variables: &FxHashMap<String, serde_json::Value>) -> String {
+    let mut entries: Vec<(&String, &serde_json::Value)> = variables.iter().collect();
+    entries.sort_unstable_by_key(|(a, _)| *a);
+    let mut map = serde_json::Map::with_capacity(entries.len());
+    for (k, v) in entries {
+        map.insert(k.clone(), canonicalize_json_value(v));
+    }
+    canonical_json_hash(&serde_json::Value::Object(map))
+}
+
 /// What a recorded GraphQL request matches on.
 ///
 /// The operation name alone is not the request. Every call to `GetFolder` posts
-/// to the same URL with the same operation and a different folder in its
-/// variables, so matching on the name gives a pile of mocks that cannot be told
-/// apart -- one answers everything and the rest are dead.
+/// to the same URL with the same operation and different variables — including
+/// nested filter objects or ID lists — so matching on the name or scalar
+/// variables alone collapses distinct queries onto one mock or folds them into
+/// a single sequence.
 ///
-/// Only scalar variables are pinned. They are what identify a request; a nested
-/// input object is usually the payload rather than the identity, and pinning a
-/// whole object makes a mock that matches nothing but itself.
+/// All recorded variables (scalars, nested objects, arrays, and nulls) are
+/// preserved with recursively sorted object keys so structurally identical
+/// requests match regardless of JSON key order while distinct object/list
+/// variables stay separate.
 fn graphql_matcher(entry: &v1_2::Entries) -> Option<GraphQLMatchConfig> {
     let operation = graphql_operation(entry)?;
 
@@ -122,14 +219,7 @@ fn graphql_matcher(entry: &v1_2::Entries) -> Option<GraphQLMatchConfig> {
         .map_or_default(|variables| {
             variables
                 .into_iter()
-                .filter(|(_, value)| {
-                    matches!(
-                        value,
-                        serde_json::Value::String(_)
-                            | serde_json::Value::Number(_)
-                            | serde_json::Value::Bool(_)
-                    )
-                })
+                .map(|(k, value)| (k, canonicalize_json_value(&value)))
                 .collect::<FxHashMap<String, serde_json::Value>>()
         });
 
@@ -332,6 +422,28 @@ pub(crate) fn match_key(mock: &MockConfig) -> Option<MatchKey> {
     let graphql = match m.graphql.as_ref() {
         None => None,
         Some(GraphQLMatchConfig::Simple(operation)) => Some(operation.clone()),
+        Some(GraphQLMatchConfig::Structured {
+            operation,
+            query,
+            mutation,
+            subscription,
+            introspection: None,
+            variables,
+        }) => {
+            let op_label = query
+                .as_deref()
+                .map(|q| format!("query:{q}"))
+                .or_else(|| mutation.as_deref().map(|m| format!("mutation:{m}")))
+                .or_else(|| subscription.as_deref().map(|s| format!("subscription:{s}")))
+                .or_else(|| operation.clone())
+                .unwrap_or_default();
+            if variables.is_empty() {
+                Some(op_label)
+            } else {
+                let vars_hash = canonical_variables_hash(variables);
+                Some(format!("{op_label}#{vars_hash}"))
+            }
+        }
         Some(_) => return None,
     };
     let mut pinned: Vec<(String, String)> = m
@@ -466,55 +578,74 @@ fn should_use_file_body(body: &str, content_type: Option<&str>, threshold: usize
 }
 
 /// How recorded HAR URLs are converted into mock matchers.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum UrlMatchingMode {
     /// Match relative path only (origin-agnostic; default when `normalize_urls` is true).
+    #[serde(alias = "path_only", alias = "PathOnly")]
     PathOnly,
     /// Match relative path + normalized host (`match.host`, eliding default `:80`/`:443`).
     /// Ideal for multi-origin browser/proxy replay without collapsing two hosts onto one path.
+    #[serde(alias = "host_scoped", alias = "HostScoped")]
     HostScoped,
     /// Match relative path + full origin (`scheme://host[:port]` preserved verbatim,
     /// including explicit default `:80`/`:443` ports).
+    #[serde(alias = "full_origin", alias = "FullOrigin")]
     FullOrigin,
 }
 
 /// Options for loading HAR files
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(default, rename_all = "camelCase")]
 pub struct HarLoadOptions {
     /// Exclude OPTIONS preflight requests
+    #[serde(alias = "exclude_preflight")]
     pub exclude_preflight: bool,
     /// Exclude redirect responses (3xx)
+    #[serde(alias = "exclude_redirects")]
     pub exclude_redirects: bool,
     /// Strip browser-specific headers
+    #[serde(alias = "strip_browser_headers")]
     pub strip_browser_headers: bool,
     /// Convert absolute URLs to relative paths (default: true).
     /// Superseded when [`Self::url_matching`] is `Some(...)`.
+    #[serde(alias = "normalize_urls")]
     pub normalize_urls: bool,
     /// Explicit multi-origin URL matching strategy. When `None`, falls back to
     /// `normalize_urls` for backward compatibility.
+    #[serde(alias = "url_matching", skip_serializing_if = "Option::is_none")]
     pub url_matching: Option<UrlMatchingMode>,
     /// Domain filter: only include entries from allowed domains.
     /// When None, all domains are included.
+    #[serde(skip)]
     pub domain_filter: Option<Arc<dyn DomainFilter>>,
     /// Skip static asset entries like .js, .css, .png (default: true)
+    #[serde(alias = "exclude_static_assets")]
     pub exclude_static_assets: bool,
     /// Remove Authorization, Cookie, Set-Cookie headers (default: true)
+    #[serde(alias = "strip_sensitive_headers")]
     pub strip_sensitive_headers: bool,
     /// Remove date, server, x-envoy-*, alt-svc, etc. (default: true)
+    #[serde(alias = "strip_infrastructure_headers")]
     pub strip_infrastructure_headers: bool,
     /// Infrastructure headers a particular deployment adds, beyond the ones
     /// every recording carries. Consulted only while
     /// `strip_infrastructure_headers` is on.
+    #[serde(skip)]
     pub extra_infrastructure_headers: Option<Arc<dyn HeaderFilter>>,
     /// Remove access_token, api_key from query strings (default: true)
+    #[serde(alias = "strip_sensitive_query_params")]
     pub strip_sensitive_query_params: bool,
     /// Replay a request recorded several times with differing answers in the
     /// order it was answered, rather than always giving back the first
     /// (default: true)
+    #[serde(alias = "sequence_repeated_requests")]
     pub sequence_repeated_requests: bool,
     /// Directory for extracted body files (None = inline all bodies)
+    #[serde(alias = "body_output_dir", skip_serializing_if = "Option::is_none")]
     pub body_output_dir: Option<PathBuf>,
     /// Size threshold for body extraction (default: 100KB)
+    #[serde(alias = "body_size_threshold")]
     pub body_size_threshold: usize,
     /// Keep each entry's recorded latency as a `delay` on the mock
     /// (default: true).
@@ -523,6 +654,7 @@ pub struct HarLoadOptions {
     /// demonstration: a recording made against a real service carries its real
     /// latency, and replaying it honestly means waiting through every recorded
     /// second.
+    #[serde(alias = "preserve_latency")]
     pub preserve_latency: bool,
 }
 
@@ -600,9 +732,19 @@ impl HarLoader {
         Self { options }
     }
 
-    /// Load HAR file and convert to mock definitions
+    /// Load a HAR file (plain `.har`, gzip-compressed `.har.gz`, or Playwright
+    /// `.har.zip` archive) and convert it to mock definitions.
     pub async fn load_from_file(&self, path: impl AsRef<Path>) -> Result<Vec<MockConfig>> {
-        let content = tokio::fs::read_to_string(path.as_ref()).await?;
+        let path = path.as_ref();
+        let raw = tokio::fs::read(path).await?;
+        let content = super::har_archive::extract_har_json_from_bytes(&raw, Some(path))?;
+        self.load_from_str(&content).await
+    }
+
+    /// Parse HAR content from raw bytes that may be plain JSON, gzip (`.har.gz`),
+    /// or a PKZIP archive (`.har.zip`) without touching the filesystem.
+    pub async fn load_from_bytes(&self, bytes: &[u8]) -> Result<Vec<MockConfig>> {
+        let content = super::har_archive::extract_har_json_from_bytes(bytes, None)?;
         self.load_from_str(&content).await
     }
 
@@ -2116,10 +2258,11 @@ mod tests {
             } => {
                 assert_eq!(operation.as_deref(), Some("GetFolder"));
                 assert_eq!(variables.get("folderID"), Some(&serde_json::json!("9848")));
-                assert!(
-                    !variables.contains_key("filter"),
-                    "a nested object is the payload, not the identity, and pinning it \
-                     makes a mock that matches nothing but itself"
+                assert_eq!(
+                    variables.get("filter"),
+                    Some(&serde_json::json!({ "kind": "file" })),
+                    "nested object variables must be preserved canonically so distinct \
+                     object-filtered GraphQL calls stay separate"
                 );
             }
             other => panic!("expected variables to be pinned, got {other:?}"),
@@ -2173,5 +2316,361 @@ mod tests {
             }
         })
         .to_string()
+    }
+
+    /// Build a minimal valid PKZIP archive in memory for testing (supports Stored=0 and Deflate=8,
+    /// plus optional `zero_lfh_sizes` to emulate Playwright's streaming `yazl` data-descriptor LFH).
+    fn build_test_zip(entries: &[(&str, &[u8], u16, bool)]) -> Vec<u8> {
+        use flate2::Compression;
+        use flate2::write::DeflateEncoder;
+        use std::io::Write as _;
+
+        let mut buf = Vec::new();
+        let mut central_dir = Vec::new();
+
+        for &(name, raw, method, zero_lfh_sizes) in entries {
+            let compressed = match method {
+                0 => raw.to_vec(),
+                8 => {
+                    let mut enc = DeflateEncoder::new(Vec::new(), Compression::default());
+                    enc.write_all(raw).expect("deflate write");
+                    enc.finish().expect("deflate finish")
+                }
+                other => panic!("unsupported test method {other}"),
+            };
+
+            let lfh_offset = u32::try_from(buf.len()).expect("offset fits u32");
+            let name_bytes = name.as_bytes();
+            let comp_len = u32::try_from(compressed.len()).expect("comp len fits u32");
+            let uncomp_len = u32::try_from(raw.len()).expect("uncomp len fits u32");
+            let lfh_comp = if zero_lfh_sizes { 0 } else { comp_len };
+            let lfh_uncomp = if zero_lfh_sizes { 0 } else { uncomp_len };
+            let flags: u16 = if zero_lfh_sizes { 0x0008 } else { 0 };
+
+            // Local File Header
+            buf.extend_from_slice(b"PK\x03\x04");
+            buf.extend_from_slice(&20u16.to_le_bytes()); // version needed
+            buf.extend_from_slice(&flags.to_le_bytes());
+            buf.extend_from_slice(&method.to_le_bytes());
+            buf.extend_from_slice(&0u16.to_le_bytes()); // mod time
+            buf.extend_from_slice(&0u16.to_le_bytes()); // mod date
+            buf.extend_from_slice(&0u32.to_le_bytes()); // crc32
+            buf.extend_from_slice(&lfh_comp.to_le_bytes());
+            buf.extend_from_slice(&lfh_uncomp.to_le_bytes());
+            buf.extend_from_slice(&u16::try_from(name_bytes.len()).unwrap().to_le_bytes());
+            buf.extend_from_slice(&0u16.to_le_bytes()); // extra len
+            buf.extend_from_slice(name_bytes);
+            buf.extend_from_slice(&compressed);
+
+            // Central Directory File Header
+            central_dir.extend_from_slice(b"PK\x01\x02");
+            central_dir.extend_from_slice(&20u16.to_le_bytes()); // version made by
+            central_dir.extend_from_slice(&20u16.to_le_bytes()); // version needed
+            central_dir.extend_from_slice(&flags.to_le_bytes());
+            central_dir.extend_from_slice(&method.to_le_bytes());
+            central_dir.extend_from_slice(&0u16.to_le_bytes()); // mod time
+            central_dir.extend_from_slice(&0u16.to_le_bytes()); // mod date
+            central_dir.extend_from_slice(&0u32.to_le_bytes()); // crc32
+            central_dir.extend_from_slice(&comp_len.to_le_bytes());
+            central_dir.extend_from_slice(&uncomp_len.to_le_bytes());
+            central_dir.extend_from_slice(&u16::try_from(name_bytes.len()).unwrap().to_le_bytes());
+            central_dir.extend_from_slice(&0u16.to_le_bytes()); // extra len
+            central_dir.extend_from_slice(&0u16.to_le_bytes()); // comment len
+            central_dir.extend_from_slice(&0u16.to_le_bytes()); // disk number
+            central_dir.extend_from_slice(&0u16.to_le_bytes()); // internal attrs
+            central_dir.extend_from_slice(&0u32.to_le_bytes()); // external attrs
+            central_dir.extend_from_slice(&lfh_offset.to_le_bytes());
+            central_dir.extend_from_slice(name_bytes);
+        }
+
+        let cd_offset = u32::try_from(buf.len()).expect("cd offset fits u32");
+        let cd_size = u32::try_from(central_dir.len()).expect("cd size fits u32");
+        let count = u16::try_from(entries.len()).expect("count fits u16");
+        buf.extend_from_slice(&central_dir);
+
+        // End of Central Directory
+        buf.extend_from_slice(b"PK\x05\x06");
+        buf.extend_from_slice(&0u16.to_le_bytes()); // disk num
+        buf.extend_from_slice(&0u16.to_le_bytes()); // start disk
+        buf.extend_from_slice(&count.to_le_bytes());
+        buf.extend_from_slice(&count.to_le_bytes());
+        buf.extend_from_slice(&cd_size.to_le_bytes());
+        buf.extend_from_slice(&cd_offset.to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes()); // comment len
+
+        buf
+    }
+
+    #[tokio::test]
+    async fn load_har_gz_from_file_and_directory() {
+        use flate2::Compression;
+        use flate2::write::GzEncoder;
+        use std::io::Write as _;
+
+        let har_json = graphql_har();
+        let mut enc = GzEncoder::new(Vec::new(), Compression::default());
+        enc.write_all(har_json.as_bytes()).expect("gzip write");
+        let gz_bytes = enc.finish().expect("gzip finish");
+
+        let dir = TempDir::new().expect("tempdir");
+        let gz_path = dir.path().join("recording.har.gz");
+        tokio::fs::write(&gz_path, &gz_bytes).await.expect("write");
+
+        let mocks = HarLoader::new()
+            .load_from_file(&gz_path)
+            .await
+            .expect("load .har.gz");
+        assert_eq!(mocks.len(), 1);
+
+        let registry = crate::engine::MockRegistry::new();
+        let loaded = registry
+            .load_from_directory(dir.path().to_string_lossy().as_ref())
+            .await
+            .expect("load_from_directory discovers .har.gz");
+        assert_eq!(loaded, 1);
+    }
+
+    #[tokio::test]
+    async fn load_playwright_har_zip_resolves_sidecar_file_bodies() {
+        let har_with_sidecar = serde_json::json!({
+            "log": {
+                "version": "1.2",
+                "creator": { "name": "Playwright", "version": "1.50.0" },
+                "entries": [
+                    {
+                        "startedDateTime": "2026-01-01T00:00:00.000Z",
+                        "time": 12.0,
+                        "request": {
+                            "method": "GET",
+                            "url": "https://api.example.com/v1/profile",
+                            "httpVersion": "HTTP/1.1",
+                            "cookies": [],
+                            "headers": [],
+                            "queryString": [],
+                            "headersSize": -1,
+                            "bodySize": 0
+                        },
+                        "response": {
+                            "status": 200,
+                            "statusText": "OK",
+                            "httpVersion": "HTTP/1.1",
+                            "cookies": [],
+                            "headers": [{ "name": "content-type", "value": "application/json" }],
+                            "content": {
+                                "size": 25,
+                                "mimeType": "application/json",
+                                "_file": "a1b2c3.json"
+                            },
+                            "redirectURL": "",
+                            "headersSize": -1,
+                            "bodySize": 25
+                        },
+                        "cache": {},
+                        "timings": { "send": 0.0, "wait": 5.0, "receive": 1.0 }
+                    }
+                ]
+            }
+        })
+        .to_string();
+
+        let sidecar_body = br#"{"user":"ada","role":"admin"}"#;
+        // Emulate Playwright `yazl` streaming zip: Deflate + zeroed LFH sizes + Stored sidecar.
+        let zip_bytes = build_test_zip(&[
+            ("har.har", har_with_sidecar.as_bytes(), 8, true),
+            ("a1b2c3.json", sidecar_body, 0, false),
+        ]);
+
+        let dir = TempDir::new().expect("tempdir");
+        let zip_path = dir.path().join("playwright.har.zip");
+        tokio::fs::write(&zip_path, &zip_bytes)
+            .await
+            .expect("write zip");
+
+        let mocks = HarLoader::new()
+            .load_from_file(&zip_path)
+            .await
+            .expect("load .har.zip");
+        assert_eq!(mocks.len(), 1);
+        match mocks[0].response_config.as_ref().expect("response") {
+            ResponseConfig::Structured { body, .. } => {
+                assert_eq!(body.as_deref(), Some(r#"{"user":"ada","role":"admin"}"#));
+            }
+            other => panic!("expected structured response, got {other:?}"),
+        }
+
+        // Verify MockRegistry directory auto-discovery + reload_file also recognize `.har.zip`.
+        let registry = crate::engine::MockRegistry::new();
+        let loaded = registry
+            .load_from_directory(dir.path().to_string_lossy().as_ref())
+            .await
+            .expect("load_from_directory discovers .har.zip");
+        assert_eq!(loaded, 1);
+        let reloaded = registry
+            .reload_file(&zip_path)
+            .await
+            .expect("reload_file handles .har.zip");
+        assert_eq!(reloaded, 1);
+    }
+
+    #[tokio::test]
+    async fn graphql_object_and_list_variables_stay_distinct_and_match_accurately() {
+        let entry = |vars: serde_json::Value, resp: &str| {
+            let post = serde_json::json!({
+                "operationName": "SearchItems",
+                "query": "query SearchItems($filter: FilterInput, $ids: [ID!]) { search(filter: $filter, ids: $ids) { id } }",
+                "variables": vars
+            })
+            .to_string();
+            serde_json::json!({
+                "startedDateTime": "2026-01-01T00:00:00.000Z",
+                "time": 5.0,
+                "request": {
+                    "method": "POST",
+                    "url": "https://api.example.com/graphql",
+                    "httpVersion": "HTTP/1.1",
+                    "cookies": [],
+                    "headers": [],
+                    "queryString": [],
+                    "postData": { "mimeType": "application/json", "text": post },
+                    "headersSize": -1,
+                    "bodySize": -1
+                },
+                "response": {
+                    "status": 200,
+                    "statusText": "OK",
+                    "httpVersion": "HTTP/1.1",
+                    "cookies": [],
+                    "headers": [{ "name": "content-type", "value": "application/json" }],
+                    "content": { "size": resp.len(), "mimeType": "application/json", "text": resp },
+                    "redirectURL": "",
+                    "headersSize": -1,
+                    "bodySize": -1
+                },
+                "cache": {},
+                "timings": { "send": 0.0, "wait": 0.0, "receive": 0.0 }
+            })
+        };
+
+        let har = serde_json::json!({
+            "log": {
+                "version": "1.2",
+                "creator": { "name": "test", "version": "1" },
+                "entries": [
+                    entry(serde_json::json!({ "filter": { "z": 1, "a": "open" }, "ids": ["1", "2"] }), r#"{"bucket":"open-12"}"#),
+                    entry(serde_json::json!({ "filter": { "z": 1, "a": "closed" }, "ids": ["1", "2"] }), r#"{"bucket":"closed-12"}"#),
+                    entry(serde_json::json!({ "filter": { "z": 1, "a": "open" }, "ids": ["3", "4"] }), r#"{"bucket":"open-34"}"#),
+                    // Same logical variables as entry 1 (with keys reversed!) -> should sequence with entry 1, NOT entry 2/3.
+                    entry(serde_json::json!({ "ids": ["1", "2"], "filter": { "a": "open", "z": 1 } }), r#"{"bucket":"open-12-second"}"#),
+                ]
+            }
+        })
+        .to_string();
+
+        let loader = HarLoader::with_options(HarLoadOptions {
+            preserve_latency: false,
+            ..HarLoadOptions::default()
+        });
+        let mocks = loader.load_from_str(&har).await.expect("loads har");
+        assert_eq!(mocks.len(), 4);
+        assert!(
+            mocks[0].once,
+            "first of two identical object-variable requests should be sequenced with once"
+        );
+        assert!(
+            !mocks[1].once,
+            "distinct nested object variable must NOT be folded into a sequence"
+        );
+        assert!(
+            !mocks[2].once,
+            "distinct array variable must NOT be folded into a sequence"
+        );
+        assert!(!mocks[3].once, "last entry of sequence stays active");
+
+        let registry = crate::engine::MockRegistry::new();
+        for mock in mocks {
+            registry.add_mock(mock.into_mock_definition().await.expect("definition"));
+        }
+        let matcher = crate::engine::MockMatcher::new(registry);
+
+        let ask = |vars: serde_json::Value| {
+            let body = serde_json::json!({
+                "operationName": "SearchItems",
+                "query": "query SearchItems { search { id } }",
+                "variables": vars
+            })
+            .to_string();
+            let hit = matcher
+                .find_match(
+                    &http::Method::POST,
+                    "/graphql",
+                    None,
+                    &http::HeaderMap::new(),
+                    Some(body.as_bytes()),
+                )
+                .expect("should match");
+            match &hit.mock.response.body {
+                crate::types::BodySource::Inline(b) => {
+                    String::from_utf8_lossy(b).into_owned()
+                }
+                other => panic!("expected inline body, got {other:?}"),
+            }
+        };
+
+        // Query in reverse order with shuffled object key order:
+        assert_eq!(
+            ask(serde_json::json!({ "ids": ["3", "4"], "filter": { "a": "open", "z": 1 } })),
+            r#"{"bucket":"open-34"}"#
+        );
+        assert_eq!(
+            ask(serde_json::json!({ "filter": { "a": "closed", "z": 1 }, "ids": ["1", "2"] })),
+            r#"{"bucket":"closed-12"}"#
+        );
+        // Repeated identical object-variable request replays in sequence:
+        assert_eq!(
+            ask(serde_json::json!({ "filter": { "a": "open", "z": 1 }, "ids": ["1", "2"] })),
+            r#"{"bucket":"open-12"}"#
+        );
+        assert_eq!(
+            ask(serde_json::json!({ "filter": { "z": 1, "a": "open" }, "ids": ["1", "2"] })),
+            r#"{"bucket":"open-12-second"}"#
+        );
+    }
+
+    #[test]
+    fn har_load_options_serde_supports_camel_and_snake_case() {
+        let from_empty: HarLoadOptions = serde_json::from_str("{}").expect("empty defaults");
+        assert!(from_empty.exclude_preflight);
+        assert!(from_empty.preserve_latency);
+        assert_eq!(from_empty.body_size_threshold, DEFAULT_BODY_SIZE_THRESHOLD);
+
+        let from_camel: HarLoadOptions = serde_json::from_str(
+            r#"{
+                "excludePreflight": false,
+                "urlMatching": "hostScoped",
+                "preserveLatency": false,
+                "bodySizeThreshold": 4096
+            }"#,
+        )
+        .expect("camelCase");
+        assert!(!from_camel.exclude_preflight);
+        assert_eq!(from_camel.url_matching, Some(UrlMatchingMode::HostScoped));
+        assert!(!from_camel.preserve_latency);
+        assert_eq!(from_camel.body_size_threshold, 4096);
+
+        let from_snake: HarLoadOptions = serde_json::from_str(
+            r#"{
+                "exclude_redirects": false,
+                "url_matching": "full_origin",
+                "sequence_repeated_requests": false
+            }"#,
+        )
+        .expect("snake_case");
+        assert!(!from_snake.exclude_redirects);
+        assert_eq!(from_snake.url_matching, Some(UrlMatchingMode::FullOrigin));
+        assert!(!from_snake.sequence_repeated_requests);
+
+        let serialized = serde_json::to_value(&from_camel).expect("serialize");
+        assert_eq!(serialized.get("excludePreflight"), Some(&serde_json::json!(false)));
+        assert_eq!(serialized.get("urlMatching"), Some(&serde_json::json!("hostScoped")));
     }
 }

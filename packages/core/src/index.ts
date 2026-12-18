@@ -7,6 +7,7 @@ export type {
   ExplainCriterionOutcome,
   ExplainReport,
   ExplainRequest,
+  HarLoadOptions,
   InterceptScope,
   ListedHandler,
   MachineCoverageReport,
@@ -20,6 +21,7 @@ export type {
   UnhandledRequestStrategy,
   UnmatchedReport,
   UnmatchedRequest,
+  UrlMatchingMode,
   VerifyExpectation,
 } from "./interceptor.js";
 
@@ -136,6 +138,24 @@ export type {
 // Ferrimock-native surface (fake data, entity world, embedded server, services)
 export { fake, FerrimockServer, world } from "@ferrimock/node";
 export { services } from "./services.js";
+export type {
+  ConsolidateOptions,
+  ConsolidateResult,
+  DeclarativeProfile,
+  FakeDataOptions,
+  FakeImageFormat,
+  FakeImageItem,
+  FakeImageKind,
+  FakeImageOptions,
+  FakeImageResult,
+  FakePdfItem,
+  FakePdfOptions,
+  FakePdfPageSize,
+  FakePdfPreset,
+  FakePdfResult,
+  GeneratorInfo,
+  PlaceholderRule,
+} from "./services.js";
 
 export type {
   RequestHandler,

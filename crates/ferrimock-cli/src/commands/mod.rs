@@ -430,6 +430,10 @@ pub struct MockConsolidateArgs {
     #[arg(long, value_name = "RATIO", requires = "verify")]
     pub fail_under: Option<f64>,
 
+    /// Declarative consolidation profile file (JSON or YAML)
+    #[arg(long, value_name = "FILE")]
+    pub profile: Option<std::path::PathBuf>,
+
     /// Show detailed stats
     #[arg(short = 'v', long)]
     pub verbose: bool,

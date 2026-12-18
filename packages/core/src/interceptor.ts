@@ -31,6 +31,55 @@ import {
 import { LifecycleEvents } from "./events.js";
 import type { CheckOptions, CheckReport } from "./check.js";
 
+export type UrlMatchingMode = "pathOnly" | "hostScoped" | "fullOrigin";
+
+/**
+ * Options controlling how HAR files (`.har`, `.har.gz`, `.har.zip`) are
+ * converted into mock definitions by `loadMockFile()` and `loadMocks()`.
+ */
+export interface HarLoadOptions {
+  /** Exclude OPTIONS preflight requests (default: `true`). */
+  excludePreflight?: boolean;
+  /** Exclude redirect responses (3xx) (default: `true`). */
+  excludeRedirects?: boolean;
+  /** Strip browser-specific headers (default: `true`). */
+  stripBrowserHeaders?: boolean;
+  /** Convert absolute URLs to relative paths (default: `true`). Superseded by `urlMatching` / `urlMatchingMode`. */
+  normalizeUrls?: boolean;
+  /** Explicit multi-origin URL matching strategy. */
+  urlMatching?: UrlMatchingMode;
+  /** Alias for `urlMatching`. */
+  urlMatchingMode?: UrlMatchingMode;
+  /** Restrict loaded entries to matching hostnames (exact host or subdomain match). */
+  domainFilter?: string[];
+  /** Alias for `domainFilter`. */
+  allowedDomains?: string[];
+  /** Skip static asset entries like `.js`, `.css`, `.png` (default: `true`). */
+  excludeStaticAssets?: boolean;
+  /** Alias for `excludeStaticAssets` (default: `true`). */
+  skipStaticAssets?: boolean;
+  /** Shorthand toggle controlling browser, sensitive, and infrastructure header stripping. */
+  stripHeaders?: boolean;
+  /** Remove `Authorization`, `Cookie`, `Set-Cookie` headers (default: `true`). */
+  stripSensitiveHeaders?: boolean;
+  /** Remove `date`, `server`, `x-envoy-*`, `alt-svc`, etc. (default: `true`). */
+  stripInfrastructureHeaders?: boolean;
+  /** Additional infrastructure header names or trailing-`*` prefixes to strip. */
+  extraInfrastructureHeaders?: string[];
+  /** Remove `access_token`, `api_key`, etc. from query strings (default: `true`). */
+  stripSensitiveQueryParams?: boolean;
+  /** Replay repeated requests with differing answers in recorded order (default: `true`). */
+  sequenceRepeatedRequests?: boolean;
+  /** Alias for `sequenceRepeatedRequests` (default: `true`). */
+  sequenceDuplicates?: boolean;
+  /** Directory for extracted large response body files (default: inline all bodies). */
+  bodyOutputDir?: string;
+  /** Size threshold in bytes for body extraction (default: `102400`). */
+  bodySizeThreshold?: number;
+  /** Keep each entry's recorded latency as a response delay (default: `true`). Set `false` for fast deterministic test replay. */
+  preserveLatency?: boolean;
+}
+
 export interface MatchedResult {
   status: number;
   statusText?: string;
@@ -423,14 +472,14 @@ export class FerrimockInterceptor {
 
   // ===== Mock registration =====
 
-  async loadMocks(dir: string): Promise<number> {
-    const n = await this.server.loadMocks(dir);
+  async loadMocks(dir: string, options?: HarLoadOptions): Promise<number> {
+    const n = await this.server.loadMocks(dir, options);
     this.syncState();
     return n;
   }
 
-  async loadMockFile(file: string): Promise<number> {
-    const n = await this.server.loadMockFile(file);
+  async loadMockFile(file: string, options?: HarLoadOptions): Promise<number> {
+    const n = await this.server.loadMockFile(file, options);
     this.syncState();
     return n;
   }

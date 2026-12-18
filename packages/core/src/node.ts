@@ -19,6 +19,7 @@ import {
   type CoverageReport,
   type ExplainReport,
   type ExplainRequest,
+  type HarLoadOptions,
   type InterceptScope,
   type ListedHandler,
   type MachineCoverageReport,
@@ -27,8 +28,10 @@ import {
   type Suggestion,
   type UnhandledRequestStrategy,
   type UnmatchedReport,
+  type UrlMatchingMode,
   type VerifyExpectation,
 } from "./interceptor.js";
+export type { HarLoadOptions, UrlMatchingMode };
 import type { LifecycleEvents } from "./events.js";
 import type { CheckOptions, CheckReport } from "./check.js";
 
@@ -62,8 +65,8 @@ export interface SetupServerApi {
   close(): void;
   use(...handlers: AnyHandler[]): void;
   addMock(config: Record<string, unknown>): Promise<string>;
-  loadMocks(dir: string): Promise<number>;
-  loadMockFile(file: string): Promise<number>;
+  loadMocks(dir: string, options?: HarLoadOptions): Promise<number>;
+  loadMockFile(file: string, options?: HarLoadOptions): Promise<number>;
   resetHandlers(...nextHandlers: AnyHandler[]): void;
   restoreHandlers(): void;
   listHandlers(): ListedHandler[];
@@ -125,11 +128,11 @@ export function setupServer(...handlers: AnyHandler[]): SetupServerApi {
     addMock(config: Record<string, unknown>): Promise<string> {
       return interceptor.addMock(config);
     },
-    loadMocks(dir: string): Promise<number> {
-      return interceptor.loadMocks(dir);
+    loadMocks(dir: string, options?: HarLoadOptions): Promise<number> {
+      return interceptor.loadMocks(dir, options);
     },
-    loadMockFile(file: string): Promise<number> {
-      return interceptor.loadMockFile(file);
+    loadMockFile(file: string, options?: HarLoadOptions): Promise<number> {
+      return interceptor.loadMockFile(file, options);
     },
     resetHandlers(...nextHandlers: AnyHandler[]): void {
       interceptor.resetHandlers(...nextHandlers);

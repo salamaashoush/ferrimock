@@ -582,11 +582,18 @@ impl MockCollectionConfig {
         serde_yaml_ng::from_str(content)
     }
 
-    /// Parse from file (supports JSON, YAML, HAR based on extension)
+    /// Parse from file (supports JSON, YAML, HAR, `.har.gz`, `.har.zip` based on extension)
     ///
     /// HAR files are automatically converted to static mocks with exact URL matching.
     pub async fn from_file(path: impl Into<PathBuf>) -> Result<Self, crate::FerrimockError> {
         let path = path.into();
+
+        if super::har::is_har_path(&path) {
+            let raw = tokio::fs::read(&path).await?;
+            let content = super::har_archive::extract_har_json_from_bytes(&raw, Some(&path))?;
+            return Self::from_har(&content).await;
+        }
+
         let content = tokio::fs::read_to_string(&path).await?;
 
         // Determine format from extension

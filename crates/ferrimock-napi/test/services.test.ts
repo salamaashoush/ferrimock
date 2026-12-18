@@ -137,7 +137,7 @@ describe("services.listGenerators", () => {
     const generators = services.listGenerators("Identity");
     expect(generators.length).toBeGreaterThan(0);
     for (const g of generators) {
-      expect(g.category).toBe("Identity");
+      expect(g.category).toBe("identity");
     }
   });
 });

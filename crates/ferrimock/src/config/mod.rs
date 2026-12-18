@@ -16,6 +16,7 @@
 pub mod ai;
 pub mod chaos;
 pub mod har;
+pub(crate) mod har_archive;
 pub mod invariants;
 pub mod mcp;
 pub mod request_body_match;
@@ -35,7 +36,10 @@ pub mod template_formatter;
 // Re-export commonly used types
 pub use ai::*;
 pub use chaos::{ChaosConfig, DurationSpec, FaultRuleConfig, LatencyConfig};
-pub use har::{DomainFilter, HarLoadOptions, HarLoader, HeaderFilter, UrlMatchingMode, parse_har};
+pub use har::{
+    DomainFilter, HarLoadOptions, HarLoader, HeaderFilter, UrlMatchingMode, canonical_json,
+    canonical_json_hash, is_har_path, parse_har,
+};
 pub use invariants::{
     EventuallyRule, ForbidUntilRule, InvariantConfig, InvariantScope, InvariantSeverity,
     PrecedesRule,

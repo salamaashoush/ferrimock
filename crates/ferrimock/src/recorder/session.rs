@@ -28,7 +28,13 @@ pub async fn load_session(path: impl AsRef<Path>) -> Result<RecordingSession> {
 /// collection* is not accepted: it keeps only the responses, so nothing in it
 /// can say what was asked to produce them.
 pub async fn load_interactions(path: impl AsRef<Path>) -> Result<Vec<RecordedInteraction>> {
-    let content = tokio::fs::read_to_string(path.as_ref()).await?;
+    let path = path.as_ref();
+    let content = if crate::config::is_har_path(path) {
+        let raw = tokio::fs::read(path).await?;
+        crate::config::har_archive::extract_har_json_from_bytes(&raw, Some(path))?
+    } else {
+        tokio::fs::read_to_string(path).await?
+    };
 
     if let Ok(session) = serde_json::from_str::<RecordingSession>(&content) {
         return Ok(session.interactions);
@@ -42,7 +48,7 @@ pub async fn load_interactions(path: impl AsRef<Path>) -> Result<Vec<RecordedInt
             "{} is neither a recording session nor a HAR file; \
              a consolidated mock collection cannot be verified because it does not \
              record the requests",
-            path.as_ref().display()
+            path.display()
         )
     })?;
 

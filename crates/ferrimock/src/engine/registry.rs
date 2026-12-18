@@ -610,13 +610,13 @@ impl MockRegistry {
             .map_err(|e| crate::mp_err!("Failed to read directory entry: {e}"))?
         {
             let entry_path = entry.path();
-            if let Some(ext) = entry_path.extension().and_then(|s| s.to_str()) {
+            if crate::config::is_har_path(&entry_path) {
+                har_files.push(entry_path);
+            } else if let Some(ext) = entry_path.extension().and_then(|s| s.to_str()) {
                 if is_openapi_document(&entry_path) || is_mcp_document(&entry_path) {
                     spec_files.push(entry_path);
                 } else if matches!(ext, "json" | "yaml" | "yml") {
                     collection_files.push(entry_path);
-                } else if ext == "har" {
-                    har_files.push(entry_path);
                 } else if matches!(ext, "js" | "mjs" | "ts" | "mts") {
                     script_files.push(entry_path);
                 } else if matches!(ext, "graphql" | "gql") {
@@ -1032,11 +1032,22 @@ impl MockRegistry {
         Ok(count)
     }
 
-    /// Load a single HAR file and convert to mocks
-    async fn load_har_file(&self, path: &std::path::Path) -> crate::Result<usize> {
+    /// Load a single HAR file (`.har`, `.har.gz`, or `.har.zip`) with default options.
+    pub async fn load_har_file(&self, path: impl AsRef<std::path::Path>) -> crate::Result<usize> {
+        self.load_har_file_with_options(path, crate::config::HarLoadOptions::default())
+            .await
+    }
+
+    /// Load a single HAR file (`.har`, `.har.gz`, or `.har.zip`) with explicit options.
+    pub async fn load_har_file_with_options(
+        &self,
+        path: impl AsRef<std::path::Path>,
+        options: crate::config::HarLoadOptions,
+    ) -> crate::Result<usize> {
         use crate::config::HarLoader;
 
-        let loader = HarLoader::new();
+        let path = path.as_ref();
+        let loader = HarLoader::with_options(options);
         let mock_configs = loader
             .load_from_file(path)
             .await
@@ -1056,6 +1067,25 @@ impl MockRegistry {
             self.add_mock(definition);
         }
 
+        Ok(count)
+    }
+
+    /// Load mocks from raw HAR bytes (plain JSON, `.har.gz`, or `.har.zip`) without touching disk.
+    pub async fn load_har_bytes(
+        &self,
+        bytes: &[u8],
+        options: crate::config::HarLoadOptions,
+    ) -> crate::Result<usize> {
+        let loader = crate::config::HarLoader::with_options(options);
+        let configs = loader.load_from_bytes(bytes).await?;
+        let count = configs.len();
+        for config in configs {
+            let def = config
+                .into_mock_definition()
+                .await
+                .map_err(|e| crate::mp_err!("Failed to convert HAR entry to mock: {e}"))?;
+            self.add_mock(def);
+        }
         Ok(count)
     }
 
@@ -2154,11 +2184,14 @@ impl MockRegistry {
             return self.reload_schema_file(path).await;
         }
 
+        if crate::config::is_har_path(path) {
+            return self.load_har_file(path).await;
+        }
+
         // Check file extension to determine how to load it
         if let Some(ext) = path.extension().and_then(|s| s.to_str()) {
             match ext {
                 "json" | "yaml" | "yml" => self.load_collection_file(path).await,
-                "har" => self.load_har_file(path).await,
                 #[cfg(feature = "scripting")]
                 "js" | "mjs" | "ts" | "mts" => {
                     let definitions = self.script_host.reload_file(path).await?;

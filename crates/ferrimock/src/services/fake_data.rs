@@ -1,4 +1,4 @@
-//! Fake data generation service.
+//! Fake data generation service and single-source-of-truth generator catalogue.
 
 /// Input for generating fake data.
 #[derive(Debug, Clone, Default)]
@@ -18,24 +18,30 @@ pub struct FakeDataInput {
 }
 
 /// Information about a fake data generator.
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct GeneratorInfo {
     /// Generator name
     pub name: String,
-    /// Category (Identity, Contact, Internet, etc.)
+    /// Category (`identity`, `contact`, `company`, `internet`, `finance`,
+    /// `datetime`, `location`, `text`, `identifiers`, `web`, `composite`,
+    /// and with `fake-media`: `image`, `pdf`)
     pub category: String,
     /// Short description
     pub description: String,
     /// Example output
     pub example: String,
+    /// Parameter / option hint (empty if the generator takes no extra options)
+    #[serde(default)]
+    pub params: String,
 }
 
 /// Generate fake data values.
 #[allow(clippy::needless_pass_by_value)] // owned input is the service API boundary
 pub fn generate(input: FakeDataInput) -> Result<Vec<String>, crate::FerrimockError> {
-    let mut values = Vec::with_capacity(input.count.max(1));
+    let count = input.count.max(1);
+    let mut values = Vec::with_capacity(count);
 
-    for _ in 0..input.count.max(1) {
+    for _ in 0..count {
         let value = generate_single(
             &input.generator,
             input.min,
@@ -60,7 +66,8 @@ pub fn generate_single(
 ) -> Result<String, crate::FerrimockError> {
     use crate::fake_data::*;
 
-    let result = match normalize_generator(generator) {
+    let lower = generator.to_ascii_lowercase();
+    let result = match normalize_generator(&lower) {
         // Identity
         "name" | "full_name" => fake_name(),
         "first_name" => fake_first_name(),
@@ -78,6 +85,7 @@ pub fn generate_single(
 
         // Company
         "company" | "company_name" => fake_company(),
+        "company_suffix" => fake_company_suffix(),
         "job_title" => fake_job_title(),
         "industry" => fake_industry(),
         "job_field" => fake_job_field(),
@@ -243,81 +251,462 @@ fn normalize_generator(generator: &str) -> &str {
     }
 }
 
-/// List all available generators.
+/// List all available generators, optionally filtered by category and/or search substring.
+///
+/// This is the canonical generator catalogue shared by the library, CLI, and NAPI bindings.
 pub fn list_generators(category: Option<&str>, search: Option<&str>) -> Vec<GeneratorInfo> {
     let all = all_generators();
+    let search_lower = search.map(str::to_lowercase);
 
     all.into_iter()
         .filter(|g| category.is_none_or(|c| g.category.eq_ignore_ascii_case(c)))
         .filter(|g| {
-            search.is_none_or(|s| {
-                g.name.contains(s) || g.description.to_lowercase().contains(&s.to_lowercase())
+            search_lower.as_deref().is_none_or(|s| {
+                g.name.to_lowercase().contains(s)
+                    || g.description.to_lowercase().contains(s)
+                    || g.category.to_lowercase().contains(s)
             })
         })
         .collect()
 }
 
-fn all_generators() -> Vec<GeneratorInfo> {
+/// Return the full catalogue of generators compiled into this build.
+pub fn all_generators() -> Vec<GeneratorInfo> {
+    #[cfg_attr(not(feature = "fake-media"), allow(unused_mut))]
+    let mut generators = scalar_and_composite_generators();
+    #[cfg(feature = "fake-media")]
+    {
+        generators.extend(image_generators());
+        generators.extend(pdf_preset_generators());
+    }
+    generators
+}
+
+fn scalar_and_composite_generators() -> Vec<GeneratorInfo> {
     vec![
-        generator_info("name", "Identity", "Full name", "John Doe"),
-        generator_info("first_name", "Identity", "First name", "John"),
-        generator_info("last_name", "Identity", "Last name", "Doe"),
-        generator_info("username", "Identity", "Username", "john_doe42"),
-        generator_info("password", "Identity", "Password", "xK9#mP2$vL"),
-        generator_info("email", "Contact", "Email address", "john@example.com"),
-        generator_info("free_email", "Contact", "Free email", "john@gmail.com"),
-        generator_info("phone", "Contact", "Phone number", "+1-555-0123"),
-        generator_info("company", "Company", "Company name", "Acme Corp"),
-        generator_info("job_title", "Company", "Job title", "Software Engineer"),
-        generator_info("url", "Internet", "URL", "https://example.com"),
-        generator_info("domain", "Internet", "Domain name", "example.com"),
-        generator_info("ipv4", "Internet", "IPv4 address", "192.168.1.1"),
-        generator_info("ipv6", "Internet", "IPv6 address", "2001:db8::1"),
+        // Identity
+        generator_info("name", "identity", "Full name (first + last)", "John Smith", ""),
+        generator_info("first_name", "identity", "First name only", "John", ""),
+        generator_info("last_name", "identity", "Last name only", "Smith", ""),
+        generator_info("username", "identity", "Username", "john_smith42", ""),
+        generator_info("password", "identity", "Random password", "xK9#mP2$vL", ""),
+        generator_info("title", "identity", "Title (Mr., Mrs., Dr.)", "Mr.", ""),
+        generator_info("suffix", "identity", "Name suffix (Jr., Sr., III)", "Jr.", ""),
+        // Contact
+        generator_info("email", "contact", "Email address", "john.smith@example.com", ""),
         generator_info(
-            "uuid",
-            "Identifiers",
-            "UUID v4",
-            "550e8400-e29b-41d4-a716-446655440000",
+            "free_email",
+            "contact",
+            "Free email (gmail, yahoo)",
+            "john.smith@gmail.com",
+            "",
         ),
-        generator_info("token", "Identifiers", "Auth token", "a1b2c3d4e5f6"),
-        generator_info("date", "DateTime", "Date (RFC3339)", "2024-01-15T10:30:00Z"),
-        generator_info("time", "DateTime", "Time", "14:30:00"),
-        generator_info("iso_date", "DateTime", "ISO date", "2024-01-15"),
-        generator_info("word", "Text", "Single word", "lorem"),
+        generator_info("phone", "contact", "Phone number", "(555) 123-4567", ""),
+        generator_info("cell_phone", "contact", "Cell phone number", "(555) 987-6543", ""),
+        // Company
+        generator_info("company", "company", "Company name", "TechCorp Industries", ""),
+        generator_info("company_suffix", "company", "Company suffix", "Inc.", ""),
         generator_info(
-            "sentence",
-            "Text",
-            "Sentence",
-            "Lorem ipsum dolor sit amet.",
+            "job_title",
+            "company",
+            "Job title/profession",
+            "Software Engineer",
+            "",
         ),
-        generator_info("slug", "Text", "URL slug", "lorem-ipsum-dolor"),
-        generator_info("city", "Location", "City name", "New York"),
-        generator_info("country", "Location", "Country name", "United States"),
-        generator_info("boolean", "Web", "Boolean", "true"),
-        generator_info("number", "Web", "Integer (min/max)", "42"),
-        generator_info("float", "Web", "Float (min/max)", "3.14"),
+        generator_info("industry", "company", "Industry name", "Technology", ""),
+        generator_info("job_field", "company", "Job field", "Engineering", ""),
+        generator_info("job_position", "company", "Job position level", "Manager", ""),
+        generator_info("job_seniority", "company", "Seniority level", "Senior", ""),
+        // Internet
+        generator_info("url", "internet", "Full URL", "https://example.com/page", ""),
+        generator_info("domain", "internet", "Domain name", "example.com", ""),
+        generator_info("ipv4", "internet", "IPv4 address", "192.168.1.1", ""),
+        generator_info(
+            "ipv6",
+            "internet",
+            "IPv6 address",
+            "2001:0db8:85a3::8a2e:0370:7334",
+            "",
+        ),
+        generator_info("mac_address", "internet", "MAC address", "00:1A:2B:3C:4D:5E", ""),
+        generator_info("user_agent", "internet", "Browser user agent", "Mozilla/5.0...", ""),
+        generator_info("color", "internet", "Hex color code", "#FF5722", ""),
+        // Finance
         generator_info(
             "credit_card",
-            "Finance",
+            "finance",
             "Credit card number",
-            "4111111111111111",
+            "4532015112830366",
+            "",
         ),
-        generator_info("currency_code", "Finance", "Currency code", "USD"),
-        generator_info("hex_color", "Internet", "Hex color", "#FF5733"),
+        generator_info("currency_code", "finance", "Currency code", "USD", ""),
+        generator_info("currency_name", "finance", "Currency name", "US Dollar", ""),
+        generator_info("currency_symbol", "finance", "Currency symbol", "$", ""),
+        generator_info("price", "finance", "Random price", "42.99", "--min, --max"),
+        generator_info("amount", "finance", "Formatted amount", "1,234.56", ""),
+        // DateTime
         generator_info(
-            "user_agent",
-            "Internet",
-            "User agent string",
-            "Mozilla/5.0 ...",
+            "date",
+            "datetime",
+            "Full datetime (RFC3339)",
+            "2024-01-15T10:30:45Z",
+            "",
+        ),
+        generator_info("time", "datetime", "Time only", "10:30:45", ""),
+        generator_info("iso_date", "datetime", "ISO date only", "2024-01-15", ""),
+        generator_info("unix_timestamp", "datetime", "Unix timestamp", "1705318245", ""),
+        generator_info("relative_time", "datetime", "Relative time string", "2 hours ago", ""),
+        // Location
+        generator_info("street", "location", "Street name", "Main Street", ""),
+        generator_info("street_address", "location", "Full street address", "123 Main St", ""),
+        generator_info("city", "location", "City name", "New York", ""),
+        generator_info("state", "location", "State name", "California", ""),
+        generator_info("state_abbr", "location", "State abbreviation", "CA", ""),
+        generator_info("zip", "location", "ZIP code", "90210", ""),
+        generator_info("country", "location", "Country name", "United States", ""),
+        generator_info("country_code", "location", "Country code", "US", ""),
+        generator_info("latitude", "location", "Geographic latitude", "40.7128", ""),
+        generator_info("longitude", "location", "Geographic longitude", "-74.0060", ""),
+        // Text
+        generator_info("word", "text", "Single word", "lorem", ""),
+        generator_info("words", "text", "Multiple words", "lorem ipsum dolor", "-w/--words"),
+        generator_info(
+            "sentence",
+            "text",
+            "Sentence",
+            "Lorem ipsum dolor sit amet.",
+            "-w/--words",
+        ),
+        generator_info(
+            "paragraph",
+            "text",
+            "Paragraph",
+            "Lorem ipsum dolor sit amet...",
+            "-w/--words (sentences)",
+        ),
+        generator_info("slug", "text", "URL-friendly slug", "lorem-ipsum-dolor", ""),
+        generator_info(
+            "alphanumeric",
+            "text",
+            "Random alphanumeric string",
+            "a1b2c3d4e5",
+            "-l/--length",
+        ),
+        // Identifiers
+        generator_info(
+            "uuid",
+            "identifiers",
+            "UUID v4",
+            "550e8400-e29b-41d4-a716-446655440000",
+            "",
+        ),
+        generator_info(
+            "token",
+            "identifiers",
+            "32-char token",
+            "a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6",
+            "",
+        ),
+        generator_info(
+            "numeric_id",
+            "identifiers",
+            "Numeric ID (10-13 digits)",
+            "1234567890123",
+            "",
+        ),
+        generator_info("short_hash", "identifiers", "Short hash (git-style)", "a1b2c3d", ""),
+        generator_info(
+            "sha256",
+            "identifiers",
+            "SHA-256 hash",
+            "3f78c4d0f5e6a7b8...",
+            "",
+        ),
+        generator_info(
+            "md5",
+            "identifiers",
+            "MD5 hash",
+            "d41d8cd98f00b204...",
+            "",
+        ),
+        generator_info("base64", "identifiers", "Base64 string", "SGVsbG8gV29ybGQ=", ""),
+        generator_info("jwt", "identifiers", "JWT-like token", "eyJhbGciOi...", ""),
+        generator_info("isbn", "identifiers", "ISBN-10", "0-123-45678-9", ""),
+        generator_info("isbn13", "identifiers", "ISBN-13", "978-0-123-45678-6", ""),
+        generator_info("etag", "identifiers", "HTTP ETag", "\"abc123def456\"", ""),
+        // Web
+        generator_info("boolean", "web", "Random boolean", "true", ""),
+        generator_info("filename", "web", "Filename with extension", "document.pdf", ""),
+        generator_info(
+            "file_size",
+            "web",
+            "File size in bytes",
+            "1048576",
+            "--min, --max",
+        ),
+        generator_info("mime_type", "web", "MIME type", "application/json", ""),
+        generator_info("file_extension", "web", "File extension", "pdf", ""),
+        generator_info("version", "web", "Semantic version", "1.2.3", ""),
+        generator_info("semver", "web", "Semantic version", "1.2.3", ""),
+        generator_info("hex_color", "web", "Hex color", "#FF5722", ""),
+        generator_info("rgb_color", "web", "RGB color", "rgb(255, 87, 34)", ""),
+        generator_info("locale", "web", "Locale code", "en-US", ""),
+        generator_info("timezone", "web", "Timezone name", "America/New_York", ""),
+        generator_info("number", "web", "Random integer", "42", "--min, --max"),
+        generator_info("float", "web", "Random float", "3.14159", "--min, --max"),
+        generator_info("digit", "web", "Single digit (0-9)", "7", ""),
+        // Composite types
+        generator_info(
+            "user",
+            "composite",
+            "User object (name, email, id)",
+            "{name, email, id, created_at}",
+            "",
+        ),
+        generator_info(
+            "address",
+            "composite",
+            "Address object",
+            "{street, city, state, zip, country}",
+            "",
         ),
     ]
 }
 
-fn generator_info(name: &str, category: &str, description: &str, example: &str) -> GeneratorInfo {
+#[cfg(feature = "fake-media")]
+fn image_generators() -> Vec<GeneratorInfo> {
+    vec![
+        generator_info(
+            "placeholder",
+            "image",
+            "Size label on a flat panel",
+            "300x200 grey PNG",
+            "width, height, text, bg_color, text_color",
+        ),
+        generator_info(
+            "avatar",
+            "image",
+            "Initials on a coloured disc",
+            "JS on teal",
+            "initials, size, bg_color, text_color",
+        ),
+        generator_info(
+            "gradient",
+            "image",
+            "Two-stop linear gradient",
+            "red to blue",
+            "width, height, start, end, direction",
+        ),
+        generator_info(
+            "mesh",
+            "image",
+            "Four-corner gradient mesh",
+            "four random corners",
+            "width, height",
+        ),
+        generator_info(
+            "checkerboard",
+            "image",
+            "Alternating squares",
+            "black and white",
+            "width, height, bg_color, text_color",
+        ),
+        generator_info(
+            "noise",
+            "image",
+            "Per-pixel noise",
+            "grey or coloured static",
+            "width, height, colored",
+        ),
+        generator_info(
+            "stripes",
+            "image",
+            "Banded stripes",
+            "black on white",
+            "width, height, direction",
+        ),
+        generator_info(
+            "text",
+            "image",
+            "Centred text on a panel",
+            "centred sample text",
+            "text, width, height, bg_color",
+        ),
+        generator_info(
+            "solid",
+            "image",
+            "One flat colour",
+            "a single fill",
+            "width, height, bg_color",
+        ),
+        generator_info(
+            "plasma",
+            "image",
+            "Smooth multi-frequency colour field",
+            "photo-like colour",
+            "width, height, octaves, color",
+        ),
+        generator_info(
+            "photo",
+            "image",
+            "Landscape: sky, sun and layered hills",
+            "a stand-in photograph",
+            "width, height",
+        ),
+        generator_info(
+            "scan",
+            "image",
+            "A scanned page: ruled text, speckle, vignette",
+            "looks like a scan",
+            "width, height, cells",
+        ),
+        generator_info(
+            "chart",
+            "image",
+            "Bar, line or area chart",
+            "six bars on a grid",
+            "width, height, kind, points",
+        ),
+        generator_info(
+            "qr",
+            "image",
+            "QR-shaped module matrix with finders",
+            "not decodable",
+            "size, cells",
+        ),
+        generator_info(
+            "barcode",
+            "image",
+            "Code 128-shaped bars and a number",
+            "12 digits",
+            "width, height, points",
+        ),
+        generator_info(
+            "identicon",
+            "image",
+            "Symmetric block avatar from a seed",
+            "stable per seed",
+            "id-seed, size, cells",
+        ),
+        generator_info(
+            "screenshot",
+            "image",
+            "Window chrome, sidebar and cards",
+            "light or dark",
+            "width, height, dark",
+        ),
+        generator_info(
+            "heatmap",
+            "image",
+            "Cell grid over a blue-to-red ramp",
+            "16 by 10 cells",
+            "width, height, cells, rows",
+        ),
+        generator_info(
+            "waveform",
+            "image",
+            "Mirrored audio envelope",
+            "speech-shaped",
+            "width, height, color",
+        ),
+        generator_info(
+            "map",
+            "image",
+            "Abstract streets, blocks and a river",
+            "road network",
+            "width, height",
+        ),
+        generator_info(
+            "blueprint",
+            "image",
+            "Technical drawing on grid paper",
+            "dimensioned rectangle",
+            "width, height",
+        ),
+    ]
+}
+
+/// The PDF presets, read directly off `PdfPreset::ALL` so new presets appear automatically.
+#[cfg(feature = "fake-media")]
+pub fn pdf_preset_generators() -> Vec<GeneratorInfo> {
+    crate::fake_data::document::PdfPreset::ALL
+        .iter()
+        .map(|preset| {
+            generator_info(
+                preset.name(),
+                "pdf",
+                preset.description(),
+                "a composed PDF, base64",
+                "pages, title, page-size, orientation, font, accent, watermark",
+            )
+        })
+        .collect()
+}
+
+fn generator_info(
+    name: &str,
+    category: &str,
+    description: &str,
+    example: &str,
+    params: &str,
+) -> GeneratorInfo {
     GeneratorInfo {
         name: name.into(),
         category: category.into(),
         description: description.into(),
         example: example.into(),
+        params: params.into(),
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_non_media_catalogue_entry_generates_a_value() {
+        let all = list_generators(None, None);
+        assert!(all.len() >= 70, "expected full catalogue, got {}", all.len());
+
+        for entry in &all {
+            if matches!(entry.category.as_str(), "image" | "pdf") {
+                continue;
+            }
+            let generated = generate_single(&entry.name, None, None, None, None);
+            assert!(
+                generated.is_ok(),
+                "catalogue entry '{}' (category '{}') failed to generate: {:?}",
+                entry.name,
+                entry.category,
+                generated.err()
+            );
+        }
+    }
+
+    #[cfg(feature = "fake-media")]
+    #[test]
+    fn media_catalogue_includes_all_21_images_and_all_pdf_presets() {
+        let images = list_generators(Some("image"), None);
+        assert_eq!(images.len(), crate::services::fake_image::IMAGE_TYPES.len());
+        for (name, _) in crate::services::fake_image::IMAGE_TYPES {
+            assert!(
+                images.iter().any(|g| g.name == name),
+                "missing image generator '{name}' from catalogue"
+            );
+        }
+
+        let pdfs = list_generators(Some("pdf"), None);
+        assert_eq!(
+            pdfs.len(),
+            crate::fake_data::document::PdfPreset::ALL.len()
+        );
+        for preset in crate::fake_data::document::PdfPreset::ALL {
+            assert!(
+                pdfs.iter().any(|g| g.name == preset.name()),
+                "missing pdf preset '{}' from catalogue",
+                preset.name()
+            );
+        }
     }
 }

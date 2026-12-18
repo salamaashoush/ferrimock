@@ -28,25 +28,12 @@ jobs:
       - name: Extract version from tag
         id: version
         run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
-      # A tag that disagrees with the manifests would publish crates at
-      # one version and GitHub/npm artifacts at another.
-      - name: Verify tag matches manifest versions
+      # A tag that disagrees with any manifest or internal pin would publish
+      # broken crates or npm tarballs whose versions skew.
+      - name: Verify tag matches manifest versions and internal pins
         run: |
           TAG_VERSION="${GITHUB_REF_NAME#v}"
-          CARGO_VERSION=$(grep -m1 '^version = ' Cargo.toml | sed 's/version = "\(.*\)"/\1/')
-          fail=0
-          if [ "$TAG_VERSION" != "$CARGO_VERSION" ]; then
-            echo "workspace Cargo.toml is $CARGO_VERSION but tag is $TAG_VERSION"
-            fail=1
-          fi
-          for pkg in packages/core packages/playwright crates/ferrimock-napi crates/ferrimock-cli/npm-shim; do
-            PKG_VERSION=$(node -p "require('./$pkg/package.json').version")
-            if [ "$TAG_VERSION" != "$PKG_VERSION" ]; then
-              echo "$pkg/package.json is $PKG_VERSION but tag is $TAG_VERSION"
-              fail=1
-            fi
-          done
-          exit $fail
+          ./scripts/release.sh --verify-pins "$TAG_VERSION"
       - name: Generate changelog
         id: changelog
         uses: orhun/git-cliff-action@v4
@@ -259,7 +246,7 @@ jobs:
       - name: Build JS packages
         run: bun run build
       - name: Run JS tests
-        run: bun test ./packages/core/test/ ./crates/ferrimock-napi/test/
+        run: bun test ./packages/core/test/ ./crates/ferrimock-napi/test/ ./packages/playwright/test/
 
   # ---------------------------------------------------------------------------
   # Publish to crates.io
@@ -285,6 +272,19 @@ jobs:
             exit 1
           fi
       - name: Wait for crates.io index
+        run: sleep 30
+      - name: Publish ferrimock-verify crate
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: |
+          output=$(cargo publish -p ferrimock-verify --token "$CARGO_REGISTRY_TOKEN" 2>&1) && exit 0
+          if echo "$output" | grep -q "already exists"; then
+            echo "ferrimock-verify already published, skipping"
+          else
+            echo "$output"
+            exit 1
+          fi
+      - name: Wait for crates.io index (ferrimock-verify)
         run: sleep 30
       - name: Publish ferrimock-cli crate
         env:
@@ -364,6 +364,93 @@ jobs:
         run: |
           bunx @napi-rs/cli artifacts -o . --npm-dir npm
         shell: bash
+
+      # Pack the exact directories about to be published, install them into a
+      # clean temp directory outside the workspace, and verify ESM import +
+      # native binding loading under NAPI_RS_ENFORCE_VERSION_CHECK=1 before
+      # anything touches npm.
+      - name: Smoke-test packed npm tarballs
+        shell: bash
+        run: |
+          set -euo pipefail
+          SMOKE_DIR=$(mktemp -d)
+          trap 'rm -rf "$SMOKE_DIR"' EXIT
+          PACK_DIR="$SMOKE_DIR/tarballs"
+          mkdir -p "$PACK_DIR"
+
+          node -e '
+            const fs = require("fs");
+            const path = require("path");
+            const { execFileSync } = require("child_process");
+
+            const smokeDir = process.argv[1];
+            const packDir = path.join(smokeDir, "tarballs");
+            const dirs = [
+              ...fs.readdirSync("crates/ferrimock-napi/npm")
+                .map((d) => path.join("crates/ferrimock-napi/npm", d))
+                .filter((d) => fs.existsSync(path.join(d, "package.json"))),
+              "crates/ferrimock-napi",
+              "packages/core",
+              "packages/playwright",
+            ];
+
+            const overrides = {};
+            for (const dir of dirs) {
+              const pkg = JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf8"));
+              const out = execFileSync(
+                "npm",
+                ["pack", path.resolve(dir), "--pack-destination", packDir, "--ignore-scripts", "--silent"],
+                { encoding: "utf8" }
+              ).trim();
+              const tgz = out.split(/\r?\n/).pop().trim();
+              overrides[pkg.name] = `file:./tarballs/${tgz}`;
+            }
+
+            const manifest = {
+              name: "ferrimock-tarball-smoke",
+              private: true,
+              type: "module",
+              dependencies: {
+                ferrimock: overrides["ferrimock"],
+                "@ferrimock/playwright": overrides["@ferrimock/playwright"],
+              },
+              overrides,
+            };
+            fs.writeFileSync(
+              path.join(smokeDir, "package.json"),
+              JSON.stringify(manifest, null, 2) + "\n"
+            );
+          ' "$SMOKE_DIR"
+
+          (
+            cd "$SMOKE_DIR"
+            npm install --no-audit --no-fund --legacy-peer-deps
+            NAPI_RS_ENFORCE_VERSION_CHECK=1 node --input-type=module -e '
+              const { FerrimockInterceptor, http, HttpResponse } = await import("ferrimock");
+              const interceptor = new FerrimockInterceptor();
+              interceptor.useHandlers([
+                http.get("/smoke", () => HttpResponse.json({ ok: true })),
+              ]);
+              const matched = await interceptor.matchRequest("GET", "/smoke");
+              if (!matched || matched.status !== 200) {
+                throw new Error("Expected 200 from smoke mock, got: " + JSON.stringify(matched));
+              }
+              const payload = JSON.parse(new TextDecoder().decode(matched.body));
+              if (payload.ok !== true) {
+                throw new Error("Unexpected smoke payload: " + JSON.stringify(payload));
+              }
+              const pw = await import("@ferrimock/playwright");
+              if (
+                typeof pw.routePage !== "function" ||
+                typeof pw.routeContext !== "function" ||
+                typeof pw.ferrimockFixtures !== "function" ||
+                typeof pw.createFixtures !== "function"
+              ) {
+                throw new Error("Missing expected @ferrimock/playwright exports");
+              }
+              console.log("Tarball smoke test passed (ferrimock + native binding + @ferrimock/playwright)");
+            '
+          )
 
       # publish_dir skips already-published versions so a partially
       # failed release can rerun without version conflicts (mirrors the

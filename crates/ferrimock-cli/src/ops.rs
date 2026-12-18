@@ -10,6 +10,7 @@
 pub mod check;
 
 pub use crate::commands::consolidate::{ConsolidateArgs, consolidate_mocks};
+pub use ferrimock::profile::{DeclarativeProfile, PlaceholderRule};
 pub use crate::commands::convert::{ConvertHarOptions, convert_har, format_for};
 pub use crate::commands::export::export_to_har;
 pub use crate::commands::format::format_mocks;
@@ -100,6 +101,9 @@ pub fn create_mock(opts: CreateMock) -> anyhow::Result<()> {
 /// The operations behind the `fake` subcommand.
 pub mod fake {
     use crate::commands::fake::{data, image, pdf, preview, server};
+    pub use ferrimock::services::fake_data::GeneratorInfo;
+    pub use ferrimock::services::fake_image::{FakeImageOutput, IMAGE_TYPES};
+    pub use ferrimock::services::fake_pdf::FakePdfOutput;
 
     /// What `fake data` needs to print values of one generator.
     #[derive(Debug, Clone)]
@@ -131,6 +135,29 @@ pub mod fake {
                 copy: false,
             }
         }
+    }
+
+    /// Generate `count` values of `generator` and return them as strings.
+    pub fn generate_data(opts: &Data) -> anyhow::Result<Vec<String>> {
+        ferrimock::services::fake_data::generate(ferrimock::services::fake_data::FakeDataInput {
+            generator: opts.generator.clone(),
+            count: opts.count.max(1),
+            min: opts.min,
+            max: opts.max,
+            words: opts.words,
+            length: opts.length,
+        })
+        .map_err(|_| {
+            anyhow::anyhow!(
+                "Unknown generator: '{}'. Use 'fake list' to see available generators.",
+                opts.generator
+            )
+        })
+    }
+
+    /// Return the canonical generator catalogue, optionally filtered by category and search term.
+    pub fn list_generators(category: Option<&str>, search: Option<&str>) -> Vec<GeneratorInfo> {
+        ferrimock::services::fake_data::list_generators(category, search)
     }
 
     /// Print `count` values of `generator` in `format`.
@@ -259,6 +286,12 @@ pub mod fake {
         }
     }
 
+    /// Generate `count` images described by `opts` and return their raw bytes & base64.
+    pub fn generate_images(opts: &Image) -> anyhow::Result<Vec<FakeImageOutput>> {
+        let request = image::to_service_request(opts);
+        ferrimock::services::fake_image::generate_images(&request).map_err(anyhow::Error::from)
+    }
+
     /// Write, print, or open the image `opts` describes.
     pub fn image(opts: &Image) -> anyhow::Result<()> {
         image::generate_fake_image(opts)
@@ -352,6 +385,18 @@ pub mod fake {
         }
     }
 
+    /// Generate a single PDF document described by `opts` and return its structured output.
+    pub fn generate_pdf(opts: &Pdf) -> anyhow::Result<FakePdfOutput> {
+        let request = pdf::to_service_request(opts);
+        ferrimock::services::fake_pdf::generate_pdf(&request).map_err(anyhow::Error::from)
+    }
+
+    /// Generate `count` PDF documents described by `opts` and return each structured output.
+    pub fn generate_pdfs(opts: &Pdf) -> anyhow::Result<Vec<FakePdfOutput>> {
+        let request = pdf::to_service_request(opts);
+        ferrimock::services::fake_pdf::generate_pdfs(&request).map_err(anyhow::Error::from)
+    }
+
     /// Write, print, or open the PDF `opts` describes.
     pub fn pdf(opts: &Pdf) -> anyhow::Result<()> {
         pdf::generate_fake_pdf(opts)
@@ -383,7 +428,30 @@ pub mod fake {
         }
     }
 
-    /// Render the template `opts` names, the way a mock response would.
+    /// Render the template `opts` names and return each rendered output string.
+    pub async fn preview_template(opts: &Preview) -> anyhow::Result<Vec<String>> {
+        let template_content = if let Some(ref t) = opts.template {
+            t.clone()
+        } else if let Some(ref f) = opts.file {
+            tokio::fs::read_to_string(f).await?
+        } else {
+            anyhow::bail!("Provide a template string or --file path");
+        };
+
+        let context = match opts.context.as_deref() {
+            Some(raw) => Some(serde_json::from_str::<serde_json::Value>(raw)?),
+            None => None,
+        };
+
+        ferrimock::services::template::render(ferrimock::services::template::TemplateInput {
+            template: template_content,
+            context,
+            count: opts.count.max(1),
+        })
+        .map_err(|e| anyhow::anyhow!("Template error: {e}"))
+    }
+
+    /// Render the template `opts` names, the way a mock response would, and print it.
     pub async fn preview(opts: Preview) -> anyhow::Result<()> {
         preview::preview_template(
             opts.template.as_deref(),
@@ -452,5 +520,125 @@ mod tests {
             .await
             .expect("the written mock loads");
         assert_eq!(loaded, 1, "one mock loaded from {}", output.display());
+    }
+
+    #[tokio::test]
+    async fn ops_consolidate_applies_declarative_profile() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let input = dir.path().join("in.json");
+        let output = dir.path().join("out.json");
+
+        let collection = serde_json::json!({
+            "name": "session",
+            "enabled": true,
+            "mocks": [
+                {
+                    "id": "m1",
+                    "match": { "methods": ["GET"], "urls": ["exact:/v2/orders/90001"] },
+                    "response": { "status": 200, "body": r#"{"code":"a","secret_key":"k1"}"# }
+                },
+                {
+                    "id": "m2",
+                    "match": { "methods": ["GET"], "urls": ["exact:/v2/orders/90002"] },
+                    "response": { "status": 200, "body": r#"{"code":"b","secret_key":"k2"}"# }
+                },
+                {
+                    "id": "m3",
+                    "match": { "methods": ["GET"], "urls": ["exact:/v2/orders/90003"] },
+                    "response": { "status": 200, "body": r#"{"code":"c","secret_key":"k3"}"# }
+                }
+            ]
+        });
+        tokio::fs::write(&input, serde_json::to_string_pretty(&collection).expect("json"))
+            .await
+            .expect("write input");
+
+        let profile = super::DeclarativeProfile::from_str_auto(
+            r#"
+literal_segments: ["v2"]
+placeholder_rules:
+  - after_segment: orders
+    placeholder_name: order_id
+field_type_overrides:
+  code: uuid
+redact_fields: ["secret_key"]
+"#,
+        )
+        .expect("profile");
+
+        super::consolidate_mocks(super::ConsolidateArgs {
+            input: input.to_string_lossy().into_owned(),
+            output: output.to_string_lossy().into_owned(),
+            format: "json".to_string(),
+            min_pattern: 3,
+            enable_templates: true,
+            profile: Some(profile),
+            ..super::ConsolidateArgs::default()
+        })
+        .await
+        .expect("consolidate_mocks");
+
+        let written = tokio::fs::read_to_string(&output)
+            .await
+            .expect("read output");
+        assert!(written.contains("/v2/orders/{order_id}"), "got:\n{written}");
+        assert!(written.contains("uuid()"), "got:\n{written}");
+        assert!(!written.contains("k1"), "secret leaked:\n{written}");
+        assert!(written.contains("[REDACTED]"), "missing redaction:\n{written}");
+    }
+
+    #[tokio::test]
+    async fn ops_fake_data_returning_functions_and_catalogue_parity() {
+        use super::fake;
+
+        let cli_catalogue = fake::list_generators(None, None);
+        let svc_catalogue = ferrimock::services::fake_data::list_generators(None, None);
+        assert_eq!(cli_catalogue, svc_catalogue);
+
+        let emails = fake::generate_data(&fake::Data {
+            generator: "email".into(),
+            count: 3,
+            ..fake::Data::default()
+        })
+        .expect("generate_data");
+        assert_eq!(emails.len(), 3);
+        assert!(emails.iter().all(|e| e.contains('@')));
+
+        let images = fake::generate_images(&fake::Image {
+            image_type: "identicon".into(),
+            width: 64,
+            height: 64,
+            seed: Some("alice".into()),
+            count: 2,
+            ..fake::Image::default()
+        })
+        .expect("generate_images");
+        assert_eq!(images.len(), 2);
+        assert!(
+            images
+                .first()
+                .expect("first image")
+                .bytes
+                .starts_with(&[0x89, b'P', b'N', b'G'])
+        );
+
+        let pdf = fake::generate_pdf(&fake::Pdf {
+            preset: "invoice".into(),
+            pages: 1,
+            tables: vec!["2x2".into()],
+            ..fake::Pdf::default()
+        })
+        .expect("generate_pdf");
+        assert!(pdf.bytes.starts_with(b"%PDF-"));
+
+        let rendered = fake::preview_template(&fake::Preview {
+            template: Some("hello {{ captures.name }}".into()),
+            context: Some(r#"{"captures":{"name":"ferrimock"}}"#.into()),
+            count: 2,
+            ..fake::Preview::default()
+        })
+        .await
+        .expect("preview_template");
+        assert_eq!(rendered, vec!["hello ferrimock", "hello ferrimock"]);
     }
 }

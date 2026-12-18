@@ -38,9 +38,12 @@
 // answer with a literal look needlessly bound as a result.
 #![allow(clippy::unnecessary_literal_bound)]
 
-use crate::type_detector::FieldType;
+use crate::type_detector::{BooleanSpelling, DateFormat, FieldType, TimestampFormat};
+use regex::Regex;
+use rustc_hash::{FxHashMap, FxHashSet};
 use serde_json::Value as JsonValue;
 use std::borrow::Cow;
+use std::path::Path;
 use std::sync::Arc;
 
 /// One path segment, with everything known about where it sits.
@@ -319,6 +322,403 @@ pub fn default_profile() -> Arc<dyn ConsolidationProfile> {
     Arc::new(DefaultProfile)
 }
 
+/// Rule classifying a path segment following `after_segment` into a named placeholder.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaceholderRule {
+    /// Preceding path segment (e.g. `"files"` matches `/files/<segment>`).
+    #[serde(alias = "after_segment")]
+    pub after_segment: String,
+    /// Placeholder name without braces (e.g. `"file_id"` produces `{file_id}`).
+    #[serde(alias = "placeholder_name")]
+    pub placeholder_name: String,
+    /// Optional regex that the segment must match to be classified by this rule.
+    #[serde(
+        default,
+        alias = "id_pattern",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub id_pattern: Option<String>,
+}
+
+/// Serializable, data-driven [`ConsolidationProfile`] loadable from JSON or YAML.
+///
+/// Covers path literal protection, custom placeholder rules, field type overrides,
+/// download host detection, pagination field naming, and sensitive field redaction
+/// without requiring a compiled Rust plugin.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct DeclarativeProfile {
+    /// Optional profile name reported in diagnostics (defaults to `"declarative"`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Path segments to keep literal (never treated as IDs), e.g. `["2.0", "v2"]`.
+    #[serde(alias = "literal_segments")]
+    pub literal_segments: Vec<String>,
+    /// Segment-context rules naming placeholders that follow a specific segment.
+    #[serde(alias = "placeholder_rules")]
+    pub placeholder_rules: Vec<PlaceholderRule>,
+    /// Field name or dot-separated path -> semantic type override
+    /// (e.g. `"file_id": "numeric_string_id"`, `"user.email": "email"`).
+    #[serde(alias = "field_type_overrides")]
+    pub field_type_overrides: FxHashMap<String, String>,
+    /// Hostnames whose URLs serve file downloads (matches exact host or subdomains).
+    #[serde(alias = "download_hosts")]
+    pub download_hosts: Vec<String>,
+    /// Additional pagination field names (bare names or `role:name` such as `next:continuation`).
+    #[serde(alias = "pagination_fields")]
+    pub pagination_fields: Vec<String>,
+    /// Field names or dot-separated paths whose values are redacted during consolidation.
+    #[serde(alias = "redact_fields")]
+    pub redact_fields: Vec<String>,
+    /// Replacement value emitted for redacted fields (defaults to `"[REDACTED]"`).
+    #[serde(
+        alias = "redact_replacement",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub redact_replacement: Option<String>,
+}
+
+impl DeclarativeProfile {
+    /// Parse a declarative profile from either JSON or YAML, auto-detecting the format.
+    pub fn from_str_auto(content: &str) -> crate::Result<Self> {
+        let trimmed = content.trim();
+        if trimmed.is_empty() {
+            return Ok(Self::default());
+        }
+
+        let profile: Self = if trimmed.starts_with('{') {
+            serde_json::from_str(trimmed).or_else(|json_err| {
+                serde_yaml_ng::from_str(trimmed).map_err(|yaml_err| {
+                    crate::mp_err!(
+                        "Failed to parse declarative profile as JSON ({json_err}) or YAML ({yaml_err})"
+                    )
+                })
+            })?
+        } else {
+            serde_yaml_ng::from_str(trimmed).or_else(|yaml_err| {
+                serde_json::from_str(trimmed).map_err(|json_err| {
+                    crate::mp_err!(
+                        "Failed to parse declarative profile as YAML ({yaml_err}) or JSON ({json_err})"
+                    )
+                })
+            })?
+        };
+
+        profile.validate()?;
+        Ok(profile)
+    }
+
+    /// Load and parse a declarative profile from a JSON or YAML file.
+    pub async fn from_file(path: impl AsRef<Path>) -> crate::Result<Self> {
+        let content = tokio::fs::read_to_string(path.as_ref()).await?;
+        Self::from_str_auto(&content)
+    }
+
+    /// Validate regex patterns and field type override names.
+    pub fn validate(&self) -> crate::Result<()> {
+        for rule in &self.placeholder_rules {
+            if let Some(ref pattern) = rule.id_pattern {
+                Regex::new(pattern).map_err(|e| {
+                    crate::mp_err!(
+                        "Invalid id_pattern regex '{pattern}' for placeholder '{}': {e}",
+                        rule.placeholder_name
+                    )
+                })?;
+            }
+        }
+        for (field, type_name) in &self.field_type_overrides {
+            if !is_valid_field_type_name(type_name) {
+                return Err(crate::mp_err!(
+                    "Unknown field type override '{type_name}' for field '{field}'"
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Compile this declarative profile into a [`ConsolidationProfile`] trait object.
+    pub fn into_profile(self) -> Arc<dyn ConsolidationProfile> {
+        Arc::new(self.into_compiled())
+    }
+
+    /// Compile this declarative profile into a concrete [`DeclarativeConsolidationProfile`].
+    pub fn into_compiled(self) -> DeclarativeConsolidationProfile {
+        let name = self.name.unwrap_or_else(|| "declarative".to_string());
+        let literal_segments: FxHashSet<String> = self.literal_segments.into_iter().collect();
+
+        let placeholder_rules: Vec<CompiledPlaceholderRule> = self
+            .placeholder_rules
+            .into_iter()
+            .map(|rule| {
+                let id_regex = rule.id_pattern.as_deref().and_then(|p| Regex::new(p).ok());
+                CompiledPlaceholderRule {
+                    after_segment: rule.after_segment,
+                    placeholder_name: rule.placeholder_name,
+                    id_regex,
+                }
+            })
+            .collect();
+
+        let mut field_type_overrides = FxHashMap::default();
+        for (field, type_name) in self.field_type_overrides {
+            if let Some(override_spec) = parse_field_type_override(&type_name) {
+                field_type_overrides.insert(field.to_ascii_lowercase(), override_spec);
+            }
+        }
+
+        let download_hosts: Vec<String> = self
+            .download_hosts
+            .into_iter()
+            .map(|h| h.trim().to_ascii_lowercase())
+            .filter(|h| !h.is_empty())
+            .collect();
+
+        let pagination_dialect = build_pagination_dialect(&self.pagination_fields);
+
+        let redact_fields: FxHashSet<String> = self
+            .redact_fields
+            .into_iter()
+            .map(|f| f.trim().to_ascii_lowercase())
+            .filter(|f| !f.is_empty())
+            .collect();
+
+        let redact_replacement = JsonValue::String(
+            self.redact_replacement
+                .unwrap_or_else(|| "[REDACTED]".to_string()),
+        );
+
+        DeclarativeConsolidationProfile {
+            name,
+            literal_segments,
+            placeholder_rules,
+            field_type_overrides,
+            download_hosts,
+            pagination_dialect,
+            redact_fields,
+            redact_replacement,
+        }
+    }
+}
+
+#[derive(Debug)]
+struct CompiledPlaceholderRule {
+    after_segment: String,
+    placeholder_name: String,
+    id_regex: Option<Regex>,
+}
+
+#[derive(Debug, Clone)]
+enum FieldTypeOverride {
+    Fixed(FieldType),
+    Constant,
+}
+
+/// Compiled runtime [`ConsolidationProfile`] produced by [`DeclarativeProfile::into_compiled`].
+#[derive(Debug)]
+pub struct DeclarativeConsolidationProfile {
+    name: String,
+    literal_segments: FxHashSet<String>,
+    placeholder_rules: Vec<CompiledPlaceholderRule>,
+    field_type_overrides: FxHashMap<String, FieldTypeOverride>,
+    download_hosts: Vec<String>,
+    pagination_dialect: Option<PaginationDialect>,
+    redact_fields: FxHashSet<String>,
+    redact_replacement: JsonValue,
+}
+
+impl ConsolidationProfile for DeclarativeConsolidationProfile {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn normalize_segment(&self, ctx: &SegmentContext<'_>) -> Option<Placeholder> {
+        if self.literal_segments.contains(ctx.segment) {
+            return Some(Placeholder::Literal);
+        }
+
+        for rule in &self.placeholder_rules {
+            if ctx.previous == Some(rule.after_segment.as_str()) {
+                let matches = rule
+                    .id_regex
+                    .as_ref()
+                    .is_none_or(|re| re.is_match(ctx.segment));
+                if matches {
+                    return Some(Placeholder::Named(rule.placeholder_name.clone()));
+                }
+            }
+        }
+
+        None
+    }
+
+    fn classify_field(&self, field: &str, values: &[&JsonValue]) -> Option<(FieldType, f64)> {
+        if self.field_type_overrides.is_empty() {
+            return None;
+        }
+        let lower = field.to_ascii_lowercase();
+        let leaf = lower.rsplit('.').next().unwrap_or(&lower);
+        let spec = self
+            .field_type_overrides
+            .get(&lower)
+            .or_else(|| self.field_type_overrides.get(leaf))?;
+
+        match spec {
+            FieldTypeOverride::Fixed(ft) => Some((ft.clone(), 1.0)),
+            FieldTypeOverride::Constant => values
+                .first()
+                .map(|val| (FieldType::Constant((*val).clone()), 1.0)),
+        }
+    }
+
+    fn is_download_url(&self, url: &str) -> bool {
+        if self.download_hosts.is_empty() {
+            return false;
+        }
+        if let Ok(parsed) = url::Url::parse(url)
+            && let Some(host) = parsed.host_str()
+        {
+            let host_lower = host.to_ascii_lowercase();
+            return self.download_hosts.iter().any(|allowed| {
+                host_lower == *allowed || host_lower.ends_with(&format!(".{allowed}"))
+            });
+        }
+        let lower = url.to_ascii_lowercase();
+        self.download_hosts
+            .iter()
+            .any(|allowed| lower.contains(allowed))
+    }
+
+    fn pagination_dialect(&self) -> Option<&PaginationDialect> {
+        self.pagination_dialect.as_ref()
+    }
+
+    fn redact(&self, field: &str, _value: &JsonValue) -> Option<JsonValue> {
+        if self.redact_fields.is_empty() {
+            return None;
+        }
+        let lower = field.to_ascii_lowercase();
+        let leaf = lower.rsplit('.').next().unwrap_or(&lower);
+        if self.redact_fields.contains(&lower) || self.redact_fields.contains(leaf) {
+            Some(self.redact_replacement.clone())
+        } else {
+            None
+        }
+    }
+}
+
+fn is_valid_field_type_name(name: &str) -> bool {
+    parse_field_type_override(name).is_some()
+}
+
+fn parse_field_type_override(name: &str) -> Option<FieldTypeOverride> {
+    let normalized = name.trim().to_ascii_lowercase().replace('-', "_");
+    let ft = match normalized.as_str() {
+        "constant" => return Some(FieldTypeOverride::Constant),
+        "uuid" | "uuid_v4" => FieldType::Uuid,
+        "email" => FieldType::Email,
+        "username" => FieldType::Username,
+        "name" | "full_name" => FieldType::Name,
+        "sentence" => FieldType::Sentence,
+        "paragraph" => FieldType::Paragraph,
+        "url" => FieldType::Url,
+        "image_url" => FieldType::ImageUrl,
+        "ip" | "ip_address" | "ipv4" => FieldType::IpAddress,
+        "phone" | "phone_number" => FieldType::PhoneNumber,
+        "file_name" | "filename" => FieldType::FileName,
+        "file_size" => FieldType::FileSize,
+        "download_url" => FieldType::DownloadUrl { sample_url: None },
+        "data_uri" => FieldType::DataUri { mime_type: None },
+        "token" | "jwt" => FieldType::Token,
+        "etag" => FieldType::ETag,
+        "mime_type" => FieldType::MimeType,
+        "string" | "random_string" => FieldType::RandomString,
+        "boolean" | "bool" => FieldType::Boolean {
+            spelling: BooleanSpelling::TrueFalse,
+        },
+        "numeric_string_id" | "numeric_id" => FieldType::NumericStringId,
+        "number" | "integer" | "int" | "random_number" => {
+            FieldType::RandomNumber { min: None, max: None }
+        }
+        "sequential_number" | "sequence" => FieldType::SequentialNumber { start: 1, step: 1 },
+        "float" | "decimal" | "random_float" => FieldType::RandomFloat { min: None, max: None },
+        "timestamp" | "datetime" | "rfc3339" => FieldType::Timestamp {
+            format: TimestampFormat::Rfc3339Utc,
+        },
+        "iso_date" | "date" => FieldType::IsoDate {
+            format: DateFormat::Iso,
+        },
+        "unix_timestamp" => FieldType::UnixTimestamp,
+        "millisecond_timestamp" => FieldType::MillisecondTimestamp,
+        "microsecond_timestamp" => FieldType::MicrosecondTimestamp,
+        "semver" | "version" => FieldType::Semver,
+        "hex" | "hex_string" => FieldType::HexString {
+            length: None,
+            upper: false,
+        },
+        "base64" => FieldType::Base64,
+        "latitude" | "lat" => FieldType::Latitude,
+        "longitude" | "lng" | "lon" => FieldType::Longitude,
+        "country_code" => FieldType::CountryCode,
+        "currency_code" => FieldType::CurrencyCode,
+        "file_path" | "path" => FieldType::FilePath,
+        "postal_code" | "zip" => FieldType::PostalCode,
+        "locale" | "locale_code" => FieldType::LocaleCode,
+        "timezone" => FieldType::Timezone,
+        "api_endpoint" => FieldType::ApiEndpoint,
+        _ => return None,
+    };
+    Some(FieldTypeOverride::Fixed(ft))
+}
+
+fn build_pagination_dialect(fields: &[String]) -> Option<PaginationDialect> {
+    if fields.is_empty() {
+        return None;
+    }
+    let mut dialect = PaginationDialect::default();
+    for raw in fields {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some((role, name)) = trimmed.split_once(':') {
+            let name = name.trim().to_string();
+            if name.is_empty() {
+                continue;
+            }
+            match role.trim().to_ascii_lowercase().as_str() {
+                "total" => dialect.total.push(name),
+                "offset" => dialect.offset.push(name),
+                "limit" => dialect.limit.push(name),
+                "prev" | "previous" => dialect.prev.push(name),
+                "has_more" | "hasmore" => dialect.has_more.push(name),
+                _ => dialect.next.push(name),
+            }
+        } else {
+            let lower = trimmed.to_ascii_lowercase();
+            let name = trimmed.to_string();
+            if lower.contains("total") || lower.contains("count") {
+                dialect.total.push(name);
+            } else if lower.contains("offset") || lower.contains("skip") || lower.contains("start")
+            {
+                dialect.offset.push(name);
+            } else if lower.contains("limit")
+                || lower.contains("size")
+                || lower.contains("per_page")
+            {
+                dialect.limit.push(name);
+            } else if lower.contains("prev") || lower.contains("before") {
+                dialect.prev.push(name);
+            } else if lower.contains("has_more") || lower.contains("more") {
+                dialect.has_more.push(name);
+            } else {
+                dialect.next.push(name);
+            }
+        }
+    }
+    Some(dialect)
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
@@ -461,5 +861,146 @@ mod tests {
 
         let alone = ctx("files", &["files"]);
         assert!(!alone.varies());
+    }
+
+    #[test]
+    fn declarative_profile_parses_yaml_and_json_and_applies_hooks() {
+        let yaml = r#"
+name: acme-api
+literal_segments:
+  - "2.0"
+  - search
+placeholder_rules:
+  - after_segment: files
+    placeholder_name: file_id
+    id_pattern: "^[0-9]{4,}$"
+  - after_segment: tenants
+    placeholder_name: tenant_slug
+field_type_overrides:
+  document_code: uuid
+  owner.secret_id: numeric_string_id
+download_hosts:
+  - files.acme.test
+pagination_fields:
+  - continuation
+  - total:total_items
+redact_fields:
+  - access_token
+  - auth.secret
+"#;
+        let parsed_yaml = DeclarativeProfile::from_str_auto(yaml).expect("parses YAML");
+        let json = serde_json::to_string(&parsed_yaml).expect("serializes to JSON");
+        let parsed_json = DeclarativeProfile::from_str_auto(&json).expect("parses JSON");
+        assert_eq!(parsed_yaml, parsed_json);
+
+        let profile = parsed_yaml.into_profile();
+        assert_eq!(profile.name(), "acme-api");
+
+        // Literal segment wins over placeholder rule even after `files`.
+        let search_ctx = SegmentContext {
+            segment: "search",
+            index: 3,
+            previous: Some("files"),
+            next: None,
+            path: "/2.0/files/search",
+            siblings: &["search"],
+        };
+        assert_eq!(
+            profile.normalize_segment(&search_ctx),
+            Some(Placeholder::Literal)
+        );
+        assert_eq!(
+            profile.normalize_segment(&ctx("2.0", &["2.0"])),
+            Some(Placeholder::Literal)
+        );
+
+        // Regex-guarded placeholder rule matches digits >= 4, declines short tokens.
+        let file_id_ctx = SegmentContext {
+            segment: "123456",
+            index: 3,
+            previous: Some("files"),
+            next: None,
+            path: "/2.0/files/123456",
+            siblings: &["123456", "999999"],
+        };
+        assert_eq!(
+            profile.normalize_segment(&file_id_ctx),
+            Some(Placeholder::named("file_id"))
+        );
+        let short_ctx = SegmentContext {
+            segment: "ab",
+            index: 3,
+            previous: Some("files"),
+            next: None,
+            path: "/2.0/files/ab",
+            siblings: &["ab"],
+        };
+        assert!(profile.normalize_segment(&short_ctx).is_none());
+
+        // Unconstrained placeholder rule matches any segment after `tenants`.
+        let tenant_ctx = SegmentContext {
+            segment: "acme",
+            index: 2,
+            previous: Some("tenants"),
+            next: None,
+            path: "/tenants/acme",
+            siblings: &["acme", "globex"],
+        };
+        assert_eq!(
+            profile.normalize_segment(&tenant_ctx),
+            Some(Placeholder::named("tenant_slug"))
+        );
+
+        // Field type overrides match both leaf and dotted path.
+        assert_eq!(
+            profile.classify_field("document_code", &[]),
+            Some((FieldType::Uuid, 1.0))
+        );
+        assert_eq!(
+            profile.classify_field("owner.secret_id", &[]),
+            Some((FieldType::NumericStringId, 1.0))
+        );
+
+        // Download hosts match exact and subdomain.
+        assert!(profile.is_download_url("https://files.acme.test/doc.pdf"));
+        assert!(profile.is_download_url("https://eu.files.acme.test/doc.pdf"));
+        assert!(!profile.is_download_url("https://api.acme.test/doc.pdf"));
+
+        // Pagination dialect routes bare and explicit role:name fields.
+        let dialect = profile.pagination_dialect().expect("pagination dialect");
+        assert_eq!(dialect.next, vec!["continuation".to_string()]);
+        assert_eq!(dialect.total, vec!["total_items".to_string()]);
+
+        // Redaction replaces matching leaf or nested path.
+        assert_eq!(
+            profile.redact("access_token", &JsonValue::String("topsecret".into())),
+            Some(JsonValue::String("[REDACTED]".into()))
+        );
+        assert_eq!(
+            profile.redact("auth.secret", &JsonValue::String("shh".into())),
+            Some(JsonValue::String("[REDACTED]".into()))
+        );
+        assert!(
+            profile
+                .redact("public_name", &JsonValue::String("ok".into()))
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn declarative_profile_rejects_invalid_regex_and_unknown_field_type() {
+        let bad_regex = r#"
+placeholder_rules:
+  - after_segment: files
+    placeholder_name: file_id
+    id_pattern: "[unclosed"
+"#;
+        assert!(DeclarativeProfile::from_str_auto(bad_regex).is_err());
+
+        let bad_type = r"
+field_type_overrides:
+  foo: nonexistent_magic_type
+";
+        assert!(DeclarativeProfile::from_str_auto(bad_type).is_err());
     }
 }

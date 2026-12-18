@@ -1,7 +1,6 @@
 //! Fake data CLI commands: generation, images, PDFs, templates, and HTTP server.
 
 pub(crate) mod data;
-mod generators;
 pub(crate) mod image;
 pub(crate) mod pdf;
 pub(crate) mod preview;

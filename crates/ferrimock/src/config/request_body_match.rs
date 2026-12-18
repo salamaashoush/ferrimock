@@ -63,9 +63,18 @@ pub fn discriminate_by_request_body(
         let Some(first) = bodies.first() else {
             continue;
         };
-        // Identical bodies are genuinely the same request repeated. Leave them
-        // to sequencing, which is what that case wants.
+        // Identical bodies (verbatim or structurally equal JSON differing only
+        // in whitespace / key order) are genuinely the same request repeated.
+        // Leave them to sequencing, which is what that case wants.
         if bodies.iter().all(|body| body == first) {
+            continue;
+        }
+        if let Ok(first_json) = serde_json::from_str::<JsonValue>(first)
+            && bodies
+                .iter()
+                .skip(1)
+                .all(|body| serde_json::from_str::<JsonValue>(body).ok().as_ref() == Some(&first_json))
+        {
             continue;
         }
 

@@ -1,116 +1,52 @@
-//! Fake PDF generation
+//! Fake PDF generation CLI wrapper.
+//!
+//! All presets, composition parsing, and rendering live in [`ferrimock::services::fake_pdf`].
 
 use crate::commands::ui;
-use crate::ops::fake::Pdf;
-use base64::Engine as _;
-use ferrimock::fake_data::document::{Extras, PdfSpec, fake_pdf_document};
-use ferrimock::fake_data::pdf::Meta;
+use crate::ops::fake::{self, Pdf};
+use ferrimock::fake_data::document::PdfSpec;
+use ferrimock::services::fake_pdf::FakePdfRequest;
 
-/// Parse a `AxB` pair, as `--table 6x3` and `--image 960x280` take.
-fn parse_pair(value: &str, flag: &str) -> anyhow::Result<(u32, u32)> {
-    let (left, right) = value
-        .split_once(['x', 'X'])
-        .ok_or_else(|| anyhow::anyhow!("--{flag} wants AxB, got {value:?}"))?;
-    let parse = |part: &str| {
-        part.trim()
-            .parse::<u32>()
-            .map_err(|_| anyhow::anyhow!("--{flag} wants numbers, got {value:?}"))
-    };
-    Ok((parse(left)?, parse(right)?))
-}
-
-/// Parse `KIND:POINTS`, as `--chart bar:8` takes. The count is optional.
-fn parse_chart(value: &str) -> anyhow::Result<(ferrimock::fake_data::pdf::ChartKind, usize)> {
-    let (kind, points) = value.split_once(':').unwrap_or((value, "8"));
-    let kind = kind
-        .parse()
-        .map_err(|e: String| anyhow::anyhow!("--chart: {e}"))?;
-    let points = points
-        .trim()
-        .parse::<usize>()
-        .map_err(|_| anyhow::anyhow!("--chart wants KIND:POINTS, got {value:?}"))?;
-    Ok((kind, points))
-}
-
-/// Parse an optional flag, naming the flag in the error the way clap would.
-fn parse_opt<T>(value: Option<&str>, flag: &str) -> anyhow::Result<Option<T>>
-where
-    T: std::str::FromStr<Err = String>,
-{
-    value
-        .map(str::parse)
-        .transpose()
-        .map_err(|e: String| anyhow::anyhow!("--{flag}: {e}"))
-}
-
-pub fn build_spec(opts: &Pdf) -> anyhow::Result<PdfSpec> {
-    let mut extras = Extras {
-        paragraphs: opts.paragraphs,
-        callouts: opts.callouts,
-        lists: opts.lists.clone(),
-        key_values: opts.key_values.clone(),
-        ..Extras::default()
-    };
-    for table in &opts.tables {
-        let (rows, columns) = parse_pair(table, "table")?;
-        extras.tables.push((rows as usize, columns as usize));
-    }
-    for image in &opts.images {
-        extras.images.push(parse_pair(image, "image")?);
-    }
-    for chart in &opts.charts {
-        extras.charts.push(parse_chart(chart)?);
-    }
-    if let Some(columns) = &opts.columns {
-        let (count, paragraphs) = parse_pair(columns, "columns")?;
-        extras.columns = Some((count as usize, paragraphs as usize));
-    }
-
-    let accent = match &opts.accent {
-        Some(hex) => Some(
-            ferrimock::fake_data::pdf::Rgb::parse(hex)
-                .ok_or_else(|| anyhow::anyhow!("--accent wants a hex colour, got {hex:?}"))?,
-        ),
-        None => None,
-    };
-
-    Ok(PdfSpec {
+/// Convert CLI/ops [`Pdf`] options into a [`FakePdfRequest`].
+pub fn to_service_request(opts: &Pdf) -> FakePdfRequest {
+    FakePdfRequest {
         pages: opts.pages,
         text: opts.text.clone(),
         title: opts.title.clone(),
-        preset: opts
-            .preset
-            .parse()
-            .map_err(|e: String| anyhow::anyhow!(e))?,
+        preset: opts.preset.clone(),
         repeat: opts.repeat,
-        extras,
-        page_size: opts
-            .page_size
-            .parse()
-            .map_err(|e: String| anyhow::anyhow!("--page-size: {e}"))?,
-        orientation: parse_opt(opts.orientation.as_deref(), "orientation")?,
-        family: parse_opt(opts.font.as_deref(), "font")?,
-        accent,
+        paragraphs: opts.paragraphs,
+        tables: opts.tables.clone(),
+        images: opts.images.clone(),
+        charts: opts.charts.clone(),
+        lists: opts.lists.clone(),
+        key_values: opts.key_values.clone(),
+        callouts: opts.callouts,
+        columns: opts.columns.clone(),
+        page_size: opts.page_size.clone(),
+        orientation: opts.orientation.clone(),
+        font: opts.font.clone(),
+        accent: opts.accent.clone(),
         margin: opts.margin,
         watermark: opts.watermark.clone(),
         header: opts.header.clone(),
         footer: opts.footer.clone(),
-        page_numbers: opts.no_page_numbers.then_some(false),
-        meta: Meta {
-            title: opts.title.clone(),
-            author: opts.author.clone(),
-            subject: opts.subject.clone(),
-            keywords: opts.keywords.clone(),
-            creator: None,
-        },
-    })
+        no_page_numbers: opts.no_page_numbers,
+        author: opts.author.clone(),
+        subject: opts.subject.clone(),
+        keywords: opts.keywords.clone(),
+        count: opts.count.max(1),
+    }
+}
+
+/// Validate and build a [`PdfSpec`] from [`Pdf`] options.
+pub fn build_spec(opts: &Pdf) -> anyhow::Result<PdfSpec> {
+    let request = to_service_request(opts);
+    ferrimock::services::fake_pdf::build_spec(&request).map_err(anyhow::Error::from)
 }
 
 /// Where the nth document of a batch goes. `%n` in the path is the index, so a
 /// batch does not write every document over the same file.
-///
-/// `%n` rather than `{n}`: clap reads `{n}` in a help string as its own newline
-/// token, so a placeholder spelled that way could never be documented.
 fn output_path(template: &str, index: usize, count: usize) -> String {
     if template.contains("%n") {
         return template.replace(
@@ -137,7 +73,6 @@ fn width(count: usize) -> usize {
 }
 
 pub fn generate_fake_pdf(opts: &Pdf) -> anyhow::Result<()> {
-    let spec = build_spec(opts)?;
     let count = opts.count.max(1);
 
     if count > 1 && opts.output.is_none() && !opts.base64 && !opts.data_uri {
@@ -146,14 +81,14 @@ pub fn generate_fake_pdf(opts: &Pdf) -> anyhow::Result<()> {
         );
     }
 
-    for index in 0..count {
-        let composed = fake_pdf_document(&spec);
+    let docs = fake::generate_pdfs(opts)?;
 
+    for (index, doc) in docs.iter().enumerate() {
         // Content that does not fit is dropped rather than drawn off the page,
         // so say so: a fixture that silently loses most of its text is worse
         // than one that fails.
-        if let Some(first) = composed.overflowed_pages.first() {
-            let pages = composed.overflowed_pages.len();
+        if let Some(first) = doc.overflowed_pages.first() {
+            let pages = doc.overflowed_pages.len();
             crate::say!(
                 "{}",
                 ui::warning(&format!(
@@ -163,24 +98,19 @@ pub fn generate_fake_pdf(opts: &Pdf) -> anyhow::Result<()> {
             );
         }
 
-        let base64_data = composed.base64;
-
         if let Some(path) = &opts.output {
             let path = output_path(path, index, count);
-            let bytes = base64::engine::general_purpose::STANDARD
-                .decode(&base64_data)
-                .map_err(|e| anyhow::anyhow!("Failed to decode base64: {e}"))?;
             if let Some(parent) = std::path::Path::new(&path).parent()
                 && !parent.as_os_str().is_empty()
             {
                 std::fs::create_dir_all(parent)?;
             }
-            std::fs::write(&path, &bytes)?;
+            std::fs::write(&path, &doc.bytes)?;
             crate::say!(
                 "{}",
                 ui::success(&format!(
                     "Saved {} page(s) to {}",
-                    composed.pages,
+                    doc.pages,
                     ui::path(&path)
                 ))
             );
@@ -189,23 +119,20 @@ pub fn generate_fake_pdf(opts: &Pdf) -> anyhow::Result<()> {
                 let _ = open::that(&path);
             }
         } else if opts.data_uri {
-            println!("data:application/pdf;base64,{base64_data}");
+            println!("data:application/pdf;base64,{}", doc.base64);
         } else if opts.base64 {
-            println!("{base64_data}");
+            println!("{}", doc.base64);
         } else {
             let temp_path = std::env::temp_dir().join(format!(
                 "fake-document-{}.pdf",
                 ferrimock::fake_data::fake_short_hash()
             ));
-            let bytes = base64::engine::general_purpose::STANDARD
-                .decode(&base64_data)
-                .map_err(|e| anyhow::anyhow!("Failed to decode base64: {e}"))?;
-            std::fs::write(&temp_path, &bytes)?;
+            std::fs::write(&temp_path, &doc.bytes)?;
             println!(
                 "{}",
                 ui::success(&format!(
                     "Generated {} page(s): {}",
-                    composed.pages,
+                    doc.pages,
                     ui::path(&temp_path.to_string_lossy())
                 ))
             );
@@ -223,6 +150,7 @@ pub fn generate_fake_pdf(opts: &Pdf) -> anyhow::Result<()> {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+    use ferrimock::services::fake_pdf::{parse_chart, parse_pair};
 
     #[test]
     fn pairs_parse_both_separators() {

@@ -1,10 +1,9 @@
 //! Fake data generation functions
 
 use crate::commands::ui;
+use crate::ops::fake::{self, Data, GeneratorInfo};
 
-use super::generators::{GeneratorInfo, get_all_generators};
-
-/// Generate fake data values
+/// Generate fake data values and print them in the requested format.
 #[allow(clippy::too_many_arguments)]
 pub fn generate_fake_data(
     generator: &str,
@@ -16,12 +15,16 @@ pub fn generate_fake_data(
     format: &str,
     copy: bool,
 ) -> anyhow::Result<()> {
-    let mut results: Vec<String> = Vec::with_capacity(count);
-
-    for _ in 0..count {
-        let value = generate_single_value(generator, min, max, words, length)?;
-        results.push(value);
-    }
+    let results = fake::generate_data(&Data {
+        generator: generator.to_string(),
+        count,
+        min,
+        max,
+        words,
+        length,
+        format: format.to_string(),
+        copy,
+    })?;
 
     // Format output
     let output = match format {
@@ -60,18 +63,13 @@ pub fn generate_single_value(
     words: Option<usize>,
     length: Option<usize>,
 ) -> anyhow::Result<String> {
-    ferrimock::services::fake_data::generate_single(
-        &generator.to_lowercase(),
-        min,
-        max,
-        words,
-        length,
+    ferrimock::services::fake_data::generate_single(generator, min, max, words, length).map_err(
+        |_| {
+            anyhow::anyhow!(
+                "Unknown generator: '{generator}'. Use 'fake list' to see available generators."
+            )
+        },
     )
-    .map_err(|_| {
-        anyhow::anyhow!(
-            "Unknown generator: '{generator}'. Use 'fake list' to see available generators."
-        )
-    })
 }
 
 /// List generators for a specific category
@@ -86,37 +84,10 @@ pub fn list_generators(
     verbose: bool,
     format: &str,
 ) -> anyhow::Result<()> {
-    let all_generators = get_all_generators();
-
-    // Filter by category and/or search
-    let filtered: Vec<_> = all_generators
-        .iter()
-        .filter(|g| {
-            let category_match = category.is_none_or(|c| g.category.eq_ignore_ascii_case(c));
-            let search_match = search.is_none_or(|s| {
-                let s = s.to_lowercase();
-                g.name.to_lowercase().contains(&s)
-                    || g.description.to_lowercase().contains(&s)
-                    || g.category.to_lowercase().contains(&s)
-            });
-            category_match && search_match
-        })
-        .collect();
+    let filtered = fake::list_generators(category, search);
 
     if format == "json" {
-        let json: Vec<_> = filtered
-            .iter()
-            .map(|g| {
-                serde_json::json!({
-                  "name": g.name,
-                  "category": g.category,
-                  "description": g.description,
-                  "example": g.example,
-                  "params": g.params
-                })
-            })
-            .collect();
-        println!("{}", serde_json::to_string_pretty(&json)?);
+        println!("{}", serde_json::to_string_pretty(&filtered)?);
         return Ok(());
     }
 
@@ -124,7 +95,7 @@ pub fn list_generators(
     crate::say!();
 
     // Group by category
-    let mut categories: Vec<&str> = filtered.iter().map(|g| g.category).collect();
+    let mut categories: Vec<&str> = filtered.iter().map(|g| g.category.as_str()).collect();
     categories.sort_unstable();
     categories.dedup();
 
@@ -132,21 +103,21 @@ pub fn list_generators(
         crate::say!("{}", ui::emphasis(&cat.to_uppercase()));
         crate::say!();
 
-        let cat_generators: Vec<&&GeneratorInfo> =
+        let cat_generators: Vec<&GeneratorInfo> =
             filtered.iter().filter(|g| g.category == cat).collect();
 
         for g in cat_generators {
             if verbose {
                 println!(
                     "  {} {} {}",
-                    ui::action(g.name),
+                    ui::action(&g.name),
                     g.description,
-                    ui::dim(g.params)
+                    ui::dim(&g.params)
                 );
                 println!("    {} {}", ui::dim("Example:"), g.example);
                 crate::say!();
             } else {
-                println!("  {} {}", ui::action(g.name), g.description);
+                println!("  {} {}", ui::action(&g.name), g.description);
             }
         }
 

@@ -4,9 +4,11 @@ use super::ui;
 use anyhow::Context;
 use ferrimock::config::MockCollectionConfig;
 use ferrimock::consolidator::{
-    ConsolidatorOptions, FidelityOptions, FidelityReport, MockConsolidator,
+    ConsolidatorOptions, DeclarativeProfile, FidelityOptions, FidelityReport, MockConsolidator,
 };
+use std::path::PathBuf;
 
+#[derive(Debug, Clone)]
 pub struct ConsolidateArgs {
     pub input: String,
     pub output: String,
@@ -16,7 +18,27 @@ pub struct ConsolidateArgs {
     pub generalize: bool,
     pub verify: Option<String>,
     pub fail_under: Option<f64>,
+    pub profile: Option<DeclarativeProfile>,
+    pub profile_path: Option<PathBuf>,
     pub verbose: bool,
+}
+
+impl Default for ConsolidateArgs {
+    fn default() -> Self {
+        Self {
+            input: String::new(),
+            output: String::new(),
+            format: "json".to_string(),
+            min_pattern: 3,
+            enable_templates: true,
+            generalize: false,
+            verify: None,
+            fail_under: None,
+            profile: None,
+            profile_path: None,
+            verbose: false,
+        }
+    }
 }
 
 pub async fn consolidate_mocks(args: ConsolidateArgs) -> anyhow::Result<()> {
@@ -29,6 +51,8 @@ pub async fn consolidate_mocks(args: ConsolidateArgs) -> anyhow::Result<()> {
         generalize,
         verify,
         fail_under,
+        profile,
+        profile_path,
         verbose,
     } = args;
 
@@ -37,10 +61,32 @@ pub async fn consolidate_mocks(args: ConsolidateArgs) -> anyhow::Result<()> {
     crate::say!("{}", ui::kv("Input", &ui::path(&input)));
     crate::say!("{}", ui::kv("Output", &ui::path(&output)));
     crate::say!("{}", ui::kv("Format", &format));
+    if let Some(ref path) = profile_path {
+        crate::say!("{}", ui::kv("Profile", &ui::path(&path.to_string_lossy())));
+    } else if let Some(ref inline) = profile {
+        crate::say!(
+            "{}",
+            ui::kv("Profile", inline.name.as_deref().unwrap_or("declarative"))
+        );
+    }
     if let Some(recording) = verify.as_ref() {
         crate::say!("{}", ui::kv("Verify against", &ui::path(recording)));
     }
     crate::say!();
+
+    let resolved_profile = if let Some(inline) = profile {
+        inline
+            .validate()
+            .context("Invalid declarative consolidation profile")?;
+        inline.into_profile()
+    } else if let Some(ref path) = profile_path {
+        DeclarativeProfile::from_file(path)
+            .await
+            .with_context(|| format!("Failed to load consolidation profile {}", path.display()))?
+            .into_profile()
+    } else {
+        ferrimock::profile::default_profile()
+    };
 
     if verbose {
         crate::say!("{}", ui::header("Optimization Settings"));
@@ -58,6 +104,7 @@ pub async fn consolidate_mocks(args: ConsolidateArgs) -> anyhow::Result<()> {
             "{}",
             ui::kv("  Generalize lone recordings", &generalize.to_string())
         );
+        crate::say!("{}", ui::kv("  Profile", resolved_profile.name()));
         crate::say!();
     }
 
@@ -67,7 +114,7 @@ pub async fn consolidate_mocks(args: ConsolidateArgs) -> anyhow::Result<()> {
         min_pattern_threshold: min_pattern,
         generalize,
         enable_stateful_pagination: true,
-        pagination_storage_key_template: "api.{path}.total".to_string(),
+        profile: resolved_profile,
         ..ConsolidatorOptions::default()
     };
 

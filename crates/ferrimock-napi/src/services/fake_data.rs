@@ -17,6 +17,7 @@ pub struct JsGeneratorInfo {
     pub category: String,
     pub description: String,
     pub example: String,
+    pub params: String,
 }
 
 #[napi(namespace = "services")]
@@ -41,6 +42,7 @@ pub fn list_generators(category: Option<String>, search: Option<String>) -> Vec<
             category: g.category,
             description: g.description,
             example: g.example,
+            params: g.params,
         })
         .collect()
 }

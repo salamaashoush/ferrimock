@@ -143,6 +143,7 @@ pub async fn execute(cmd: MockCommand) -> anyhow::Result<()> {
                 generalize,
                 verify,
                 fail_under,
+                profile,
                 verbose,
             } = *args;
             ops::consolidate_mocks(ops::ConsolidateArgs {
@@ -154,6 +155,8 @@ pub async fn execute(cmd: MockCommand) -> anyhow::Result<()> {
                 generalize,
                 verify,
                 fail_under,
+                profile: None,
+                profile_path: profile,
                 verbose,
             })
             .await

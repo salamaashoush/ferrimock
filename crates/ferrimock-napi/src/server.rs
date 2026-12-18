@@ -289,19 +289,109 @@ impl FerrimockServer {
     /// Load declarative mocks from a directory containing YAML/JSON/HAR files.
     ///
     /// @param dirPath - Path to a directory containing mock definition files.
+    /// @param options - Optional HAR loading options applied to `.har`, `.har.gz`, and `.har.zip` files.
     /// @returns Number of mocks loaded.
     #[napi]
-    pub async fn load_mocks(&self, dir_path: PathBuf) -> Result<u32> {
-        // Scripts stay with the JS side: ferrimock's loader runs
-        // .js/.mjs mock files on V8 in this same process.
-        let options = ferrimock::engine::registry::DirLoadOptions {
-            load_scripts: false,
+    pub async fn load_mocks(
+        &self,
+        dir_path: PathBuf,
+        options: Option<JsHarLoadOptions>,
+    ) -> Result<u32> {
+        let count = if let Some(js_opts) = options {
+            let har_opts = into_har_load_options(js_opts)?;
+            if !dir_path.exists() {
+                return Ok(0);
+            }
+            if !dir_path.is_dir() {
+                return Err(Error::from_reason(format!(
+                    "Failed to load mocks: {} is not a directory",
+                    dir_path.display()
+                )));
+            }
+
+            let mut entries = tokio::fs::read_dir(&dir_path).await.map_err(|e| {
+                Error::from_reason(format!(
+                    "Failed to read directory {}: {e}",
+                    dir_path.display()
+                ))
+            })?;
+            let mut har_files = Vec::new();
+            let mut has_non_har = false;
+            while let Some(entry) = entries
+                .next_entry()
+                .await
+                .map_err(|e| Error::from_reason(format!("Failed to read directory entry: {e}")))?
+            {
+                let entry_path = entry.path();
+                if ferrimock::config::is_har_path(&entry_path) {
+                    har_files.push(entry_path);
+                } else if entry_path
+                    .extension()
+                    .and_then(|s| s.to_str())
+                    .is_some_and(|ext| matches!(ext, "json" | "yaml" | "yml" | "graphql" | "gql"))
+                {
+                    has_non_har = true;
+                }
+            }
+
+            if !has_non_har {
+                let mut total = 0usize;
+                for har_path in &har_files {
+                    total += self
+                        .registry
+                        .load_har_file_with_options(har_path, har_opts.clone())
+                        .await
+                        .map_err(|e| {
+                            Error::from_reason(format!(
+                                "Failed to load HAR file {}: {e}",
+                                har_path.display()
+                            ))
+                        })?;
+                }
+                total
+            } else {
+                // Scripts stay with the JS side: ferrimock's loader runs
+                // .js/.mjs mock files on V8 in this same process.
+                let dir_options = ferrimock::engine::registry::DirLoadOptions {
+                    load_scripts: false,
+                };
+                let mut total = self
+                    .registry
+                    .load_from_directory_with(&dir_path, dir_options)
+                    .await
+                    .map_err(|e| Error::from_reason(format!("Failed to load mocks: {e}")))?;
+
+                // Re-load HAR files with the caller's explicit HarLoadOptions so
+                // non-HAR collections, world blocks, schemas, and machines stay intact.
+                for har_path in &har_files {
+                    let source_key = har_path.to_string_lossy().to_string();
+                    let removed = self.registry.remove_file_mocks(&source_key);
+                    let reloaded = self
+                        .registry
+                        .load_har_file_with_options(har_path, har_opts.clone())
+                        .await
+                        .map_err(|e| {
+                            Error::from_reason(format!(
+                                "Failed to load HAR file {}: {e}",
+                                har_path.display()
+                            ))
+                        })?;
+                    total = total.saturating_sub(removed) + reloaded;
+                }
+                total
+            }
+        } else {
+            // Scripts stay with the JS side: ferrimock's loader runs
+            // .js/.mjs mock files on V8 in this same process.
+            let dir_options = ferrimock::engine::registry::DirLoadOptions {
+                load_scripts: false,
+            };
+            self.registry
+                .load_from_directory_with(&dir_path, dir_options)
+                .await
+                .map_err(|e| Error::from_reason(format!("Failed to load mocks: {e}")))?
         };
-        let count = self
-            .registry
-            .load_from_directory_with(&dir_path, options)
-            .await
-            .map_err(|e| Error::from_reason(format!("Failed to load mocks: {e}")))?;
+
         self.has_loaded_files
             .store(true, std::sync::atomic::Ordering::Release);
         self.matcher.clear_cache();
@@ -309,32 +399,28 @@ impl FerrimockServer {
         Ok(count as u32)
     }
 
-    /// Load mocks from a single file (YAML, JSON, or HAR).
+    /// Load mocks from a single file (YAML, JSON, or HAR / `.har.gz` / `.har.zip`).
     ///
-    /// @param filePath - Path to a .yaml, .yml, .json, or .har file.
+    /// @param filePath - Path to a `.yaml`, `.yml`, `.json`, `.har`, `.har.gz`, or `.har.zip` file.
+    /// @param options - Optional HAR loading options (used when loading HAR files/archives).
     /// @returns Number of mocks loaded.
     #[napi]
-    pub async fn load_mock_file(&self, file_path: PathBuf) -> Result<u32> {
+    pub async fn load_mock_file(
+        &self,
+        file_path: PathBuf,
+        options: Option<JsHarLoadOptions>,
+    ) -> Result<u32> {
         let path = file_path.as_path();
-        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
 
-        let count = if ext == "har" {
-            use ferrimock::config::HarLoader;
-            let loader = HarLoader::new();
-            let mock_configs = loader
-                .load_from_file(path)
+        let count = if ferrimock::config::is_har_path(path) {
+            let har_opts = match options {
+                Some(js_opts) => into_har_load_options(js_opts)?,
+                None => ferrimock::config::HarLoadOptions::default(),
+            };
+            self.registry
+                .load_har_file_with_options(path, har_opts)
                 .await
-                .map_err(|e| Error::from_reason(format!("Failed to load HAR file: {e}")))?;
-            let mut count = 0usize;
-            for config in mock_configs {
-                let mock_def = config
-                    .into_mock_definition()
-                    .await
-                    .map_err(|e| Error::from_reason(format!("Failed to create mock: {e}")))?;
-                self.registry.add_mock(mock_def);
-                count += 1;
-            }
-            count
+                .map_err(|e| Error::from_reason(format!("Failed to load HAR file: {e}")))?
         } else {
             self.registry
                 .load_collection_file(path)
@@ -3533,6 +3619,170 @@ fn collect_host_patterns(matcher: &ferrimock::types::HostMatcher, out: &mut Vec<
         ferrimock::types::HostMatcher::Wildcard { suffix } => out.push(format!("*{suffix}")),
         ferrimock::types::HostMatcher::Regex(re) => out.push(format!("~/{}/", re.as_str())),
     }
+}
+
+/// Options for loading HAR files (`.har`, `.har.gz`, `.har.zip`) via
+/// `loadMockFile()` or `loadMocks()`.
+#[napi(object)]
+#[derive(Default)]
+pub struct JsHarLoadOptions {
+    /// Exclude OPTIONS preflight requests (default: true).
+    pub exclude_preflight: Option<bool>,
+    /// Exclude redirect responses (3xx) (default: true).
+    pub exclude_redirects: Option<bool>,
+    /// Strip browser-specific headers (default: true).
+    pub strip_browser_headers: Option<bool>,
+    /// Convert absolute URLs to relative paths (default: true).
+    /// Superseded when `urlMatching` / `urlMatchingMode` is set.
+    pub normalize_urls: Option<bool>,
+    /// Explicit multi-origin URL matching strategy: `"pathOnly"`, `"hostScoped"`, or `"fullOrigin"`.
+    pub url_matching: Option<String>,
+    /// Alias for `urlMatching`: `"pathOnly"`, `"hostScoped"`, or `"fullOrigin"`.
+    pub url_matching_mode: Option<String>,
+    /// Restrict loaded entries to matching hostnames (exact host or subdomain match).
+    pub domain_filter: Option<Vec<String>>,
+    /// Alias for `domainFilter` (consistent with `services.convert`).
+    pub allowed_domains: Option<Vec<String>>,
+    /// Skip static asset entries like `.js`, `.css`, `.png` (default: true).
+    pub exclude_static_assets: Option<bool>,
+    /// Alias for `excludeStaticAssets` (default: true).
+    pub skip_static_assets: Option<bool>,
+    /// Shorthand toggle controlling `stripBrowserHeaders`, `stripSensitiveHeaders`,
+    /// and `stripInfrastructureHeaders` unless overridden individually.
+    pub strip_headers: Option<bool>,
+    /// Remove `Authorization`, `Cookie`, `Set-Cookie` headers (default: true).
+    pub strip_sensitive_headers: Option<bool>,
+    /// Remove `date`, `server`, `x-envoy-*`, `alt-svc`, etc. (default: true).
+    pub strip_infrastructure_headers: Option<bool>,
+    /// Additional infrastructure header names or trailing-`*` prefixes to strip
+    /// when `stripInfrastructureHeaders` is enabled.
+    pub extra_infrastructure_headers: Option<Vec<String>>,
+    /// Remove `access_token`, `api_key`, etc. from query strings (default: true).
+    pub strip_sensitive_query_params: Option<bool>,
+    /// Replay repeated requests with differing answers in recorded order (default: true).
+    pub sequence_repeated_requests: Option<bool>,
+    /// Alias for `sequenceRepeatedRequests` (default: true).
+    pub sequence_duplicates: Option<bool>,
+    /// Directory for extracted large response body files (default: inline all bodies).
+    pub body_output_dir: Option<String>,
+    /// Size threshold in bytes for body extraction (default: 102400).
+    pub body_size_threshold: Option<u32>,
+    /// Keep each entry's recorded latency as a response delay (default: true).
+    /// Set to `false` for fast deterministic test replay.
+    pub preserve_latency: Option<bool>,
+}
+
+fn parse_url_matching_mode(raw: &str) -> Result<ferrimock::config::UrlMatchingMode> {
+    let trimmed = raw.trim();
+    if let Ok(mode) = serde_json::from_value::<ferrimock::config::UrlMatchingMode>(
+        serde_json::Value::String(trimmed.to_string()),
+    ) {
+        return Ok(mode);
+    }
+    let normalized = trimmed.replace('-', "_");
+    serde_json::from_value::<ferrimock::config::UrlMatchingMode>(serde_json::Value::String(
+        normalized,
+    ))
+    .map_err(|_| {
+        Error::from_reason(format!(
+            "Invalid urlMatching / urlMatchingMode '{raw}'. Expected one of: 'pathOnly', 'hostScoped', 'fullOrigin'"
+        ))
+    })
+}
+
+fn into_har_load_options(js: JsHarLoadOptions) -> Result<ferrimock::config::HarLoadOptions> {
+    let mut opts = ferrimock::config::HarLoadOptions::default();
+
+    if let Some(v) = js.exclude_preflight {
+        opts.exclude_preflight = v;
+    }
+    if let Some(v) = js.exclude_redirects {
+        opts.exclude_redirects = v;
+    }
+    if let Some(v) = js.strip_headers {
+        opts.strip_browser_headers = v;
+        opts.strip_sensitive_headers = v;
+        opts.strip_infrastructure_headers = v;
+    }
+    if let Some(v) = js.strip_browser_headers {
+        opts.strip_browser_headers = v;
+    }
+    if let Some(v) = js.strip_sensitive_headers {
+        opts.strip_sensitive_headers = v;
+    }
+    if let Some(v) = js.strip_infrastructure_headers {
+        opts.strip_infrastructure_headers = v;
+    }
+    if let Some(v) = js.normalize_urls {
+        opts.normalize_urls = v;
+    }
+    if let Some(mode_raw) = js.url_matching.or(js.url_matching_mode) {
+        opts.url_matching = Some(parse_url_matching_mode(&mode_raw)?);
+    }
+    if let Some(v) = js.exclude_static_assets.or(js.skip_static_assets) {
+        opts.exclude_static_assets = v;
+    }
+    if let Some(v) = js.strip_sensitive_query_params {
+        opts.strip_sensitive_query_params = v;
+    }
+    if let Some(v) = js.sequence_repeated_requests.or(js.sequence_duplicates) {
+        opts.sequence_repeated_requests = v;
+    }
+    if let Some(dir) = js.body_output_dir {
+        opts.body_output_dir = Some(PathBuf::from(dir));
+    }
+    if let Some(threshold) = js.body_size_threshold {
+        opts.body_size_threshold = threshold as usize;
+    }
+    if let Some(v) = js.preserve_latency {
+        opts.preserve_latency = v;
+    }
+
+    if let Some(domains) = js.domain_filter.or(js.allowed_domains) {
+        let normalized: Vec<String> = domains
+            .into_iter()
+            .map(|d| {
+                d.trim()
+                    .trim_start_matches("*.")
+                    .trim_start_matches('.')
+                    .to_ascii_lowercase()
+            })
+            .filter(|d| !d.is_empty())
+            .collect();
+        if !normalized.is_empty() {
+            let filter: Arc<dyn ferrimock::config::DomainFilter> = Arc::new(move |host: &str| {
+                let lower = host.to_ascii_lowercase();
+                let host_only = lower.split(':').next().unwrap_or(&lower);
+                normalized.iter().any(|d| {
+                    lower == *d || host_only == *d || host_only.ends_with(&format!(".{d}"))
+                })
+            });
+            opts.domain_filter = Some(filter);
+        }
+    }
+
+    if let Some(headers) = js.extra_infrastructure_headers {
+        let patterns: Vec<String> = headers
+            .into_iter()
+            .map(|h| h.trim().to_ascii_lowercase())
+            .filter(|h| !h.is_empty())
+            .collect();
+        if !patterns.is_empty() {
+            let filter: Arc<dyn ferrimock::config::HeaderFilter> = Arc::new(move |name: &str| {
+                let lower = name.to_ascii_lowercase();
+                patterns.iter().any(|p| {
+                    if let Some(prefix) = p.strip_suffix('*') {
+                        lower.starts_with(prefix)
+                    } else {
+                        lower == *p
+                    }
+                })
+            });
+            opts.extra_infrastructure_headers = Some(filter);
+        }
+    }
+
+    Ok(opts)
 }
 
 // -- Internal server implementation --
