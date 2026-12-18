@@ -91,7 +91,7 @@ struct Cli {
 enum Command {
     /// Mock management: create, list, test, serve, validate, convert, consolidate
     #[command(visible_alias = "m")]
-    Mock(MockCommand),
+    Mock(Box<MockCommand>),
 
     /// Fake data generation: data, images, PDFs, templates, HTTP server
     #[command(visible_alias = "f")]
@@ -99,17 +99,17 @@ enum Command {
 
     /// The entity world a mocks directory builds: what is in it, and from where
     #[command(visible_alias = "w")]
-    World(WorldCommand),
+    World(Box<WorldCommand>),
 
     /// Formally verify mocks, state machines, invariants, HAR traces, live APIs, MCP servers, and AI streams
     #[command(visible_alias = "chk")]
     Check(Box<CheckCommand>),
 
     /// Compare two HAR recordings or mock collections for semantic & breaking changes
-    Diff(DiffCommand),
+    Diff(Box<DiffCommand>),
 
     /// Model Context Protocol (MCP): introspect live servers, serve over stdio/HTTP, list capabilities
-    Mcp(McpCommand),
+    Mcp(Box<McpCommand>),
 
     /// Reverse-proxy a dev server or backend, answering from mocks first
     ///
@@ -339,8 +339,28 @@ fn print_error(err: &anyhow::Error) {
     }
 }
 
-#[tokio::main]
-async fn main() -> ExitCode {
+fn main() -> ExitCode {
+    let rt = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .thread_stack_size(8 * 1024 * 1024)
+        .build()
+    {
+        Ok(rt) => rt,
+        Err(err) => {
+            eprintln!("error: failed to initialize async runtime: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match rt.block_on(rt.spawn(Box::pin(async_main()))) {
+        Ok(code) => code,
+        Err(err) => {
+            eprintln!("error: CLI task failed: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+async fn async_main() -> ExitCode {
     let cli = Cli::parse();
     setup_color(cli.color);
     setup_logging(&cli);
@@ -353,12 +373,14 @@ async fn main() -> ExitCode {
     }
 
     let result: Result<()> = match cli.command {
-        Command::Mock(cmd) => ferrimock_cli::commands::execute(cmd).await,
-        Command::Fake(cmd) => ferrimock_cli::commands::fake::execute(*cmd).await,
-        Command::World(cmd) => ferrimock_cli::commands::world::execute(cmd).await,
-        Command::Check(cmd) => ferrimock_cli::commands::check::execute(*cmd, cli.seed).await,
-        Command::Diff(cmd) => ferrimock_cli::commands::diff::execute(cmd).await,
-        Command::Mcp(cmd) => ferrimock_cli::commands::mcp::execute(cmd).await,
+        Command::Mock(cmd) => Box::pin(ferrimock_cli::commands::execute(*cmd)).await,
+        Command::Fake(cmd) => Box::pin(ferrimock_cli::commands::fake::execute(*cmd)).await,
+        Command::World(cmd) => Box::pin(ferrimock_cli::commands::world::execute(*cmd)).await,
+        Command::Check(cmd) => {
+            Box::pin(ferrimock_cli::commands::check::execute(*cmd, cli.seed)).await
+        }
+        Command::Diff(cmd) => Box::pin(ferrimock_cli::commands::diff::execute(*cmd)).await,
+        Command::Mcp(cmd) => Box::pin(ferrimock_cli::commands::mcp::execute(*cmd)).await,
         Command::Proxy {
             upstream,
             routes,
@@ -388,35 +410,37 @@ async fn main() -> ExitCode {
             timeout,
             verbose,
         } => {
-            ferrimock_cli::commands::proxy::run(ferrimock_cli::commands::proxy::ProxyOptions {
-                upstream,
-                routes,
-                port,
-                host,
-                mocks,
-                mock_file,
-                watch,
-                strip_prefix,
-                preserve_host,
-                no_mocks,
-                tls,
-                tls_cert,
-                tls_key,
-                tls_names,
-                forward,
-                mitm,
-                ca_dir,
-                bypass_hosts,
-                vcr,
-                cassette,
-                ca_cert,
-                record,
-                record_format,
-                insecure,
-                no_http2,
-                timeout,
-                verbose,
-            })
+            Box::pin(ferrimock_cli::commands::proxy::run(
+                ferrimock_cli::commands::proxy::ProxyOptions {
+                    upstream,
+                    routes,
+                    port,
+                    host,
+                    mocks,
+                    mock_file,
+                    watch,
+                    strip_prefix,
+                    preserve_host,
+                    no_mocks,
+                    tls,
+                    tls_cert,
+                    tls_key,
+                    tls_names,
+                    forward,
+                    mitm,
+                    ca_dir,
+                    bypass_hosts,
+                    vcr,
+                    cassette,
+                    ca_cert,
+                    record,
+                    record_format,
+                    insecure,
+                    no_http2,
+                    timeout,
+                    verbose,
+                },
+            ))
             .await
         }
         Command::Completions { shell } => {
@@ -430,7 +454,7 @@ async fn main() -> ExitCode {
             man.render(&mut std::io::stdout())
                 .map_err(|e| anyhow::anyhow!("Failed to generate man page: {e}"))
         }
-        Command::SelfUpdate { check } => self_update::run(check).await,
+        Command::SelfUpdate { check } => Box::pin(self_update::run(check)).await,
     };
 
     match result {
