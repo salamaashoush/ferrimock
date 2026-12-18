@@ -10,24 +10,24 @@
     },
     "crates/ferrimock-napi": {
       "name": "@ferrimock/node",
-      "version": "0.11.0",
+      "version": "0.12.0",
       "devDependencies": {
         "@napi-rs/cli": "~3.7.4",
       },
       "optionalDependencies": {
-        "@ferrimock/node-darwin-arm64": "0.11.0",
-        "@ferrimock/node-darwin-x64": "0.11.0",
-        "@ferrimock/node-linux-arm64-gnu": "0.11.0",
-        "@ferrimock/node-linux-x64-gnu": "0.11.0",
-        "@ferrimock/node-win32-arm64-msvc": "0.11.0",
-        "@ferrimock/node-win32-x64-msvc": "0.11.0",
+        "@ferrimock/node-darwin-arm64": "0.12.0",
+        "@ferrimock/node-darwin-x64": "0.12.0",
+        "@ferrimock/node-linux-arm64-gnu": "0.12.0",
+        "@ferrimock/node-linux-x64-gnu": "0.12.0",
+        "@ferrimock/node-win32-arm64-msvc": "0.12.0",
+        "@ferrimock/node-win32-x64-msvc": "0.12.0",
       },
     },
     "packages/core": {
       "name": "ferrimock",
-      "version": "0.11.0",
+      "version": "0.12.0",
       "dependencies": {
-        "@ferrimock/node": "0.11.0",
+        "@ferrimock/node": "0.12.0",
         "@mswjs/interceptors": "^0.44.0",
         "jiti": "^2.6.1",
       },
@@ -38,10 +38,10 @@
     },
     "packages/playwright": {
       "name": "@ferrimock/playwright",
-      "version": "0.11.0",
+      "version": "0.12.0",
       "peerDependencies": {
         "@playwright/test": ">=1.40.0",
-        "ferrimock": "0.11.0",
+        "ferrimock": "0.12.0",
       },
     },
   },
@@ -55,18 +55,6 @@
     "@faker-js/faker": ["@faker-js/faker@10.6.0", "", {}, "sha512-3RQHgEtvL1Frl/d1cSreo7qhJ3Gk1OdNUai/CtZ8G+wYeRQnJih3s9xJ9/kgYekPQRdwgh0HXRPqMlzWGwivIQ=="],
 
     "@ferrimock/node": ["@ferrimock/node@workspace:crates/ferrimock-napi"],
-
-    "@ferrimock/node-darwin-arm64": ["@ferrimock/node-darwin-arm64@0.11.0", "", { "os": "darwin", "cpu": "arm64" }, "sha512-oDmBwL/A9T0VwZM00nf19IgzHxESqZBJ5l4GSMxUZT6KvDAMjGLfOmZ4F32MkeObeAhoH6ezoef9HH2onQFAdA=="],
-
-    "@ferrimock/node-darwin-x64": ["@ferrimock/node-darwin-x64@0.11.0", "", { "os": "darwin", "cpu": "x64" }, "sha512-/vaexGMj+hfeIQ5ZIg4eXN4flSxfu+TjHTDCsxZV74fVruM2ah6Z8eYiJQ36HsF/48ZU20kdPy+2wqZ2Y1mrjA=="],
-
-    "@ferrimock/node-linux-arm64-gnu": ["@ferrimock/node-linux-arm64-gnu@0.11.0", "", { "os": "linux", "cpu": "arm64", "libc": "glibc" }, "sha512-+hMxq7UVNN0LSFP9F2SETHeLNQTkKPT2+2an9a/MLG/kD+LxzSJXmJsDGi0Xhm4ghhisE4QhcJ5EZYZ8Lnm8Ug=="],
-
-    "@ferrimock/node-linux-x64-gnu": ["@ferrimock/node-linux-x64-gnu@0.11.0", "", { "os": "linux", "cpu": "x64", "libc": "glibc" }, "sha512-rLNYQMYrok6Rfbp4AeF6qAfFAAlf661ChDPP/6BCBfvVvfcl1E7n2FPOCFxQZksGDS0ZKhQvxJj/6I5Ot5AbjA=="],
-
-    "@ferrimock/node-win32-arm64-msvc": ["@ferrimock/node-win32-arm64-msvc@0.11.0", "", { "os": "win32", "cpu": "arm64" }, "sha512-dzI56U7xFq7HH1PfT3t7CeKHnOS2Anjsp8nHUSDCt0ST6QYu6Y5NEZZM6w5MNSLFcskmvquEmfO4uk2RYQ0Amw=="],
-
-    "@ferrimock/node-win32-x64-msvc": ["@ferrimock/node-win32-x64-msvc@0.11.0", "", { "os": "win32", "cpu": "x64" }, "sha512-sq6G6vm6fqO4p+D3Z40g9uNkgh/ZKcHX8+auqr3OjVtKS9yWjqUZw8iZcNE7I5h5gv+yp7PfI/Uzy7lAZrM7cA=="],
 
     "@ferrimock/playwright": ["@ferrimock/playwright@workspace:packages/playwright"],
 

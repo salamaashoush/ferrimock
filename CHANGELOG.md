@@ -2,6 +2,68 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.12.0] - 2026-12-18
+
+### Bug Fixes
+
+- *(engine)* Build dynamic headers once for the server and embedders ([983c4e2](https://github.com/salamaashoush/ferrimock/commit/983c4e2ada65656099bc5fca2cb3dca31b076ecd))
+- *(template)* Compile plugin lookup only with scripting ([cdcfee2](https://github.com/salamaashoush/ferrimock/commit/cdcfee2fb3f5644717859ac3da8f4808821da86a))
+- *(clippy)* Compare names in place instead of allocating a String ([9524f27](https://github.com/salamaashoush/ferrimock/commit/9524f27be74a143ffbe14aec9fd140c00eae55d8))
+- *(cli)* Box the arguments of the largest subcommands ([c8c65e0](https://github.com/salamaashoush/ferrimock/commit/c8c65e0b1d89acf76d8e1bcb95eef4fb6e3d0e6a))
+- *(docs)* Stop documenting the binary under the library's name ([4120670](https://github.com/salamaashoush/ferrimock/commit/4120670cd9f25350a0e613b358e901cac8e48f76))
+- *(scripting)* Preserve host Request/Headers globals when mounting FerrimockExtension ([df9c010](https://github.com/salamaashoush/ferrimock/commit/df9c0102ab8c2c69e63f4ab60a3fa891863224a2))
+- *(engine,world,mcp,validation)* Close 15 concurrency/protocol/validator bugs, add invariants AST, and internal formal proof suite ([ace56ba](https://github.com/salamaashoush/ferrimock/commit/ace56ba063bd5fae14dc79b5788209d27ce73ebf))
+- *(verify,cli,napi,core)* Harden FV soundness, live safety guards, perf caching, and CLI/NAPI parity; remove dead smt module ([25a59bf](https://github.com/salamaashoush/ferrimock/commit/25a59bf407438069dc3449137d3668f6cb70e5cf))
+
+### Documentation
+
+- Tell hosts to fail an unknown MockAction, not forward it ([60a935e](https://github.com/salamaashoush/ferrimock/commit/60a935e3c09ecfcb86a97556f8bad9c9924fdf5f))
+- A network error writes no status line, so say so ([04a952d](https://github.com/salamaashoush/ferrimock/commit/04a952da59232c24fe6958c4845d39df7fd56f12))
+- *(site)* Add Rspress website, interactive landing page, 24-page docs corpus, and GitHub Pages workflow ([0e3946f](https://github.com/salamaashoush/ferrimock/commit/0e3946fab0ff0f4991c68332454bc7d05e11a01f))
+- *(site)* Audit and deepen all 24 doc pages, fix API syntax, and link published sibling docs ([b11d173](https://github.com/salamaashoush/ferrimock/commit/b11d173e41936bc17b8eca3e583ad1b8d371cbb1))
+- Add 0.11.0 to 0.12.0 upgrade notes ([477e97b](https://github.com/salamaashoush/ferrimock/commit/477e97b3f64f6324513a9fbe044d1a3bed56b182))
+
+### Features
+
+- *(engine,streaming,formal,playwright)* POST SSE presets, formal verifier, BodyMatcher::All, jitter faults, and public FerrimockExtension ([73a52aa](https://github.com/salamaashoush/ferrimock/commit/73a52aaaf81d4465bdabc58d71e6b513811f924a))
+- *(ai,mcp,spec,har,napi,playwright)* 2026 AI/LLM/MCP mock kit, OpenAPI 3.0/3.1 contract validation, HAR diff, Playwright PatchUpstream, and setupServer parity ([a43a1b5](https://github.com/salamaashoush/ferrimock/commit/a43a1b526cc19960f13f5e06bb5c6e879916c146))
+- *(chaos,times,proxy,mitm,vcr)* Deterministic seeded chaos, wait-free times, proxy streaming/SSE recording, forward CONNECT MITM, and VCR modes ([1347785](https://github.com/salamaashoush/ferrimock/commit/13477858f28079bc49269ad808ecd5afae24f07c))
+- *(graphql,machines,scripting)* GraphQL AST/GET/batching/APQ/subscriptions, machine 409/guards/API/bindings, and public scripting embedder bridge ([41f09fc](https://github.com/salamaashoush/ferrimock/commit/41f09fcbef5c99712200cbd60b36b9f6afb468ee))
+- *(mcp,ai,spec,dsl,cli)* Spec-driven serve: mcp with World & OpenAPI projection, unified Rust/QuickJS/NAPI/TS mcp & ai DSLs, stdio transport, introspect CLI, and MCP/AI recording & consolidation ([5bb2620](https://github.com/salamaashoush/ferrimock/commit/5bb26204bb2843706f82fce3c469e8573a010bc4))
+- *(verify,cli,napi,core)* Add pure-Rust ferrimock-verify formal verification engine, ferrimock check CLI, and server.check() API ([af77e94](https://github.com/salamaashoush/ferrimock/commit/af77e94fffea5c418dc519e43c0e2e94283cd9d2))
+- *(har,consolidator,fake,playwright,release)* Close #2 with HAR zip/gz & options, declarative profiles, unified fake catalogue, Playwright filters, and release pin checks ([a88f5e3](https://github.com/salamaashoush/ferrimock/commit/a88f5e35ec6b502023d93b86dfc0aaa9282109cd))
+
+### Miscellaneous
+
+- *(release)* Auto-update formula in salamaashoush/homebrew-tap ([d7369ed](https://github.com/salamaashoush/ferrimock/commit/d7369edba550b5c7d1bbb166894e5f2eeb3cbbc8))
+- *(deps)* Upgrade ferrijs to 0.12.1 (oxc), rquickjs to 0.15, and all Rust and JS dependencies ([dc08d33](https://github.com/salamaashoush/ferrimock/commit/dc08d3377a6dcc9bdb606440da3e06ac547da2cf))
+- Drop the unused workspace description ([44cab0a](https://github.com/salamaashoush/ferrimock/commit/44cab0afdc85e60d2bac0d6447cd7c341b996c9e))
+- *(oss,ci,site)* Add OSS community files, polish crate/npm metadata, remove hero version, and pass all CI gates ([0354098](https://github.com/salamaashoush/ferrimock/commit/0354098187d728cc96e615ace1a79c227e4210f1))
+
+### Performance
+
+- *(engine)* Wait-free ArcSwap routing snapshot, first-class HostMatcher, and sync NAPI fast path ([bae6b4f](https://github.com/salamaashoush/ferrimock/commit/bae6b4ff62ad5431b59d5692f4b08660174c483c))
+- *(template,consolidator,world)* 3-tier fast templates, linear shape partitioning, zero-alloc JSONPath, and pre-bound QuickJS fake.* ([9432749](https://github.com/salamaashoush/ferrimock/commit/9432749d5371a1e955fbf4658de62e20325c2f3a))
+- *(engine,consolidator,world)* Close Waves 1-3 gaps, drop formal.rs, add benches and registry isolation ([c0008e1](https://github.com/salamaashoush/ferrimock/commit/c0008e16690b550226ea739e10d0979e7b3b2533))
+
+### Refactoring
+
+- Replace chrono with jiff ([95248d1](https://github.com/salamaashoush/ferrimock/commit/95248d199a3423e47e6961fae8823ed4bd560d94))
+- *(deps)* Split fake-media feature, drop tera-contrib, and fix crate hygiene ([3b7b7f4](https://github.com/salamaashoush/ferrimock/commit/3b7b7f4f90ec50d828716884dd9f7050674f7c51))
+- *(mcp,ai)* Promote mcp/ to top-level protocol peer, unify match.{mcp,ai} and response.{mcp,ai}, add registry McpSessionStore and AiRequestInfo ([294deac](https://github.com/salamaashoush/ferrimock/commit/294deacb3a1362acd0a268d68d9e04156b223566))
+
+### Testing
+
+- *(proxy)* Pin passthrough and fall-through through the proxy ([f93f327](https://github.com/salamaashoush/ferrimock/commit/f93f327bedb3f4901cee7845f24af846fc43754d))
+
+### Design
+
+- *(site)* Create original Precision Signal Lab identity, Split-Prism logo, interactive wire simulator, and FV playground ([2034cd7](https://github.com/salamaashoush/ferrimock/commit/2034cd7d554635204c491ab3775319a60a9a1f74))
+
+### Merge
+
+- Replace chrono with jiff (PR #5) on top of ferrijs 0.12.1 ([6eec3eb](https://github.com/salamaashoush/ferrimock/commit/6eec3eb73f552fa915e183a5064470db5d2f6aa1))
+
 ## [0.11.0] - 2026-11-03
 
 ### Bug Fixes

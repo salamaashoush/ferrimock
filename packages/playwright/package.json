@@ -1,7 +1,7 @@
 {
   "name": "@ferrimock/playwright",
-  "version": "0.11.0",
-  "description": "Playwright adapter for ferrimock — fixtures and routePage() helpers wiring the Rust HTTP, GraphQL, MCP, AI/LLM, and HAR mock engine into Playwright",
+  "version": "0.12.0",
+  "description": "Playwright adapter for ferrimock \u2014 fixtures and routePage() helpers wiring the Rust HTTP, GraphQL, MCP, AI/LLM, and HAR mock engine into Playwright",
   "type": "module",
   "main": "./dist/index.mjs",
   "module": "./dist/index.mjs",
@@ -22,7 +22,7 @@
     "build": "tsdown"
   },
   "peerDependencies": {
-    "ferrimock": "0.11.0",
+    "ferrimock": "0.12.0",
     "@playwright/test": ">=1.40.0"
   },
   "peerDependenciesMeta": {

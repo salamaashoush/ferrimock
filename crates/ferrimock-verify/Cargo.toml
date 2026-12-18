@@ -15,7 +15,7 @@ categories = ["development-tools::testing", "web-programming"]
 exclude = ["tests/"]
 
 [dependencies]
-ferrimock = { version = "0.11.0", path = "../ferrimock", default-features = false, features = ["engine", "spec", "mcp", "graphql", "har"] }
+ferrimock = { version = "0.12.0", path = "../ferrimock", default-features = false, features = ["engine", "spec", "mcp", "graphql", "har"] }
 async-graphql-parser = { workspace = true }
 bytes = { workspace = true }
 futures = { workspace = true }
