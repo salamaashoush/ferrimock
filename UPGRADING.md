@@ -4,6 +4,14 @@ Behaviour that changed between releases, and what to do about it. The
 [CHANGELOG](CHANGELOG.md) lists every commit; this lists only the ones that can
 break a working setup.
 
+## 0.11.0 to 0.12.0
+
+- **`chrono` replaced by `jiff`:** Public timestamp fields and helpers now use `jiff::Timestamp` / `jiff::Zoned` rather than `chrono::DateTime`.
+- **First-class `mcp` and `ai` grammar:** MCP has moved out of `ai` into its own top-level protocol (`match.mcp`, `response.mcp`, `serve: mcp`, `ferrimock::mcp`, `handler::mcp`, and `mcp.*` / `McpResponse` in JS/TS). AI/LLM mocking uses `match.ai`, `response.ai`, `handler::ai`, and `ai.*` / `AiResponse`.
+- **`fake-media` feature split:** Procedural PNG/JPEG image and PDF generation moved behind the optional `fake-media` feature (still enabled in `default`, excluded from lean `default-features = false, features = ["engine"]` builds).
+- **`MockCollectionConfig` gained `invariants`:** Rust callers constructing `MockCollectionConfig` literally should add `invariants: Vec::new()` or `..Default::default()`.
+- **Unified generator category casing:** `services::fake_data::list_generators` (and Node `services.listGenerators`) now uses canonical lowercase category names (e.g. `"identity"`, `"internet"`, `"finance"`).
+
 ## 0.10.0 to 0.11.0
 
 `MockMatcher::try_match_parts`, the entry point for a host that forwards unmatched
