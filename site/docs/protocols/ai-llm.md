@@ -15,25 +15,39 @@ When `protocol` is omitted from `response.ai`, `ferrimock` automatically infers 
 
 ## Declarative `match.ai` & `response.ai`
 
-`method` automatically defaults to `POST` when `match.ai` is set. Multi-turn agent loops can match cleanly on `prompt`, `system`, `tool_result`, `has_tool_result`, `model`, and `stream`:
+`method` automatically defaults to `POST` when `match.ai` is set. Multi-turn agent loops can match cleanly on prompt text, system instructions, tool results, model name, and streaming mode:
+
+### `match.ai` Fields
+
+| Field | Pattern Syntax | Matches |
+|---|---|---|
+| `protocol` | `openai_chat` \| `openai_responses` \| `anthropic` \| `gemini` | Wire protocol filter |
+| `model` | Exact, glob (`*`/`?`), or `~regex` | Requested model name |
+| `prompt` | Case-insensitive substring, `=exact`, or `~regex` | Last user message text |
+| `system` | Case-insensitive substring, `=exact`, or `~regex` | System / developer instruction text |
+| `tool_result` | Exact, glob (`*`/`?`), or `~regex` | Tool/function result name or call ID |
+| `has_tool_result` | `true` \| `false` | Whether the conversation includes any tool result |
+| `stream` | `true` \| `false` | Whether the client requested streaming |
+
+### Multi-Turn Tool-Call Example
 
 ```yaml
 mocks:
-  # Turn 1: User asks for weather -> model emits a tool call
+  # Turn 1: User asks for weather -> model emits reasoning + tool call
   - id: llm-turn-1-tool-call
     priority: 120
     match:
-      method: POST
       url: /v1/messages
       ai:
         protocol: anthropic
-        model: "claude-*"          # exact, glob (* / ?), or ~regex
-        prompt: "weather"          # case-insensitive substring, =exact, or ~regex
+        model: "claude-*"
+        prompt: "weather"
         has_tool_result: false
     response:
       ai:
-        stream: auto               # follows incoming request.stream (or true / false)
+        stream: auto                 # follows request.stream (or true / false)
         reasoning: "Need live weather data before answering."
+        thinking_signature: "sig_test_123"
         tool_calls:
           - name: get_weather
             arguments:
@@ -44,13 +58,12 @@ mocks:
           tokens_per_sec: 120
           jitter: "5ms"
           seed: 42
-          chunk_by: word           # word | char | { fixed_chars: 4 } | { explicit: [...] }
+          chunk_by: word             # word | char | { fixed_chars: 4 } | { explicit: [...] }
 
-  # Turn 2: Client sends tool_result -> model streams final text
+  # Turn 2: Client sends tool_result -> model streams final text + usage + rate limits
   - id: llm-turn-2-answer
     priority: 130
     match:
-      method: POST
       url: /v1/messages
       ai:
         protocol: anthropic
@@ -58,15 +71,22 @@ mocks:
     response:
       ai:
         content: "It is 22C and sunny in Tokyo."
+        finish_reason: end_turn
         usage:
-          input_tokens: 180
-          output_tokens: 12
+          input_tokens: 180          # alias: prompt_tokens
+          output_tokens: 12          # alias: completion_tokens
+          reasoning_tokens: 24       # alias: thoughts_tokens
         rate_limit:
           limit_requests: 100
           remaining_requests: 99
+          reset_requests: "1s"
           limit_tokens: 100000
           remaining_tokens: 99808
+          reset_tokens: "60s"
+          request_id: "req_test_42"
 ```
+
+String fields (`content`, `model`, `tool_calls[].name`, `tool_calls[].arguments`, `fault.message`) support Tera templates.
 
 ## Deterministic Streaming Cadence & Probabilistic Faults
 
@@ -74,15 +94,15 @@ mocks:
 
 Every timing jitter sample uses a deterministic `SplitMix64` PRNG seeded by `cadence.seed`, so streaming tests reproduce the exact same chunk timing and interleaving across machines:
 
-- `ttft` — Time-to-first-token delay (e.g. `"50ms"`, or integer ms `50`)
-- `inter_token` — Fixed inter-token delay (takes precedence over `tokens_per_sec`)
-- `tokens_per_sec` — Target generation throughput
-- `jitter` + `seed` — Bounded deterministic jitter per chunk
-- `chunk_by` — `word` (default, preserves whitespace), `char`, `{ fixed_chars: N }`, or `{ explicit: ["tok1", "tok2"] }` (or top-level `tokens: [...]` shorthand)
+- `ttft` — Time-to-first-token delay (duration string `"50ms"`, or integer milliseconds `50`).
+- `inter_token` — Fixed inter-token delay (takes precedence over `tokens_per_sec`).
+- `tokens_per_sec` — Target generation throughput.
+- `jitter` + `seed` — Bounded deterministic jitter per chunk.
+- `chunk_by` — `word` (default, preserves whitespace), `char`, `{ fixed_chars: N }`, or `{ explicit: ["tok1", "tok2"] }` (or top-level `tokens: [...]` shorthand).
 
 ### Provider-Native Faults (`response.ai.fault`)
 
-Simulate upfront HTTP errors or mid-stream aborts with optional probability `rate: 0.0..=1.0` (deterministic via `SplitMix64`):
+Simulate upfront HTTP errors or mid-stream aborts with optional deterministic probability `rate: 0.0..=1.0` (via `SplitMix64`):
 
 ```yaml
 - id: flaky-openai-stream
@@ -110,9 +130,11 @@ Simulate upfront HTTP errors or mid-stream aborts with optional probability `rat
 | `abort` | Drops the HTTP stream mid-flight after `after_tokens` |
 | `mid_stream_error` | Emits protocol-native SSE error frame (e.g. `response.failed`, Anthropic `event: error`) |
 
+Optional overrides on `fault:`: `status`, `message`, `code`, `error_type`, `retry_after`, and `after_tokens`.
+
 ## Stateful OpenAI Responses API
 
-Set `stateful: true` (and optionally `strict_state: true`) on `openai_responses` mocks to track `response.id` and `previous_response_id` chains across turns — returning `404` when an unknown `previous_response_id` is supplied under `strict_state: true`.
+Set `stateful: true` (and optionally `strict_state: true`, alias `strict: true`) on `openai_responses` mocks to track `response.id` and `previous_response_id` chains across turns — returning `404` when an unknown `previous_response_id` is supplied under `strict_state: true`.
 
 ## Programmatic DSLs (JS/TS & Rust)
 
@@ -145,10 +167,22 @@ const server = setupServer(
 ```rust
 use ferrimock::handler::{ai, AiResponse};
 
-let mock = ai::anthropic_messages(|_ctx| async move {
-    Ok(AiResponse::text("Hello from Rust!"))
+let chat = ai::openai_chat(|_ctx| async move {
+    Ok(AiResponse::tool_call(
+        "get_weather",
+        serde_json::json!({ "city": "Tokyo" }),
+    ))
+});
+
+let claude = ai::anthropic_messages(|_ctx| async move {
+    Ok(AiResponse::thinking(
+        "Evaluating metrics...",
+        "All services nominal.",
+    ))
 });
 ```
+
+Rust builders: `ai::openai_chat`, `ai::openai_responses`, `ai::anthropic_messages`, `ai::gemini_generate`, `ai::matching(...)`, and `AiResponse::{text, tool_call, tool_calls, thinking, error, stream, from_config}`.
 
 ## Formal SSE Wire-Grammar Verification (`ferrimock check ai`)
 

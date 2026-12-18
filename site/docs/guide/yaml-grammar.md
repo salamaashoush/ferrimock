@@ -1,18 +1,30 @@
 # Unified YAML Grammar
 
-Every `ferrimock` collection file (`.yaml`, `.yml`, or `.json`) shares a single, predictable schema built around **three verbs** inside each mock entry:
+Every `ferrimock` collection file (`.yaml`, `.yml`, or `.json`) shares one predictable schema built around **three verbs** inside each mock entry:
 
-1. **`match`** — What incoming request triggers this mock (`GET /path`, headers, query, JSONPath body, `graphql`, `mcp`, `ai`).
-2. **`response`** (or `sse:` / `ws:` / `patch:` / `network_error:`) — How the mock answers (static body, JSON, 3-tier template, file, `response.mcp`, `response.ai`).
-3. **`serve`** — Mount an entire spec-derived backend (`rest`, `graphql`, or `mcp`) backed by the shared live `World`.
+1. **`match`** — What incoming request triggers this mock (`GET /path`, `host`, `headers`, `query`, `body`, `graphql`, `mcp`, `ai`).
+2. **`response`** (or `sse:` / `ws:` / `request:` + `patch:` / `network_error:`) — How the mock answers (static body, JSON, 3-tier template, file, `response.mcp`, `response.ai`).
+3. **`serve`** — Mount a complete spec-derived backend (`rest`, `graphql`, or `mcp`) backed by the shared live `World`.
 
 ## Top-Level Collection Structure
 
-A collection file can declare metadata, variables, a relational `world:`, reusable `machines:`, collection-wide `chaos:`, formal `invariants:`, and the `mocks:` array:
+| Key | Type | Description |
+|---|---|---|
+| `name` | `string` | Optional collection name (used for filtering & diagnostics) |
+| `description` | `string` | Optional human-readable description |
+| `enabled` | `bool` | Enable/disable the entire collection (default: `true`) |
+| `vars` | `object` | Collection-level template variables (`{{ vars.key }}`) |
+| `world` | `object` | Schema-backed relational Entity World (`schemas`, `seed`, `count`, `scale`, `counts`, `persistence`, `lenient`, `cascade_delete`, `fields`, `scalars`, `viewer`, `states`) |
+| `machines` | `map<name, Machine>` | Named Extended Finite State Machines shared by routes, `world.states`, templates, scripts, and `ferrimock check` |
+| `chaos` | `object` | Collection-wide deterministic seeded latency & fault-injection profile (inherited by every mock unless overridden) |
+| `invariants` | `array<Invariant>` | Declarative formal properties (`never`, `always`, `precedes`, `eventually`, `terminal`, `after`/`forbid_until`) verified by `ferrimock check` |
+| `mocks` | `array<Mock>` | List of mock entries |
+
+Complete example combining all top-level blocks:
 
 ```yaml
 name: orders-service
-description: Relational order API + MCP ops server + chaos profile
+description: Relational order API + MCP ops server + chaos profile + formal invariants
 enabled: true
 
 vars:
@@ -84,7 +96,7 @@ mocks:
 
 ## Verb 1: `match`
 
-`match` supports three syntactic styles for HTTP, plus protocol blocks for GraphQL, MCP, and AI:
+`match` supports three syntactic styles for HTTP, plus protocol blocks for GraphQL, MCP, and AI.
 
 ### HTTP Shorthands & Structured Matching
 
@@ -105,9 +117,9 @@ mocks:
 # 3. Full structured matcher
 - id: search-orders
   match:
-    method: GET              # or methods: [GET, HEAD]
-    host: "*.example.com"    # exact, *.wildcard, or ~regex
-    url: "/api/orders/:id"   # or urls: [...] (exact, :param, {param}, glob, ~regex)
+    method: GET                # or methods: [GET, HEAD]
+    host: "*.example.com"      # exact, *.wildcard, or ~regex
+    url: "/api/orders/:id"     # or urls: [...] (exact, :param, {param}, glob, ~regex, exact:...)
     headers:
       authorization: "~^Bearer .+"   # ~regex
       x-tenant: "?"                  # ? = must be present
@@ -117,15 +129,18 @@ mocks:
       status: "paid"
       page: "~^[0-9]+$"
       cursor: "?"
+      legacy: "!"
     body:
       "$.items[0].sku": "WIDGET-1"   # $ prefix = JSONPath
-      "~priority": true              # ~ prefix = regex on body
+      "~priority": true              # ~ prefix = regex on raw body
       "@express": true               # @ prefix = substring contains
+      # Multiple body keys combine as logical AND (BodyMatcher::All)
+      # Explicit keys `json_path`, `regex`, and `contains` are also supported
 ```
 
 ### Protocol Matchers (`graphql`, `mcp`, `ai`)
 
-Notice that HTTP fields stay flat at the top level of `match:`, while protocol-specific predicates live under `match.graphql`, `match.mcp`, or `match.ai` (methods auto-default to `POST` when `match.mcp` or `match.ai` is present):
+HTTP fields stay flat at the top level of `match:`, while protocol-specific predicates live under `match.graphql`, `match.mcp`, or `match.ai`. When `match.mcp` or `match.ai` is set without an explicit HTTP method, `method` defaults to `POST`:
 
 ```yaml
 # GraphQL AST matching
@@ -140,7 +155,6 @@ Notice that HTTP fields stay flat at the top level of `match:`, while protocol-s
 # MCP JSON-RPC matching
 - id: mcp-deploy
   match:
-    method: POST
     url: /mcp
     mcp:
       tool: deploy_service
@@ -150,7 +164,6 @@ Notice that HTTP fields stay flat at the top level of `match:`, while protocol-s
 # AI / LLM request matching
 - id: llm-refund-tool
   match:
-    method: POST
     url: /v1/messages
     ai:
       protocol: anthropic
@@ -159,43 +172,44 @@ Notice that HTTP fields stay flat at the top level of `match:`, while protocol-s
       has_tool_result: false
 ```
 
-## Verb 2: `response` (and Streaming / Patching)
+## Verb 2: `response` (and Streaming, Patching & Faults)
 
-A mock chooses **one** response mode:
+Each mock chooses **one** response mode (`return` is accepted as an alias for `response`):
 
-- `response: "static body"` — Bare string shorthand (`200 OK`, static inline body).
-- `response: { "200": "ok" }` — Status-code-as-key shorthand.
-- `response:` structured object with `status`, `headers`, and **exactly one** body source:
-  - `body` — Static inline string, object, or array (never passed to Tera).
+- `response: "static body"` — Bare string shorthand (`200 OK`, static inline body; never processed by Tera).
+- `response: { "200": "ok" }` — Status-code-as-key shorthand (cannot be mixed with structured fields).
+- `response:` structured object with optional `status` (default `200`), `headers`, and **at most one** body source:
+  - `body` — Static inline string, object, array, number, or boolean (non-strings serialize to compact JSON; never templated).
   - `json` — Structured static JSON value (sets `content-type: application/json`).
   - `template` — Inline template compiled by the 3-tier engine (Tier 1 literal, Tier 2 fast template, Tier 3 Tera).
-  - `file` — Static body loaded from a file path relative to the collection file.
+  - `file` — Static body loaded from a path relative to the collection file.
   - `template_file` (alias `templateFile`) — Tera template loaded from a file.
-  - `mcp` — Declarative MCP JSON-RPC 2.0 / SSE response (`text`, `content`, `structuredContent`, `isError`, `resourceText`, `resourceBlob`, `messages`, `progress`, `logs`, `elicitation`, `sampling`, `error`).
-  - `ai` — Declarative LLM response (`protocol`, `model`, `stream`, `content`, `tokens`, `reasoning`, `tool_calls`, `usage`, `cadence`, `rate_limit`, `fault`).
-- `patch:` — Upstream response patching (`operations` RFC 6902 JSON Patch, `jsonpath`, `regex`, `headers`), optionally paired with `request:` transforms.
-- `sse:` — Scripted Server-Sent Events playback (`events`, `retry`, `keep_alive`, `repeat`, `close_after`) or `upstream:` relay.
-- `ws:` — Scripted WebSocket server (`subprotocol`, `echo`, `upstream`, `on_connect`, `on_message`).
-- `network_error: true` — Simulate a dropped TCP connection (combines with `delay:`).
+  - `mcp` — Declarative MCP JSON-RPC 2.0 / SSE response (`text`/`result`, `content`, `structuredContent`, `isError`, `resourceText`, `resourceBlob`, `mimeType`, `uri`, `messages`, `progress`, `logs`, `elicitation`, `sampling`, `error`, `rawResult`).
+  - `ai` — Declarative LLM response (`protocol`, `model`, `stream`, `content`, `tokens`, `reasoning`, `thinking_signature`, `tool_calls`, `finish_reason`, `usage`, `cadence`, `rate_limit`, `stateful`, `strict_state`, `fault`).
+- `request:` & `patch:` — `PatchUpstream` mode: transform outgoing requests (`delay`, `timeout`, `forward_to`, `rewrite_path`, `headers`, `query`, `body`) and/or patch upstream responses (`operations` RFC 6902 JSON Patch, `jsonpath`, `regex`, `headers`).
+- `sse:` — Scripted Server-Sent Events (`events`, `retry`, `keep_alive`, `repeat`, `close_after`) or `upstream:` relay (may pair with `response.headers` only).
+- `ws:` — Scripted WebSocket server (`subprotocol`, `echo`, `upstream`, `on_connect`, `on_message`; may pair with `response.headers` only).
+- `network_error: true` — Simulate a dropped TCP connection before writing headers (combines with `delay:`).
+- `delay:` alone (no `response`/`patch`/`request`) — Passthrough to upstream with injected latency.
 
 ## Verb 3: `serve`
 
-Mount a whole schema-backed backend in one entry at default priority `50` (so any hand-written mock at default priority `100` overrides a single operation cleanly):
+Mount an entire schema-backed backend in one entry at default priority `50` (so any hand-written mock at default priority `100` overrides a single operation cleanly without touching priorities):
 
 ```yaml
-# Shorthand
+# Shorthand (when the world holds a single schema of that protocol)
 - id: graphql-api
   match:
     POST: https://api.example.com/graphql
   serve: graphql
 
-# Explicit with schema, behaviour, or inline MCP options
+# Explicit object form with schema selector, behaviour flags, or inline MCP config
 - id: rest-api
   match:
-    url: https://api.example.com/v1
+    url: https://api.example.com/v1    # Do not pin method — serve: rest mounts all methods
   serve:
-    protocol: rest
-    schema: orders.openapi.yaml
+    protocol: rest                     # rest (alias: openapi) | graphql | mcp
+    schema: orders.openapi.yaml        # required when multiple schemas of the same protocol exist
     behaviour:
       conditional: true
       soft_delete: true
@@ -206,7 +220,7 @@ Mount a whole schema-backed backend in one entry at default priority `50` (so an
 
 - id: ops-mcp
   match:
-    url: /mcp
+    url: /mcp                          # Do not pin method — serve: mcp mounts POST, GET, DELETE
   serve:
     protocol: mcp
     mcp:
@@ -219,21 +233,22 @@ Mount a whole schema-backed backend in one entry at default priority `50` (so an
 
 ## Per-Mock Modifiers
 
-Every mock entry also accepts:
+Every mock entry accepts the following control fields:
 
 | Field | Default | Description |
 |---|---|---|
 | `id` | Required | Unique identifier (used by `verify()`, coverage reports, and `ferrimock check`) |
+| `description` | None | Human-readable note for `ferrimock mock show` and UIs |
 | `priority` | `100` (`50` for `serve:`) | Higher wins; ties break by insertion order, then `id` |
 | `enabled` | `true` | Disable a mock without deleting it |
-| `scope` | None | Isolate mocks to a named test scope |
+| `scope` | None | Isolate mocks to a named test scope for bulk cleanup |
 | `vars` | None | Mock-level template variables (shadow collection and global `vars`) |
 | `delay` | None | Fixed response delay (`"100ms"`, `"2s"`, `"500us"`) |
-| `once` | `false` | Retire after 1 match (`times: 1` shorthand) |
-| `times` | None | Retire after `N` matches (wait-free CAS with fallthrough refund) |
-| `chaos` | Inherited | Per-mock chaos override |
-| `when` / `states` | None | Read a state machine instance and pick a response per state |
-| `fire` / `on_conflict` | None | Advance a state machine instance before responding (default conflict: `409`) |
+| `once` | `false` | Retire after 1 match (shorthand for `times: 1`) |
+| `times` | None | Retire after `N` matches (`N >= 1`, wait-free CAS with fallthrough refund) |
+| `chaos` | Inherited | Per-mock deterministic chaos override (replaces collection `chaos:`) |
+| `when` / `states` | None | Read a state machine instance (`{ machine, key? }`) and select a per-state response |
+| `fire` / `on_conflict` | None | Advance a state machine (`{ machine, event, key? }`) before answering; refused transitions emit `409 Conflict` (or custom `on_conflict:`) |
 
 ## Variable Precedence
 

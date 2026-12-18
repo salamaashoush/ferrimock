@@ -1,6 +1,6 @@
 # Proxy, VCR, HAR & Semantic Diff
 
-`ferrimock` bridges live traffic and deterministic mocks through a streaming reverse & forward MITM proxy, VCR cassette modes, multi-origin HAR loading, a linear `O(N)` consolidator, and semantic API diffing.
+`ferrimock` bridges live traffic and deterministic mocks through a streaming reverse & forward MITM proxy, VCR cassette modes, multi-origin HAR/HAR.zip loading, a linear `O(N)` consolidator with declarative profiles, high-fidelity HAR export, and semantic API diffing.
 
 ## Reverse & Forward Selective MITM Proxy
 
@@ -18,8 +18,9 @@ ferrimock proxy --ca-dir ~/.ferrimock-ca --ca-cert > ferrimock-ca.pem
 ```
 
 ### Key Properties
+
 - **Zero-buffering streaming:** Forwarding never buffers full request/response bodies unless a mock matches on request bodies or applies a `patch:`. Large uploads, bundles, SSE streams, and WebSockets pass frame-by-frame.
-- **Selective `CONNECT` MITM (`--mitm selective | all | off`):** In `selective` mode (default), `ferrimock` consults `MockRegistry::should_intercept_host` and only performs TLS termination for hosts that loaded mocks can match — everything else is blind-tunneled untouched. Use `--bypass-host <HOST>` to pin hosts to blind-tunnel always.
+- **Selective `CONNECT` MITM (`--mitm selective | all | off`):** In `selective` mode (default), `ferrimock` consults `MockRegistry::should_intercept_host` and only performs TLS termination for hosts that loaded mocks can match — everything else is blind-tunneled untouched. Use `--bypass-host <HOST>` (repeatable) to pin hosts to blind-tunnel always.
 - **Live SSE Recording (`SseTeeBody`):** When recording `text/event-stream` upstream responses, `SseTeeBody` tees SSE frames incrementally as they flow downstream without blocking the client, preserving event boundaries, `id:`, `event:`, and inter-event timings.
 
 ## VCR Cassette Modes (`--vcr` & `--cassette`)
@@ -39,24 +40,49 @@ ferrimock proxy --forward --mitm all --vcr record-new --cassette ./cassettes/che
 ferrimock proxy --forward --mitm all --vcr replay-strict --cassette ./cassettes/checkout.yaml
 ```
 
-## Loading HAR Files (`.har`, `.har.zip`, `.har.gz`)
+## Loading HAR Archives (`.har`, `.har.gz`, Playwright `.har.zip`)
 
-`ferrimock` loads HAR 1.2/1.3 files directly (including compressed `.har.zip` and `.har.gz` archives), automatically extracting GraphQL operation names + scalar variables, sequencing repeated requests in recorded order, and sanitizing noisy browser recordings.
+`ferrimock` natively loads plain `.har` (1.2/1.3), gzip-compressed `.har.gz`, and PKZIP `.har.zip` archives (including **Playwright `recordHar` `.har.zip` archives with `_file` sidecar bodies**) using a pure-Rust bounded reader:
 
-Configure conversion via `HarLoadOptions` (Rust/JS) or `ferrimock mock convert` flags:
+- **Playwright `_file` sidecar resolution:** Automatically resolves `_file` references in both `response.content` and `request.postData` from sibling ZIP entries (Stored & Deflate, ZIP64), encoding binary payloads to base64 and keeping UTF-8 payloads inline.
+- **Zip-bomb protection:** Decompression is strictly bounded (128 MiB max per entry, 256 MiB max cumulative per `.har.zip`).
+- **Canonical SHA-256 GraphQL object/list variable matching:** Extracts `operationName` plus **all** GraphQL variables (scalars, nested objects, arrays, and nulls) with recursively sorted object keys and canonical SHA-256 hashing so distinct filter objects stay separate while key-order differences still match.
+- **Automatic JSON request-body discrimination:** When multiple `POST` recordings share the same URL with different request bodies (e.g. `POST /v2/search`), `ferrimock` automatically pins the shallowest discriminating JSON field (`$.query`) instead of collapsing them into fragile call-order sequences. Truly identical repeated calls with changing answers are sequenced with `once: true`.
 
-| Option (`HarLoadOptions`) | Default | Purpose |
-|---|---|---|
-| `url_matching` (`UrlMatchingMode`) | `PathOnly` (via `normalize_urls: true`) | `PathOnly` (relative path), `HostScoped` (normalized `match.host` + path), or `FullOrigin` (exact `scheme://host[:port]` + path) |
-| `exclude_static_assets` | `true` | Skips `.js`, `.css`, `.png`, `.woff2`, `.svg`, etc. |
-| `strip_sensitive_headers` | `true` | Removes `Authorization`, `Cookie`, `Set-Cookie` |
-| `strip_infrastructure_headers` | `true` | Removes `date`, `server`, `x-envoy-*`, `x-amz-*`, `x-forwarded-*`, `alt-svc` |
-| `strip_sensitive_query_params` | `true` | Strips `access_token`, `token`, `api_key`, `secret`, `password`, `session_id` |
-| `sequence_repeated_requests` | `true` | Emits chained `once: true` mocks so repeated calls replay differing responses in recorded order |
-| `body_output_dir` / `body_size_threshold` | `None` / `100 KB` | Extracts large or binary payloads to sidecar files |
-| `domain_filter` / `extra_infrastructure_headers` | `None` | Custom embedder filters |
+### Full `HarLoadOptions` Reference
 
-## Linear `O(N)` Consolidation & `ConsolidationProfile`
+Pass options via `HarLoadOptions` in Rust (`snake_case`), JS/TS (`camelCase` in `server.loadMocks` / `server.loadMockFile`), or CLI flags on `ferrimock mock convert`:
+
+| JS/TS Option (Aliases) | Rust Field | Default | Purpose |
+|---|---|---|---|
+| `preserveLatency` | `preserve_latency` | `true` | Keep recorded response time as `delay:` (`false` / `--no-delays` for fast test suites) |
+| `skipStaticAssets` (`excludeStaticAssets`) | `exclude_static_assets` | `true` | Skip `.js`, `.css`, `.png`, `.woff2`, `.svg`, `.pdf`, etc. |
+| `urlMatchingMode` (`urlMatching`) | `url_matching` | `PathOnly` (via `normalize_urls: true`) | `PathOnly` (relative path), `HostScoped` (`match.host` + path), or `FullOrigin` (exact `scheme://host[:port]` + path) |
+| `normalizeUrls` | `normalize_urls` | `true` | Convert absolute URLs to relative paths when `urlMatchingMode` is unset |
+| `domainFilter` (`allowedDomains`) | `domain_filter` | `None` | Restrict loaded entries to matching hostnames (exact host or subdomains) |
+| `stripHeaders` | — (JS shorthand) | `true` | Toggle browser, sensitive, and infrastructure header stripping together |
+| `stripBrowserHeaders` | `strip_browser_headers` | `true` | Strip browser-added headers (`sec-ch-*`, `sec-fetch-*`, etc.) |
+| `stripSensitiveHeaders` | `strip_sensitive_headers` | `true` | Remove `Authorization`, `Cookie`, `Set-Cookie` |
+| `stripInfrastructureHeaders` | `strip_infrastructure_headers` | `true` | Remove `date`, `server`, `x-envoy-*`, `x-amz-*`, `x-forwarded-*`, `alt-svc` |
+| `extraInfrastructureHeaders` | `extra_infrastructure_headers` | `None` | Custom deployment gateway headers (exact or trailing-`*` prefix) to strip |
+| `stripSensitiveQueryParams` | `strip_sensitive_query_params` | `true` | Strip `access_token`, `token`, `api_key`, `apikey`, `secret`, `password`, `session_id` |
+| `sequenceDuplicates` (`sequenceRepeatedRequests`) | `sequence_repeated_requests` | `true` | Chain repeated identical requests with differing answers via `once: true` |
+| `excludePreflight` | `exclude_preflight` | `true` | Skip `OPTIONS` CORS preflight requests |
+| `excludeRedirects` | `exclude_redirects` | `true` | Skip `3xx` redirect responses |
+| `bodyOutputDir` / `bodySizeThreshold` | `body_output_dir` / `body_size_threshold` | `None` / `102400` (100 KB) | Extract large or binary response bodies to sidecar files |
+
+```ts
+await server.loadMockFile("./recordings/checkout.har.zip", {
+  preserveLatency: false,
+  skipStaticAssets: true,
+  urlMatchingMode: "hostScoped",
+  domainFilter: ["api.example.com"],
+  stripHeaders: true,
+  sequenceDuplicates: true,
+});
+```
+
+## Linear `O(N)` Consolidation & Declarative `ConsolidationProfile`
 
 Large HAR recordings often contain hundreds of repetitive requests to `/api/users/1`, `/api/users/2`, `/api/users/3`. `ferrimock mock consolidate` collapses them into concise parameterized mocks with Tera templates and semantic fake generators in **linear `O(N)` time**:
 
@@ -66,19 +92,59 @@ Large HAR recordings often contain hundreds of repetitive requests to `/api/user
 | 2,000 HAR entries | **4.08 ms** | ~490k entries/s |
 | 5,000 HAR entries | **10.76 ms** | **465k entries/s** |
 
+### Declarative JSON / YAML `ConsolidationProfile` (`--profile`)
+
+Teach the consolidator your API's domain conventions (version segments, custom IDs, download hosts, pagination fields, and secret redaction) with a portable YAML or JSON profile file — no compiled Rust plugin required (both `camelCase` and `snake_case` keys are accepted):
+
+```yaml
+# consolidate-profile.yaml
+name: billing-api
+literalSegments:
+  - "2.0"                         # protect /2.0/ from collapsing into {id}
+  - "v2"
+placeholderRules:
+  - afterSegment: files           # /files/<seg> -> /files/{file_id}
+    placeholderName: file_id
+    idPattern: "^[0-9]{5,}$"      # optional regex guard
+fieldTypeOverrides:
+  doc_ref: uuid                   # field name or dot path -> semantic type
+  user.email: email
+downloadHosts:
+  - files.example.com             # exact host or subdomain match
+paginationFields:
+  - "next:continuation"           # bare name or role:name (total|offset|limit|next|prev|has_more)
+  - "has_more:hasMoreItems"
+redactFields:
+  - api_secret                    # scrubbed before templates/output are written
+  - auth.refresh_token
+redactReplacement: "[REDACTED]"   # default: "[REDACTED]"
+```
+
+Run consolidation with `--profile` and verify behavioural fidelity against the original recording:
+
 ```bash
-# Consolidate and verify behavioural fidelity against the original recording
 ferrimock mock consolidate recordings/session.har mocks/api.yaml \
   --format yaml \
+  --profile consolidate-profile.yaml \
   --verify recordings/session.har \
   --fail-under 0.95
 ```
 
-When embedding in Rust, pass a custom `ConsolidationProfile` (implementing `normalize_segment`, `pagination_dialect`, `is_download_url`, etc.) to teach the consolidator domain-specific conventions (for example, protecting `/2.1/` API version segments from being generalized into `:id` placeholders).
+Pass the same profile object or file path in Node/Bun via `services.consolidate({ input, format: "yaml", profile })`, or implement the `ConsolidationProfile` trait (and stack profiles with `CompositeProfile`) when embedding in Rust.
+
+## High-Fidelity HAR Export (`ferrimock mock export`)
+
+Export any mock collection or `RecordedInteraction` slice back to standard HAR 1.2:
+- Reconstructs full URLs from `HostMatcher` + path + exact `QueryMatcher` parameters (falling back to configurable `base_url`, default `https://example.com`).
+- Preserves exact request headers, real `mimeType` detection (from `Content-Type` or byte-level sniffing), base64 encoding for binary payloads, and optional Tera template rendering (`ExportHarOptions { base_url, render_templates, include_disabled }`).
+
+```bash
+ferrimock mock export --dir ./mocks -o snapshot.har
+```
 
 ## Semantic API & HAR Diff (`ferrimock diff`)
 
-Compare two HAR recordings, mock collections, or directories for breaking changes (removed endpoints, breaking status changes, removed/narrowed JSON fields, type regressions, header diffs, and latency regressions) while optionally ignoring volatile UUID/timestamp/JWT churn:
+Compare two HAR recordings, mock collections, or directories for breaking changes (removed endpoints, breaking status changes, removed/narrowed JSON fields, type regressions, header diffs, and latency regressions) while ignoring volatile UUID/timestamp/JWT churn:
 
 ```bash
 ferrimock diff baseline.har candidate.har \

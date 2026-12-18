@@ -14,6 +14,8 @@ interface RuntimeTarget {
   chips: string[];
   href: string;
   cta: string;
+  docsUrl?: string;
+  docsLabel?: string;
 }
 
 const RUNTIME_TARGETS: RuntimeTarget[] = [
@@ -37,33 +39,37 @@ const RUNTIME_TARGETS: RuntimeTarget[] = [
     id: 'ferridriver',
     tab: 'ferridriver',
     badge: 'Browser E2E',
-    headline: 'In-process browser mocking & HAR trace RV',
+    headline: 'In-process browser mocking & HAR trace gates',
     summary:
-      'Intercept browser traffic natively inside ferridriver without a proxy hop, then verify recorded sessions offline for contract drift.',
+      'Intercept browser traffic natively inside ferridriver without a proxy hop, then verify captured HAR sessions inside ferridriver-gate.',
     chips: [
       'page.route_mock',
       'ferridriver-script',
       'ferridriver-mcp',
-      'ferridriver mock check',
+      'ferridriver-gate',
     ],
     href: '/sdk/ecosystem',
-    cta: 'ferridriver integration',
+    cta: 'Integration guide',
+    docsUrl: 'https://salamaashoush.github.io/ferridriver/',
+    docsLabel: 'ferridriver docs',
   },
   {
     id: 'ferricheck',
     tab: 'ferricheck',
     badge: 'Airgapped Evals',
-    headline: 'Deterministic egress mocks & compliance gates',
+    headline: 'Deterministic egress mocks & compliance runners',
     summary:
-      'Seal agent eval sandboxes behind EgressMockLayer, gate uploaded mock-packs with ferrimock-verify, and audit MCP/LLM/API conformance.',
+      'Seal agent eval sandboxes behind EgressMockLayer, validate uploaded mock-packs on ingest, and verify MCP/LLM streams inside check runners.',
     chips: [
       'EgressMockLayer',
       'mock-pack upload gate',
-      'ferricheck verify',
-      'MCP/LLM/API conformance',
+      'MCP conformance runner',
+      'LLM SSE grammar checks',
     ],
     href: '/sdk/ecosystem',
-    cta: 'ferricheck integration',
+    cta: 'Integration guide',
+    docsUrl: 'https://ferricheck.com/docs',
+    docsLabel: 'ferricheck docs',
   },
 ];
 
@@ -612,9 +618,28 @@ export function EcosystemSection() {
                 </span>
               ))}
             </div>
-            <Link href={activeRuntime.href} className="fm-bento-tile-link">
-              {activeRuntime.cta} <span aria-hidden="true">→</span>
-            </Link>
+            <div
+              style={{
+                display: 'flex',
+                flexWrap: 'wrap',
+                gap: '16px',
+                alignItems: 'center',
+              }}
+            >
+              <Link href={activeRuntime.href} className="fm-bento-tile-link">
+                {activeRuntime.cta} <span aria-hidden="true">→</span>
+              </Link>
+              {activeRuntime.docsUrl ? (
+                <a
+                  href={activeRuntime.docsUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="fm-bento-tile-link"
+                >
+                  {activeRuntime.docsLabel} <span aria-hidden="true">↗</span>
+                </a>
+              ) : null}
+            </div>
           </div>
 
           {/* Bottom Row Tile 1 (4 cols): Stateful World & Timed Machines */}

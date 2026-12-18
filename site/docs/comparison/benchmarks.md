@@ -1,13 +1,14 @@
 # Comparison & Benchmarks
 
-`ferrimock` combines a wait-free Rust matching engine, multi-protocol spec serving, and pure-Rust formal verification into one fast tool — replacing fragmented stacks of separate mock servers, HAR recorders, and API fuzzers.
+`ferrimock` combines a wait-free Rust matching engine, multi-protocol spec serving, and pure-Rust formal verification into one fast tool — replacing fragmented stacks of mock servers, HAR recorders, schema linters, and stateful API fuzzers.
 
 ## Feature Matrix: Ferrimock vs Alternatives
 
 | Capability | **Ferrimock** | MSW | WireMock | Prism | Schemathesis | RESTler | Specmatic |
 |---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
 | **In-process Node/Bun `setupServer`** | Yes (NAPI) | Yes | No | No | No | No | No |
-| **Standalone HTTP/WS/SSE server** | Yes (Rust) | No | Yes (JVM) | Yes | No | No | Yes (JVM) |
+| **Browser Service Worker (`setupWorker`)** | No (Node/Bun/CLI) | Yes | No | No | No | No | No |
+| **Standalone HTTP/WS/SSE server** | Yes (Rust) | No | Yes (JVM) | Yes (Node) | No | No | Yes (JVM) |
 | **Declarative YAML/JSON + HAR** | Yes | No | JSON | OpenAPI | No | No | OpenAPI |
 | **Spec-driven live relational `World`** | REST + GQL + MCP | No | No | Stateless | No | No | Limited |
 | **First-class MCP `2025-11-25` (HTTP & stdio)** | Yes | No | No | No | No | No | No |
@@ -18,16 +19,18 @@
 | **Timed EFSM Model Checking & Quint Export** | Yes | No | No | No | No | No | No |
 | **Offline HAR Trace RV (Secret Taint `V062`)** | Yes | No | No | No | No | No | No |
 | **Live Differential + Segura Metamorphic** | Yes | No | No | No | Stateful fuzz | Stateful fuzz | Contract |
-| **Concurrent Linearizability (WGL)** | Yes | No | No | No | No | No | No |
-| **MCP (`MCP-01..09`) & AI SSE (`AI-01..04`) Oracles** | Yes | No | No | No | No | No | No |
+| **Concurrent Linearizability (WGL + *P*-Comp.)** | Yes | No | No | No | No | No | No |
+| **MCP (`MCP-01..09`) & AI SSE (`AI-00..04`) Oracles** | Yes | No | No | No | No | No | No |
 
 ---
 
 ## Measured Benchmarks
 
-### 1. Rust Core Engine (`try_match_sync` Criterion)
+All figures below come from the benchmark harnesses committed in `crates/ferrimock/benches/` and `benchmarks/`.
 
-Wait-free `ArcSwap` 3-tier routing snapshot + 3-tier compiled template engine (zero mutexes, zero per-request allocations on Tier 1/2):
+### 1. Rust Core Engine (`try_match_sync`, Criterion)
+
+Wait-free `ArcSwap` 3-tier routing snapshot + 3-tier compiled template engine (zero mutexes, zero per-request allocations on Tier 1 and Tier 2):
 
 | Benchmark Scenario | Latency | Throughput |
 |---|---:|---:|
@@ -40,9 +43,9 @@ Wait-free `ArcSwap` 3-tier routing snapshot + 3-tier compiled template engine (z
 | Tier 2 Fast Template (`captures` + `fake`) | **329.1 ns** | **3.0M req/s** |
 | Tier 3 Full Tera template | **669.9 ns** | **1.5M req/s** |
 
-### 2. Bun Head-to-Head vs MSW (In-Process `fetch()`)
+### 2. Bun Head-to-Head vs MSW (In-Process `fetch()`, Isolated Processes)
 
-Each library is benchmarked in an isolated process (alternating execution order to eliminate interceptor-stacking bias):
+Loading two `fetch()` interceptors into the same Node/Bun process introduces an **8× order-dependent penalty** on whichever library loads second (for example, MSW measures `28.9 µs` alone vs `232.5 µs` when stacked after another interceptor). To eliminate stacking bias completely, `benchmarks/fair.mjs` spawns each library in its **own isolated process** (`isolated.mjs`) and alternates execution order across passes:
 
 | Scenario | Ferrimock | MSW | Speedup |
 |---|---:|---:|---:|
@@ -59,23 +62,66 @@ Each library is benchmarked in an isolated process (alternating execution order 
 | 2,000 entries | **4.08 ms** | ~490k entries/s |
 | 5,000 entries | **10.76 ms** | **465k entries/s** |
 
-### 4. Footprint & Safety
+### 4. Standalone Server Harness Methodology (`benchmarks/servers.mjs`)
 
-- **Lean Rust embedder (`ferrimock` with `--no-default-features --features engine`):** **176 crates** total in the dependency graph.
-- **`ferrimock-verify`:** **100% pure Rust**, `#![deny(unsafe_code)]`, zero C++/Z3 dependencies.
+For standalone server comparisons (`ferrimock`, Mockoon CLI, Prism, `json-server`, optional Docker WireMock, plus a bare Axum `benchmarks/baseline/` reference server), `servers.mjs` drives the exact same seven-endpoint API with `oha`:
+
+- **Single-connection p50 latency** is measured alongside 50-connection throughput because native servers saturate the host loopback ceiling (~40–43k rps) where queueing hides per-request cost.
+- **Fairness controls:** Server stdout is redirected to `ignore` (preventing pipe-drain throttling on logging servers), Mockoon runs with `--disable-admin-api --disable-log-to-file`, Prism runs with `-v silent`, and endpoints that a tool structurally cannot express are marked `not expressible` rather than counted as HTTP failures.
+- **Config weight & probed capability matrix:** `benchmarks/ergonomics.mjs` measures non-empty, non-comment config line counts across tools and builds the capability matrix directly from live HTTP probe outcomes in `results/servers.json`.
+
+### 5. Footprint & Safety
+
+- **Lean Rust embedder (`ferrimock` with `--no-default-features --features engine`):** **176 crates** total in the dependency graph (including the zero-dep `config/invariants.rs` AST).
+- **`ferrimock-verify`:** **100% pure Rust**, `#![deny(unsafe_code)]`, zero C++ / Z3 / SMT FFI dependencies.
 
 ---
 
-## Reproducing Benchmarks Locally
+## Reproducing Every Benchmark Locally
+
+### Rust Criterion Microbenchmarks
 
 ```bash
-# Rust Criterion microbenchmarks
+# Wait-free routing & 3-tier template latency (try_match_sync)
 cargo bench -p ferrimock --bench try_match_sync
-cargo bench -p ferrimock --bench consolidator_scale
-cargo bench -p ferrimock --bench matcher_concurrency
 
-# Bun / Node head-to-head vs MSW (each library runs in its own isolated process)
-cd benchmarks && bun fair.mjs
-# Or with Node:
-cd benchmarks && BENCH_RUNTIME=node node fair.mjs
+# Linear O(N) HAR consolidator scaling (500 / 2,000 / 5,000 entries)
+cargo bench -p ferrimock --bench consolidator_scale
+
+# Concurrent matcher scaling & corpus scaling
+cargo bench -p ferrimock --bench matcher_concurrency
+cargo bench -p ferrimock --bench corpus_scale
+```
+
+### Bun / Node Head-to-Head vs MSW (Isolated Processes)
+
+```bash
+# 1. Build the release NAPI addon
+cd crates/ferrimock-napi && bunx @napi-rs/cli build --platform --release && cd ../..
+
+# 2. Install JS benchmark dependencies (MSW, Mockoon, Prism, json-server)
+cd benchmarks && npm install
+
+# 3. Run isolated alternating passes under Bun (or Node)
+bun fair.mjs
+BENCH_RUNTIME=node node fair.mjs
+```
+
+### Standalone Mock Server Comparison & Ergonomics Matrix
+
+```bash
+# Requires `oha` (`brew install oha`) and release builds of ferrimock-cli + baseline
+cargo build --release -p ferrimock-cli
+(cd benchmarks/baseline && CARGO_TARGET_DIR=../../target cargo build --release)
+
+cd benchmarks
+node servers.mjs                 # Add BENCH_WIREMOCK=1 if Docker is running
+node ergonomics.mjs              # Config weight + probed capability matrix
+```
+
+### Verify the 176-Crate Lean Embedder Footprint
+
+```bash
+cargo tree -p ferrimock --no-default-features --features engine --prefix none \
+  | awk '{print $1 " " $2}' | sort -u | wc -l
 ```

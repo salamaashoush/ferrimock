@@ -4,7 +4,7 @@ Get a fast, declarative, formally verified mock suite running in 60 seconds — 
 
 ## 1. Serve Declarative YAML Mocks (CLI)
 
-Install the prebuilt CLI binary and point it at a YAML collection:
+Install the prebuilt CLI binary (or build with Cargo):
 
 ```bash
 npm install -g @ferrimock/cli
@@ -47,22 +47,24 @@ Start the standalone mock server with hot reload and deterministic fake data:
 ferrimock mock serve ./mocks --port 3006 --watch --seed 42
 ```
 
-Test it immediately:
+Send a test request immediately:
 
 ```bash
 curl http://127.0.0.1:3006/api/users/42
 ```
 
+Unmatched requests automatically return a `404` naming the closest mock and the exact criterion that failed.
+
 ## 2. Intercept `fetch`, `XHR`, and `http` in Node or Bun
 
-Install `ferrimock` (drop-in MSW-compatible API powered by the Rust engine):
+Install `ferrimock` (drop-in MSW-compatible API powered by the native Rust engine):
 
 ```bash
 bun add -d ferrimock
 # or: npm install -D ferrimock
 ```
 
-Write a test using `setupServer`, `http`, `mcp`, `ai`, or declarative YAML files:
+Write a test using `setupServer`, `http`, `mcp`, `ai`, or declarative YAML / HAR files:
 
 ```ts
 import { setupServer } from "ferrimock/node";
@@ -86,8 +88,10 @@ server.listen({ onUnhandledRequest: "error" });
 const res = await fetch("https://api.example.com/users/42");
 const user = await res.json(); // { id: "42", name: "Ada Lovelace" }
 
-// Assert runtime call counts
-server.verify("handler:GET:0", 1);
+// Assert runtime call counts (JS handlers receive `handler:<METHOD>:<index>` IDs;
+// YAML mocks loaded via `server.loadMocks("./mocks")` use their declared `id`)
+const [{ id }] = server.listHandlers();
+server.verify(id, 1);
 
 // Formally verify the active mock suite (shadowing, UNSAT, contracts)
 const report = server.check();
@@ -127,7 +131,7 @@ test("renders mocked user profile", async ({ page, mocks }) => {
 
 ## 4. Formally Verify Your Mocks & Live APIs (`ferrimock check`)
 
-Zero extra YAML is needed to prove routing soundness, detect shadowed or unsatisfiable mocks, check OpenAPI / MCP / GraphQL contract drift, and model-check state machines:
+Zero extra YAML is required to prove routing soundness, detect shadowed or unsatisfiable mocks, check OpenAPI / MCP / GraphQL contract drift, and model-check state machines:
 
 ```bash
 # Static formal proofs on your mocks directory (pure Rust, zero C++/Z3)
@@ -141,7 +145,7 @@ ferrimock check ./mocks --export-repro vitest --repro-out repro.test.ts
 ferrimock check mcp http://127.0.0.1:3006/mcp --strict
 ferrimock check ai http://127.0.0.1:3006/v1/chat/completions --protocol openai_chat
 
-# Offline HAR trace RV or live differential checking
+# Offline HAR trace verification or live differential checking
 ferrimock check ./mocks --trace session.har --openapi api.openapi.yaml
 ferrimock check ./mocks --against http://127.0.0.1:8080 --safe
 ```
@@ -150,4 +154,5 @@ ferrimock check ./mocks --against http://127.0.0.1:8080 --safe
 
 - [Installation & Cargo Features](/guide/installation) — Pick the exact crate features or JS packages for your stack.
 - [Unified YAML Grammar](/guide/yaml-grammar) — Learn the 3-verb grammar (`match`, `response`, `serve`) across all protocols.
+- [Migrating from MSW & WireMock](/guide/from-msw) — Swap imports from MSW or convert WireMock JSON stubs.
 - [Formal Verification Overview](/verify/overview) — Understand how `ferrimock-verify` proves soundness with zero false positives.

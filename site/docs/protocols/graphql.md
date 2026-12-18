@@ -1,17 +1,18 @@
 # GraphQL
 
-`ferrimock` parses GraphQL documents using `async-graphql-parser` — not fragile string regexes — giving you accurate AST matching, GraphQL-over-GET, JSON array batching, Automatic Persisted Queries (APQ), and live subscriptions backed by the relational `World`.
+`ferrimock` parses GraphQL documents using `async-graphql-parser` — not fragile string regexes — giving you accurate AST operation matching, nested & canonical object/list variable matching, GraphQL-over-GET, JSON array batching, Automatic Persisted Queries (APQ), and live subscriptions backed by the relational `World`.
 
-## AST-Based Operation Matching
+## AST-Based Operation & Variable Matching
 
 Because every request document is parsed into a real GraphQL AST:
 - Comments (`# ...`), arbitrary whitespace, aliases, and named/inline fragments are handled accurately.
 - Multi-operation documents resolve cleanly via `operationName`.
 - Introspection queries (`__schema`, `__type`, `__typename`) can be matched explicitly.
+- Variables support **scalars**, **dot-path nesting** (`"input.role": "admin"`), and **nested objects / arrays** compared canonically with recursively sorted object keys (so `{"b": 1, "a": 2}` matches `{"a": 2, "b": 1}`).
 
 ```yaml
 mocks:
-  # Match a specific query + scalar variable filter
+  # Match a specific query + scalar & nested object variables
   - id: get-user-gql
     match:
       POST: /graphql
@@ -19,6 +20,9 @@ mocks:
         query: GetUser
         variables:
           id: "u_42"
+          filter:
+            active: true
+            roles: ["admin", "editor"]
     response:
       json:
         data:
@@ -45,20 +49,32 @@ mocks:
     match:
       POST: /graphql
       graphql:
-        introspection: true   # or "schema" | "type" | "typename" | "*"
+        introspection: true   # true | "schema" | "type" | "typename" | "*"
     response:
       file: ./schema-introspection.json
 ```
 
-Shorthand strings are also supported directly under `match.graphql`:
-- `match.graphql: "*"` — any GraphQL operation
-- `match.graphql: "query"` / `"mutation"` / `"subscription"` — any operation of that type
-- `match.graphql: "GetUser"` — operation name `GetUser`
-- `match.graphql: true` — any introspection query
+### `match.graphql` Syntax Reference
+
+| Form | Example | Matches |
+|---|---|---|
+| Wildcard string | `graphql: "*"` | Any valid GraphQL operation |
+| Operation type string | `graphql: "query"` / `"mutation"` / `"subscription"` | Any operation of that type |
+| Operation name string | `graphql: "GetUser"` | Operation named `GetUser` |
+| Boolean | `graphql: true` | Any introspection query (`__schema`, `__type`, `__typename`) |
+| Structured object | `{ operation, query, mutation, subscription, introspection, variables }` | Exact or `~regex` operation name, introspection kind, and variable constraints |
+
+### GraphQL Tera Template Helpers
+
+Inside `response.template`, use built-in GraphQL helpers to construct spec-compliant error payloads and schema-driven values:
+
+- `graphql_error(message="...", code="FORBIDDEN")` — formats a standard GraphQL `errors` object with `extensions.code`.
+- `graphql_field_error(field="user", message="...", code="NOT_FOUND")` — attaches a GraphQL `path` field error.
+- `graphql_type(...)` / `graphql_schema(...)` — generate schema-consistent field values from loaded GraphQL types.
 
 ## Spec-Driven GraphQL (`serve: graphql`)
 
-Point `world.schemas` at one or more `.graphql` SDL files and mount them with `serve: graphql` (requires the `spec` Cargo feature; enabled in CLI and `@ferrimock/node`):
+Point `world.schemas` at one or more `.graphql` SDL files (any `.graphql` file sitting beside a collection is also auto-discovered) and mount them with `serve: graphql` (requires the `spec` Cargo feature; enabled in CLI and `@ferrimock/node`):
 
 ```yaml
 world:
@@ -76,6 +92,7 @@ mocks:
     serve: graphql
 
   # Override a single mutation while everything else runs against the live World
+  # (default priority 100 automatically beats serve: priority 50)
   - id: quota-exceeded
     match:
       POST: https://api.example.com/graphql
@@ -85,9 +102,11 @@ mocks:
       json:
         errors:
           - message: "Storage quota exceeded"
+            extensions:
+              code: QUOTA_EXCEEDED
 ```
 
-Mutations mutate the live `EntityStore`, and subsequent queries (over GraphQL, REST, or MCP sharing the same `World`) immediately observe the updated records.
+Mutations update the live `EntityStore`, and subsequent queries over GraphQL, REST, or MCP sharing the same `World` immediately observe the mutated records.
 
 ## Protocol Features Supported Out of the Box
 
@@ -97,12 +116,12 @@ Mutations mutate the live `EntityStore`, and subsequent queries (over GraphQL, R
 
 ### JSON Array Batching
 - Clients such as Apollo Link Batch HTTP and urql can `POST` an array of operations `[{ "query": ... }, { "query": ... }]`.
-- Each item in the batch is executed and returned as an ordered JSON array of GraphQL responses.
+- Each operation in the batch is executed in order and returned as a JSON array of GraphQL responses.
 
 ### Automatic Persisted Queries (APQ)
 - Supports Apollo-style `extensions.persistedQuery = { version: 1, sha256Hash: "..." }`.
-- On cache miss without a `query` string, `ferrimock` responds with the standard `PERSISTED_QUERY_NOT_FOUND` error payload.
-- When the client retries with both `query` and `sha256Hash`, `ferrimock` verifies the SHA-256 digest, caches the document in `ApqStore`, and serves subsequent hash-only requests directly.
+- On a cache miss without a `query` string, `ferrimock` returns the standard `PERSISTED_QUERY_NOT_FOUND` error payload.
+- When the client retries with both `query` and `sha256Hash`, `ferrimock` verifies the SHA-256 digest, caches the document in `ApqStore`, and answers subsequent hash-only requests directly.
 
 ### Live Subscriptions (`graphql-transport-ws` & `graphql-sse`)
 - Mutations on the shared `EntityStore` broadcast live change events to active GraphQL subscriptions.
@@ -141,3 +160,5 @@ let mock = graphql::query("GetUser", |ctx| async move {
     }))?)
 });
 ```
+
+Additional Rust builders: `graphql::mutation`, `graphql::operation`, `graphql::query_regex`, and `graphql::mutation_regex`.

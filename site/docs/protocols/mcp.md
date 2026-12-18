@@ -1,6 +1,6 @@
 # Model Context Protocol (MCP 2025-11-25)
 
-MCP is a **first-class peer protocol** in `ferrimock` — on equal footing with REST and GraphQL. You can mock individual tools/resources/prompts, serve complete MCP `2025-11-25` servers over Streamable HTTP or `stdio`, project OpenAPI specs into MCP tools sharing the live `World`, and introspect live MCP servers into reusable manifests.
+MCP is a **first-class peer protocol** in `ferrimock` — on equal footing with REST and GraphQL. You can mock individual tools, resources, and prompts, serve complete MCP `2025-11-25` servers over Streamable HTTP or `stdio`, project OpenAPI 3.0/3.1 specs into MCP tools sharing the live `World`, introspect live MCP servers into portable manifests, and record/consolidate MCP sessions automatically.
 
 ## Declarative MCP Matching & Responses
 
@@ -10,7 +10,6 @@ Use `match.mcp` and `response.mcp` inside ordinary YAML mock files (`method` aut
 mocks:
   - id: deploy-tool
     match:
-      method: POST
       url: /mcp
       mcp:
         tool: deploy_service       # exact, glob ("deploy_*"), or ~regex ("~^db_")
@@ -74,38 +73,36 @@ mocks:
 
 ### `response.mcp` Fields
 
-- **Tools:** `text` (alias `result`), `content`, `structuredContent` (alias `structured_content`), `isError`, `title`, `description`, `inputSchema`, `outputSchema`
+- **Tools:** `text` (alias `result`), `content`, `structuredContent` (alias `structured_content`), `isError` (`is_error`), `title`, `description`, `inputSchema`, `outputSchema`
 - **Resources:** `resourceText` (`resource_text`), `resourceBlob` (`resource_blob`), `mimeType` (`mime_type`), `uri`
 - **Prompts:** `messages`, `description`
-- **Errors & Escape Hatch:** `error: { code, message, data }`, `rawResult`
-- **Streaming & Bidirectional RPCs:** `progress` (`progress_steps`), `logs`, `elicitation: { message, requestedSchema, timeout }`, `sampling: { messages, maxTokens, systemPrompt, timeout }`
+- **Errors & Escape Hatch:** `error: { code, message, data }`, `rawResult` (`raw_result`)
+- **Streaming & Bidirectional RPCs:** `progress` (alias `progress_steps`), `logs`, `elicitation: { message, requestedSchema, timeout }`, `sampling: { messages, maxTokens, systemPrompt, timeout }`
 
 ## Full Spec-Driven MCP Servers (`serve: mcp`)
 
-`serve: mcp` mounts `POST`, `GET`, and `DELETE` on your endpoint URL with full MCP `2025-11-25` protocol behavior:
+`serve: mcp` mounts `POST`, `GET`, and `DELETE` on your endpoint URL with full MCP `2025-11-25` protocol behavior (do not pin an HTTP method on `match:` — write `url:` instead):
 
-- **Streamable HTTP Transport:** `Mcp-Session-Id` lifecycle (issuance on `initialize`, `400`/`404` on missing/unknown/deleted sessions), `Accept` negotiation, SSE streaming on `POST` and `GET`, and per-session event ring buffer with `Last-Event-ID` resumability.
-- **Async Tasks (`tasks/*`):** Supports long-running MCP task execution (`tasks/get`, `tasks/result`, `tasks/list`, `tasks/cancel`).
+- **Streamable HTTP Transport:** `Mcp-Session-Id` lifecycle (issuance on `initialize`, `400`/`404` on missing, unknown, or `DELETE`-terminated sessions), `Accept` negotiation, SSE streaming on `POST` and `GET`, and per-session event ring buffer (`event_buffer_size`) with `Last-Event-ID` resumability.
+- **Async Tasks (`tasks/*`):** Supports long-running MCP task execution (`tasks/get`, `tasks/result`, `tasks/list`, `tasks/cancel`) and tool `execution: { taskSupport: "optional" | "required" }`.
 - **OAuth 2.1 Protected Resource Metadata (RFC 9728):** Configure `auth:` to auto-serve `/.well-known/oauth-protected-resource` and enforce `Authorization: Bearer` with `WWW-Authenticate` challenges.
-- **Auto-Discovery & OpenAPI Projection:** Automatically discovers `.mcp.json`, `.mcp.yaml`, or `server.json` manifests beside your collection, **or** projects your OpenAPI specs into MCP tools sharing the exact same live `World` (`EntityStore`) as `serve: rest` and `serve: graphql`.
+- **Manifest Auto-Discovery:** Automatically discovers `.mcp.json`, `.mcp.yaml`, or `server.json` manifests beside your collection or listed under `world.schemas`.
+- **OpenAPI 3.0/3.1 → MCP Projection Sharing the Live `World`:** Point `serve.schema` at an OpenAPI 3.0/3.1 spec to auto-project REST endpoints into MCP tools backed by the **exact same** seeded `EntityStore` as `serve: rest` and `serve: graphql`.
+
+### Inline Capabilities + Sessions + OAuth 2.1
 
 ```yaml
-world:
-  schemas:
-    - orders.openapi.yaml    # REST and MCP share the same seeded EntityStore
-    - ops.mcp.json           # Or load a dedicated MCP manifest
-  seed: 42
-
 mocks:
   - id: ops-mcp-server
     match:
-      url: /mcp              # Do not pin method — serve: mcp mounts POST, GET, DELETE
+      url: /mcp
     serve:
       protocol: mcp
       mcp:
         server_name: ops-mcp
         server_version: "1.0.0"
         protocol_version: "2025-11-25"
+        instructions: "Operations control plane for staging clusters."
         page_size: 20
         sessions:
           enabled: true
@@ -122,6 +119,8 @@ mocks:
             description: Restart a Kubernetes pod
             annotations:
               destructiveHint: true
+            execution:
+              taskSupport: optional
             inputSchema:
               type: object
               required: [pod]
@@ -135,27 +134,82 @@ mocks:
                 properties:
                   confirm: { type: boolean }
             result: "Restarted {{ mcp.arguments.pod }}"
+        resources:
+          - uri: "status://cluster/health"
+            name: cluster-health
+            mimeType: "application/json"
+            text: '{"healthy":true}'
+        resource_templates:
+          - uriTemplate: "logs://service/{name}"
+            name: service-logs
+            mimeType: "text/plain"
+        prompts:
+          - name: incident_brief
+            description: Summarize an active outage
+            arguments:
+              - name: incident_id
+                required: true
+            messages:
+              - role: user
+                content:
+                  type: text
+                  text: "Summarize incident {{ mcp.arguments.incident_id }}"
 ```
 
-Just like `serve: rest`, `serve: mcp` expands inline tools/resources/prompts at priority `50`, so any hand-written `match.mcp` mock at priority `100` overrides a single tool cleanly.
+### OpenAPI 3.0/3.1 → MCP Projection (Shared Live `World`)
 
-## `stdio` Transport & Live Introspection (CLI)
+```yaml
+world:
+  schemas:
+    - orders.openapi.yaml
+  seed: 42
 
-Serve the **exact same** YAML/manifest mocks over newline-delimited JSON-RPC 2.0 `stdio` (zero logs on stdout; diagnostics go strictly to stderr), including bidirectional `elicitation/create` and `sampling/createMessage`:
+mocks:
+  - id: orders-rest
+    match:
+      url: /v1
+    serve: rest
+
+  - id: orders-mcp
+    match:
+      url: /mcp
+    serve:
+      protocol: mcp
+      schema: orders.openapi.yaml
+```
+
+A record created by an agent calling an MCP tool is immediately visible on `GET /v1/orders` (and vice versa). Just like `serve: rest`, `serve: mcp` expands inline and projected capabilities at priority `50`, so any hand-written `match.mcp` mock at priority `100` overrides a single tool cleanly.
+
+## `stdio` Transport, Introspection & Listing (CLI)
+
+Serve the **exact same** YAML or manifest mocks over newline-delimited JSON-RPC 2.0 `stdio` (zero logs on stdout; all diagnostics go strictly to stderr), including bidirectional `elicitation/create` and `sampling/createMessage`:
 
 ```bash
 # Serve over stdio (drop straight into Claude Desktop, Cursor, or CI agent harnesses)
 ferrimock mcp serve --stdio -f mocks/ops-mcp.yaml
+ferrimock mcp serve --stdio -m ./mocks --url /mcp
 
-# Serve over Streamable HTTP with hot reload
+# Serve over Streamable HTTP with hot reload and CORS
 ferrimock mcp serve -f mocks/ops-mcp.yaml --port 3006 --watch --cors
 
-# Introspect a live MCP server into a portable .mcp.json / .mcp.yaml manifest
+# Introspect a live MCP server into a portable .mcp.json or .mcp.yaml manifest
 ferrimock mcp introspect http://localhost:8080/mcp -o ops.mcp.json
 ferrimock mcp introspect https://mcp.example.com/mcp --bearer "$TOKEN" --format yaml -o ops.mcp.yaml
+ferrimock mcp introspect http://localhost:8080/mcp -H "X-Tenant: acme"
 
-# List discovered MCP endpoints, tools, resources, and prompts
+# List discovered MCP endpoints, tools, resources, resource templates, and prompts
 ferrimock mcp list -m ./mocks
+ferrimock mcp list -f mocks/ops-mcp.yaml --json
+```
+
+## MCP Recording & Automatic Consolidation
+
+When you record live MCP Streamable HTTP traffic via `ferrimock proxy --record` or import a HAR containing MCP exchanges, `ferrimock mock consolidate` automatically recognizes MCP endpoints:
+- Partitions `match.mcp` mocks and ephemeral MCP `GET`/`DELETE` session calls per `(host, path)` endpoint.
+- Merges recorded `initialize`, `tools/list`, `resources/list`, `prompts/list`, and parameterized `tools/call` interactions into a single clean `serve: { protocol: mcp, mcp: { ... } }` definition.
+
+```bash
+ferrimock mock consolidate recordings/mcp-session.json mocks/ops-mcp.yaml --format yaml
 ```
 
 ## Programmatic DSLs (JS/TS & Rust)
@@ -188,16 +242,29 @@ const server = setupServer(
 );
 ```
 
+`McpResponse` builders: `text`, `json`, `content`, `error`, `rpcError`, `resourceText`, `resourceBlob`, `prompt`, `rawResult`, and `stream`.
+
 **Rust (`ferrimock::handler::{mcp, McpResponse}`):**
 
 ```rust
 use ferrimock::handler::{mcp, McpResponse};
 
-let mock = mcp::link("https://mcp.example.com/mcp")
-    .tool("lookup_user", |_ctx| async move {
-        Ok(McpResponse::json(&serde_json::json!({ "name": "Ada" }))?)
-    });
+let ops = mcp::link("https://mcp.example.com/mcp");
+
+let tool_mock = ops.tool("lookup_user", |_ctx| async move {
+    Ok(McpResponse::json(&serde_json::json!({ "name": "Ada" }))?)
+});
+
+let resource_mock = ops.resource("logs://service/{name}", |_ctx| async move {
+    Ok(McpResponse::resource_text(
+        "logs://service/api",
+        "INFO healthy",
+        Some("text/plain"),
+    ))
+});
 ```
+
+Rust builders: `mcp::link` / `mcp::{tool, tool_regex, resource, prompt, method}` and `McpResponse::{text, json, content, error, rpc_error, resource_text, resource_blob, prompt, raw_result, from_config}`.
 
 ## Formal Auditing (`ferrimock check mcp`)
 

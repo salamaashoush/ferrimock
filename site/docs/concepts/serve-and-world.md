@@ -14,7 +14,7 @@ flowchart TB
   Overrides["Hand-Written Mocks (priority 100)"] -. "Override any single route/op" .-> REST
 ```
 
-A record created over REST (`POST /v1/folders`) is immediately queryable over GraphQL (`query { folders { name owner { email } } }`), visible to MCP tools (`serve: mcp`), and readable from Tera templates (`{{ entity_count(type="Folder") }}`) or JS handlers (`world.create("User", ...)`).
+A record created over REST (`POST /2.0/folders`) is immediately queryable over GraphQL (`query { folders { name owner { email } } }`), visible to MCP tools (`serve: mcp`), and readable from Tera templates (`{{ entity_count(type="Folder") }}`) or JS handlers (`world.create("User", ...)`).
 
 ```yaml
 world:
@@ -22,29 +22,34 @@ world:
     - filestore.openapi.yaml
     - filestore.graphql
   seed: 42
+  count: 25                         # default instances per entity
+  scale: 1.0                        # multiplies default counts (leaves explicit `counts` intact)
   counts:
     User: 25
     Folder: 200
-  scale: 1.0
-  cascade_delete: true
-  viewer: User
+  lenient: false                    # set true to repair malformed schemas instead of rejecting them
+  cascade_delete: true              # true = ON DELETE CASCADE; false = refuse orphan-creating deletes
+  viewer: User                      # entity backing caller-identity roots (`viewer`, `me`, `currentUser`)
   persistence: ./world-delta.json   # persists writes laid over the seed
   fields:
-    User.email: email
+    User.email: email               # named generator (`Entity.field` beats `*.field`)
     "*.currency": { one_of: ["USD", "EUR", "GBP"] }
     Order.total: { float: { min: 10.0, max: 500.0 } }
+    Order.items_count: { int: { min: 1, max: 10 } }
     Order.code: { pattern: "^ORD-[0-9]{6}$" }
+    Order.source: { constant: "web" }
+    User.handle: "@{{ fake_username() | lower }}"   # Tera template escape hatch
   scalars:
-    Money: { float: { min: 1.0, max: 999.99 } }
+    Money: { float: { min: 1.0, max: 999.99 } }     # custom GraphQL scalar or OpenAPI format
   states:
-    Order.status: order_lifecycle
+    Order.status: order_lifecycle   # named machine from `machines:` (or inline state list)
 
 mocks:
   - id: filestore-rest
     match:
       url: https://api.example.com/2.0
     serve:
-      protocol: rest
+      protocol: rest                # alias: openapi
       behaviour:
         conditional: true
         soft_delete: true
@@ -71,6 +76,20 @@ mocks:
       json: { error: "maintenance" }
 ```
 
+### `world.fields` & `world.scalars` Override Forms
+
+Key `fields:` by `Entity.field` (highest precedence) or `*.field` / bare `field` (all entities). Key `scalars:` by GraphQL custom scalar name (`Money`) or OpenAPI `format` (`date-time`):
+
+| Form | Example | Effect |
+|---|---|---|
+| Named generator | `email`, `uuid`, `company` | Uses the built-in semantic generator (typos fail fast with Levenshtein suggestions) |
+| Tera template | `"{{ fake_word() \| upper }}"` | Recognized whenever the string contains `{{` |
+| Integer range | `{ int: { min: 1, max: 100 } }` | Bounded seeded integer |
+| Float range | `{ float: { min: 0.5, max: 99.95 } }` | Bounded seeded floating-point number |
+| Enum choices | `{ one_of: ["USD", "EUR", "GBP"] }` | Seeded choice from explicit list |
+| Constant value | `{ constant: "ADD_METADATA" }` | Fixed JSON value |
+| Regex pattern | `{ pattern: "^ORD-[0-9]{6}$" }` | Seeded string matching regex pattern |
+
 ## Real-Service `behaviour:` Options
 
 OpenAPI documents describe payload schemas, not distributed-systems edge cases. Opt into real-world HTTP semantics per `serve:` mount under `behaviour:`:
@@ -84,13 +103,23 @@ OpenAPI documents describe payload schemas, not distributed-systems edge cases. 
 | `replica_lag` | `usize` | Keeps newly created records invisible to list queries for `N` subsequent writes (deterministic write-count lag, not wall-clock) |
 | `validate` | `off` \| `strict` \| `warn` \| `request` \| `response` | Runs the OpenAPI 3.0/3.1 `ContractValidator` at runtime |
 
-### OpenAPI `ContractValidator` Modes (`behaviour.validate`)
+### OpenAPI `ContractValidator` Modes & `/__ferrimock/contract/violations`
 
 - `off` (default): No runtime schema validation.
-- `strict`: Rejects invalid requests with `400 Bad Request` and invalid responses with `500 Internal Server Error` formatted as RFC 9457 `application/problem+json`.
-- `warn`: Passes traffic through, attaches `X-Ferrimock-Contract-Warnings`, and records violations for runtime inspection.
+- `strict`: Rejects invalid incoming requests with `400 Bad Request` and invalid outgoing responses with `500 Internal Server Error`, formatted as RFC 9457 `application/problem+json`.
+- `warn`: Passes traffic through, attaches `X-Ferrimock-Contract-Warnings`, and records violations for inspection.
 - `request`: Rejects invalid incoming requests (`400`); skips response validation.
 - `response`: Rejects invalid outgoing responses (`500`); skips request validation.
+
+Inspect or clear recorded contract violations at runtime via the management API (`api` feature):
+
+```bash
+# List recorded OpenAPI contract violations ({ total, violations })
+curl http://127.0.0.1:3006/__ferrimock/contract/violations
+
+# Clear recorded violations between test cases
+curl -X DELETE http://127.0.0.1:3006/__ferrimock/contract/violations
+```
 
 ## World CLI Tools: `explain`, `doctor`, and `fit`
 
@@ -112,20 +141,35 @@ ferrimock world fit recordings/prod.har --dir ./mocks --out mocks/world-fitted.y
 - **`world doctor`** inspects sampled records for structural defects and statistical tells that distinguish fake data from real APIs (failing CI by default unless `--lenient` or `--accept <CHECK>` is passed).
 - **`world fit`** reads recorded HAR/session traffic against your schemas and outputs a reviewable YAML `world:` block matching observed distributions, enums, and counts.
 
-## Runtime HTTP & JS World Access
+## Runtime HTTP, JS & Tera World Access
 
-Read, seed, or reset the live world from test drivers without restarting the server:
+Read, mutate, or reset the live world without restarting the server:
+
+**Management API (`api` feature, `/__ferrimock/world`):**
 
 ```bash
-# Standalone CLI server (/ __mock/world) or API router (/__ferrimock/world)
-curl http://127.0.0.1:3006/__mock/world
-curl http://127.0.0.1:3006/__mock/world/User?limit=10
-curl -X POST http://127.0.0.1:3006/__mock/world/User -d '{"name":"Ada"}'
-curl -X DELETE http://127.0.0.1:3006/__mock/world
+curl http://127.0.0.1:3006/__ferrimock/world
+curl "http://127.0.0.1:3006/__ferrimock/world/User?limit=10"
+curl -X POST http://127.0.0.1:3006/__ferrimock/world/User -H 'content-type: application/json' -d '{"name":"Ada"}'
+curl -X PATCH http://127.0.0.1:3006/__ferrimock/world/User/u_1 -H 'content-type: application/json' -d '{"name":"Ada L."}'
+curl -X DELETE http://127.0.0.1:3006/__ferrimock/world/User/u_1
+curl -X POST http://127.0.0.1:3006/__ferrimock/world/reset
 ```
+
+(In standalone `ferrimock mock serve`, the curated endpoints sit under `/__mock/world` and reset via `DELETE /__mock/world`.)
+
+**Node/Bun (`world` namespace):**
 
 ```ts
 import { world } from "ferrimock";
 
+const types = world.types();
 const user = world.create("User", { name: "Ada Lovelace" });
+const fetched = world.get("User", user.id);
+const page = world.list("User", { limit: 10 });
+world.reset();
 ```
+
+**Tera templates:**
+
+Use `entity_types()`, `entity_count(type=...)`, `entity_get(type=..., key=...)`, `entity_list(type=..., filter={}, sort="-createdAt", skip=0, limit=25)`, `entity_related(type=..., key=..., field=...)`, `entity_create(type=..., values={})`, `entity_update(type=..., key=..., values={})`, and `entity_delete(type=..., key=...)` directly inside `response.template`.
