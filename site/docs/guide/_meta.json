@@ -1,0 +1,22 @@
+[
+  {
+    "type": "file",
+    "name": "quickstart",
+    "label": "Quick Start"
+  },
+  {
+    "type": "file",
+    "name": "installation",
+    "label": "Installation"
+  },
+  {
+    "type": "file",
+    "name": "yaml-grammar",
+    "label": "YAML Grammar"
+  },
+  {
+    "type": "file",
+    "name": "from-msw",
+    "label": "Migrating from MSW & WireMock"
+  }
+]

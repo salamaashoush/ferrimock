@@ -1,0 +1,96 @@
+[
+  {
+    "text": "Get Started",
+    "items": [
+      {
+        "text": "Guide",
+        "items": [
+          { "text": "Quickstart", "link": "/guide/quickstart" },
+          { "text": "Installation", "link": "/guide/installation" },
+          { "text": "The 3-Verb Grammar", "link": "/guide/yaml-grammar" },
+          { "text": "From MSW & WireMock", "link": "/guide/from-msw" }
+        ]
+      },
+      {
+        "text": "Core Concepts",
+        "items": [
+          {
+            "text": "Spec-Driven serve: & World",
+            "link": "/concepts/serve-and-world"
+          },
+          {
+            "text": "Timed State Machines",
+            "link": "/concepts/state-machines"
+          },
+          {
+            "text": "Deterministic Chaos & times:",
+            "link": "/concepts/chaos-and-times"
+          },
+          {
+            "text": "Proxy, VCR & HAR Recording",
+            "link": "/concepts/proxy-vcr-har"
+          },
+          {
+            "text": "Templates & Fake Data",
+            "link": "/concepts/templates-and-fake-data"
+          }
+        ]
+      }
+    ],
+    "activeMatch": "/(guide|concepts)/"
+  },
+  {
+    "text": "Protocols",
+    "items": [
+      { "text": "HTTP & Wait-Free Routing", "link": "/protocols/http" },
+      { "text": "GraphQL AST, Batch & APQ", "link": "/protocols/graphql" },
+      { "text": "MCP 2025-11-25 & Introspect", "link": "/protocols/mcp" },
+      { "text": "AI / LLM Streaming", "link": "/protocols/ai-llm" }
+    ],
+    "activeMatch": "/protocols/"
+  },
+  {
+    "text": "Verification",
+    "items": [
+      { "text": "Overview (ferrimock check)", "link": "/verify/overview" },
+      {
+        "text": "SFA Routing Lattice & UNSAT",
+        "link": "/verify/static-proofs"
+      },
+      { "text": "TEFSM Model Checking", "link": "/verify/model-checking" },
+      {
+        "text": "Trace RV & Linearizability",
+        "link": "/verify/trace-and-live"
+      },
+      { "text": "MCP-01..09 & AI Oracles", "link": "/verify/mcp-ai-oracles" }
+    ],
+    "activeMatch": "/verify/"
+  },
+  {
+    "text": "SDKs & CLI",
+    "items": [
+      {
+        "text": "SDKs & Embedders",
+        "items": [
+          { "text": "Rust Library & Embedders", "link": "/sdk/rust" },
+          { "text": "Node & Bun (ferrimock)", "link": "/sdk/node" },
+          { "text": "Playwright Adapter", "link": "/sdk/playwright" },
+          {
+            "text": "Inside ferridriver & ferricheck",
+            "link": "/sdk/ecosystem"
+          }
+        ]
+      },
+      {
+        "text": "Command Line",
+        "items": [{ "text": "CLI Reference", "link": "/cli/reference" }]
+      }
+    ],
+    "activeMatch": "/(sdk|cli)/"
+  },
+  {
+    "text": "Benchmarks",
+    "link": "/comparison/benchmarks",
+    "activeMatch": "/comparison/"
+  }
+]

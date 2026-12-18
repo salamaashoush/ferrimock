@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" fill="none">
+  <title>ferrimock</title>
+  <defs>
+    <linearGradient id="fm-fav-bg" x1="4" y1="2" x2="44" y2="46" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1e222b"/>
+      <stop offset="100%" stop-color="#0b0c10"/>
+    </linearGradient>
+    <linearGradient id="fm-fav-rim" x1="4" y1="4" x2="44" y2="44" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#f5cfb4" stop-opacity="0.62"/>
+      <stop offset="50%" stop-color="#c97b4a" stop-opacity="0.32"/>
+      <stop offset="100%" stop-color="#dea584" stop-opacity="0.14"/>
+    </linearGradient>
+    <linearGradient id="fm-fav-copper" x1="10" y1="10" x2="38" y2="24" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#f8d8bf"/>
+      <stop offset="55%" stop-color="#dea584"/>
+      <stop offset="100%" stop-color="#c46a34"/>
+    </linearGradient>
+    <linearGradient id="fm-fav-deep" x1="10" y1="21" x2="34" y2="38" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#e8b290"/>
+      <stop offset="100%" stop-color="#a65222"/>
+    </linearGradient>
+  </defs>
+
+  <rect x="2" y="2" width="44" height="44" rx="12" fill="url(#fm-fav-bg)" stroke="url(#fm-fav-rim)" stroke-width="1.4"/>
+  <path d="M 11.4 11.8 H 36.2 C 37.3 11.8 38.0 13.0 37.4 14.0 L 34.4 18.4 H 18.0 L 16.9 20.0 H 10.6 L 10.6 12.6 C 10.6 12.1 11.0 11.8 11.4 11.8 Z"
+        fill="url(#fm-fav-copper)"/>
+  <path d="M 10.6 22.4 H 28.8 C 29.9 22.4 30.6 23.6 30.0 24.5 L 27.4 28.4 H 17.6 V 35.8 C 17.6 36.7 16.9 37.4 16.0 37.4 H 11.6 C 10.9 37.4 10.6 36.8 10.6 36.1 V 22.4 Z"
+        fill="url(#fm-fav-deep)"/>
+  <path d="M 24.0 32.8 L 28.2 37.0 L 37.8 26.2 L 35.2 23.8 L 28.1 31.8 L 26.3 30.1 Z"
+        fill="#f8d8bf"/>
+</svg>

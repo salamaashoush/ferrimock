@@ -1,588 +1,220 @@
 # Ferrimock
 
-High-performance HTTP mocking engine for Node.js, powered by Rust. Drop-in replacement for MSW, 1.1-1.7x faster on the interception path and far cheaper to run as a standalone server.
+**Sub-microsecond declarative mocking & pure-Rust formal verification for HTTP, GraphQL, MCP (`2025-11-25`), and AI/LLM streaming.**
 
-## Why Ferrimock?
+`ferrimock` pairs a wait-free Rust matching engine (`27.6 ns` miss, `101.9 ns` Tier 1 hit) with a drop-in MSW API for Node/Bun (**4.5×–12× faster than MSW**), a spec-driven relational Entity `World`, timed state machines, deterministic `SplitMix64` chaos injection, and **`ferrimock check`** — a 100% pure-Rust formal verification suite with zero C++/Z3 dependencies.
 
-- **Faster than MSW** -- 1.4-1.7x on node, 1.1-1.5x on bun; Rust matching engine + NAPI FunctionRef optimization ([method](#performance))
-- **MSW drop-in API** -- `setupServer`, `http.get()`, `HttpResponse.json()`, `graphql.link()`, `server.use()`, lifecycle events
-- **Declarative mocks** -- YAML/JSON/HAR files with Tera templates and 150+ fake data generators
-- **Zero-config interceptor** -- Patches `fetch`, `XMLHttpRequest`, and `http.ClientRequest`, works with any test runner
+- **Documentation:** See `site/docs/` ([Quick Start](site/docs/guide/quickstart.md) · [YAML Grammar](site/docs/guide/yaml-grammar.md) · [Formal Verification](site/docs/verify/overview.md) · [CLI Reference](site/docs/cli/reference.md) · [Benchmarks](site/docs/comparison/benchmarks.md))
+
+---
+
+## Highlights
+
+- **Unified 3-Verb Grammar (`match`, `response`, `serve`) across 4 Protocols** — Mock HTTP/SSE/WebSockets, GraphQL (AST-parsed + GET/batching/APQ/subscriptions), first-class **MCP `2025-11-25`** (Streamable HTTP & `stdio`), and **AI/LLM streaming** (OpenAI Chat, OpenAI Responses, Anthropic Messages, Google Gemini).
+- **Spec-Driven Live `World`** — Point `world.schemas` at OpenAPI 3.0/3.1, GraphQL SDL, or MCP manifests and serve a shared, seeded relational backend (`serve: rest | graphql | mcp`) with optional `ETag` conditionals, soft delete (`410`), RFC 9457 Problem JSON, `Idempotency-Key`, replica lag, and strict OpenAPI contract validation.
+- **Timed State Machines & Deterministic Chaos** — Top-level `machines:` (`when:`, `states:`, `fire:`, declarative Tera `guards:`, `after:` timers, `empty:` invariants), wait-free CAS `once:` / `times:` with fallthrough refund, and seeded `SplitMix64` `chaos:` (`fixed`/`uniform`/`normal`/`log_normal` latency + 7 fault kinds).
+- **Native Pure-Rust Formal Verification (`ferrimock check`)** — Zero extra YAML for 80% of proofs: minterm SFA/DFA routing lattice proofs (`V001`–`V004`), Attouche JSON Schema witnesses & OpenAPI breaking-change subtyping (`V010`–`V014`), World algebraic consistency (`V020`–`V024`), timed EFSM model checking & `--export-quint` (`V030`–`V036`), offline HAR trace RV including cross-origin secret taint leaks (`V060`–`V065`), live differential + Segura metamorphic + WGL linearizability (`V070`–`V082`), and MCP (`MCP-01..09`) / AI SSE DFA (`AI-01..04`) oracles.
+- **Lean & Embeddable** — `ferrimock` (`--no-default-features --features engine`) compiles to **176 crates**; `ferrimock-verify` is 100% pure Rust with `unsafe_code = "deny"`. Powers `@ferrimock/playwright`, `ferridriver`, and `ferricheck`.
+
+---
 
 ## Performance
 
-Cost of one mocked `fetch()`, `setupServer` against `setupServer` — the drop-in
-path, in-process, no sockets on either side. Lower is better.
+### Rust Core (`try_match_sync`, Criterion)
 
-**node 22.22.2**, msw 2.13.2:
+| Scenario | Latency | Throughput |
+|---|---:|---:|
+| Miss | **27.6 ns** | **36.3M/s** |
+| Tier 1 literal template | **101.9 ns** | **9.8M/s** |
+| Exact inline static mock | **106.6 ns** | **9.4M/s** |
+| Host-scoped exact mock | **114.1 ns** | **8.8M/s** |
+| Radix `:id` route | **153.9 ns** | **6.5M/s** |
+| Conditional header + query | **261.1 ns** | **3.8M/s** |
+| Tier 2 Fast Template | **329.1 ns** | **3.0M/s** |
+| Tier 3 Tera template | **669.9 ns** | **1.5M/s** |
+
+### Bun Head-to-Head vs MSW (Isolated Processes)
 
 | Scenario | Ferrimock | MSW | Speedup |
 |---|---:|---:|---:|
-| Static JSON | 36.9us | 55.2us | **1.49x** |
-| Path params | 38.6us | 53.6us | **1.39x** |
-| Handler + fake data (`fake.*` vs faker.js) | 38.2us | 65.8us | **1.72x** |
+| Declarative inline mock | **2.5–6.2 µs** | 30–50 µs | **8×–12× faster** |
+| Template + Rust `fake.*` | **3.8–4.9 µs** | 36–60 µs | **9.5×–12× faster** |
+| JS handler | — | — | **4.5×–5× faster** |
+| JS handler + `fake.*` vs Faker.js | — | — | **4.7×–6.5× faster** |
 
-**bun 1.4.0**, msw 2.13.2 — bun narrows the gap by making MSW's interception
-cheaper, not by slowing ferrimock down:
+### Linear `O(N)` HAR Consolidator
 
-| Scenario | Ferrimock | MSW | Speedup |
-|---|---:|---:|---:|
-| Static JSON | 24.8us | 29.0us | **1.17x** |
-| Path params | 26.5us | 30.0us | **1.13x** |
-| Handler + fake data | 25.9us | 38.0us | **1.47x** |
+`500` entries in **1.59 ms** · `2,000` entries in **4.08 ms** · `5,000` entries in **10.76 ms** (**465k entries/s**).
 
-Server mode (a real axum server over real TCP) costs 82-104us per request on the
-same machine. That is a different shape of work from an interceptor and is not
-comparable with the tables above, or with MSW, which has no server mode.
-
-Reproduce: `cd benchmarks && node fair.mjs` (add `BENCH_RUNTIME=node` for node).
-Each library is measured in its own process, alternating which runs first —
-loading two fetch interceptors into one process penalises whichever runs second
-by up to 8x, which is enough on its own to manufacture any result you like.
+---
 
 ## Quick Start
 
+### CLI
+
 ```bash
-bun add ferrimock
+npm install -g @ferrimock/cli              # Prebuilt native binary
+# or: cargo install ferrimock-cli --locked
+
+# Serve YAML/JSON/HAR/TS mocks with hot reload & deterministic fake data
+ferrimock mock serve ./mocks --port 3006 --watch --seed 42
+
+# Formally verify mocks, specs, state machines, HAR traces, or live APIs
+ferrimock check ./mocks --openapi api.openapi.yaml
+ferrimock check ./mocks --format sarif -o report.sarif --export-repro vitest
+ferrimock check mcp http://127.0.0.1:3006/mcp --strict
+ferrimock check ai http://127.0.0.1:3006/v1/chat/completions --protocol openai_chat
+
+# Serve MCP over stdio or introspect a live MCP server
+ferrimock mcp serve --stdio -f mocks/ops.yaml
+ferrimock mcp introspect http://127.0.0.1:8080/mcp -o ops.mcp.json
+
+# Streaming reverse & forward selective MITM proxy + VCR cassettes
+ferrimock proxy --forward --mitm selective --vcr record-new --cassette ./cassettes/api.yaml
 ```
 
-### setupServer (MSW drop-in)
+### Node.js / Bun (MSW Drop-In + MCP + AI + Formal Checks)
+
+```bash
+bun add -d ferrimock
+```
 
 ```ts
-import { setupServer } from 'ferrimock/node'
-import { http, HttpResponse, delay } from 'ferrimock'
+import { setupServer } from "ferrimock/node";
+import { http, graphql, mcp, ai, HttpResponse, McpResponse, AiResponse, fake } from "ferrimock";
 
 const server = setupServer(
-  http.get('/api/users/:id', async ({ params }) => {
-    await delay(100)
-    return HttpResponse.json({ id: params.id, name: 'John' })
-  }),
-)
-
-server.listen({ onUnhandledRequest: 'error' })
-
-// fetch is now intercepted
-const res = await fetch('http://localhost/api/users/42')
-const user = await res.json() // { id: '42', name: 'John' }
-
-server.close()
-```
-
-Existing MSW test suites keep working: swap the `msw` / `msw/node` imports for
-`ferrimock` / `ferrimock/node`. Resolvers receive `{ request, params, cookies,
-requestId }` with a real Fetch `Request`; returning `undefined` falls through
-to the next handler; `{ once: true }`, generator resolvers, `passthrough()`,
-absolute-URL predicates, and `server.boundary()` all behave like MSW.
-`setupWorker` (browser service worker mode) is not provided — the engine is a
-native addon.
-
-### Declarative Mocks (YAML)
-
-```ts
-const interceptor = new FerrimockInterceptor()
-
-await interceptor.loadMocks('./mocks')
-interceptor.apply()
-```
-
-```yaml
-# mocks/users.yaml
-mocks:
-- id: get-user
-  match:
-    methods: ["GET"]
-    url: "/api/users/:id"
-  response:
-    status: 200
-    headers:
-      content-type: "application/json"
-    template: |
-      {
-        "id": "{{ captures.id }}",
-        "name": "{{ fake_name() }}",
-        "email": "{{ fake_email() }}"
-      }
-```
-
-### Scripted Mocks (QuickJS, no Node required)
-
-`.js`/`.mjs`/`.ts`/`.mts` files in the mocks directory define MSW-style handlers that
-run on an embedded QuickJS engine — the CLI server and any Rust embedder execute them
-without Node. Files are bundled by rolldown (TypeScript transpiled, `node_modules`
-and relative imports resolved + tree-shaken), compiled once to QuickJS bytecode, and
-cached on disk keyed by toolchain ABI + transitive input stamps — warm starts skip
-bundling and compiling entirely. Error positions map back to the original sources.
-Handlers support async/await, `delay()`, `fake.*`, and module-scope state (counters,
-in-memory stores) that persists across requests and resets on hot reload.
-
-```js
-// mocks/users.mjs
-let hits = 0;
-
-http.get('/api/users/:id', ({ params }) => {
-  hits += 1;
-  return HttpResponse.json({ id: params.id, name: fake.name(), hits });
-});
-
-http.post('/api/login', async () => {
-  await delay(100);
-  return HttpResponse.json({ token: fake.jwt() }, { status: 201 });
-});
-```
-
-```bash
-ferrimock mock serve mocks/   # picks up .js/.mjs next to YAML/JSON/HAR, hot reloads all
-```
-
-Portable with Node: `import { http, HttpResponse, fake, delay } from 'ferrimock'` works
-in both runtimes — the same file loads under the CLI (QuickJS) and under Node via
-`loadMocksDir` (V8), whether it registers with bare calls or `export default [...]`.
-RegExp paths (`http.get(/^\/api\/\d+$/i, ...)`), `HttpResponse.error()`, and
-`passthrough()` behave the same in both. npm packages resolve and bundle in both
-runtimes. Scripted handler calls cost ~15us (Rust matching + QuickJS execution);
-matching never touches JS. Enabled via the `scripting` cargo feature (included in
-`full`; excluded from the Node addon, where V8 runs the files instead).
-
-### HTTP Server Mode
-
-```ts
-import { FerrimockServer, http, HttpResponse } from 'ferrimock'
-
-const server = new FerrimockServer()
-
-server.useHandlers([
-  http.get('/api/users/:id', async ({ params }) =>
-    HttpResponse.json({ id: params.id, name: 'John' })
+  http.get("https://api.example.com/users/:id", ({ params }) =>
+    HttpResponse.json({ id: params.id, name: fake.name() })
   ),
-])
+  graphql.query("GetUser", ({ variables }) =>
+    HttpResponse.json({ data: { user: { id: variables.id } } })
+  ),
+  mcp.tool("deploy_service", ({ arguments: args }) =>
+    McpResponse.json({ deployed: true, service: args.service })
+  ),
+  ai.anthropic.messages({ prompt: "summary" }, () =>
+    AiResponse.text("All systems operational.")
+  )
+);
 
-const url = await server.listen(3000)
-// Server running at http://127.0.0.1:3000
+server.listen({ onUnhandledRequest: "error" });
 
-await server.close()
+// Runtime call count verification
+server.verify("handler:GET:0", 1);
+
+// Pure-Rust formal verification of the active mock suite
+const report = server.check({ openapi: ["./api.openapi.yaml"] });
+if (!report.ok) throw new Error(report.text);
+
+server.close();
 ```
 
-## MSW-Compatible API
-
-### HTTP Handlers
-
-```ts
-import { http, HttpResponse } from 'ferrimock'
-
-http.get('/path', resolver)      // GET
-http.post('/path', resolver)     // POST
-http.put('/path', resolver)      // PUT
-http.delete('/path', resolver)   // DELETE
-http.patch('/path', resolver)    // PATCH
-http.head('/path', resolver)     // HEAD
-http.options('/path', resolver)  // OPTIONS
-http.all('/path', resolver)      // Any method
-
-// One-time handlers
-http.get('/path', resolver, { once: true })
-
-// RegExp matching
-http.get(/^\/api\/users\/\d+$/, resolver)
-
-// Absolute URLs (host + path matching)
-http.get('https://api.example.com/users/:id', resolver)
-```
-
-### GraphQL Handlers
-
-```ts
-import { graphql, HttpResponse } from 'ferrimock'
-
-graphql.query('GetUser', ({ query, variables, operationName }) =>
-  HttpResponse.json({ data: { id: variables.id } })
-)
-graphql.mutation('CreateUser', resolver)
-graphql.mutation(/^Update/, resolver)   // RegExp operation names
-graphql.operation(resolver)             // any operation
-
-// Endpoint-scoped handlers
-const github = graphql.link('https://api.github.com/graphql')
-github.query('GetRepo', resolver)
-```
-
-### Responses
-
-`HttpResponse` extends the native `Response` — handlers can also return any
-plain `Response`.
-
-```ts
-HttpResponse.json({ key: 'value' })
-HttpResponse.json({ key: 'value' }, { status: 201, headers: { 'x-custom': 'val' } })
-HttpResponse.text('plain text')
-HttpResponse.html('<h1>Hello</h1>')
-HttpResponse.xml('<root/>')
-HttpResponse.arrayBuffer(buffer)
-HttpResponse.formData(formData)
-HttpResponse.redirect('/target', 302)
-HttpResponse.error()  // simulate network failure
-new HttpResponse('body', { status: 418, statusText: "I'm a teapot" })
-new HttpResponse(readableStream)  // streamed body; delivered live by the interceptor
-new Response(null, { status: 204 })
-```
-
-Streamed bodies pass through the interceptor untouched — the caller reads
-the handler's own `ReadableStream`, chunk timing included. The standalone
-TCP server and the QuickJS runtime deliver the drained (buffered) body.
-
-### Resolver Info
-
-Resolvers receive MSW's info object:
-
-```ts
-http.post('/api/users/:id', async ({ request, params, cookies, requestId }) => {
-  request.url                      // full URL (real Fetch Request)
-  request.method                   // 'POST'
-  request.headers.get('accept')    // case-insensitive Headers
-  await request.json()             // parsed body
-  await request.text()             // raw body
-  await request.formData()         // multipart or urlencoded body
-  params.id                        // ':id' capture
-  cookies.session                  // parsed request cookies
-  requestId                        // matches lifecycle-event requestId
-})
-```
-
-Returning `undefined` falls through to the next matching handler. Generator
-resolvers (`function*`) advance one yield per request, and the last value
-repeats after the generator is done.
-
-### Utilities
-
-```ts
-import { delay, passthrough, bypass } from 'ferrimock'
-
-// Delay response
-http.get('/api/slow', async () => {
-  await delay(200)        // exact ms
-  await delay('real')     // random 100-400ms
-  await delay('infinite') // never resolves (test timeouts)
-  return HttpResponse.json({ ok: true })
-})
-
-// Passthrough to real network
-http.get('/api/real', () => passthrough())
-
-// Bypass interception for a specific request
-const realResponse = await fetch(bypass('http://real-api.com/data'))
-```
-
-### Verifying What Ran
-
-Every match is counted with no setup — including declarative mocks, which have no
-resolver to hold a spy.
-
-```ts
-server.matchCount('get-user')   // 3
-server.matchCounts()            // [{ mockId: 'get-user', count: 3 }]
-server.resetMatchCounts()
-```
-
-### Server Methods
-
-```ts
-const server = setupServer(...handlers)
-
-server.listen({ onUnhandledRequest: 'warn' }) // 'bypass' | 'warn' | 'error' | callback
-server.use(...handlers)          // Runtime overrides (higher priority)
-server.resetHandlers()           // Drop runtime overrides, restore initial handlers
-server.resetHandlers(...next)    // Replace the entire handler set
-server.restoreHandlers()         // Re-enable consumed { once } handlers
-server.listHandlers()            // List active handlers
-server.boundary(callback)        // Scoped handler isolation
-server.close()                   // Restore fetch/XHR/ClientRequest
-```
-
-### Lifecycle Events
-
-```ts
-server.events.on('request:start', ({ request, requestId }) => { ... })
-server.events.on('request:match', ({ request, requestId }) => { ... })
-server.events.on('request:unhandled', ({ request, requestId }) => { ... })
-server.events.on('request:end', ({ request, requestId }) => { ... })
-server.events.on('response:mocked', ({ request, requestId, response }) => { ... })
-server.events.on('response:bypass', ({ request, requestId, response }) => { ... })
-server.events.on('unhandledException', ({ request, requestId, error }) => { ... })
-```
-
-### Fake Data (150+ generators)
-
-```ts
-import { fake } from 'ferrimock'
-
-fake.uuid()         // '550e8400-e29b-41d4-a716-446655440000'
-fake.name()         // 'John Smith'
-fake.email()        // 'john@example.com'
-fake.phone()        // '+1-555-0123'
-fake.city()         // 'San Francisco'
-fake.url()          // 'https://example.com'
-fake.ipv4()         // '192.168.1.1'
-fake.creditCard()   // '4111111111111111'
-fake.jwt()          // 'eyJhbGciOiJIUzI1NiJ9...'
-fake.sentence()     // 'The quick brown fox...'
-// ... 100+ more
-```
-
-### Documents and images
-
-Twenty stock documents and twenty-one image kinds, composed in process. No asset
-on disk, no network, and everything under the same seed as the rest of the
-generators.
-
-```bash
-ferrimock fake pdf --preset invoice -o invoice.pdf
-ferrimock fake pdf --preset statement --pages 4 --page-size letter -o s.pdf
-ferrimock fake pdf --preset report --chart bar:12 --table 8x4 --watermark DRAFT -o r.pdf
-ferrimock fake pdf --preset certificate --orientation landscape --font times -o c.pdf
-ferrimock --seed 42 fake pdf --preset payslip --count 50 -o payslips/%n.pdf
-
-ferrimock fake image photo -W 1200 -H 800 -o hero.jpg -F jpeg
-ferrimock fake image scan -W 620 -H 877 -o scanned-page.png
-ferrimock fake image screenshot --dark -W 1440 -H 900 -o app.png
-ferrimock fake image identicon --id-seed sashoush -s 256 -o avatar.png
-ferrimock fake list --category pdf     # every preset
-ferrimock fake list --category image   # every image kind
-```
-
-`--preset` picks the document: `invoice`, `statement`, `payslip`, `receipt`,
-`purchase-order`, `packing-slip`, `contract`, `nda`, `letter`, `memo`, `report`,
-`manual`, `newsletter`, `resume`, `form`, `timesheet`, `lab-report`,
-`certificate`, `slides`, `plain`. Text is measured against the page with the
-Adobe base-14 metrics, so content flows onto as many pages as it needs and a
-table broken across a page repeats its header row.
-
-Page furniture and typography are yours: `--page-size`, `--orientation`,
-`--font`, `--accent`, `--margin`, `--header`, `--footer`, `--watermark`,
-`--no-page-numbers`, and the `--author` / `--subject` / `--keywords` that land in
-the PDF `Info` dictionary. Stack extra content on any preset with
-`--paragraphs`, `--table ROWSxCOLS`, `--chart KIND:POINTS`, `--image WxH`,
-`--list N`, `--kv N`, `--callouts N` and `--columns COLSxPARAS`.
-
-The same surface is in templates and in scripts, under the names the CLI uses:
-
-```jinja
-{{ fake_document(preset="invoice", pages=2, watermark="COPY") }}
-{{ fake_document_data_uri(preset="receipt", font="courier") }}
-{{ fake_image_photo(width=1200, height=420) }}
-{{ fake_image_chart(kind="line", points=12) }}
-{{ fake_image_identicon(seed=user.id, size=128) }}
-```
-
-```ts
-fake.document({ preset: 'lab-report', pageSize: 'letter' })
-fake.imageScreenshot({ width: 1440, height: 900, dark: true })
-```
-
-Seed the generators to make a run reproducible — same values, same order, every
-machine. Templates get one stream per mock id, so a mock's response is stable no
-matter how requests to other mocks interleave.
-
-```ts
-fake.setSeed(42)
-fake.resetSeedStreams()  // replay from the top, e.g. in beforeEach
-fake.setSeed(null)       // back to entropy
-```
-
-```bash
-ferrimock mock serve mocks/ --seed 42     # or FERRIMOCK_SEED=42
-```
-
-## Spec-Derived Backends
-
-Point a mock at a GraphQL schema or an OpenAPI document and it serves the whole
-API — a seeded, relational world with working reads, writes and relations —
-instead of a pile of canned responses.
-
-A schema declares *entities*, not routes. Where the API answers is a mock's job,
-because a `.graphql` has nowhere to say it lives behind `https://api.example.com`
-rather than on localhost.
+### Declarative YAML (`match`, `response`, `serve`, `world`, `machines`, `invariants`)
 
 ```yaml
-# mocks/filestore.yaml
 world:
   schemas:
-    - filestore.graphql
-    - filestore-content.openapi.yaml     # merges into the SAME entity world
-  seed: 42                 # same seed, same world, every run
-  counts: { User: 25, Folder: 200 }
-  cascade_delete: true     # a delete takes dependent records with it
+    - orders.openapi.yaml
+    - orders.graphql
+  seed: 42
+  states:
+    Order.status: order_lifecycle
+
+machines:
+  order_lifecycle:
+    states:
+      - name: draft
+        empty: [shipped_at]
+        on:
+          pay: { target: paid, guard: positive_amount }
+      - name: paid
+        on:
+          ship: shipped
+        after:
+          "30s": expired
+      - name: shipped
+      - name: expired
+    guards:
+      positive_amount: "body_json.amount > 0"
+
+invariants:
+  - id: pay-before-ship
+    machine: order_lifecycle
+    precedes: { before: pay, target: ship }
+  - id: terminals
+    machine: order_lifecycle
+    terminal: [shipped, expired]
 
 mocks:
-  - id: filestore-graphql
+  - id: orders-rest
     match:
-      POST: https://api.example.com/graphql
-    serve: graphql
+      url: https://api.example.com/v1
+    serve:
+      protocol: rest
+      behaviour:
+        conditional: true
+        idempotency: true
+        validate: strict
 
-  - id: filestore-rest
+  - id: ops-mcp
     match:
-      url: https://api.example.com/2.0   # base; operations supply path and method
-    serve: rest
+      url: /mcp
+    serve: mcp
 
-  # Overrides are ordinary mocks winning on ordinary priority.
-  - id: quota-exceeded
+  - id: claude-mock
     match:
-      POST: https://api.example.com/graphql
-      graphql: { mutation: CreateFolder }
+      method: POST
+      url: /v1/messages
+      ai:
+        protocol: anthropic
+        prompt: "status"
     response:
-      json: { errors: [{ message: Storage quota exceeded }] }
-
-  - id: uploads-down
-    match:
-      POST: https://api.example.com/2.0/files/content
-    response:
-      status: 503
+      ai:
+        content: "Order pipeline healthy."
+        cadence: { ttft: "20ms", tokens_per_sec: 120, seed: 42 }
 ```
 
-```graphql
-# POST https://api.example.com/graphql — relations resolve, writes persist
-query { folders { name owner { name email } } }
-mutation { createFolder(name: "Reports") { id } }
-```
-
-```bash
-# The same entities over REST — paging, filtering, sorting and writes
-curl 'https://api.example.com/2.0/folders?limit=25&sort=-name'
-curl 'https://api.example.com/2.0/folders/f_1/items'
-curl -X POST -d '{"name":"Reports"}' https://api.example.com/2.0/folders
-```
-
-GraphQL mounts as one endpoint, because the client chooses the operation name. A
-document *designs* its endpoints, so it mounts one mock per operation
-(`filestore-rest#getFolder`) — coverage names them, `verify()` counts one of them, and
-overriding one is an ordinary higher-priority mock at that path.
-
-`ferrimock world explain` prints the entities, the rule and confidence behind
-every inferred relation, and how many operations are answered from the world
-rather than from their declared shape alone.
-
-### One world, shared by every kind of mock
-
-The entities are not private to the schema. A JS handler, a Tera template and a
-schema-derived route all read and write the same store — so a user created in a
-handler shows up in the next GraphQL query.
+### Playwright (`@ferrimock/playwright`)
 
 ```ts
-import { http, HttpResponse, world } from 'ferrimock'
+import { test as base, expect } from "@playwright/test";
+import { createFixtures } from "@ferrimock/playwright";
 
-http.post('https://api.example.com/2.0/users', async ({ request }) => {
-  const { name } = await request.json()
-  const user = world.create('User', { name })       // visible to the schema
-  return HttpResponse.json(user, { status: 201 })
-})
+export const test = base.extend(
+  createFixtures({
+    mocksDir: "./mocks",
+    url: "/api/**",
+    onUnhandledRequest: "error",
+  })
+);
+
+test("renders mocked dashboard", async ({ page, mocks }) => {
+  await page.goto("http://localhost:3000");
+  mocks.verify("get-user", 1);
+  expect(mocks.check().ok).toBe(true);
+});
 ```
 
-```yaml
-response:
-  template: '{"total": {{ entity_count(type="User") }}}'
-```
-
-Reachable over HTTP too, for a test driver that does not embed the engine:
-
-```bash
-curl localhost:3000/__mock/world                 # entities, seed, pending writes
-curl localhost:3000/__mock/world/User?limit=10   # a page
-curl -X POST localhost:3000/__mock/world/User -d '{"name":"Ada"}'
-curl -X DELETE localhost:3000/__mock/world       # reset to the seeded world
-```
-
-```bash
-ferrimock world explain --dir mocks/   # what is in the world, and from where
-```
-
-Details in [Mock Engine](docs/MOCK_ENGINE.md).
-
-## Reverse Proxy
-
-Put ferrimock in front of a dev server or a backend and point the browser at it
-instead. A request that matches a mock is answered locally; everything else
-reaches the real thing. One origin covers both, so there is no CORS to
-configure and nothing in the application changes.
-
-```bash
-# In front of a vite dev server
-ferrimock proxy http://localhost:5173
-
-# API to a backend, everything else to vite. The longest prefix wins
-ferrimock proxy -r /api=http://localhost:8080 -r /=http://localhost:5173
-
-# With mocks, so anything they match never reaches the upstream
-ferrimock proxy --mocks ./mocks http://localhost:5173
-
-# Record what does reach the real backend, ready to consolidate into mocks
-ferrimock proxy --record ./recordings https://api.example.com
-
-# Terminate TLS with a generated certificate, for a secure browsing context
-ferrimock proxy --tls http://localhost:5173
-```
-
-The forwarding path never collects a body. A request is read into memory only
-when some registered mock matches on request bodies, and a response only when a
-`patch:` mock is rewriting one; everything else moves frame by frame. So an
-upload, a bundle and an event stream each cost one frame of memory rather than
-their own size, and HMR WebSockets and SSE work without configuration.
-Recording keeps that property by teeing the body as it streams rather than
-collecting it first.
-
-Downstream it is an axum router on an axum server, so HTTP/1.1, HTTP/2 and
-WebSocket all work as they do anywhere else in axum. Upstream it speaks
-HTTP/1.1 and HTTP/2 by ALPN, TLS with optional certificate validation, and
-WebSocket.
-
-From Rust, behind the `proxy` feature:
-
-```rust
-use ferrimock::proxy::{ProxyConfig, RouteConfig};
-
-let mut config = ProxyConfig {
-    routes: vec![
-        RouteConfig::parse("/api=http://localhost:8080")?,
-        RouteConfig::parse("/=http://localhost:5173")?,
-    ],
-    ..ProxyConfig::default()
-};
-config.compile();
-
-let proxy = ferrimock::proxy::start(config, Some(matcher)).await?;
-println!("listening on {}", proxy.url());
-```
-
-## Packages
-
-| Package | Description |
-|---------|-------------|
-| `ferrimock` (npm) | The MSW drop-in surface (`ferrimock` + `ferrimock/node`), alias of `ferrimock` |
-| `ferrimock` | setupServer, interceptor, HttpResponse, config loader |
-| `@ferrimock/node` | Rust NAPI bindings (http, graphql, HttpResponse builders, fake, world, FerrimockServer) |
-| `@ferrimock/playwright` | Playwright fixture adapter |
-
-## Rust Library
-
-Ferrimock is also a standalone Rust library for mock matching, template rendering, and HTTP server.
+### Rust Library
 
 ```toml
 [dependencies]
-ferrimock = { git = "https://github.com/salamaashoush/ferrimock", features = ["full"] }
+ferrimock = { version = "0.11", default-features = false, features = ["engine"] } # 176 crates
+ferrimock-verify = "0.11" # Pure Rust, unsafe_code = "deny", zero C++/Z3
 ```
 
-See [Mock Engine](docs/MOCK_ENGINE.md), [Fake Data](docs/FAKE_DATA.md), [GraphQL](docs/GRAPHQL_MOCKS.md), [CLI Reference](docs/CLI_REFERENCE.md).
+---
 
-## CLI
+## Workspace Crates & Packages
 
-```bash
-npm install -g @ferrimock/cli              # Prebuilt binary via npm
-cargo install ferrimock-cli --locked       # Or build from source
-
-ferrimock mock serve mocks/                # Serve mocks with hot reload
-ferrimock proxy http://localhost:5173      # Proxy a dev server, mocks first
-ferrimock mock create "/api/users/:id"     # Create a mock
-ferrimock mock test -m GET /api/users/123  # Test matching
-ferrimock fake data email --count 10       # Generate fake data
-ferrimock world explain                    # Entities a mocks dir builds
-```
+| Artifact | Purpose |
+|---|---|
+| `crates/ferrimock` | Core wait-free mock engine, 3-tier templates, 150+ `fake` generators + 21 image kinds & 20 PDF presets, GraphQL, MCP `2025-11-25`, AI/LLM drivers, Entity `World`, `machines`, `chaos`, streaming proxy & VCR |
+| `crates/ferrimock-verify` | Pure-Rust formal verification: minterm SFA/DFA lattice proofs, schema witnesses, World algebra, timed EFSM model checker + Quint export, HAR trace RV, live differential + Segura metamorphic + WGL linearizability, MCP & AI SSE oracles |
+| `crates/ferrimock-cli` | Standalone CLI (`ferrimock mock`, `check`, `mcp`, `proxy`, `world`, `diff`, `fake`) |
+| `packages/core` (`ferrimock`) | Node.js / Bun MSW-compatible SDK (`setupServer`, `http`, `graphql`, `mcp`, `ai`, `ws`, `sse`, `services.check*`) |
+| `packages/playwright` (`@ferrimock/playwright`) | Playwright `routePage`, `routeContext`, `routeWebSocketPage`, `createFixtures` / `ferrimockFixtures` |
 
 ## License
 

@@ -1,0 +1,27 @@
+[
+  {
+    "type": "file",
+    "name": "serve-and-world",
+    "label": "Spec-Driven Serve & World"
+  },
+  {
+    "type": "file",
+    "name": "state-machines",
+    "label": "State Machines"
+  },
+  {
+    "type": "file",
+    "name": "chaos-and-times",
+    "label": "Chaos Injection & Times"
+  },
+  {
+    "type": "file",
+    "name": "proxy-vcr-har",
+    "label": "Proxy, VCR, HAR & Diff"
+  },
+  {
+    "type": "file",
+    "name": "templates-and-fake-data",
+    "label": "Templates & Fake Media"
+  }
+]

@@ -1,0 +1,22 @@
+[
+  {
+    "type": "file",
+    "name": "http",
+    "label": "HTTP, SSE & WebSockets"
+  },
+  {
+    "type": "file",
+    "name": "graphql",
+    "label": "GraphQL"
+  },
+  {
+    "type": "file",
+    "name": "mcp",
+    "label": "MCP (2025-11-25)"
+  },
+  {
+    "type": "file",
+    "name": "ai-llm",
+    "label": "AI & LLM Streaming"
+  }
+]

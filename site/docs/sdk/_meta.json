@@ -1,0 +1,22 @@
+[
+  {
+    "type": "file",
+    "name": "rust",
+    "label": "Rust SDK"
+  },
+  {
+    "type": "file",
+    "name": "node",
+    "label": "Node.js & Bun SDK"
+  },
+  {
+    "type": "file",
+    "name": "playwright",
+    "label": "Playwright Adapter"
+  },
+  {
+    "type": "file",
+    "name": "ecosystem",
+    "label": "Ferridriver & Ferricheck"
+  }
+]

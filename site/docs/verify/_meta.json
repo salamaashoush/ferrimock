@@ -1,0 +1,27 @@
+[
+  {
+    "type": "file",
+    "name": "overview",
+    "label": "Overview"
+  },
+  {
+    "type": "file",
+    "name": "static-proofs",
+    "label": "Static Lattice & Contract Proofs"
+  },
+  {
+    "type": "file",
+    "name": "model-checking",
+    "label": "Timed EFSM & Invariants"
+  },
+  {
+    "type": "file",
+    "name": "trace-and-live",
+    "label": "HAR Traces, Live Diff & Linearizability"
+  },
+  {
+    "type": "file",
+    "name": "mcp-ai-oracles",
+    "label": "MCP & AI Stream Oracles"
+  }
+]

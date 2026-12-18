@@ -1,0 +1,17 @@
+# Local
+.DS_Store
+*.local
+*.log*
+
+# Dist
+node_modules
+dist/
+doc_build/
+.rspress/
+docs/changelog.md
+docs/upgrading.md
+
+# IDE
+.vscode/*
+!.vscode/extensions.json
+.idea
