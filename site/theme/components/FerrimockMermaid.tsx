@@ -13,11 +13,11 @@ function getThemeCss(isDark: boolean): string {
       font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
       font-size: 11px;
       font-weight: 600;
-      letter-spacing: 0.06em;
+      letter-spacing: 0.07em;
       text-transform: uppercase;
     }
-    .nodeLabel, .cluster-label { line-height: 1.38; font-size: 13px; font-weight: 500; }
-    .nodeLabel p, .edgeLabel p, .cluster-label p { margin: 0; padding: 0; line-height: 1.38; }
+    .nodeLabel, .cluster-label { line-height: 1.4; font-size: 13px; font-weight: 500; }
+    .nodeLabel p, .edgeLabel p, .cluster-label p { margin: 0; padding: 0; line-height: 1.4; }
     .edgeLabel {
       font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
       font-size: 11px;
@@ -30,51 +30,59 @@ function getThemeCss(isDark: boolean): string {
 
   if (isDark) {
     return `${base}
-      .cluster rect { fill: rgba(222, 165, 132, 0.05); stroke: rgba(222, 165, 132, 0.28); }
-      .cluster-label span, .cluster-label p { color: #dea584; }
-      .node.fmCopper .label-container, .node.fmCopper rect, .node.fmCopper polygon, .node.fmCopper path { fill: #201712; stroke: #dea584; }
-      .node.fmCopper .nodeLabel, .node.fmCopper .nodeLabel p { color: #f6e7dc; }
-      .node.fmEmerald .label-container, .node.fmEmerald rect, .node.fmEmerald polygon, .node.fmEmerald path { fill: #0e221a; stroke: #4ad493; }
-      .node.fmEmerald .nodeLabel, .node.fmEmerald .nodeLabel p { color: #d9f9eb; }
-      .node.fmAmber .label-container, .node.fmAmber rect, .node.fmAmber polygon, .node.fmAmber path { fill: #221a0e; stroke: #f5b95b; }
-      .node.fmAmber .nodeLabel, .node.fmAmber .nodeLabel p { color: #fef3c7; }
-      .node.fmSlate .label-container, .node.fmSlate rect, .node.fmSlate polygon, .node.fmSlate path { fill: #151821; stroke: rgba(236, 232, 225, 0.3); }
-      .node.fmSlate .nodeLabel, .node.fmSlate .nodeLabel p { color: #ece8e1; }
-      .flowchart-link { stroke: #7a8191; }
-      .arrowheadPath, marker path { fill: #dea584; stroke: #dea584; }
-      .edgeLabel { color: #c8cdd8; background-color: #0f1117; }
-      .messageText { fill: #ece8e1; }
-      .loopLine { stroke: rgba(222, 165, 132, 0.35); }
-      .labelBox { fill: #1f1712; stroke: rgba(222, 165, 132, 0.4); }
-      .labelText, .loopText { fill: #f4d6c2; }
-      rect.note { fill: rgba(74, 212, 147, 0.12); stroke: rgba(74, 212, 147, 0.45); }
-      text.noteText, text.noteText tspan { fill: #d9f9eb; }
+      .cluster rect { fill: rgba(16, 185, 129, 0.05); stroke: rgba(16, 185, 129, 0.3); }
+      .cluster-label span, .cluster-label p { color: #34d399; }
+      .node.fmEmerald .label-container, .node.fmEmerald rect, .node.fmEmerald polygon, .node.fmEmerald path { fill: #06211a; stroke: #10b981; }
+      .node.fmEmerald .nodeLabel, .node.fmEmerald .nodeLabel p { color: #d1fae5; }
+      .node.fmCyan .label-container, .node.fmCyan rect, .node.fmCyan polygon, .node.fmCyan path { fill: #071d29; stroke: #22d3ee; }
+      .node.fmCyan .nodeLabel, .node.fmCyan .nodeLabel p { color: #cffafe; }
+      .node.fmViolet .label-container, .node.fmViolet rect, .node.fmViolet polygon, .node.fmViolet path { fill: #17122b; stroke: #a78bfa; }
+      .node.fmViolet .nodeLabel, .node.fmViolet .nodeLabel p { color: #ede9fe; }
+      .node.fmRose .label-container, .node.fmRose rect, .node.fmRose polygon, .node.fmRose path { fill: #240c16; stroke: #fb7185; }
+      .node.fmRose .nodeLabel, .node.fmRose .nodeLabel p { color: #ffe4e6; }
+      .node.fmSlate .label-container, .node.fmSlate rect, .node.fmSlate polygon, .node.fmSlate path { fill: #0b1018; stroke: rgba(148, 163, 184, 0.32); }
+      .node.fmSlate .nodeLabel, .node.fmSlate .nodeLabel p { color: #f1f5f9; }
+      .flowchart-link { stroke: #64748b; }
+      .arrowheadPath, marker path { fill: #10b981; stroke: #10b981; }
+      .edgeLabel { color: #cbd5e1; background-color: #05080d; }
+      .messageText { fill: #f1f5f9; }
+      .loopLine { stroke: rgba(34, 211, 238, 0.38); }
+      .labelBox { fill: #071d29; stroke: rgba(34, 211, 238, 0.45); }
+      .labelText, .loopText { fill: #cffafe; }
+      rect.note { fill: rgba(167, 139, 250, 0.12); stroke: rgba(167, 139, 250, 0.45); }
+      text.noteText, text.noteText tspan { fill: #ede9fe; }
     `;
   }
 
   return `${base}
-    .cluster rect { fill: #f7f4ee; stroke: rgba(166, 87, 40, 0.28); }
-    .cluster-label span, .cluster-label p { color: #a65728; }
-    .node.fmCopper .label-container, .node.fmCopper rect, .node.fmCopper polygon, .node.fmCopper path { fill: #fdf6f0; stroke: #c97b4a; }
-    .node.fmCopper .nodeLabel, .node.fmCopper .nodeLabel p { color: #431f0a; }
-    .node.fmEmerald .label-container, .node.fmEmerald rect, .node.fmEmerald polygon, .node.fmEmerald path { fill: #eefbf5; stroke: #0f7d58; }
-    .node.fmEmerald .nodeLabel, .node.fmEmerald .nodeLabel p { color: #0b4d36; }
-    .node.fmAmber .label-container, .node.fmAmber rect, .node.fmAmber polygon, .node.fmAmber path { fill: #fef9ee; stroke: #c2780c; }
-    .node.fmAmber .nodeLabel, .node.fmAmber .nodeLabel p { color: #5c3405; }
-    .node.fmSlate .label-container, .node.fmSlate rect, .node.fmSlate polygon, .node.fmSlate path { fill: #ffffff; stroke: rgba(28, 30, 36, 0.24); }
-    .node.fmSlate .nodeLabel, .node.fmSlate .nodeLabel p { color: #14161b; }
-    rect.note { fill: #eefbf5; stroke: rgba(15, 125, 88, 0.4); }
-    text.noteText, text.noteText tspan { fill: #0b4d36; }
+    .cluster rect { fill: #eef3f7; stroke: rgba(5, 150, 105, 0.3); }
+    .cluster-label span, .cluster-label p { color: #047857; }
+    .node.fmEmerald .label-container, .node.fmEmerald rect, .node.fmEmerald polygon, .node.fmEmerald path { fill: #ecfdf5; stroke: #059669; }
+    .node.fmEmerald .nodeLabel, .node.fmEmerald .nodeLabel p { color: #064e3b; }
+    .node.fmCyan .label-container, .node.fmCyan rect, .node.fmCyan polygon, .node.fmCyan path { fill: #f0f9ff; stroke: #0284c7; }
+    .node.fmCyan .nodeLabel, .node.fmCyan .nodeLabel p { color: #0c4a6e; }
+    .node.fmViolet .label-container, .node.fmViolet rect, .node.fmViolet polygon, .node.fmViolet path { fill: #f5f3ff; stroke: #7c3aed; }
+    .node.fmViolet .nodeLabel, .node.fmViolet .nodeLabel p { color: #4c1d95; }
+    .node.fmRose .label-container, .node.fmRose rect, .node.fmRose polygon, .node.fmRose path { fill: #fff1f2; stroke: #e11d48; }
+    .node.fmRose .nodeLabel, .node.fmRose .nodeLabel p { color: #881337; }
+    .node.fmSlate .label-container, .node.fmSlate rect, .node.fmSlate polygon, .node.fmSlate path { fill: #ffffff; stroke: #cbd5e1; }
+    .node.fmSlate .nodeLabel, .node.fmSlate .nodeLabel p { color: #0b1320; }
+    .flowchart-link { stroke: #64748b; }
+    .arrowheadPath, marker path { fill: #059669; stroke: #059669; }
+    rect.note { fill: #f5f3ff; stroke: rgba(124, 58, 237, 0.35); }
+    text.noteText, text.noteText tspan { fill: #4c1d95; }
   `;
 }
 
 function getMermaidConfig(isDark: boolean): MermaidConfig {
+  const fontFamily =
+    '"IBM Plex Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
   const shared = {
     securityLevel: 'loose' as const,
     startOnLoad: false,
     theme: 'base' as const,
     look: 'neo' as const,
-    fontFamily: 'Inter, -apple-system, BlinkMacSystemFont, sans-serif',
+    fontFamily,
     themeCSS: getThemeCss(isDark),
     flowchart: {
       curve: 'basis' as const,
@@ -104,40 +112,40 @@ function getMermaidConfig(isDark: boolean): MermaidConfig {
       themeVariables: {
         darkMode: true,
         background: 'transparent',
-        fontFamily: 'Inter, -apple-system, BlinkMacSystemFont, sans-serif',
+        fontFamily,
         fontSize: '13px',
-        primaryColor: '#1f1712',
-        primaryTextColor: '#f3efe9',
-        primaryBorderColor: '#dea584',
-        secondaryColor: '#0e221a',
-        secondaryTextColor: '#d9f9eb',
-        secondaryBorderColor: '#4ad493',
-        tertiaryColor: '#221a0e',
-        tertiaryTextColor: '#fef3c7',
-        tertiaryBorderColor: '#f5b95b',
-        lineColor: '#7a8191',
-        textColor: '#ece8e1',
-        mainBkg: '#151821',
-        nodeBorder: '#dea584',
-        clusterBkg: 'rgba(222, 165, 132, 0.05)',
-        clusterBorder: 'rgba(222, 165, 132, 0.3)',
-        defaultLinkColor: '#7a8191',
-        titleColor: '#f3efe9',
-        edgeLabelBackground: '#0f1117',
-        actorBkg: '#171a22',
-        actorBorder: '#dea584',
-        actorTextColor: '#f3efe9',
-        actorLineColor: 'rgba(222, 165, 132, 0.32)',
-        signalColor: '#9ea4b3',
-        signalTextColor: '#ece8e1',
-        labelBoxBkgColor: '#1f1712',
-        labelBoxBorderColor: 'rgba(222, 165, 132, 0.4)',
-        labelTextColor: '#f4d6c2',
-        loopTextColor: '#f4d6c2',
-        noteBkgColor: 'rgba(74, 212, 147, 0.12)',
-        noteBorderColor: 'rgba(74, 212, 147, 0.45)',
-        noteTextColor: '#d9f9eb',
-        sequenceNumberColor: '#0c0d10',
+        primaryColor: '#06211a',
+        primaryTextColor: '#f1f5f9',
+        primaryBorderColor: '#10b981',
+        secondaryColor: '#071d29',
+        secondaryTextColor: '#cffafe',
+        secondaryBorderColor: '#22d3ee',
+        tertiaryColor: '#17122b',
+        tertiaryTextColor: '#ede9fe',
+        tertiaryBorderColor: '#a78bfa',
+        lineColor: '#64748b',
+        textColor: '#f1f5f9',
+        mainBkg: '#0b1018',
+        nodeBorder: '#10b981',
+        clusterBkg: 'rgba(16, 185, 129, 0.05)',
+        clusterBorder: 'rgba(16, 185, 129, 0.32)',
+        defaultLinkColor: '#64748b',
+        titleColor: '#f1f5f9',
+        edgeLabelBackground: '#05080d',
+        actorBkg: '#101824',
+        actorBorder: '#10b981',
+        actorTextColor: '#f1f5f9',
+        actorLineColor: 'rgba(16, 185, 129, 0.35)',
+        signalColor: '#94a3b8',
+        signalTextColor: '#f1f5f9',
+        labelBoxBkgColor: '#071d29',
+        labelBoxBorderColor: 'rgba(34, 211, 238, 0.45)',
+        labelTextColor: '#cffafe',
+        loopTextColor: '#cffafe',
+        noteBkgColor: 'rgba(167, 139, 250, 0.12)',
+        noteBorderColor: 'rgba(167, 139, 250, 0.45)',
+        noteTextColor: '#ede9fe',
+        sequenceNumberColor: '#05080d',
       },
     };
   }
@@ -147,39 +155,39 @@ function getMermaidConfig(isDark: boolean): MermaidConfig {
     themeVariables: {
       darkMode: false,
       background: 'transparent',
-      fontFamily: 'Inter, -apple-system, BlinkMacSystemFont, sans-serif',
+      fontFamily,
       fontSize: '13px',
-      primaryColor: '#fdf6f0',
-      primaryTextColor: '#431f0a',
-      primaryBorderColor: '#c97b4a',
-      secondaryColor: '#eefbf5',
-      secondaryTextColor: '#0b4d36',
-      secondaryBorderColor: '#0f7d58',
-      tertiaryColor: '#fef9ee',
-      tertiaryTextColor: '#5c3405',
-      tertiaryBorderColor: '#c2780c',
-      lineColor: '#6b7280',
-      textColor: '#14161b',
+      primaryColor: '#ecfdf5',
+      primaryTextColor: '#064e3b',
+      primaryBorderColor: '#059669',
+      secondaryColor: '#f0f9ff',
+      secondaryTextColor: '#0c4a6e',
+      secondaryBorderColor: '#0284c7',
+      tertiaryColor: '#f5f3ff',
+      tertiaryTextColor: '#4c1d95',
+      tertiaryBorderColor: '#7c3aed',
+      lineColor: '#64748b',
+      textColor: '#0b1320',
       mainBkg: '#ffffff',
-      nodeBorder: '#c97b4a',
-      clusterBkg: '#f7f4ee',
-      clusterBorder: 'rgba(166, 87, 40, 0.28)',
-      defaultLinkColor: '#6b7280',
-      titleColor: '#14161b',
-      edgeLabelBackground: '#fbfaf7',
+      nodeBorder: '#059669',
+      clusterBkg: '#eef3f7',
+      clusterBorder: 'rgba(5, 150, 105, 0.3)',
+      defaultLinkColor: '#64748b',
+      titleColor: '#0b1320',
+      edgeLabelBackground: '#f6f9fb',
       actorBkg: '#ffffff',
-      actorBorder: '#c97b4a',
-      actorTextColor: '#14161b',
-      actorLineColor: 'rgba(28, 30, 36, 0.2)',
-      signalColor: '#505562',
-      signalTextColor: '#14161b',
-      labelBoxBkgColor: '#fdf6f0',
-      labelBoxBorderColor: 'rgba(201, 123, 74, 0.4)',
-      labelTextColor: '#844119',
-      loopTextColor: '#844119',
-      noteBkgColor: '#eefbf5',
-      noteBorderColor: 'rgba(15, 125, 88, 0.35)',
-      noteTextColor: '#0b4d36',
+      actorBorder: '#059669',
+      actorTextColor: '#0b1320',
+      actorLineColor: 'rgba(15, 23, 42, 0.2)',
+      signalColor: '#475569',
+      signalTextColor: '#0b1320',
+      labelBoxBkgColor: '#f0f9ff',
+      labelBoxBorderColor: 'rgba(2, 132, 199, 0.38)',
+      labelTextColor: '#0c4a6e',
+      loopTextColor: '#0c4a6e',
+      noteBkgColor: '#f5f3ff',
+      noteBorderColor: 'rgba(124, 58, 237, 0.35)',
+      noteTextColor: '#4c1d95',
       sequenceNumberColor: '#ffffff',
     },
   };
@@ -210,8 +218,8 @@ export default function FerrimockMermaid({ code }: FerrimockMermaidProps) {
           code,
         );
         const shadowCss = isDark
-          ? 'filter:drop-shadow(0 4px 12px rgba(0,0,0,0.45));'
-          : 'filter:drop-shadow(0 2px 6px rgba(17,18,22,0.08));';
+          ? 'filter:drop-shadow(0 4px 12px rgba(0,0,0,0.5));'
+          : 'filter:drop-shadow(0 2px 6px rgba(11,19,32,0.07));';
         const cleaned = rendered.replace(
           /filter:\s*drop-shadow\([^;]*\);?/g,
           shadowCss,
@@ -250,7 +258,7 @@ export default function FerrimockMermaid({ code }: FerrimockMermaidProps) {
   return (
     <div className="fm-diagram-card">
       <div className="fm-diagram-toolbar">
-        <span className="fm-diagram-badge">DIAGRAM</span>
+        <span className="fm-diagram-badge">SIGNAL DIAGRAM</span>
         <fieldset className="fm-diagram-controls" aria-label="Diagram zoom">
           <button
             type="button"

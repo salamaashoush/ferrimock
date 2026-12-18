@@ -107,6 +107,16 @@ const GRAPHQL_KEYWORDS = new Set([
   'null',
 ]);
 
+const YAML_HTTP_VERBS = new Set([
+  'GET',
+  'POST',
+  'PUT',
+  'PATCH',
+  'DELETE',
+  'HEAD',
+  'OPTIONS',
+]);
+
 function tokenizeYamlLine(line: string): Token[] {
   const trimmed = line.trimStart();
   if (trimmed.startsWith('#')) {
@@ -133,7 +143,7 @@ function tokenizeYamlLine(line: string): Token[] {
 function tokenizeYamlValue(val: string): Token[] {
   const tokens: Token[] = [];
   const regex =
-    /(#.*$|\{\{[^}]*\}\}|"[^"]*"|'[^']*'|\b(?:true|false|null|auto)\b|\b\d+(?:\.\d+)?(?:ms|s|m)?\b)/g;
+    /(#.*$|\{\{[^}]*\}\}|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\b[A-Za-z_][A-Za-z0-9_.-]*(?=\s*:)|\b(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\b|\b(?:true|false|null|auto|strict|rest|graphql|mcp|anthropic|openai_chat|gemini)\b|\b\d+(?:\.\d+)?(?:ms|s|m)?\b)/g;
   let lastIndex = 0;
   let match = regex.exec(val);
   while (match !== null) {
@@ -147,7 +157,15 @@ function tokenizeYamlValue(val: string): Token[] {
       tokens.push({ type: 'attr', value: piece });
     } else if (piece.startsWith('"') || piece.startsWith("'")) {
       tokens.push({ type: 'string', value: piece });
-    } else if (/^(?:true|false|null|auto)$/.test(piece)) {
+    } else if (val[regex.lastIndex] === ':') {
+      tokens.push({ type: 'key', value: piece });
+    } else if (YAML_HTTP_VERBS.has(piece)) {
+      tokens.push({ type: 'type', value: piece });
+    } else if (
+      /^(?:true|false|null|auto|strict|rest|graphql|mcp|anthropic|openai_chat|gemini)$/.test(
+        piece,
+      )
+    ) {
       tokens.push({ type: 'keyword', value: piece });
     } else {
       tokens.push({ type: 'number', value: piece });
@@ -199,7 +217,8 @@ function tokenizeLine(line: string, language: CodeLanguage): Token[] {
 
   if (language === 'json') {
     const tokens: Token[] = [];
-    const regex = /("[^"]*")(\s*:)?|\b(true|false|null)\b|\b\d+(?:\.\d+)?\b/g;
+    const regex =
+      /("(?:[^"\\]|\\.)*")(\s*:)?|\b(true|false|null)\b|\b-?\d+(?:\.\d+)?\b/g;
     let lastIndex = 0;
     let match = regex.exec(line);
     while (match !== null) {
@@ -275,7 +294,7 @@ function tokenizeLine(line: string, language: CodeLanguage): Token[] {
     }
     const tokens: Token[] = [];
     const regex =
-      /("[^"]*"|'[^']*'|--?[a-zA-Z0-9-]+|\$[A-Z0-9_]+|\b(?:V\d{3}|MCP-\d{2})\b|\b(?:FAIL|PASS|ERROR|WARN|UNSAT|WITNESS|PROVED)\b|\b[A-Z][A-Z0-9_]+(?==)|\b[a-z][a-zA-Z0-9_-]*\b)/g;
+      /("[^"]*"|'[^']*'|--?[a-zA-Z0-9-]+|\$[A-Z0-9_]+|\b(?:V\d{3}|MCP-\d{2}|AI-\d{2})\b|\b(?:FAIL|PASS|ERROR|WARN|UNSAT|WITNESS|PROVED|VIOLATED|VIOLATION)\b|\b[A-Z][A-Z0-9_]+(?==)|\b[a-z][a-zA-Z0-9_-]*\b)/g;
     let lastIndex = 0;
     let match = regex.exec(line);
     while (match !== null) {
@@ -290,11 +309,13 @@ function tokenizeLine(line: string, language: CodeLanguage): Token[] {
         tokens.push({ type: 'string', value: val });
       } else if (val.startsWith('-')) {
         tokens.push({ type: 'attr', value: val });
-      } else if (/^(?:V\d{3}|MCP-\d{2})$/.test(val)) {
+      } else if (/^(?:V\d{3}|MCP-\d{2}|AI-\d{2})$/.test(val)) {
         tokens.push({ type: 'keyword', value: val });
       } else if (
         val.startsWith('$') ||
-        /^(?:FAIL|PASS|ERROR|WARN|UNSAT|WITNESS|PROVED)$/.test(val) ||
+        /^(?:FAIL|PASS|ERROR|WARN|UNSAT|WITNESS|PROVED|VIOLATED|VIOLATION)$/.test(
+          val,
+        ) ||
         /^[A-Z][A-Z0-9_]+$/.test(val)
       ) {
         tokens.push({ type: 'type', value: val });
@@ -382,38 +403,61 @@ interface CodeViewProps {
   code: string;
   language: CodeLanguage;
   showLineNumbers?: boolean;
+  highlightLines?: number[];
 }
 
 export function CodeView({
   code,
   language,
   showLineNumbers = true,
+  highlightLines,
 }: CodeViewProps) {
   const lines = buildLines(code, language);
+  const highlighted =
+    highlightLines && highlightLines.length > 0
+      ? new Set(highlightLines)
+      : null;
 
   return (
     <pre className="fm-codeview" data-lang={language}>
       <code>
-        {lines.map((line) => (
-          <span key={line.number} className="fm-code-line">
-            {showLineNumbers && (
-              <span className="fm-code-ln" aria-hidden="true">
-                {line.number}
-              </span>
-            )}
-            <span className="fm-code-content">
-              {line.tokens.map((tok) =>
-                tok.type === 'plain' ? (
-                  <span key={tok.offset}>{tok.value}</span>
-                ) : (
-                  <span key={tok.offset} className={`fm-tok-${tok.type}`}>
-                    {tok.value}
-                  </span>
-                ),
+        {lines.map((line) => {
+          const isHighlighted = highlighted?.has(line.number) ?? false;
+          return (
+            <span
+              key={line.number}
+              className={`fm-code-line${isHighlighted ? ' is-highlighted' : ''}`}
+              style={
+                isHighlighted
+                  ? {
+                      background:
+                        'linear-gradient(90deg, rgba(16, 185, 129, 0.14) 0%, rgba(6, 182, 212, 0.05) 100%)',
+                      boxShadow: 'inset 2px 0 0 var(--fm-accent, #10b981)',
+                      margin: '0 -18px',
+                      padding: '0 18px',
+                    }
+                  : undefined
+              }
+            >
+              {showLineNumbers && (
+                <span className="fm-code-ln" aria-hidden="true">
+                  {line.number}
+                </span>
               )}
+              <span className="fm-code-content">
+                {line.tokens.map((tok) =>
+                  tok.type === 'plain' ? (
+                    <span key={tok.offset}>{tok.value}</span>
+                  ) : (
+                    <span key={tok.offset} className={`fm-tok-${tok.type}`}>
+                      {tok.value}
+                    </span>
+                  ),
+                )}
+              </span>
             </span>
-          </span>
-        ))}
+          );
+        })}
       </code>
     </pre>
   );

@@ -1,186 +1,212 @@
 /* ==========================================================================
-   Ferrimock — "Forged Precision" Design System
-   Sibling theme to Ferridriver:
-   Light: Warm Alabaster + Oxidized Copper
-   Dark (html.rp-dark, html.dark): Forged Obsidian + Bright Copper
+   Ferrimock — "Precision Signal Lab" Design System
+   Light: Cool Technical Paper (#f6f9fb) + Signal Emerald (#059669) + Cyan (#0284c7)
+   Dark (html.rp-dark, html.dark): Deep Carbon (#05080d) + Electric Emerald (#10b981) + Cyan (#22d3ee)
    ========================================================================== */
 
 :root {
   /* Typography */
   --fm-font-display:
-    "Space Grotesk", "Inter", ui-sans-serif, system-ui, -apple-system,
+    "Outfit", "IBM Plex Sans", ui-sans-serif, system-ui, -apple-system,
     sans-serif;
   --rp-font-family-base:
-    "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto,
-    Helvetica, Arial, sans-serif;
+    "IBM Plex Sans", ui-sans-serif, system-ui, -apple-system, "Segoe UI",
+    Roboto, Helvetica, Arial, sans-serif;
   --rp-font-family-mono:
     "JetBrains Mono", ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas,
     "Liberation Mono", monospace;
   --rp-code-font-family: var(--rp-font-family-mono);
 
-  /* Brand — Oxidized Copper (Light) */
-  --rp-c-brand: #c97b4a;
-  --rp-c-brand-light: #dea584;
-  --rp-c-brand-lighter: #ecd0be;
-  --rp-c-brand-dark: #a65728;
-  --rp-c-brand-darker: #844119;
-  --rp-c-brand-tint: rgba(201, 123, 74, 0.12);
+  /* Rspress Brand — Signal Emerald (Light) */
+  --rp-c-brand: #059669;
+  --rp-c-brand-light: #10b981;
+  --rp-c-brand-lighter: #34d399;
+  --rp-c-brand-dark: #047857;
+  --rp-c-brand-darker: #065f46;
+  --rp-c-brand-tint: rgba(5, 150, 105, 0.11);
 
-  /* Surfaces — Warm Alabaster */
-  --rp-c-bg: #fbfaf7;
-  --rp-c-bg-soft: #f4f1ea;
-  --rp-c-bg-mute: #ebe6dc;
-  --rp-c-bg-alt: #f7f4ee;
+  /* Rspress Surfaces — Cool Technical Paper */
+  --rp-c-bg: #f6f9fb;
+  --rp-c-bg-soft: #eef3f7;
+  --rp-c-bg-mute: #e3ebf2;
+  --rp-c-bg-alt: #f0f5f9;
 
-  /* Ink & Borders */
-  --rp-c-text-0: #111216;
-  --rp-c-text-1: #1c1e24;
-  --rp-c-text-2: #505562;
-  --rp-c-text-3: #767c8b;
-  --rp-c-text-4: #a2a7b3;
-  --rp-c-divider: rgba(28, 30, 36, 0.14);
-  --rp-c-divider-light: rgba(28, 30, 36, 0.08);
-  --rp-c-link: #a65728;
+  /* Rspress Ink & Borders */
+  --rp-c-text-0: #060b14;
+  --rp-c-text-1: #0b1320;
+  --rp-c-text-2: #475569;
+  --rp-c-text-3: #64748b;
+  --rp-c-text-4: #94a3b8;
+  --rp-c-divider: #dce4ec;
+  --rp-c-divider-light: rgba(15, 23, 42, 0.08);
+  --rp-c-link: #047857;
 
-  /* Code Blocks (Light) */
-  --rp-code-title-bg: #f1ede4;
-  --rp-code-block-bg: #f6f3ec;
-  --rp-code-block-border: 1px solid rgba(28, 30, 36, 0.09);
-  --rp-c-text-code: #8b4720;
-  --rp-c-text-code-bg: rgba(201, 123, 74, 0.1);
-  --rp-c-text-code-border: rgba(201, 123, 74, 0.18);
+  /* Code Blocks & Inline Code (Light) */
+  --rp-code-title-bg: #eaf0f6;
+  --rp-code-block-bg: #f1f6fa;
+  --rp-code-block-border: 1px solid #dce4ec;
+  --rp-c-text-code: #0f3d3e;
+  --rp-c-text-code-bg: rgba(15, 23, 42, 0.06);
+  --rp-c-text-code-border: rgba(15, 23, 42, 0.11);
 
   /* Callouts (Light) */
-  --rp-container-note-border: rgba(28, 30, 36, 0.12);
-  --rp-container-note-bg: #f4f1ea;
-  --rp-container-tip-border: rgba(16, 134, 92, 0.24);
-  --rp-container-tip-text: #0f7652;
-  --rp-container-tip-bg: rgba(16, 134, 92, 0.07);
-  --rp-container-info-border: rgba(166, 87, 40, 0.28);
-  --rp-container-info-text: #9d4f22;
-  --rp-container-info-bg: rgba(201, 123, 74, 0.08);
-  --rp-container-warning-border: rgba(180, 118, 12, 0.34);
-  --rp-container-warning-text: #8c5a08;
-  --rp-container-warning-bg: rgba(217, 154, 38, 0.1);
-  --rp-container-danger-border: rgba(190, 44, 62, 0.26);
-  --rp-container-danger-text: #a92234;
-  --rp-container-danger-bg: rgba(190, 44, 62, 0.07);
+  --rp-container-note-border: #cbd5e1;
+  --rp-container-note-bg: #eef3f7;
+  --rp-container-tip-border: rgba(5, 150, 105, 0.34);
+  --rp-container-tip-text: #047857;
+  --rp-container-tip-bg: rgba(16, 185, 129, 0.08);
+  --rp-container-info-border: rgba(2, 132, 199, 0.32);
+  --rp-container-info-text: #0369a1;
+  --rp-container-info-bg: rgba(2, 132, 199, 0.07);
+  --rp-container-warning-border: rgba(124, 58, 237, 0.32);
+  --rp-container-warning-text: #6d28d9;
+  --rp-container-warning-bg: rgba(124, 58, 237, 0.07);
+  --rp-container-danger-border: rgba(225, 29, 72, 0.32);
+  --rp-container-danger-text: #be123c;
+  --rp-container-danger-bg: rgba(225, 29, 72, 0.07);
 
-  /* Ferrimock Semantic Landing Tokens (Light) */
-  --fm-bg: #fbfaf7;
+  /* Ferrimock Precision Signal Lab Semantic Tokens (Light) */
+  --fm-bg: #f6f9fb;
   --fm-surface: #ffffff;
-  --fm-surface-muted: #f4f1ea;
-  --fm-surface-hover: #f9f6f0;
-  --fm-border: rgba(28, 30, 36, 0.1);
-  --fm-border-strong: rgba(28, 30, 36, 0.18);
-  --fm-ink: #14161b;
-  --fm-ink-muted: #4b505d;
-  --fm-ink-subtle: #747a88;
-  --fm-copper: #c97b4a;
-  --fm-copper-strong: #a65728;
-  --fm-copper-soft: rgba(201, 123, 74, 0.12);
-  --fm-copper-border: rgba(201, 123, 74, 0.32);
-  --fm-copper-glow: rgba(201, 123, 74, 0.16);
-  --fm-grid-dot: rgba(28, 30, 36, 0.11);
-  --fm-emerald: #0f7d58;
-  --fm-emerald-bg: rgba(15, 125, 88, 0.1);
-  --fm-amber: #a8640c;
-  --fm-amber-bg: rgba(168, 100, 12, 0.1);
-  --fm-crimson: #be2c3e;
-  --fm-crimson-bg: rgba(190, 44, 62, 0.1);
-  --fm-shadow-sm:
-    0 1px 2px rgba(17, 18, 22, 0.04), 0 1px 3px rgba(17, 18, 22, 0.03);
-  --fm-shadow-md:
-    0 10px 30px -12px rgba(17, 18, 22, 0.12), 0 2px 6px rgba(17, 18, 22, 0.04);
-  --fm-shadow-terminal:
-    0 24px 60px -20px rgba(10, 11, 15, 0.38), 0 4px 14px rgba(10, 11, 15, 0.18);
+  --fm-surface-subtle: #eef3f7;
+  --fm-surface-elevated: #ffffff;
+  --fm-surface-hover: #f2f7fa;
+  --fm-border: #dce4ec;
+  --fm-border-strong: #c4d1de;
+  --fm-ink: #0b1320;
+  --fm-ink-muted: #475569;
+  --fm-ink-subtle: #64748b;
 
-  /* Forged Terminal Surface (always dark slate/obsidian) */
-  --fm-term-bg: #0f1117;
-  --fm-term-header: #151821;
-  --fm-term-footer: #0b0d12;
-  --fm-term-border: rgba(236, 232, 225, 0.1);
-  --fm-term-ink: #ece8e1;
-  --fm-term-muted: #8b92a2;
+  /* Brand Signal Palette (Light) */
+  --fm-emerald: #059669;
+  --fm-emerald-bright: #10b981;
+  --fm-emerald-deep: #047857;
+  --fm-emerald-soft: rgba(5, 150, 105, 0.1);
+  --fm-emerald-border: rgba(5, 150, 105, 0.34);
+  --fm-emerald-glow: rgba(16, 185, 129, 0.22);
+
+  --fm-cyan: #0284c7;
+  --fm-cyan-alt: #0891b2;
+  --fm-cyan-soft: rgba(2, 132, 199, 0.1);
+  --fm-cyan-border: rgba(2, 132, 199, 0.32);
+
+  --fm-violet: #7c3aed;
+  --fm-violet-soft: rgba(124, 58, 237, 0.1);
+  --fm-violet-border: rgba(124, 58, 237, 0.32);
+
+  --fm-rose: #e11d48;
+  --fm-rose-soft: rgba(225, 29, 72, 0.1);
+  --fm-rose-border: rgba(225, 29, 72, 0.34);
+
+  --fm-grid-dot: rgba(15, 23, 42, 0.12);
+  --fm-shadow-xs: 0 1px 2px rgba(11, 19, 32, 0.04);
+  --fm-shadow-sm:
+    0 1px 3px rgba(11, 19, 32, 0.05), 0 4px 12px -4px rgba(11, 19, 32, 0.05);
+  --fm-shadow-md:
+    0 14px 36px -14px rgba(11, 19, 32, 0.14), 0 2px 6px rgba(11, 19, 32, 0.04);
+  --fm-shadow-workbench:
+    0 32px 72px -22px rgba(5, 8, 13, 0.36), 0 0 0 1px rgba(16, 185, 129, 0.22);
+
+  /* Dark Glass Workbench / Code Frame Surface (always precision dark) */
+  --fm-glass-bg: #070c14;
+  --fm-glass-panel: #0b121e;
+  --fm-glass-header: #0d1624;
+  --fm-glass-footer: #050910;
+  --fm-glass-border: rgba(148, 163, 184, 0.16);
+  --fm-glass-ink: #f1f5f9;
+  --fm-glass-muted: #94a3b8;
 }
 
 html.rp-dark,
 html.dark {
-  /* Brand — Bright Hammered Copper (Dark) */
-  --rp-c-brand: #dea584;
-  --rp-c-brand-light: #e8bc9f;
-  --rp-c-brand-lighter: #f4d6c2;
-  --rp-c-brand-dark: #c97b4a;
-  --rp-c-brand-darker: #a65728;
-  --rp-c-brand-tint: rgba(222, 165, 132, 0.15);
+  /* Rspress Brand — Electric Emerald (Dark) */
+  --rp-c-brand: #10b981;
+  --rp-c-brand-light: #34d399;
+  --rp-c-brand-lighter: #6ee7b7;
+  --rp-c-brand-dark: #059669;
+  --rp-c-brand-darker: #047857;
+  --rp-c-brand-tint: rgba(16, 185, 129, 0.15);
 
-  /* Surfaces — Forged Obsidian */
-  --rp-c-bg: #0c0d10;
-  --rp-c-bg-soft: #13151b;
-  --rp-c-bg-mute: #1b1f28;
-  --rp-c-bg-alt: #08090c;
+  /* Rspress Surfaces — Deep Carbon / Obsidian Ink */
+  --rp-c-bg: #05080d;
+  --rp-c-bg-soft: #0b1018;
+  --rp-c-bg-mute: #101824;
+  --rp-c-bg-alt: #080d14;
 
-  /* Ink & Borders */
-  --rp-c-text-0: #faf8f5;
-  --rp-c-text-1: #ece8e1;
-  --rp-c-text-2: #9ea4b3;
-  --rp-c-text-3: #6c7280;
-  --rp-c-text-4: #444954;
-  --rp-c-divider: rgba(236, 232, 225, 0.14);
-  --rp-c-divider-light: rgba(236, 232, 225, 0.08);
-  --rp-c-link: #dea584;
+  /* Rspress Ink & Borders */
+  --rp-c-text-0: #f8fafc;
+  --rp-c-text-1: #f1f5f9;
+  --rp-c-text-2: #94a3b8;
+  --rp-c-text-3: #64748b;
+  --rp-c-text-4: #475569;
+  --rp-c-divider: rgba(148, 163, 184, 0.15);
+  --rp-c-divider-light: rgba(148, 163, 184, 0.1);
+  --rp-c-link: #34d399;
 
-  /* Code Blocks (Dark) */
-  --rp-code-title-bg: #151820;
-  --rp-code-block-bg: #101218;
-  --rp-code-block-border: 1px solid rgba(236, 232, 225, 0.09);
-  --rp-c-text-code: #e8bc9f;
-  --rp-c-text-code-bg: rgba(222, 165, 132, 0.12);
-  --rp-c-text-code-border: rgba(222, 165, 132, 0.2);
+  /* Code Blocks & Inline Code (Dark) */
+  --rp-code-title-bg: #0e1522;
+  --rp-code-block-bg: #090e17;
+  --rp-code-block-border: 1px solid rgba(148, 163, 184, 0.14);
+  --rp-c-text-code: #67e8f9;
+  --rp-c-text-code-bg: rgba(34, 211, 238, 0.09);
+  --rp-c-text-code-border: rgba(34, 211, 238, 0.18);
 
   /* Callouts (Dark) */
-  --rp-container-note-border: rgba(236, 232, 225, 0.12);
-  --rp-container-note-text: #ece8e1;
-  --rp-container-note-bg: #14171f;
-  --rp-container-tip-border: rgba(62, 196, 128, 0.28);
-  --rp-container-tip-text: #4ad493;
-  --rp-container-tip-bg: rgba(26, 152, 98, 0.12);
-  --rp-container-info-border: rgba(222, 165, 132, 0.3);
-  --rp-container-info-text: #e8bc9f;
-  --rp-container-info-bg: rgba(222, 165, 132, 0.1);
-  --rp-container-warning-border: rgba(251, 180, 81, 0.32);
-  --rp-container-warning-text: #f7be65;
-  --rp-container-warning-bg: rgba(251, 180, 81, 0.1);
-  --rp-container-danger-border: rgba(247, 110, 133, 0.34);
-  --rp-container-danger-text: #f87c91;
-  --rp-container-danger-bg: rgba(237, 60, 80, 0.12);
+  --rp-container-note-border: rgba(148, 163, 184, 0.18);
+  --rp-container-note-text: #f1f5f9;
+  --rp-container-note-bg: #0b1018;
+  --rp-container-tip-border: rgba(16, 185, 129, 0.34);
+  --rp-container-tip-text: #34d399;
+  --rp-container-tip-bg: rgba(16, 185, 129, 0.1);
+  --rp-container-info-border: rgba(34, 211, 238, 0.34);
+  --rp-container-info-text: #22d3ee;
+  --rp-container-info-bg: rgba(34, 211, 238, 0.09);
+  --rp-container-warning-border: rgba(167, 139, 250, 0.36);
+  --rp-container-warning-text: #c4b5fd;
+  --rp-container-warning-bg: rgba(167, 139, 250, 0.1);
+  --rp-container-danger-border: rgba(251, 113, 133, 0.36);
+  --rp-container-danger-text: #fda4af;
+  --rp-container-danger-bg: rgba(251, 113, 133, 0.1);
 
-  /* Ferrimock Semantic Landing Tokens (Dark) */
-  --fm-bg: #0c0d10;
-  --fm-surface: #12141a;
-  --fm-surface-muted: #171a22;
-  --fm-surface-hover: #1c202a;
-  --fm-border: rgba(236, 232, 225, 0.09);
-  --fm-border-strong: rgba(236, 232, 225, 0.17);
-  --fm-ink: #f3efe9;
-  --fm-ink-muted: #a1a8b6;
-  --fm-ink-subtle: #6e7585;
-  --fm-copper: #dea584;
-  --fm-copper-strong: #ebbea2;
-  --fm-copper-soft: rgba(222, 165, 132, 0.13);
-  --fm-copper-border: rgba(222, 165, 132, 0.32);
-  --fm-copper-glow: rgba(222, 165, 132, 0.18);
-  --fm-grid-dot: rgba(236, 232, 225, 0.1);
-  --fm-emerald: #4ad493;
-  --fm-emerald-bg: rgba(74, 212, 147, 0.12);
-  --fm-amber: #f5b95b;
-  --fm-amber-bg: rgba(245, 185, 91, 0.12);
-  --fm-crimson: #f87c91;
-  --fm-crimson-bg: rgba(248, 124, 145, 0.14);
-  --fm-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
-  --fm-shadow-md: 0 14px 36px -14px rgba(0, 0, 0, 0.55);
-  --fm-shadow-terminal:
-    0 28px 64px -20px rgba(0, 0, 0, 0.72), 0 0 0 1px rgba(222, 165, 132, 0.12);
+  /* Ferrimock Precision Signal Lab Semantic Tokens (Dark) */
+  --fm-bg: #05080d;
+  --fm-surface: #0b1018;
+  --fm-surface-subtle: #101824;
+  --fm-surface-elevated: #121c2a;
+  --fm-surface-hover: #142030;
+  --fm-border: rgba(148, 163, 184, 0.13);
+  --fm-border-strong: rgba(148, 163, 184, 0.24);
+  --fm-ink: #f1f5f9;
+  --fm-ink-muted: #94a3b8;
+  --fm-ink-subtle: #64748b;
+
+  /* Brand Signal Palette (Dark) */
+  --fm-emerald: #10b981;
+  --fm-emerald-bright: #34d399;
+  --fm-emerald-deep: #059669;
+  --fm-emerald-soft: rgba(16, 185, 129, 0.14);
+  --fm-emerald-border: rgba(16, 185, 129, 0.36);
+  --fm-emerald-glow: rgba(16, 185, 129, 0.26);
+
+  --fm-cyan: #22d3ee;
+  --fm-cyan-alt: #06b6d4;
+  --fm-cyan-soft: rgba(34, 211, 238, 0.12);
+  --fm-cyan-border: rgba(34, 211, 238, 0.34);
+
+  --fm-violet: #a78bfa;
+  --fm-violet-soft: rgba(167, 139, 250, 0.13);
+  --fm-violet-border: rgba(167, 139, 250, 0.36);
+
+  --fm-rose: #fb7185;
+  --fm-rose-soft: rgba(251, 113, 133, 0.13);
+  --fm-rose-border: rgba(251, 113, 133, 0.38);
+
+  --fm-grid-dot: rgba(148, 163, 184, 0.14);
+  --fm-shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.45);
+  --fm-shadow-sm: 0 4px 16px -6px rgba(0, 0, 0, 0.6);
+  --fm-shadow-md: 0 18px 44px -16px rgba(0, 0, 0, 0.72);
+  --fm-shadow-workbench:
+    0 36px 84px -24px rgba(0, 0, 0, 0.88), 0 0 0 1px rgba(16, 185, 129, 0.22);
 }
 
 /* ==========================================================================
@@ -196,7 +222,7 @@ html {
 }
 
 :focus-visible {
-  outline: 2px solid var(--rp-c-brand);
+  outline: 2px solid var(--fm-emerald);
   outline-offset: 2px;
   border-radius: 4px;
 }
@@ -208,40 +234,80 @@ pre {
 }
 
 /* ==========================================================================
-   Rspress v2 Navigation & Chrome Polish
+   Rspress v2 Docs Chrome — Precision Signal Lab
    ========================================================================== */
 
 .rp-nav {
   background: color-mix(in srgb, var(--rp-c-bg) 82%, transparent);
-  backdrop-filter: blur(14px) saturate(140%);
-  -webkit-backdrop-filter: blur(14px) saturate(140%);
+  backdrop-filter: blur(16px) saturate(150%);
+  -webkit-backdrop-filter: blur(16px) saturate(150%);
   border-bottom: 1px solid var(--rp-c-divider-light);
+}
+
+.rp-nav .rp-search-button,
+.rp-nav button[class*="search"] {
+  border-radius: 8px;
+  border: 1px solid var(--fm-border);
+  background: var(--fm-surface);
+  transition:
+    border-color 0.16s ease,
+    box-shadow 0.16s ease;
+}
+
+.rp-nav .rp-search-button:hover,
+.rp-nav button[class*="search"]:hover {
+  border-color: var(--fm-emerald-border);
+  box-shadow: 0 0 0 3px var(--fm-emerald-soft);
 }
 
 .rp-sidebar-item {
   border-radius: 7px;
   font-size: 0.875rem;
+  transition:
+    background-color 0.14s ease,
+    color 0.14s ease;
 }
 
 .rp-sidebar-item--active {
-  color: var(--rp-c-link);
-  background-color: var(--rp-c-brand-tint);
+  color: var(--fm-emerald-deep);
+  background-color: var(--fm-emerald-soft);
   font-weight: 600;
-  box-shadow: inset 2px 0 0 var(--rp-c-brand);
+  box-shadow: inset 2.5px 0 0 var(--fm-emerald);
 }
 
+html.rp-dark .rp-sidebar-item--active,
+html.dark .rp-sidebar-item--active {
+  color: var(--fm-emerald-bright);
+  box-shadow: inset 2.5px 0 0 var(--fm-emerald-bright);
+}
+
+/* Inline Code Badges in Docs */
+.rp-doc :not(pre) > code {
+  font-size: 0.86em;
+  padding: 2px 6px;
+  border-radius: 5px;
+  border: 1px solid var(--rp-c-text-code-border);
+  background: var(--rp-c-text-code-bg);
+  color: var(--rp-c-text-code);
+}
+
+/* Code Block Frames */
 .rp-codeblock {
   border-radius: 12px;
   border: var(--rp-code-block-border);
-  box-shadow: var(--fm-shadow-sm);
+  box-shadow: var(--fm-shadow-xs);
+  overflow: hidden;
 }
 
 .rp-codeblock__title {
-  font-size: 0.8125rem;
+  font-family: var(--rp-font-family-mono);
+  font-size: 0.78rem;
   letter-spacing: -0.01em;
   color: var(--rp-c-text-2);
+  border-bottom: 1px solid var(--rp-c-divider-light);
 }
 
+/* Callouts */
 .rp-callout {
   border-radius: 10px;
   padding: 16px 20px 12px;
@@ -250,6 +316,7 @@ pre {
 .rp-callout__title {
   font-family: var(--fm-font-display);
   font-size: 0.9375rem;
+  font-weight: 700;
   letter-spacing: -0.01em;
 }
 
@@ -271,9 +338,9 @@ pre {
   border-radius: 7px;
   font-size: 0.8125rem;
   font-weight: 500;
-  border: 1px solid var(--rp-c-divider);
+  border: 1px solid var(--fm-border);
   background: var(--fm-surface);
-  color: var(--rp-c-text-2);
+  color: var(--fm-ink-muted);
   transition:
     border-color 0.16s ease,
     color 0.16s ease,
@@ -281,9 +348,9 @@ pre {
 }
 
 .rp-llms-button:hover {
-  border-color: var(--fm-copper-border);
-  background: var(--fm-copper-soft);
-  color: var(--rp-c-link);
+  border-color: var(--fm-emerald-border);
+  background: var(--fm-emerald-soft);
+  color: var(--fm-emerald);
   box-shadow: none;
 }
 
@@ -302,9 +369,10 @@ pre {
 }
 
 .rp-doc table th {
-  font-size: 0.78rem;
+  font-family: var(--rp-font-family-mono);
+  font-size: 0.74rem;
   text-transform: uppercase;
-  letter-spacing: 0.04em;
+  letter-spacing: 0.06em;
   color: var(--rp-c-text-2);
   background: var(--rp-c-bg-soft);
 }
@@ -314,7 +382,7 @@ pre {
 }
 
 /* ==========================================================================
-   Ferrimock Mermaid Neo Diagrams — Forged Precision (Light & Dark)
+   Ferrimock Mermaid Signal Diagrams — Light & Dark
    ========================================================================== */
 
 .fm-diagram-card {
@@ -332,7 +400,7 @@ pre {
   justify-content: space-between;
   padding: 8px 14px;
   border-bottom: 1px solid var(--fm-border);
-  background: var(--fm-surface-muted);
+  background: var(--fm-surface-subtle);
 }
 
 .fm-diagram-badge {
@@ -340,7 +408,12 @@ pre {
   font-size: 0.6875rem;
   font-weight: 600;
   letter-spacing: 0.1em;
-  color: var(--fm-copper-strong);
+  color: var(--fm-emerald-deep);
+}
+
+html.rp-dark .fm-diagram-badge,
+html.dark .fm-diagram-badge {
+  color: var(--fm-emerald-bright);
 }
 
 .fm-diagram-controls {
@@ -375,8 +448,8 @@ pre {
 }
 
 .fm-diagram-btn:hover {
-  background: var(--fm-copper-soft);
-  color: var(--fm-copper-strong);
+  background: var(--fm-emerald-soft);
+  color: var(--fm-emerald);
 }
 
 .fm-diagram-btn-pct {
@@ -412,32 +485,27 @@ pre {
 .rp-doc .fm-diagram-card .fm-diagram-svg p {
   margin: 0;
   padding: 0;
-  line-height: 1.38;
+  line-height: 1.4;
 }
 
 html.rp-dark .fm-diagram-card,
 html.dark .fm-diagram-card {
   border-color: var(--fm-border-strong);
-  background: #0f1117;
+  background: #070c14;
   box-shadow: 0 18px 40px -24px rgba(0, 0, 0, 0.85);
 }
 
 html.rp-dark .fm-diagram-toolbar,
 html.dark .fm-diagram-toolbar {
-  background: #151821;
-  border-bottom-color: rgba(236, 232, 225, 0.1);
-}
-
-html.rp-dark .fm-diagram-badge,
-html.dark .fm-diagram-badge {
-  color: var(--fm-copper);
+  background: #0b121e;
+  border-bottom-color: rgba(148, 163, 184, 0.14);
 }
 
 html.rp-dark .fm-diagram-canvas,
 html.dark .fm-diagram-canvas {
-  background-color: #0f1117;
+  background-color: #070c14;
   background-image: radial-gradient(
-    rgba(236, 232, 225, 0.12) 1px,
+    rgba(148, 163, 184, 0.14) 1px,
     transparent 1px
   );
 }

@@ -28,6 +28,8 @@ function ferrimockMermaidPlugin(): RspressPlugin {
 
 const SITE_URL = 'https://salamaashoush.github.io/ferrimock';
 const OG_IMAGE = `${SITE_URL}/og.svg`;
+const SITE_TITLE =
+  'ferrimock — Intercept every protocol. Prove every invariant.';
 const SITE_DESCRIPTION =
   'Rust-native declarative API mocking and pure-Rust formal verification across HTTP, OpenAPI, GraphQL, MCP 2025-11-25, and AI/LLM SSE streams — 102 ns wait-free routing, timed state machines, MSW drop-in SDK, and zero-Z3 model checking.';
 
@@ -60,31 +62,17 @@ export default defineConfig({
       'link',
       {
         rel: 'stylesheet',
-        href: 'https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Space+Grotesk:wght@600;700&display=swap',
+        href: 'https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Outfit:wght@600;700;800&display=swap',
       },
     ],
-    ['meta', { name: 'theme-color', content: '#c97b4a' }],
+    ['meta', { name: 'theme-color', content: '#10b981' }],
     ['meta', { name: 'twitter:card', content: 'summary_large_image' }],
     ['meta', { name: 'twitter:image', content: OG_IMAGE }],
-    [
-      'meta',
-      {
-        name: 'twitter:title',
-        content:
-          'ferrimock — Declarative mocking & formal verification, forged in Rust',
-      },
-    ],
+    ['meta', { name: 'twitter:title', content: SITE_TITLE }],
     ['meta', { name: 'twitter:description', content: SITE_DESCRIPTION }],
     ['meta', { property: 'og:type', content: 'website' }],
     ['meta', { property: 'og:site_name', content: 'ferrimock' }],
-    [
-      'meta',
-      {
-        property: 'og:title',
-        content:
-          'ferrimock — Declarative mocking & formal verification, forged in Rust',
-      },
-    ],
+    ['meta', { property: 'og:title', content: SITE_TITLE }],
     ['meta', { property: 'og:description', content: SITE_DESCRIPTION }],
     ['meta', { property: 'og:image', content: OG_IMAGE }],
     ['meta', { property: 'og:image:width', content: '1200' }],
@@ -96,7 +84,7 @@ export default defineConfig({
     ],
     [
       'link',
-      { rel: 'mask-icon', href: '/ferrimock/icon.svg', color: '#dea584' },
+      { rel: 'mask-icon', href: '/ferrimock/icon.svg', color: '#10b981' },
     ],
   ],
   themeConfig: {

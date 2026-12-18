@@ -1,37 +1,52 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" fill="none">
-  <title>ferrimock</title>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <title>ferrimock — Split-Prism Wire Intercept</title>
   <defs>
-    <linearGradient id="fm-bg" x1="4" y1="2" x2="44" y2="46" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#1e222b"/>
-      <stop offset="100%" stop-color="#0b0c10"/>
+    <linearGradient id="fm-prism-stroke" x1="14" y1="8" x2="50" y2="56" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#22d3ee"/>
+      <stop offset="48%" stop-color="#10b981"/>
+      <stop offset="100%" stop-color="#34d399"/>
     </linearGradient>
-    <linearGradient id="fm-rim" x1="4" y1="4" x2="44" y2="44" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#f5cfb4" stop-opacity="0.62"/>
-      <stop offset="50%" stop-color="#c97b4a" stop-opacity="0.32"/>
-      <stop offset="100%" stop-color="#dea584" stop-opacity="0.14"/>
+    <linearGradient id="fm-prism-fill" x1="14" y1="12" x2="50" y2="52" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#071a24" stop-opacity="0.94"/>
+      <stop offset="100%" stop-color="#061f1a" stop-opacity="0.96"/>
     </linearGradient>
-    <linearGradient id="fm-copper" x1="10" y1="10" x2="38" y2="24" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#f8d8bf"/>
-      <stop offset="55%" stop-color="#dea584"/>
-      <stop offset="100%" stop-color="#c46a34"/>
+    <linearGradient id="fm-facet-left" x1="14" y1="10" x2="32" y2="54" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#22d3ee" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#10b981" stop-opacity="0.04"/>
     </linearGradient>
-    <linearGradient id="fm-copper-deep" x1="10" y1="21" x2="34" y2="38" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#e8b290"/>
-      <stop offset="100%" stop-color="#a65222"/>
+    <linearGradient id="fm-wire-in" x1="4" y1="32" x2="18" y2="32" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#22d3ee"/>
+      <stop offset="100%" stop-color="#10b981"/>
+    </linearGradient>
+    <linearGradient id="fm-wire-top" x1="44" y1="24" x2="60" y2="17" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#10b981"/>
+      <stop offset="100%" stop-color="#34d399"/>
+    </linearGradient>
+    <linearGradient id="fm-wire-bot" x1="44" y1="40" x2="60" y2="47" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#10b981"/>
+      <stop offset="100%" stop-color="#22d3ee"/>
     </linearGradient>
   </defs>
 
-  <rect x="2" y="2" width="44" height="44" rx="12" fill="url(#fm-bg)" stroke="url(#fm-rim)" stroke-width="1.4"/>
+  <!-- Incoming wire signal trace -->
+  <path d="M 7 32 H 16" stroke="url(#fm-wire-in)" stroke-width="3.2" stroke-linecap="round"/>
+  <circle cx="6.5" cy="32" r="3.5" fill="#22d3ee"/>
 
-  <!-- Top forged request bar (incoming wire -> split prism) -->
-  <path d="M 11.4 11.8 H 36.2 C 37.3 11.8 38.0 13.0 37.4 14.0 L 34.4 18.4 H 18.0 L 16.9 20.0 H 10.6 L 10.6 12.6 C 10.6 12.1 11.0 11.8 11.4 11.8 Z"
-        fill="url(#fm-copper)"/>
+  <!-- Outgoing refracted mock signal traces (split prism output) -->
+  <path d="M 45.5 23.5 L 52 17 H 58" stroke="url(#fm-wire-top)" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="58" cy="17" r="3.2" fill="#34d399"/>
 
-  <!-- Middle forged mock-mirror rail & stem -->
-  <path d="M 10.6 22.4 H 28.8 C 29.9 22.4 30.6 23.6 30.0 24.5 L 27.4 28.4 H 17.6 V 35.8 C 17.6 36.7 16.9 37.4 16.0 37.4 H 11.6 C 10.9 37.4 10.6 36.8 10.6 36.1 V 22.4 Z"
-        fill="url(#fm-copper-deep)"/>
+  <path d="M 45.5 40.5 L 52 47 H 58" stroke="url(#fm-wire-bot)" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="58" cy="47" r="3.2" fill="#22d3ee"/>
 
-  <!-- Formal-verification proof checkmark + echo facet -->
-  <path d="M 24.0 32.8 L 28.2 37.0 L 37.8 26.2 L 35.2 23.8 L 28.1 31.8 L 26.3 30.1 Z"
-        fill="#f8d8bf"/>
+  <!-- Central beveled hollow Intercept Prism / Proof Diamond -->
+  <path d="M 32 7 L 50 32 L 32 57 L 14 32 Z" fill="url(#fm-prism-fill)"/>
+  <path d="M 32 7 L 32 57 L 14 32 Z" fill="url(#fm-facet-left)"/>
+  <path d="M 32 7 L 50 32 L 32 57 L 14 32 Z" stroke="url(#fm-prism-stroke)" stroke-width="3.4" stroke-linejoin="round"/>
+
+  <!-- Inner precision bevel line -->
+  <path d="M 32 13.5 L 44.5 32 L 32 50.5 L 19.5 32 Z" stroke="#34d399" stroke-opacity="0.24" stroke-width="1.2" stroke-linejoin="round"/>
+
+  <!-- Verified proof checkmark pulse inside prism -->
+  <path d="M 24 32.5 L 29.6 38.2 L 40.5 25.5" stroke="#34d399" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round"/>
 </svg>

@@ -18,8 +18,14 @@ const GH = 'https://github.com/salamaashoush/ferrimock/blob/main';
 /** Rewrite known relative links to site routes or absolute GitHub URLs. */
 function rewriteRepoLinks(md) {
   return md
-    .replace(/\]\((?:\.\/)?CHANGELOG\.md(#[^)]*)?\)/g, (_, hash = '') => `](/changelog${hash})`)
-    .replace(/\]\((?:\.\/)?UPGRADING\.md(#[^)]*)?\)/g, (_, hash = '') => `](/upgrading${hash})`)
+    .replace(
+      /\]\((?:\.\/)?CHANGELOG\.md(#[^)]*)?\)/g,
+      (_, hash = '') => `](/changelog${hash})`,
+    )
+    .replace(
+      /\]\((?:\.\/)?UPGRADING\.md(#[^)]*)?\)/g,
+      (_, hash = '') => `](/upgrading${hash})`,
+    )
     .replace(/\]\(\.\/([^)]+)\)/g, (_, p) => `](${GH}/${p})`)
     .replace(/\]\((docs\/[^)]+)\)/g, (_, p) => `](${GH}/${p})`);
 }
