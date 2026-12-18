@@ -627,7 +627,7 @@ impl StdioMcpClient {
 
 enum McpTransport {
     Http(HttpMcpClient),
-    Stdio(StdioMcpClient),
+    Stdio(Box<StdioMcpClient>),
 }
 
 impl McpTransport {
@@ -868,7 +868,7 @@ pub async fn check_mcp_server(cfg: &McpCheckConfig) -> CheckReport {
             }
         }
         McpTarget::Stdio { command, args } => match StdioMcpClient::spawn(command, args, timeout) {
-            Ok(s) => McpTransport::Stdio(s),
+            Ok(s) => McpTransport::Stdio(Box::new(s)),
             Err(e) => {
                 findings.push(mcp_finding(
                     "MCP-01",
