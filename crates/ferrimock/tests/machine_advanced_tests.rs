@@ -54,12 +54,12 @@ impl TestServer {
         };
 
         let fallback_matcher = matcher.clone();
-        let app = create_mock_router()
-            .with_state(api_state)
-            .fallback(any(move |req: axum::extract::Request| {
+        let app = create_mock_router().with_state(api_state).fallback(any(
+            move |req: axum::extract::Request| {
                 let m = fallback_matcher.clone();
                 async move { ferrimock::services::serve::handle_request(&m, req).await }
-            }));
+            },
+        ));
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await

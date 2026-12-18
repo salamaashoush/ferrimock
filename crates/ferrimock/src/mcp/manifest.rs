@@ -10,9 +10,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::mcp::protocol::{
-    McpPromptDef, McpResourceDef, McpResourceTemplateDef, McpToolDef,
-};
+use crate::mcp::protocol::{McpPromptDef, McpResourceDef, McpResourceTemplateDef, McpToolDef};
 
 /// Normalized MCP server capability manifest.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

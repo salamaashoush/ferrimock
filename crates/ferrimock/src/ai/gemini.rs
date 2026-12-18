@@ -22,9 +22,7 @@ use crate::ai::{
     should_fire_fault,
 };
 use crate::config::ai::{AiConfig, AiFaultConfig, AiFaultKind, StreamMode};
-use crate::types::{
-    DynamicStreamFn, DynamicStreamOutcome, RequestContext, SseMessage, SseSinkMsg,
-};
+use crate::types::{DynamicStreamFn, DynamicStreamOutcome, RequestContext, SseMessage, SseSinkMsg};
 
 const DEFAULT_GEMINI_MODEL: &str = "gemini-2.5-flash";
 

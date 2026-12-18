@@ -191,7 +191,12 @@ fn parse_with_async_graphql(source: &str) -> crate::Result<ParsedDocument> {
         DocumentOperations::Single(op) => {
             let mut flags = IntrospectionFlags::default();
             let mut visited = FxHashSet::default();
-            walk_selection_set(&op.node.selection_set.node, &fragments, &mut visited, &mut flags);
+            walk_selection_set(
+                &op.node.selection_set.node,
+                &fragments,
+                &mut visited,
+                &mut flags,
+            );
             operations.push(ParsedOperation {
                 name: None,
                 operation_type: map_op_type(op.node.ty),
@@ -613,10 +618,7 @@ mod tests {
         ";
         let doc = ParsedDocument::parse(source).unwrap();
         assert_eq!(doc.operation_name(None), Some("GetUser"));
-        assert_eq!(
-            doc.operation_type(None),
-            Some(GraphQLOperationType::Query)
-        );
+        assert_eq!(doc.operation_type(None), Some(GraphQLOperationType::Query));
         assert!(!doc.is_mutation(None));
     }
 

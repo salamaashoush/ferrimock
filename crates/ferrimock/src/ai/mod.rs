@@ -90,13 +90,13 @@ pub fn build_ai_handler(config: AiResponseConfig) -> DynamicStreamFn {
             let active_fault = cfg
                 .fault
                 .as_ref()
-                .filter(|f| should_fire_fault(f, cfg.cadence.seed.unwrap_or(DEFAULT_CADENCE_SEED), seq))
+                .filter(|f| {
+                    should_fire_fault(f, cfg.cadence.seed.unwrap_or(DEFAULT_CADENCE_SEED), seq)
+                })
                 .cloned();
 
             let outcome = match protocol {
-                AiProtocol::OpenaiChat => {
-                    openai::handle_chat(&cfg, &ctx, seq, active_fault).await
-                }
+                AiProtocol::OpenaiChat => openai::handle_chat(&cfg, &ctx, seq, active_fault).await,
                 AiProtocol::OpenaiResponses => {
                     openai::handle_responses(&cfg, ctx, &store, seq, active_fault).await
                 }

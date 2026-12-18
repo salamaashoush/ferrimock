@@ -163,16 +163,10 @@ fn eval_guard_in_ctx(
 }
 
 /// `machine.state(name, key?) -> string | undefined`
-fn machine_state(
-    ctx: Ctx<'_>,
-    name: String,
-    key: Opt<String>,
-) -> rquickjs::Result<Value<'_>> {
+fn machine_state(ctx: Ctx<'_>, name: String, key: Opt<String>) -> rquickjs::Result<Value<'_>> {
     let key = key.0.unwrap_or_default();
     match resolve_machines(&ctx).state_of(&name, &key) {
-        Some(state) => {
-            Ok(rquickjs::String::from_str(ctx, state.as_str())?.into_value())
-        }
+        Some(state) => Ok(rquickjs::String::from_str(ctx, state.as_str())?.into_value()),
         None => Ok(Value::new_undefined(ctx)),
     }
 }

@@ -1,7 +1,7 @@
 {
   "name": "@ferrimock/playwright",
   "version": "0.11.0",
-  "description": "Playwright adapter for ferrimock -- fixtures that wire the mock engine into page.route()",
+  "description": "Playwright adapter for ferrimock — fixtures and routePage() helpers wiring the Rust HTTP, GraphQL, MCP, AI/LLM, and HAR mock engine into Playwright",
   "type": "module",
   "main": "./dist/index.mjs",
   "module": "./dist/index.mjs",
@@ -30,7 +30,23 @@
       "optional": false
     }
   },
-  "license": "MIT",
+  "license": "MIT OR Apache-2.0",
+  "homepage": "https://salamaashoush.github.io/ferrimock",
+  "bugs": {
+    "url": "https://github.com/salamaashoush/ferrimock/issues"
+  },
+  "keywords": [
+    "ferrimock",
+    "mock",
+    "msw",
+    "playwright",
+    "openapi",
+    "graphql",
+    "mcp",
+    "llm",
+    "formal-verification",
+    "testing"
+  ],
   "engines": {
     "node": ">= 20.0.0"
   },

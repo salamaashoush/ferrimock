@@ -51,12 +51,11 @@ impl Drop for TestHttpServer {
 
 async fn start_http_server(registry: MockRegistry) -> TestHttpServer {
     let matcher = MockMatcher::new(registry);
-    let app = axum::Router::new().fallback(axum::routing::any(
-        move |req: axum::extract::Request| {
+    let app =
+        axum::Router::new().fallback(axum::routing::any(move |req: axum::extract::Request| {
             let matcher = matcher.clone();
             async move { ferrimock::services::serve::handle_request(&matcher, req).await }
-        },
-    ));
+        }));
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
@@ -230,7 +229,9 @@ mocks:
     .await;
     let list_resp = read_ndjson(&mut stdout_lines).await;
     assert_eq!(list_resp["id"], 2);
-    let tools = list_resp["result"]["tools"].as_array().expect("tools array");
+    let tools = list_resp["result"]["tools"]
+        .as_array()
+        .expect("tools array");
     assert_eq!(tools.len(), 1);
     assert_eq!(tools[0]["name"], "deploy_service");
 
@@ -558,9 +559,8 @@ async fn mcp_record_consolidate_and_replay_cleanly() {
         .expect("record initialize");
 
     // 2. Ephemeral `notifications/initialized`, `ping`, `GET`, `DELETE` (must be dropped!)
-    let notif_req = Bytes::from(
-        json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }).to_string(),
-    );
+    let notif_req =
+        Bytes::from(json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }).to_string());
     recorder
         .record(
             &Method::POST,
@@ -576,8 +576,7 @@ async fn mcp_record_consolidate_and_replay_cleanly() {
         .await
         .expect("record notification");
 
-    let ping_req =
-        Bytes::from(json!({ "jsonrpc": "2.0", "id": 2, "method": "ping" }).to_string());
+    let ping_req = Bytes::from(json!({ "jsonrpc": "2.0", "id": 2, "method": "ping" }).to_string());
     let ping_resp = Bytes::from(json!({ "jsonrpc": "2.0", "id": 2, "result": {} }).to_string());
     recorder
         .record(
@@ -800,13 +799,17 @@ async fn mcp_record_consolidate_and_replay_cleanly() {
             )
         })
         .expect("recorded deploy_service mock");
-    assert!(first_tool_mock.sse.is_none(), "SSE frames lifted into response.mcp");
+    assert!(
+        first_tool_mock.sse.is_none(),
+        "SSE frames lifted into response.mcp"
+    );
     let first_resp_headers = first_tool_mock
         .response_config
         .as_ref()
         .and_then(|r| r.headers());
     assert!(
-        first_resp_headers.is_none_or(|h| !h.keys().any(|k| k.eq_ignore_ascii_case("mcp-session-id"))),
+        first_resp_headers
+            .is_none_or(|h| !h.keys().any(|k| k.eq_ignore_ascii_case("mcp-session-id"))),
         "volatile mcp-session-id header must be stripped"
     );
 

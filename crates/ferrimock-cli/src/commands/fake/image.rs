@@ -68,12 +68,7 @@ pub fn generate_fake_image(opts: &Image) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn emit_one(
-    opts: &Image,
-    img: &FakeImageOutput,
-    index: usize,
-    count: usize,
-) -> anyhow::Result<()> {
+fn emit_one(opts: &Image, img: &FakeImageOutput, index: usize, count: usize) -> anyhow::Result<()> {
     if let Some(path) = opts.output.as_deref() {
         let path = output_path(path, index, count);
         if let Some(parent) = std::path::Path::new(&path).parent()

@@ -402,8 +402,8 @@ fn bench_miss_at_scale(c: &mut Criterion) {
                 ),
                 vars: None,
                 streaming: None,
-        times: None,
-        chaos: None,
+                times: None,
+                chaos: None,
             };
             registry.add_mock(mock);
         }

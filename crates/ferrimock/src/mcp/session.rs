@@ -617,7 +617,12 @@ impl McpSessionStore {
 
     /// Look up the effective `inputSchema` for a tool (checking merged catalog).
     #[must_use]
-    pub fn tool_input_schema(&self, host: Option<&str>, path: &str, tool_name: &str) -> Option<Value> {
+    pub fn tool_input_schema(
+        &self,
+        host: Option<&str>,
+        path: &str,
+        tool_name: &str,
+    ) -> Option<Value> {
         self.merged_tools(host, path)
             .into_iter()
             .find(|t| t.name == tool_name)
@@ -672,9 +677,8 @@ impl McpSessionStore {
             contribs.sort_by_key(|(id, _)| *id);
             for (_, contrib) in contribs {
                 for tmpl in contrib.resource_templates {
-                    if let Some(existing) = out
-                        .iter_mut()
-                        .find(|t| t.uri_template == tmpl.uri_template)
+                    if let Some(existing) =
+                        out.iter_mut().find(|t| t.uri_template == tmpl.uri_template)
                     {
                         if tmpl.description.is_some() {
                             existing.description = tmpl.description;

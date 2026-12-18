@@ -495,7 +495,11 @@ mocks:
         };
         let state = ProxyState::new(config, None).unwrap();
 
-        assert!(should_mitm(&state, "api.example.com", "api.example.com:443"));
+        assert!(should_mitm(
+            &state,
+            "api.example.com",
+            "api.example.com:443"
+        ));
         assert!(!should_mitm(
             &state,
             "bank.example.com",
@@ -520,6 +524,10 @@ mocks:
             ..ProxyConfig::default()
         };
         let state = ProxyState::new(config, None).unwrap();
-        assert!(!should_mitm(&state, "api.example.com", "api.example.com:443"));
+        assert!(!should_mitm(
+            &state,
+            "api.example.com",
+            "api.example.com:443"
+        ));
     }
 }

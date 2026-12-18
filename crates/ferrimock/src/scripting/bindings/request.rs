@@ -459,11 +459,8 @@ impl AiRequestInfo {
                 .as_deref()
                 .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
         });
-        let info = crate::ai::request::AiRequestInfo::extract(
-            &inner.path,
-            query_str,
-            parsed.as_ref(),
-        );
+        let info =
+            crate::ai::request::AiRequestInfo::extract(&inner.path, query_str, parsed.as_ref());
         Self {
             inner: Rc::new(inner),
             info,

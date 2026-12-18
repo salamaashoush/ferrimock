@@ -10,7 +10,6 @@
 pub mod check;
 
 pub use crate::commands::consolidate::{ConsolidateArgs, consolidate_mocks};
-pub use ferrimock::profile::{DeclarativeProfile, PlaceholderRule};
 pub use crate::commands::convert::{ConvertHarOptions, convert_har, format_for};
 pub use crate::commands::export::export_to_har;
 pub use crate::commands::format::format_mocks;
@@ -21,6 +20,7 @@ pub use crate::commands::serve::{MockServerConfig, serve_mock_server};
 pub use crate::commands::show::show_mock;
 pub use crate::commands::test::{TestMockParams, test_mock_match};
 pub use crate::commands::validate::validate_mocks;
+pub use ferrimock::profile::{DeclarativeProfile, PlaceholderRule};
 
 /// What `mock create` needs to write one mock.
 ///
@@ -549,9 +549,12 @@ mod tests {
                 }
             ]
         });
-        tokio::fs::write(&input, serde_json::to_string_pretty(&collection).expect("json"))
-            .await
-            .expect("write input");
+        tokio::fs::write(
+            &input,
+            serde_json::to_string_pretty(&collection).expect("json"),
+        )
+        .await
+        .expect("write input");
 
         let profile = super::DeclarativeProfile::from_str_auto(
             r#"
@@ -584,7 +587,10 @@ redact_fields: ["secret_key"]
         assert!(written.contains("/v2/orders/{order_id}"), "got:\n{written}");
         assert!(written.contains("uuid()"), "got:\n{written}");
         assert!(!written.contains("k1"), "secret leaked:\n{written}");
-        assert!(written.contains("[REDACTED]"), "missing redaction:\n{written}");
+        assert!(
+            written.contains("[REDACTED]"),
+            "missing redaction:\n{written}"
+        );
     }
 
     #[tokio::test]

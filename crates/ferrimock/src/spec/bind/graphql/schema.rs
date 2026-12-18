@@ -802,13 +802,10 @@ fn classify_subscription_field(
 ) -> SubscriptionPlan {
     let filter = SubscriptionFilter::from_field_name(&field_def.name);
     let named = field_def.field_type.name();
-    let returns_scalar = parsed
-        .types
-        .get(named)
-        .map_or(
-            matches!(named, "ID" | "String" | "Int" | "Float" | "Boolean"),
-            |def| def.kind == TypeKind::Scalar,
-        );
+    let returns_scalar = parsed.types.get(named).map_or(
+        matches!(named, "ID" | "String" | "Int" | "Float" | "Boolean"),
+        |def| def.kind == TypeKind::Scalar,
+    );
 
     let (primary_entity, targets) = subscription_targets(field_def, parsed, graph, facts);
     let key_arg = find_subscription_key_arg(field_def, primary_entity.as_deref(), graph);
@@ -861,9 +858,7 @@ fn subscription_targets(
 
     // Fallback for scalar return types (e.g. `userDeleted: ID!`): infer entity from field name.
     let lower = field_def.name.to_ascii_lowercase();
-    let stripped = lower
-        .strip_prefix("on")
-        .unwrap_or(&lower);
+    let stripped = lower.strip_prefix("on").unwrap_or(&lower);
     let stem = [
         "created", "added", "updated", "changed", "deleted", "removed", "events", "event",
     ]
@@ -874,9 +869,10 @@ fn subscription_targets(
 
     if !stem.is_empty() {
         let singular = stem.strip_suffix('s').unwrap_or(stem);
-        if let Some(entity) = graph.entities().find(|e| {
-            e.name.eq_ignore_ascii_case(stem) || e.name.eq_ignore_ascii_case(singular)
-        }) {
+        if let Some(entity) = graph
+            .entities()
+            .find(|e| e.name.eq_ignore_ascii_case(stem) || e.name.eq_ignore_ascii_case(singular))
+        {
             return (Some(entity.name.clone()), vec![entity.name.clone()]);
         }
     }

@@ -19,9 +19,7 @@ use crate::ai::{
     resolve_usage, should_fire_fault,
 };
 use crate::config::ai::{AiConfig, AiFaultConfig, AiFaultKind, StreamMode};
-use crate::types::{
-    DynamicStreamFn, DynamicStreamOutcome, RequestContext, SseMessage, SseSinkMsg,
-};
+use crate::types::{DynamicStreamFn, DynamicStreamOutcome, RequestContext, SseMessage, SseSinkMsg};
 
 const DEFAULT_OPENAI_MODEL: &str = "gpt-4o";
 const DEFAULT_CREATED_TS: u64 = 1_740_000_000;
@@ -91,7 +89,9 @@ fn openai_headers(config: &AiConfig, req_seq: u64) -> FxHashMap<String, String> 
     headers.insert("x-request-id".to_string(), request_id);
     headers.insert(
         "x-ratelimit-limit-requests".to_string(),
-        rl.and_then(|r| r.limit_requests).unwrap_or(5000).to_string(),
+        rl.and_then(|r| r.limit_requests)
+            .unwrap_or(5000)
+            .to_string(),
     );
     headers.insert(
         "x-ratelimit-remaining-requests".to_string(),
@@ -160,10 +160,7 @@ fn upfront_fault_response(
         .status
         .and_then(|s| StatusCode::from_u16(s).ok())
         .unwrap_or(default_status);
-    let err_type = fault
-        .error_type
-        .as_deref()
-        .unwrap_or(default_type);
+    let err_type = fault.error_type.as_deref().unwrap_or(default_type);
     let code = fault.code.as_deref().unwrap_or(default_code);
     let message = fault
         .message
@@ -595,10 +592,10 @@ async fn emit_chat_mid_stream_fault(
         let _ = tx.send(SseSinkMsg::Error);
         return;
     }
-    let message = fault
-        .message
-        .as_deref()
-        .map_or_else(|| "Mid-stream server error".to_string(), |m| render_template_str(m, ctx));
+    let message = fault.message.as_deref().map_or_else(
+        || "Mid-stream server error".to_string(),
+        |m| render_template_str(m, ctx),
+    );
     let err_type = fault.error_type.as_deref().unwrap_or("server_error");
     let code = fault.code.as_deref().unwrap_or("stream_error");
     let payload = json!({

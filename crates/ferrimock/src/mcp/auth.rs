@@ -93,7 +93,11 @@ pub fn check_bearer_auth(
         "error": "invalid_token",
         "error_description": "A valid OAuth 2.1 Bearer token is required to access this MCP resource.",
     });
-    Some(build_json_response(StatusCode::UNAUTHORIZED, headers, &body))
+    Some(build_json_response(
+        StatusCode::UNAUTHORIZED,
+        headers,
+        &body,
+    ))
 }
 
 /// Build the companion OAuth 2.1 RFC 9728 Protected Resource Metadata mock

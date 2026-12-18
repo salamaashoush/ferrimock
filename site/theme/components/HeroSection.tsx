@@ -117,11 +117,6 @@ html.rp-dark .fm-hero-aurora {
   flex-shrink: 0;
 }
 
-.fm-live-ver {
-  color: var(--fm-accent, #10b981);
-  font-weight: 700;
-}
-
 .fm-hero-display {
   font-family: var(--fm-font-display, 'Outfit', 'Inter', system-ui, sans-serif);
   font-size: clamp(2.6rem, 5.2vw, 4.35rem);
@@ -1164,8 +1159,6 @@ export function HeroSection() {
         <div className="fm-hero-editorial">
           <Link href="/verify/overview" className="fm-live-pill">
             <span className="fm-live-dot" aria-hidden="true" />
-            <span className="fm-live-ver">v0.11.0</span>
-            <span aria-hidden="true">·</span>
             <span>Pure-Rust Engine + Zero-Z3 Verifier</span>
             <span aria-hidden="true">→</span>
           </Link>

@@ -69,7 +69,11 @@ async fn start_reverse_proxy(
 
 /// Start a dedicated local HTTP upstream emitting 4 structured SSE events
 /// (`event`, `id`, `data`) with small inter-event delays.
-async fn start_sse4_upstream() -> (SocketAddr, Arc<AtomicUsize>, tokio::sync::oneshot::Sender<()>) {
+async fn start_sse4_upstream() -> (
+    SocketAddr,
+    Arc<AtomicUsize>,
+    tokio::sync::oneshot::Sender<()>,
+) {
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
         .await
         .unwrap();
@@ -102,7 +106,11 @@ async fn start_sse4_upstream() -> (SocketAddr, Arc<AtomicUsize>, tokio::sync::on
                             ];
                             for (ev, id, data) in events {
                                 let payload = format!("event: {ev}\nid: {id}\ndata: {data}\n\n");
-                                if tx.send(Ok(Frame::data(Bytes::from(payload)))).await.is_err() {
+                                if tx
+                                    .send(Ok(Frame::data(Bytes::from(payload))))
+                                    .await
+                                    .is_err()
+                                {
                                     return;
                                 }
                                 tokio::time::sleep(Duration::from_millis(20)).await;
@@ -415,7 +423,8 @@ mocks:
 #[tokio::test]
 async fn proxy_records_four_sse_events_to_yaml_and_replays_intact_on_fresh_mock_server() {
     let (sse_addr, sse_hits, _shutdown) = start_sse4_upstream().await;
-    let proxy = start_reverse_proxy(&format!("http://{sse_addr}"), None, VcrMode::Passthrough).await;
+    let proxy =
+        start_reverse_proxy(&format!("http://{sse_addr}"), None, VcrMode::Passthrough).await;
 
     let record_dir = tempfile::tempdir().unwrap();
     proxy
@@ -512,7 +521,8 @@ async fn proxy_records_four_sse_events_to_yaml_and_replays_intact_on_fresh_mock_
 #[tokio::test]
 async fn proxy_records_sse_to_har_with_raw_text_and_sse_events() {
     let (sse_addr, _hits, _shutdown) = start_sse4_upstream().await;
-    let proxy = start_reverse_proxy(&format!("http://{sse_addr}"), None, VcrMode::Passthrough).await;
+    let proxy =
+        start_reverse_proxy(&format!("http://{sse_addr}"), None, VcrMode::Passthrough).await;
 
     let record_dir = tempfile::tempdir().unwrap();
     proxy
@@ -541,7 +551,10 @@ async fn proxy_records_sse_to_har_with_raw_text_and_sse_events() {
         serde_json::from_str(&std::fs::read_to_string(&har_path).unwrap()).unwrap();
 
     let entry = &har_json["log"]["entries"][0];
-    assert_eq!(entry["response"]["content"]["mimeType"], "text/event-stream");
+    assert_eq!(
+        entry["response"]["content"]["mimeType"],
+        "text/event-stream"
+    );
     let raw_text = entry["response"]["content"]["text"].as_str().unwrap();
     assert!(raw_text.contains("event: start"));
     assert!(raw_text.contains("id: evt-4"));
@@ -557,7 +570,8 @@ async fn proxy_records_sse_to_har_with_raw_text_and_sse_events() {
 #[tokio::test]
 async fn proxy_sse_recording_commits_on_early_client_disconnect() {
     let (sse_addr, _hits, _shutdown) = start_sse4_upstream().await;
-    let proxy = start_reverse_proxy(&format!("http://{sse_addr}"), None, VcrMode::Passthrough).await;
+    let proxy =
+        start_reverse_proxy(&format!("http://{sse_addr}"), None, VcrMode::Passthrough).await;
 
     let record_dir = tempfile::tempdir().unwrap();
     proxy
@@ -758,7 +772,10 @@ mocks:
             .starts_with("text/event-stream")
     );
     let chat_stream = chat_resp.text().await.unwrap();
-    assert!(chat_stream.contains("MITM"), "missing token 1: {chat_stream}");
+    assert!(
+        chat_stream.contains("MITM"),
+        "missing token 1: {chat_stream}"
+    );
     assert!(
         chat_stream.contains("streaming"),
         "missing token 2: {chat_stream}"
@@ -767,7 +784,10 @@ mocks:
         chat_stream.contains("works!"),
         "missing token 3: {chat_stream}"
     );
-    assert!(chat_stream.contains("[DONE]"), "missing [DONE]: {chat_stream}");
+    assert!(
+        chat_stream.contains("[DONE]"),
+        "missing [DONE]: {chat_stream}"
+    );
 }
 
 #[tokio::test]

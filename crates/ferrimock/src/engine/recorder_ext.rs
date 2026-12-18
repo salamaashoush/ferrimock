@@ -85,13 +85,10 @@ impl MockRecorderConsolidationExt for MockRecorder {
             reset_persistence: false,
             ..FidelityOptions::default()
         };
-        let (consolidated, report) = Box::pin(consolidator.consolidate_verified(
-            &interactions,
-            original,
-            &fidelity_options,
-        ))
-        .await
-        .map_err(|e| crate::mp_err!("Failed to consolidate recording: {e}"))?;
+        let (consolidated, report) =
+            Box::pin(consolidator.consolidate_verified(&interactions, original, &fidelity_options))
+                .await
+                .map_err(|e| crate::mp_err!("Failed to consolidate recording: {e}"))?;
 
         // Backup original file if requested
         if keep_original {

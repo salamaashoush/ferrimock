@@ -368,7 +368,11 @@ impl RegAst {
         if s.is_empty() {
             return Self::Epsilon;
         }
-        Self::Concat(s.bytes().map(|b| Self::CharSet(ByteSet::single(b))).collect())
+        Self::Concat(
+            s.bytes()
+                .map(|b| Self::CharSet(ByteSet::single(b)))
+                .collect(),
+        )
     }
 
     /// Case-insensitive ASCII literal string AST.
@@ -397,7 +401,10 @@ impl RegAst {
         let cont = Self::CharSet(ByteSet::range(0x80, 0xBF));
         Self::Alt(vec![
             Self::CharSet(ByteSet::range(0x00, 0x7F)),
-            Self::Concat(vec![Self::CharSet(ByteSet::range(0xC2, 0xDF)), cont.clone()]),
+            Self::Concat(vec![
+                Self::CharSet(ByteSet::range(0xC2, 0xDF)),
+                cont.clone(),
+            ]),
             Self::Concat(vec![
                 Self::CharSet(ByteSet::single(0xE0)),
                 Self::CharSet(ByteSet::range(0xA0, 0xBF)),
@@ -491,9 +498,12 @@ impl RegAst {
             Self::Concat(parts) => {
                 Self::Concat(parts.iter().map(Self::preimage_ascii_lowercase).collect())
             }
-            Self::Alt(branches) => {
-                Self::Alt(branches.iter().map(Self::preimage_ascii_lowercase).collect())
-            }
+            Self::Alt(branches) => Self::Alt(
+                branches
+                    .iter()
+                    .map(Self::preimage_ascii_lowercase)
+                    .collect(),
+            ),
             Self::Repeat { inner, min, max } => Self::Repeat {
                 inner: Box::new(inner.preimage_ascii_lowercase()),
                 min: *min,
@@ -616,10 +626,7 @@ fn lower_hir_unanchored(hir: &Hir) -> Result<RegAst, UncheckedReason> {
                 AnchorKind::LineCRLF => {
                     seq.push(RegAst::Alt(vec![
                         RegAst::Epsilon,
-                        RegAst::Concat(vec![
-                            RegAst::any_utf8_star(),
-                            RegAst::literal("\r\n"),
-                        ]),
+                        RegAst::Concat(vec![RegAst::any_utf8_star(), RegAst::literal("\r\n")]),
                         RegAst::Concat(vec![
                             RegAst::any_utf8_star(),
                             RegAst::CharSet(ByteSet::single(b'\n')),
@@ -653,10 +660,7 @@ fn lower_hir_unanchored(hir: &Hir) -> Result<RegAst, UncheckedReason> {
                 AnchorKind::LineCRLF => {
                     seq.push(RegAst::Alt(vec![
                         RegAst::Epsilon,
-                        RegAst::Concat(vec![
-                            RegAst::literal("\r\n"),
-                            RegAst::any_utf8_star(),
-                        ]),
+                        RegAst::Concat(vec![RegAst::literal("\r\n"), RegAst::any_utf8_star()]),
                         RegAst::Concat(vec![
                             RegAst::CharSet(ByteSet::single(b'\n')),
                             RegAst::any_utf8_star(),
@@ -1000,9 +1004,7 @@ fn parse_glob_class(chars: &[char], start: usize) -> Result<(RegAst, usize), Unc
         }
         first = false;
         let (lo_ch, after_lo) = read_glob_class_char(chars, i)?;
-        if chars.get(after_lo) == Some(&'-')
-            && chars.get(after_lo + 1).is_some_and(|&c| c != ']')
-        {
+        if chars.get(after_lo) == Some(&'-') && chars.get(after_lo + 1).is_some_and(|&c| c != ']') {
             let (hi_ch, after_hi) = read_glob_class_char(chars, after_lo + 1)?;
             if lo_ch > hi_ch {
                 return Err(UncheckedReason::UnsupportedRegexFeature(
@@ -1070,10 +1072,7 @@ impl ResolvedAst {
     }
 }
 
-fn resolve_boolean_nodes(
-    ast: &RegAst,
-    max_states: usize,
-) -> Result<ResolvedAst, UncheckedReason> {
+fn resolve_boolean_nodes(ast: &RegAst, max_states: usize) -> Result<ResolvedAst, UncheckedReason> {
     match ast {
         RegAst::Empty => Ok(ResolvedAst::Empty),
         RegAst::Epsilon => Ok(ResolvedAst::Epsilon),
@@ -1097,11 +1096,9 @@ fn resolve_boolean_nodes(
             min: *min,
             max: *max,
         }),
-        RegAst::Inter(_, _) | RegAst::Compl(_) | RegAst::Diff(_, _) => {
-            Ok(ResolvedAst::Compiled(Box::new(Sfa::compile(
-                ast, max_states,
-            )?)))
-        }
+        RegAst::Inter(_, _) | RegAst::Compl(_) | RegAst::Diff(_, _) => Ok(ResolvedAst::Compiled(
+            Box::new(Sfa::compile(ast, max_states)?),
+        )),
     }
 }
 
@@ -1495,7 +1492,8 @@ impl Sfa {
                 resolved.collect_predicates(&mut preds);
                 let partition = MintermPartition::from_predicates(&preds);
                 let mut nfa = Nfa::new();
-                let (nfa_start, nfa_accept) = nfa.build_resolved(&resolved, &partition, max_states)?;
+                let (nfa_start, nfa_accept) =
+                    nfa.build_resolved(&resolved, &partition, max_states)?;
                 Self::determinize(&nfa, nfa_start, nfa_accept, partition, max_states)
             }
         }
@@ -2425,7 +2423,9 @@ impl OptionSfa {
     pub fn intersect(&self, other: &Self, max_states: usize) -> Result<Self, UncheckedReason> {
         Ok(Self {
             allows_absent: self.allows_absent && other.allows_absent,
-            present_lang: self.present_lang.intersect(&other.present_lang, max_states)?,
+            present_lang: self
+                .present_lang
+                .intersect(&other.present_lang, max_states)?,
         })
     }
 
@@ -2471,9 +2471,7 @@ impl OptionSfa {
         // Avoid control bytes and HTTP header-invalid chars (`\r`, `\n`) when possible.
         let mut avoid = ByteSet::range(0x00, 0x1F);
         avoid.insert(0x7F);
-        self.present_lang
-            .shortest_witness_avoiding(avoid)
-            .map(Some)
+        self.present_lang.shortest_witness_avoiding(avoid).map(Some)
     }
 
     /// Synthesize a concrete witness preferring a present value over absence.

@@ -12,6 +12,11 @@
 use ferrimock::engine::types::ResponseGeneratorExt;
 use ferrimock::engine::{MockMatcher, MockRegistry};
 
+/// Both tests below exercise the process-wide `get_global_machines()` store
+/// via `MockRegistry::new()` + direct `generate_dynamic()`, so serialize them
+/// when `cargo test` runs tests in the same process concurrently.
+static GLOBAL_MACHINE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 const COLLECTION: &str = r#"
 machines:
   order:
@@ -82,6 +87,7 @@ async fn served(matcher: &MockMatcher, method: &str, path: &str) -> (u16, String
 /// refused rather than quietly allowed.
 #[tokio::test]
 async fn a_machine_declared_in_yaml_drives_routes_without_a_schema() {
+    let _guard = GLOBAL_MACHINE_LOCK.lock().await;
     let dir = std::env::temp_dir().join("ferrimock-machine-tests");
     std::fs::create_dir_all(&dir).expect("a temp dir");
     std::fs::write(dir.join("machines.yaml"), COLLECTION).expect("writes");
@@ -187,6 +193,7 @@ mocks:
 /// to be identical, including that a read never moves anything.
 #[tokio::test]
 async fn the_declarative_binding_says_what_the_template_calls_say() {
+    let _guard = GLOBAL_MACHINE_LOCK.lock().await;
     let dir = std::env::temp_dir().join("ferrimock-machine-sugar");
     std::fs::create_dir_all(&dir).expect("a temp dir");
     std::fs::write(dir.join("gate.yaml"), SUGARED).expect("writes");

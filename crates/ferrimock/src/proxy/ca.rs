@@ -92,9 +92,10 @@ impl MitmCa {
                 crate::mp_err!("failed to read MITM CA key {}: {e}", key_path.display())
             })?;
 
-            let ca_cert_der = CertificateDer::from_pem_slice(ca_cert_pem.as_bytes()).map_err(
-                |e| crate::mp_err!("failed to parse MITM CA cert {}: {e}", cert_path.display()),
-            )?;
+            let ca_cert_der =
+                CertificateDer::from_pem_slice(ca_cert_pem.as_bytes()).map_err(|e| {
+                    crate::mp_err!("failed to parse MITM CA cert {}: {e}", cert_path.display())
+                })?;
             let key_pair = KeyPair::from_pem(&key_pem).map_err(|e| {
                 crate::mp_err!("failed to parse MITM CA key {}: {e}", key_path.display())
             })?;
@@ -158,7 +159,9 @@ impl MitmCa {
     pub fn cert_for_host(&self, host: &str) -> crate::Result<Arc<rustls::ServerConfig>> {
         let normalized = normalize_cert_host(host);
         if normalized.is_empty() {
-            return Err(crate::mp_err!("cannot mint MITM certificate for empty host"));
+            return Err(crate::mp_err!(
+                "cannot mint MITM certificate for empty host"
+            ));
         }
 
         let cached = self.leaf_cache.lock().get(&normalized).map(Arc::clone);
@@ -288,7 +291,10 @@ mod tests {
         let a1 = ca.cert_for_host("api.example.com").unwrap();
         let a2 = ca.cert_for_host("API.EXAMPLE.COM:443").unwrap();
         assert!(Arc::ptr_eq(&a1, &a2), "leaf config should be LRU cached");
-        assert_eq!(a1.alpn_protocols, vec![b"h2".to_vec(), b"http/1.1".to_vec()]);
+        assert_eq!(
+            a1.alpn_protocols,
+            vec![b"h2".to_vec(), b"http/1.1".to_vec()]
+        );
 
         let ip4 = ca.cert_for_host("127.0.0.1:8443").unwrap();
         let ip6 = ca.cert_for_host("[::1]:8443").unwrap();

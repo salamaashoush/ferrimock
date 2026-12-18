@@ -333,11 +333,7 @@ pub struct PlaceholderRule {
     #[serde(alias = "placeholder_name")]
     pub placeholder_name: String,
     /// Optional regex that the segment must match to be classified by this rule.
-    #[serde(
-        default,
-        alias = "id_pattern",
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(default, alias = "id_pattern", skip_serializing_if = "Option::is_none")]
     pub id_pattern: Option<String>,
 }
 
@@ -372,10 +368,7 @@ pub struct DeclarativeProfile {
     #[serde(alias = "redact_fields")]
     pub redact_fields: Vec<String>,
     /// Replacement value emitted for redacted fields (defaults to `"[REDACTED]"`).
-    #[serde(
-        alias = "redact_replacement",
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(alias = "redact_replacement", skip_serializing_if = "Option::is_none")]
     pub redact_replacement: Option<String>,
 }
 
@@ -637,11 +630,15 @@ fn parse_field_type_override(name: &str) -> Option<FieldTypeOverride> {
             spelling: BooleanSpelling::TrueFalse,
         },
         "numeric_string_id" | "numeric_id" => FieldType::NumericStringId,
-        "number" | "integer" | "int" | "random_number" => {
-            FieldType::RandomNumber { min: None, max: None }
-        }
+        "number" | "integer" | "int" | "random_number" => FieldType::RandomNumber {
+            min: None,
+            max: None,
+        },
         "sequential_number" | "sequence" => FieldType::SequentialNumber { start: 1, step: 1 },
-        "float" | "decimal" | "random_float" => FieldType::RandomFloat { min: None, max: None },
+        "float" | "decimal" | "random_float" => FieldType::RandomFloat {
+            min: None,
+            max: None,
+        },
         "timestamp" | "datetime" | "rfc3339" => FieldType::Timestamp {
             format: TimestampFormat::Rfc3339Utc,
         },

@@ -16,8 +16,8 @@ use crate::core::world::algebra::{Mutation, Page, Selection};
 use crate::core::world::model::{
     Cardinality, Carrier, EntityKey, EntityType, KeySource, ScalarKind, ValueSpec,
 };
-use crate::core::world::store::{ConditionalWrite, EntityStore, Record, Written};
 use crate::core::world::store::values::{self, ValueSeed, generate};
+use crate::core::world::store::{ConditionalWrite, EntityStore, Record, Written};
 use crate::core::{EntityQuery, World};
 use crate::spec::bind::plan::RootPlan;
 use crate::spec::validate::{
@@ -506,10 +506,9 @@ impl BoundOperation {
                     Ok(ConditionalWrite::Applied(Written::Updated(record))) => {
                         self.ok(&self.wrap_one(entity, JsonValue::Object(record.fields)))
                     }
-                    Ok(_) => self.failure(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "unexpected write result",
-                    ),
+                    Ok(_) => {
+                        self.failure(StatusCode::INTERNAL_SERVER_ERROR, "unexpected write result")
+                    }
                     // A write the world's own state refuses is a conflict, not
                     // a missing record: the record is right there, and what it
                     // holds is the reason the write cannot land.
@@ -543,9 +542,12 @@ impl BoundOperation {
                     |existing| {
                         if let Some(named) = if_match {
                             let held = existing.entity.clone();
-                            let representation = self.wrap_payload(
-                                self.expand_with(&store, &held, existing.clone(), 0),
-                            );
+                            let representation = self.wrap_payload(self.expand_with(
+                                &store,
+                                &held,
+                                existing.clone(),
+                                0,
+                            ));
                             if !super::protocol::matches_tag(
                                 named,
                                 &super::protocol::etag_of(&representation),

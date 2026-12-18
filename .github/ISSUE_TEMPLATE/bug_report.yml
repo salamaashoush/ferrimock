@@ -1,0 +1,73 @@
+name: Bug Report
+description: Report a bug or unexpected behavior in Ferrimock
+title: "[bug]: "
+labels: ["bug", "triage"]
+body:
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      description: Which part of Ferrimock is affected?
+      options:
+        - Engine / Routing
+        - MCP / AI
+        - Formal Verification (ferrimock check)
+        - CLI / Proxy / HAR
+        - Node/Bun (@ferrimock/core)
+        - Playwright (@ferrimock/playwright)
+        - Docs / Website
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: Ferrimock version
+      description: Output of `ferrimock --version` or the crate / npm package version.
+      placeholder: "e.g. 0.11.0"
+    validations:
+      required: true
+
+  - type: input
+    id: environment
+    attributes:
+      label: OS & Runtime
+      description: Operating system, architecture, and Rust / Node / Bun version.
+      placeholder: "e.g. macOS 15 arm64, Bun 1.3.14, rustc 1.99"
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: Expected vs. Actual Behavior
+      description: Concisely describe what you expected to happen and what actually happened.
+      placeholder: |
+        Expected: ...
+        Actual: ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Minimal Reproduction
+      description: Provide a minimal YAML mock, HAR snippet, CLI invocation, or Rust/TypeScript test that reproduces the issue.
+      placeholder: |
+        ```yaml
+        mocks:
+          - id: example
+            match: "GET /api/example"
+            response: { status: 200, body: "ok" }
+        ```
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant Logs / Diagnostics
+      description: Paste any error output, stack traces, or `ferrimock check` diagnostics (redact secrets before posting).
+      render: shell
+    validations:
+      required: false

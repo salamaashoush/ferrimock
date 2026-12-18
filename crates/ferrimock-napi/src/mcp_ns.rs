@@ -157,12 +157,7 @@ fn build_mcp_handler(
     let bridge = js_to_handler_bridge(handler_fn, HandlerKind::Mcp)?;
     let mut mock_def = handler::http::post("*", bridge.handler_fn.clone());
     // Preserve `handler:` prefix for `reset_handlers()` compatibility unless user supplied `id`.
-    let suffix = mock_def
-        .id
-        .rsplit(':')
-        .next()
-        .unwrap_or("0")
-        .to_string();
+    let suffix = mock_def.id.rsplit(':').next().unwrap_or("0").to_string();
     mock_def.id = format!("handler:{id_prefix}:{suffix}").into();
     mock_def.request.mcp_matcher = Some(matcher);
 
@@ -189,7 +184,10 @@ pub fn tool(
     let (pat, display) = match as_regexp(env, &name)? {
         Some((source, flags)) => {
             let regex = compile_js_regex(&source, &flags)?;
-            (McpPattern::Regex(regex), format!("mcp tool /{source}/{flags}"))
+            (
+                McpPattern::Regex(regex),
+                format!("mcp tool /{source}/{flags}"),
+            )
         }
         None => {
             #[allow(unsafe_code)]
@@ -248,7 +246,10 @@ pub fn prompt(
     let (pat, display) = match as_regexp(env, &name)? {
         Some((source, flags)) => {
             let regex = compile_js_regex(&source, &flags)?;
-            (McpPattern::Regex(regex), format!("mcp prompt /{source}/{flags}"))
+            (
+                McpPattern::Regex(regex),
+                format!("mcp prompt /{source}/{flags}"),
+            )
         }
         None => {
             #[allow(unsafe_code)]
@@ -309,7 +310,14 @@ pub fn method(
             (matcher, format!("mcp method {m_str}"))
         }
     };
-    build_mcp_handler(matcher, handler_fn, options, endpoint, "MCP_METHOD", display)
+    build_mcp_handler(
+        matcher,
+        handler_fn,
+        options,
+        endpoint,
+        "MCP_METHOD",
+        display,
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -347,10 +355,7 @@ fn build_catalog_contribution(mock_def: &MockDefinition) -> Option<McpCatalogCon
     }
 
     if let Some(res_pat) = matcher.resource.as_ref() {
-        let display_name = meta
-            .name
-            .clone()
-            .unwrap_or_else(|| mock_def.id.to_string());
+        let display_name = meta.name.clone().unwrap_or_else(|| mock_def.id.to_string());
         if let Some(uri) = res_pat.as_exact() {
             contrib.resources.push(McpResourceDef {
                 uri: uri.to_string(),
@@ -440,7 +445,8 @@ pub(crate) fn register_mcp_catalog_and_lifecycle(
         return;
     }
 
-    let policy_guard = Arc::new(sessions.register_policy(endpoint_key.clone(), McpEndpointPolicy::default()));
+    let policy_guard =
+        Arc::new(sessions.register_policy(endpoint_key.clone(), McpEndpointPolicy::default()));
     let dispatcher = McpDispatcher::new(Arc::clone(sessions), mcp_path.clone());
     let lifecycle_handler = build_lifecycle_handler(dispatcher, policy_guard);
 

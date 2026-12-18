@@ -21,7 +21,9 @@
 //! ```
 
 use crate::ai::request::AiRequestInfo;
-use crate::config::ai::{AiFaultConfig, AiProtocol, AiResponseConfig, AiToolCallConfig, StreamMode};
+use crate::config::ai::{
+    AiFaultConfig, AiProtocol, AiResponseConfig, AiToolCallConfig, StreamMode,
+};
 use crate::config::mcp::{McpResponseConfig, McpRpcErrorConfig};
 use crate::types::{
     AiMatcher, BodySource, DynamicResponse, DynamicStreamFn, DynamicStreamOutcome, HandlerFn,
@@ -415,10 +417,7 @@ pub fn render_mcp_config_rpc(
             Value::Object(res)
         }
         _ => {
-            let tool_name = params
-                .get("name")
-                .and_then(Value::as_str)
-                .unwrap_or("tool");
+            let tool_name = params.get("name").and_then(Value::as_str).unwrap_or("tool");
             let content = if let Some(ref blocks) = resp.content {
                 blocks.clone()
             } else if let Some(ref text) = resp.text {
@@ -509,7 +508,11 @@ impl McpResponse {
 
     /// JSON-RPC 2.0 protocol error (`error: { code, message, data? }`).
     #[must_use]
-    pub fn rpc_error(code: i64, message: impl Into<String>, data: Option<Value>) -> DynamicResponse {
+    pub fn rpc_error(
+        code: i64,
+        message: impl Into<String>,
+        data: Option<Value>,
+    ) -> DynamicResponse {
         Self::from_config(&McpResponseConfig {
             error: Some(McpRpcErrorConfig {
                 code,
@@ -594,7 +597,11 @@ pub mod mcp {
         }
 
         /// Create a scoped `tools/call` handler matching a tool name regex.
-        pub fn tool_regex(&self, pattern: regex::Regex, handler: impl IntoHandlerFn) -> MockDefinition {
+        pub fn tool_regex(
+            &self,
+            pattern: regex::Regex,
+            handler: impl IntoHandlerFn,
+        ) -> MockDefinition {
             let mut mock = tool_regex(pattern, handler);
             apply_endpoint_scope(&mut mock, &self.endpoint);
             mock
@@ -632,7 +639,8 @@ pub mod mcp {
 
     /// Create an MCP `tools/call` handler for an exact tool name (or glob/regex pattern).
     pub fn tool(name: &str, handler: impl IntoHandlerFn) -> MockDefinition {
-        let pat = McpPattern::parse(name, false).unwrap_or_else(|_| McpPattern::Exact(name.to_string()));
+        let pat =
+            McpPattern::parse(name, false).unwrap_or_else(|_| McpPattern::Exact(name.to_string()));
         build_mcp_mock(
             McpMatcher {
                 tool: Some(pat),
@@ -658,7 +666,8 @@ pub mod mcp {
     /// Create an MCP `resources/read` handler for a literal URI or RFC 6570 URI template
     /// (e.g. `"logs://service/{name}"`). Captures are available in `ctx.captures`.
     pub fn resource(uri: &str, handler: impl IntoHandlerFn) -> MockDefinition {
-        let pat = McpPattern::parse(uri, true).unwrap_or_else(|_| McpPattern::Exact(uri.to_string()));
+        let pat =
+            McpPattern::parse(uri, true).unwrap_or_else(|_| McpPattern::Exact(uri.to_string()));
         build_mcp_mock(
             McpMatcher {
                 resource: Some(pat),
@@ -671,7 +680,8 @@ pub mod mcp {
 
     /// Create an MCP `prompts/get` handler for a prompt name (or glob/regex pattern).
     pub fn prompt(name: &str, handler: impl IntoHandlerFn) -> MockDefinition {
-        let pat = McpPattern::parse(name, false).unwrap_or_else(|_| McpPattern::Exact(name.to_string()));
+        let pat =
+            McpPattern::parse(name, false).unwrap_or_else(|_| McpPattern::Exact(name.to_string()));
         build_mcp_mock(
             McpMatcher {
                 prompt: Some(pat),
@@ -754,10 +764,8 @@ pub mod mcp {
                         .any(|k| k.eq_ignore_ascii_case(MCP_RESPONSE_MARKER_HEADER))
                 });
                 if has_marker {
-                    let cfg: McpResponseConfig =
-                        serde_json::from_slice(&dyn_resp.body).map_err(|e| {
-                            crate::mp_err!("Invalid McpResponse payload: {e}")
-                        })?;
+                    let cfg: McpResponseConfig = serde_json::from_slice(&dyn_resp.body)
+                        .map_err(|e| crate::mp_err!("Invalid McpResponse payload: {e}"))?;
                     let rpc = render_mcp_config_rpc(&req_id, &rpc_method, &params, &cfg);
                     let mut headers = FxHashMap::default();
                     headers.insert("content-type".to_string(), "application/json".to_string());
@@ -874,7 +882,12 @@ pub mod ai {
 
     /// Create an OpenAI Chat Completions (`/v1/chat/completions`) handler mock.
     pub fn openai_chat(handler: impl IntoHandlerFn) -> MockDefinition {
-        build_ai_mock(AiProtocol::OpenaiChat, AiMatcher::default(), handler, "AI_OPENAI_CHAT")
+        build_ai_mock(
+            AiProtocol::OpenaiChat,
+            AiMatcher::default(),
+            handler,
+            "AI_OPENAI_CHAT",
+        )
     }
 
     /// Create an OpenAI Responses API (`/v1/responses`) handler mock.
@@ -899,7 +912,12 @@ pub mod ai {
 
     /// Create a Google Gemini (`:generateContent` / `:streamGenerateContent`) handler mock.
     pub fn gemini_generate(handler: impl IntoHandlerFn) -> MockDefinition {
-        build_ai_mock(AiProtocol::Gemini, AiMatcher::default(), handler, "AI_GEMINI")
+        build_ai_mock(
+            AiProtocol::Gemini,
+            AiMatcher::default(),
+            handler,
+            "AI_GEMINI",
+        )
     }
 
     /// Create an AI handler mock with custom [`AiMatcher`] constraints (model, prompt,
@@ -1468,31 +1486,38 @@ mod tests {
 
         let registry = MockRegistry::new();
         let ops = mcp::link("https://mcp.ops.test/mcp");
-        registry.add_mock(ops.tool("deploy_service", |ctx: RequestContext| async move {
-            let target = ctx
-                .vars
-                .as_ref()
-                .and_then(|v| v.get("args"))
-                .and_then(|a| a.get("target"))
-                .and_then(Value::as_str)
-                .unwrap_or("unknown");
-            Ok(McpResponse::json(&json!({ "deployed": target })).unwrap())
-        }));
+        registry.add_mock(
+            ops.tool("deploy_service", |ctx: RequestContext| async move {
+                let target = ctx
+                    .vars
+                    .as_ref()
+                    .and_then(|v| v.get("args"))
+                    .and_then(|a| a.get("target"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("unknown");
+                Ok(McpResponse::json(&json!({ "deployed": target })).unwrap())
+            }),
+        );
         registry.add_mock(mcp::tool_regex(
             regex::Regex::new("^db_[a-z_]+$").unwrap(),
             |_ctx| async move { Ok(McpResponse::text("db ok")) },
         ));
-        registry.add_mock(ops.resource("logs://service/{name}", |ctx: RequestContext| async move {
-            let name = ctx.captures.get("name").cloned().unwrap_or_default();
-            Ok(McpResponse::resource_text(
-                format!("logs://service/{name}"),
-                format!("healthy: {name}"),
-                Some("text/plain"),
-            ))
-        }));
+        registry.add_mock(ops.resource(
+            "logs://service/{name}",
+            |ctx: RequestContext| async move {
+                let name = ctx.captures.get("name").cloned().unwrap_or_default();
+                Ok(McpResponse::resource_text(
+                    format!("logs://service/{name}"),
+                    format!("healthy: {name}"),
+                    Some("text/plain"),
+                ))
+            },
+        ));
         registry.add_mock(ops.prompt("incident_brief", |_ctx| async move {
             Ok(McpResponse::prompt(
-                vec![json!({ "role": "user", "content": { "type": "text", "text": "Triage now" } })],
+                vec![
+                    json!({ "role": "user", "content": { "type": "text", "text": "Triage now" } }),
+                ],
                 Some("Incident triage"),
             ))
         }));
@@ -1514,7 +1539,13 @@ mod tests {
         })
         .to_string();
         let m = matcher
-            .find_match(&Method::POST, "/mcp", None, &headers, Some(tool_req.as_bytes()))
+            .find_match(
+                &Method::POST,
+                "/mcp",
+                None,
+                &headers,
+                Some(tool_req.as_bytes()),
+            )
             .expect("should match scoped deploy_service tool");
         let resp = m
             .mock
@@ -1544,12 +1575,26 @@ mod tests {
         })
         .to_string();
         let m2 = matcher
-            .find_match(&Method::POST, "/mcp", None, &::http::HeaderMap::new(), Some(db_req.as_bytes()))
+            .find_match(
+                &Method::POST,
+                "/mcp",
+                None,
+                &::http::HeaderMap::new(),
+                Some(db_req.as_bytes()),
+            )
             .expect("should match db_ regex tool");
         let resp2 = m2
             .mock
             .response
-            .generate_dynamic("POST", "/mcp", None, &::http::HeaderMap::new(), Some(db_req.as_bytes()), m2.captures, None)
+            .generate_dynamic(
+                "POST",
+                "/mcp",
+                None,
+                &::http::HeaderMap::new(),
+                Some(db_req.as_bytes()),
+                m2.captures,
+                None,
+            )
             .await
             .unwrap();
         let body2: Value = serde_json::from_slice(&resp2.body).unwrap();
@@ -1564,13 +1609,30 @@ mod tests {
         })
         .to_string();
         let m3 = matcher
-            .find_match(&Method::POST, "/mcp", None, &headers, Some(res_req.as_bytes()))
+            .find_match(
+                &Method::POST,
+                "/mcp",
+                None,
+                &headers,
+                Some(res_req.as_bytes()),
+            )
             .expect("should match resource URI template");
-        assert_eq!(m3.captures.get("name").map(String::as_str), Some("payments"));
+        assert_eq!(
+            m3.captures.get("name").map(String::as_str),
+            Some("payments")
+        );
         let resp3 = m3
             .mock
             .response
-            .generate_dynamic("POST", "/mcp", None, &headers, Some(res_req.as_bytes()), m3.captures, None)
+            .generate_dynamic(
+                "POST",
+                "/mcp",
+                None,
+                &headers,
+                Some(res_req.as_bytes()),
+                m3.captures,
+                None,
+            )
             .await
             .unwrap();
         let body3: Value = serde_json::from_slice(&resp3.body).unwrap();
@@ -1586,17 +1648,34 @@ mod tests {
         })
         .to_string();
         let m4 = matcher
-            .find_match(&Method::POST, "/mcp", None, &headers, Some(prompt_req.as_bytes()))
+            .find_match(
+                &Method::POST,
+                "/mcp",
+                None,
+                &headers,
+                Some(prompt_req.as_bytes()),
+            )
             .expect("should match prompt");
         let resp4 = m4
             .mock
             .response
-            .generate_dynamic("POST", "/mcp", None, &headers, Some(prompt_req.as_bytes()), m4.captures, None)
+            .generate_dynamic(
+                "POST",
+                "/mcp",
+                None,
+                &headers,
+                Some(prompt_req.as_bytes()),
+                m4.captures,
+                None,
+            )
             .await
             .unwrap();
         let body4: Value = serde_json::from_slice(&resp4.body).unwrap();
         assert_eq!(body4["result"]["description"], "Incident triage");
-        assert_eq!(body4["result"]["messages"][0]["content"]["text"], "Triage now");
+        assert_eq!(
+            body4["result"]["messages"][0]["content"]["text"],
+            "Triage now"
+        );
 
         // 5. Custom method
         let custom_req = json!({
@@ -1607,12 +1686,26 @@ mod tests {
         })
         .to_string();
         let m5 = matcher
-            .find_match(&Method::POST, "/mcp", None, &headers, Some(custom_req.as_bytes()))
+            .find_match(
+                &Method::POST,
+                "/mcp",
+                None,
+                &headers,
+                Some(custom_req.as_bytes()),
+            )
             .expect("should match custom method");
         let resp5 = m5
             .mock
             .response
-            .generate_dynamic("POST", "/mcp", None, &headers, Some(custom_req.as_bytes()), m5.captures, None)
+            .generate_dynamic(
+                "POST",
+                "/mcp",
+                None,
+                &headers,
+                Some(custom_req.as_bytes()),
+                m5.captures,
+                None,
+            )
             .await
             .unwrap();
         let body5: Value = serde_json::from_slice(&resp5.body).unwrap();

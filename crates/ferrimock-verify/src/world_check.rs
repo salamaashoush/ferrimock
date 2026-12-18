@@ -14,9 +14,7 @@ use ferrimock::spec::infer::openapi::document::{OperationTable, StatusPattern};
 use serde_json::Value as JsonValue;
 
 use crate::sfa::{DEFAULT_MAX_DFA_STATES, Sfa};
-use crate::verdict::{
-    CheckCategory, CheckFinding, DiagnosticSeverity, FindingVerdict,
-};
+use crate::verdict::{CheckCategory, CheckFinding, DiagnosticSeverity, FindingVerdict};
 
 /// Output of World algebraic consistency checks.
 #[derive(Debug, Default)]
@@ -339,7 +337,9 @@ fn check_field_constraints(
                     severity: DiagnosticSeverity::Error,
                     verdict: FindingVerdict::Violated,
                     subject: key_label.clone(),
-                    message: format!("`world.fields` rule `{key_label}` has an empty `one_of` list"),
+                    message: format!(
+                        "`world.fields` rule `{key_label}` has an empty `one_of` list"
+                    ),
                     location: None,
                     fix_hint: Some("Provide at least one allowed value in `one_of`.".to_string()),
                     counterexample: None,
@@ -429,7 +429,9 @@ fn check_value_spec_constraints(
                         "integer field `{subject}` has empty integer range [{lo}, {hi}]"
                     ),
                     location: None,
-                    fix_hint: Some("Ensure at least one integer exists between `min` and `max`.".to_string()),
+                    fix_hint: Some(
+                        "Ensure at least one integer exists between `min` and `max`.".to_string(),
+                    ),
                     counterexample: None,
                 });
             }
@@ -736,7 +738,8 @@ fn check_override_vs_schema_field(
             {
                 let mut schema_sfa = Sfa::all_utf8();
                 let mut schema_ok = true;
-                if scalar.constraints.min_length.is_some() || scalar.constraints.max_length.is_some()
+                if scalar.constraints.min_length.is_some()
+                    || scalar.constraints.max_length.is_some()
                 {
                     if let Ok(len_sfa) = Sfa::from_length_bounds(
                         scalar.constraints.min_length,
@@ -749,9 +752,7 @@ fn check_override_vs_schema_field(
                         schema_ok = false;
                     }
                 }
-                if schema_ok
-                    && let Some(ref s_pat) = scalar.constraints.pattern
-                {
+                if schema_ok && let Some(ref s_pat) = scalar.constraints.pattern {
                     if let Ok(pat_sfa) = Sfa::from_regex(s_pat.as_str(), DEFAULT_MAX_DFA_STATES)
                         && let Ok(inter) = schema_sfa.intersect(&pat_sfa, DEFAULT_MAX_DFA_STATES)
                     {
@@ -996,10 +997,11 @@ fn check_serve_behaviour_contradictions(
                 let mut offending_ops = Vec::new();
                 for op in &table.operations {
                     for resp in &op.responses {
-                        let is_error_status = matches!(
-                            resp.status,
-                            StatusPattern::Exact(c) if c >= 400
-                        ) || matches!(resp.status, StatusPattern::Range(4 | 5));
+                        let is_error_status =
+                            matches!(
+                                resp.status,
+                                StatusPattern::Exact(c) if c >= 400
+                            ) || matches!(resp.status, StatusPattern::Range(4 | 5));
 
                         if is_error_status
                             && !resp.content.is_empty()
@@ -1010,7 +1012,8 @@ fn check_serve_behaviour_contradictions(
                                     || lower == "application/*"
                             })
                         {
-                            offending_ops.push(format!("{} {} ({:?})", op.method, op.path, resp.status));
+                            offending_ops
+                                .push(format!("{} {} ({:?})", op.method, op.path, resp.status));
                         }
                     }
                 }
@@ -1207,14 +1210,9 @@ fn dfs_cascade_cycles(
             let state = color.get(target).copied().unwrap_or(0);
             if state == 1 {
                 // Back-edge -> cycle found!
-                let start_idx = path_stack
-                    .iter()
-                    .position(|n| n == target)
-                    .unwrap_or(0);
-                let mut cycle_nodes: Vec<String> = path_stack
-                    .get(start_idx..)
-                    .unwrap_or(&[])
-                    .to_vec();
+                let start_idx = path_stack.iter().position(|n| n == target).unwrap_or(0);
+                let mut cycle_nodes: Vec<String> =
+                    path_stack.get(start_idx..).unwrap_or(&[]).to_vec();
                 cycle_nodes.push(target.clone());
                 let cycle_desc = cycle_nodes.join(" -> ");
                 let mut canonical = cycle_nodes.clone();
@@ -1389,16 +1387,16 @@ components:
 
         let out = check_world_consistency(&world, &[], &[]);
         assert!(
-            out.findings
-                .iter()
-                .any(|f| f.code == "V022" && f.subject == "Item.qty" && f.message.contains("float: true")),
+            out.findings.iter().any(|f| f.code == "V022"
+                && f.subject == "Item.qty"
+                && f.message.contains("float: true")),
             "expected V022 for float:true on Int field: {:?}",
             out.findings
         );
         assert!(
-            out.findings
-                .iter()
-                .any(|f| f.code == "V022" && f.subject == "Item.qty" && f.message.contains("no integers")),
+            out.findings.iter().any(|f| f.code == "V022"
+                && f.subject == "Item.qty"
+                && f.message.contains("no integers")),
             "expected V022 for empty integer range [0.2, 0.8]: {:?}",
             out.findings
         );
@@ -1410,9 +1408,9 @@ components:
             out.findings
         );
         assert!(
-            out.findings
-                .iter()
-                .any(|f| f.code == "V022" && f.subject == "Item.score" && f.message.contains("minimum")),
+            out.findings.iter().any(|f| f.code == "V022"
+                && f.subject == "Item.score"
+                && f.message.contains("minimum")),
             "expected V022 for FieldRule::Constant violating minimum: {:?}",
             out.findings
         );
@@ -1470,9 +1468,9 @@ paths:
         );
         // `conditional` MUST complain about missing `412` on `PUT /docs/{id}`
         assert!(
-            out.findings
-                .iter()
-                .any(|f| f.code == "V023" && f.message.contains("412") && f.message.contains("PUT /docs/{id}")),
+            out.findings.iter().any(|f| f.code == "V023"
+                && f.message.contains("412")
+                && f.message.contains("PUT /docs/{id}")),
             "expected V023 for missing 412 on conditional PUT: {:?}",
             out.findings
         );

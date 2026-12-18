@@ -22,9 +22,7 @@ impl BoundPrompt {
     /// prompt messages.
     #[must_use]
     pub fn get(&self, req_id: &JsonValue, params: &JsonValue) -> JsonValue {
-        let args = params
-            .get("arguments")
-            .and_then(JsonValue::as_object);
+        let args = params.get("arguments").and_then(JsonValue::as_object);
 
         let missing: Vec<&str> = self
             .def

@@ -44,10 +44,10 @@ pub use invariants::{
     EventuallyRule, ForbidUntilRule, InvariantConfig, InvariantScope, InvariantSeverity,
     PrecedesRule,
 };
-pub use mcp::*;
 pub use matcher::{
     BodyMatcherConfig, GraphQLMatchConfig, HeaderMatchConfig, MatchConfig, RequestConfig,
 };
+pub use mcp::*;
 pub use parser::{
     CollectionLowerContext, DEFAULT_PRIORITY, EdgeConfig, FieldOverride, MachineConfig,
     MockCollectionConfig, MockConfig, NumberRange, ServeConfig, ShapedOverride, StateConfig,

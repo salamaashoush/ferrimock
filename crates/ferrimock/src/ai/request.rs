@@ -150,14 +150,16 @@ fn infer_protocol(path: &str, body_json: Option<&Value>) -> Option<AiProtocol> {
     }
     if let Some(messages) = obj.get("messages").and_then(Value::as_array) {
         let looks_anthropic = messages.iter().any(|m| {
-            m.get("content").and_then(Value::as_array).is_some_and(|arr| {
-                arr.iter().any(|blk| {
-                    matches!(
-                        blk.get("type").and_then(Value::as_str),
-                        Some("tool_use" | "tool_result" | "thinking")
-                    )
+            m.get("content")
+                .and_then(Value::as_array)
+                .is_some_and(|arr| {
+                    arr.iter().any(|blk| {
+                        matches!(
+                            blk.get("type").and_then(Value::as_str),
+                            Some("tool_use" | "tool_result" | "thinking")
+                        )
+                    })
                 })
-            })
         });
         if looks_anthropic {
             return Some(AiProtocol::Anthropic);
@@ -406,7 +408,11 @@ fn extract_tool_results(body: &Value) -> Vec<AiToolResultInfo> {
                     .get("name")
                     .and_then(Value::as_str)
                     .map(str::to_string)
-                    .or_else(|| call_id.as_ref().and_then(|id| call_id_to_name.get(id).cloned()));
+                    .or_else(|| {
+                        call_id
+                            .as_ref()
+                            .and_then(|id| call_id_to_name.get(id).cloned())
+                    });
                 let content = msg
                     .get("content")
                     .map_or_else(String::new, stringify_payload);
@@ -468,7 +474,11 @@ fn extract_tool_results(body: &Value) -> Vec<AiToolResultInfo> {
                     .get("name")
                     .and_then(Value::as_str)
                     .map(str::to_string)
-                    .or_else(|| call_id.as_ref().and_then(|id| call_id_to_name.get(id).cloned()));
+                    .or_else(|| {
+                        call_id
+                            .as_ref()
+                            .and_then(|id| call_id_to_name.get(id).cloned())
+                    });
                 let content = item
                     .get("output")
                     .map_or_else(String::new, stringify_payload);

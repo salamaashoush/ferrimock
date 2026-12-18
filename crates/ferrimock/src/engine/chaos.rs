@@ -524,7 +524,10 @@ mod tests {
             sum_ln = d.as_secs_f64().mul_add(1000.0, sum_ln);
         }
         let avg_ln = sum_ln / 500.0;
-        assert!((60.0..105.0).contains(&avg_ln), "lognormal avg was {avg_ln}");
+        assert!(
+            (60.0..105.0).contains(&avg_ln),
+            "lognormal avg was {avg_ln}"
+        );
     }
 
     #[test]

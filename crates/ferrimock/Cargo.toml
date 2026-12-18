@@ -6,10 +6,12 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "A high-performance HTTP mocking engine with templates, recording, consolidation, and GraphQL support"
+homepage.workspace = true
+documentation = "https://docs.rs/ferrimock"
+description = "Fast wait-free declarative mocking engine for HTTP, OpenAPI, GraphQL, MCP, and AI/LLM streams"
 readme = "../../README.md"
-keywords = ["mock", "http", "testing", "api", "fake-data"]
-categories = ["development-tools", "web-programming"]
+keywords = ["mock", "http", "testing", "mcp", "openapi"]
+categories = ["development-tools::testing", "web-programming"]
 # Integration tests carry large fixtures consumers never need; benches and
 # examples are declared targets (removing them breaks the package verify
 # build) and assets/ must ship (rust-embed folder).

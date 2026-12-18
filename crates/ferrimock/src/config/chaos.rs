@@ -373,28 +373,27 @@ faults:
 
         let profile = parsed.into_chaos_profile().expect("lower profile");
         assert_eq!(profile.seed, 42);
-        assert!(matches!(profile.latency, Some(LatencyModel::LogNormal { .. })));
+        assert!(matches!(
+            profile.latency,
+            Some(LatencyModel::LogNormal { .. })
+        ));
         assert_eq!(profile.faults.len(), 8);
     }
 
     #[test]
     fn rejects_invalid_rates_codes_and_bounds() {
-        let bad_rate: ChaosConfig = serde_json::from_str(
-            r#"{"faults":[{"type":"tcp_reset","rate":1.5}]}"#,
-        )
-        .unwrap();
+        let bad_rate: ChaosConfig =
+            serde_json::from_str(r#"{"faults":[{"type":"tcp_reset","rate":1.5}]}"#).unwrap();
         assert!(bad_rate.into_chaos_profile().is_err());
 
-        let empty_codes: ChaosConfig = serde_json::from_str(
-            r#"{"faults":[{"type":"status","rate":0.5,"codes":[]}]}"#,
-        )
-        .unwrap();
+        let empty_codes: ChaosConfig =
+            serde_json::from_str(r#"{"faults":[{"type":"status","rate":0.5,"codes":[]}]}"#)
+                .unwrap();
         assert!(empty_codes.into_chaos_profile().is_err());
 
-        let bad_uniform: ChaosConfig = serde_json::from_str(
-            r#"{"latency":{"type":"uniform","min":"100ms","max":"10ms"}}"#,
-        )
-        .unwrap();
+        let bad_uniform: ChaosConfig =
+            serde_json::from_str(r#"{"latency":{"type":"uniform","min":"100ms","max":"10ms"}}"#)
+                .unwrap();
         assert!(bad_uniform.into_chaos_profile().is_err());
 
         let zero_throttle: ChaosConfig = serde_json::from_str(

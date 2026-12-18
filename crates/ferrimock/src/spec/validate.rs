@@ -375,7 +375,11 @@ pub fn validate_value_against_json_schema(
         return Vec::new();
     };
     let validator = ContractValidator::new(Arc::new(table));
-    validator.validate_value(&SchemaRef::Named(LeanString::from("__root__")), value, direction)
+    validator.validate_value(
+        &SchemaRef::Named(LeanString::from("__root__")),
+        value,
+        direction,
+    )
 }
 
 fn rewrite_local_schema_refs(value: &JsonValue) -> JsonValue {
@@ -856,13 +860,7 @@ impl ValidateCtx<'_> {
         }
     }
 
-    fn validate_node(
-        &mut self,
-        node: &SchemaNode,
-        value: &JsonValue,
-        pointer: &str,
-        depth: usize,
-    ) {
+    fn validate_node(&mut self, node: &SchemaNode, value: &JsonValue, pointer: &str, depth: usize) {
         let rules = node.validation.as_deref();
 
         // 1. Type & nullability check
@@ -887,9 +885,7 @@ impl ValidateCtx<'_> {
             if let Some(allowed) = &rules.enum_values {
                 let allowed_null_30 =
                     value.is_null() && node.nullable && self.version == OpenApiVersion::V30;
-                if !allowed_null_30
-                    && !allowed.iter().any(|cand| json_values_equal(value, cand))
-                {
+                if !allowed_null_30 && !allowed.iter().any(|cand| json_values_equal(value, cand)) {
                     let expected = allowed
                         .iter()
                         .map(ToString::to_string)
@@ -898,7 +894,10 @@ impl ValidateCtx<'_> {
                     self.push_error(
                         pointer,
                         "enum",
-                        format!("value {} is not one of the allowed enum values", value_preview(value)),
+                        format!(
+                            "value {} is not one of the allowed enum values",
+                            value_preview(value)
+                        ),
                         format!("[{expected}]"),
                         value_preview(value),
                     );
@@ -960,7 +959,9 @@ impl ValidateCtx<'_> {
             let matches = if value.is_null() {
                 allow_null
             } else {
-                declared_types.iter().any(|jt| value_matches_json_type(value, *jt))
+                declared_types
+                    .iter()
+                    .any(|jt| value_matches_json_type(value, *jt))
             };
             if !matches {
                 let mut labels: Vec<&'static str> = declared_types
@@ -1179,7 +1180,10 @@ impl ValidateCtx<'_> {
                 self.push_error(
                     pointer,
                     "minItems",
-                    format!("array length {} is less than minItems {min_items}", items.len()),
+                    format!(
+                        "array length {} is less than minItems {min_items}",
+                        items.len()
+                    ),
                     format!("length >= {min_items}"),
                     items.len().to_string(),
                 );
@@ -1265,7 +1269,9 @@ impl ValidateCtx<'_> {
 
         // Required properties (respecting readOnly in requests and writeOnly in responses).
         let required_names: Vec<&str> = match rules {
-            Some(r) if !r.required.is_empty() => r.required.iter().map(LeanString::as_str).collect(),
+            Some(r) if !r.required.is_empty() => {
+                r.required.iter().map(LeanString::as_str).collect()
+            }
             _ => node
                 .properties
                 .iter()
@@ -1332,7 +1338,10 @@ impl ValidateCtx<'_> {
             }
 
             for (key, val) in map {
-                if declared_names.iter().any(|name| name.as_str() == key.as_str()) {
+                if declared_names
+                    .iter()
+                    .any(|name| name.as_str() == key.as_str())
+                {
                     continue;
                 }
                 let field_ptr = child_pointer(pointer, key.as_str());
@@ -1654,20 +1663,20 @@ fn is_valid_email(value: &str) -> bool {
         if label.is_empty() || label.len() > 63 {
             return false;
         }
-        let first_ok = label.chars().next().is_some_and(|c| c.is_ascii_alphanumeric());
-        let last_ok = label.chars().last().is_some_and(|c| c.is_ascii_alphanumeric());
-        if !first_ok
-            || !last_ok
-            || !label
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '-')
-        {
+        let first_ok = label
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphanumeric());
+        let last_ok = label
+            .chars()
+            .last()
+            .is_some_and(|c| c.is_ascii_alphanumeric());
+        if !first_ok || !last_ok || !label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
             return false;
         }
     }
     labels.last().is_some_and(|tld| {
-        tld.len() >= 2
-            && (tld.chars().all(|c| c.is_ascii_alphabetic()) || tld.starts_with("xn--"))
+        tld.len() >= 2 && (tld.chars().all(|c| c.is_ascii_alphabetic()) || tld.starts_with("xn--"))
     })
 }
 
@@ -1721,9 +1730,8 @@ fn coerce_scalar(book: &SchemaBook, schema: &SchemaRef, raw: &str) -> JsonValue 
         .as_deref()
         .map_or(&[], |r| r.types.as_slice());
 
-    let allows = |jt: JsonType, sk: SchemaKind| -> bool {
-        types.contains(&jt) || node.kind == Some(sk)
-    };
+    let allows =
+        |jt: JsonType, sk: SchemaKind| -> bool { types.contains(&jt) || node.kind == Some(sk) };
 
     if raw == "null" && (node.nullable || types.contains(&JsonType::Null)) {
         return JsonValue::Null;

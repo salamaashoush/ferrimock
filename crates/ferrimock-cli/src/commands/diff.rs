@@ -42,11 +42,7 @@ pub struct DiffCommand {
     pub ignore_headers: Vec<String>,
 
     /// Latency regression percentage threshold (default: 50.0)
-    #[arg(
-        long = "latency-threshold",
-        value_name = "PCT",
-        default_value = "50.0"
-    )]
+    #[arg(long = "latency-threshold", value_name = "PCT", default_value = "50.0")]
     pub latency_threshold: f64,
 }
 
@@ -269,7 +265,11 @@ fn format_schema_change(sc: &SchemaChange) -> String {
 }
 
 fn display_pointer(pointer: &str) -> &str {
-    if pointer.is_empty() { "<root>" } else { pointer }
+    if pointer.is_empty() {
+        "<root>"
+    } else {
+        pointer
+    }
 }
 
 fn truncate_value(val: &serde_json::Value) -> String {
@@ -351,7 +351,10 @@ mod tests {
             latency_threshold: 50.0,
         })
         .await;
-        assert!(res.is_err(), "expected error when --fail-on-breaking is set");
+        assert!(
+            res.is_err(),
+            "expected error when --fail-on-breaking is set"
+        );
     }
 
     #[test]

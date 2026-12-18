@@ -1,0 +1,55 @@
+name: Feature Request
+description: Propose a new capability or architectural improvement for Ferrimock
+title: "[feat]: "
+labels: ["enhancement", "triage"]
+body:
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      description: Where does this proposal fit best?
+      options:
+        - Engine / Routing / Templates
+        - Spec-Driven World & State Machines
+        - MCP / AI Streaming Protocols
+        - Formal Verification (ferrimock check)
+        - CLI / Proxy / HAR Consolidator
+        - Node/Bun or Playwright SDK
+        - Docs / Developer Experience
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem Statement
+      description: What workflow, protocol edge case, or verification gap does this solve?
+      placeholder: Describe the concrete problem you are trying to solve and why current primitives fall short.
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Design & First-Class Fit
+      description: How should this integrate cleanly into Ferrimock's 3-verb grammar (`match`, `response`, `serve`), `ferrimock check` proof model, or SDK API without bolt-on hacks?
+      placeholder: |
+        Include sample YAML, CLI flags, or Rust/TypeScript API usage demonstrating how this fits naturally across runtimes.
+    validations:
+      required: true
+
+  - type: textarea
+    id: constraints
+    attributes:
+      label: Performance, Safety & Dependency Considerations
+      description: Note any impact on wait-free hot-path latency, pure-Rust verification (zero C++/Z3 deps), `#![deny(unsafe_code)]`, or crate footprint.
+    validations:
+      required: false
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives Considered
+      description: Have you considered any workarounds or alternative designs?
+    validations:
+      required: false

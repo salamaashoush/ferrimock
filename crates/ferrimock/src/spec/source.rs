@@ -81,7 +81,8 @@ pub fn is_mcp_file(path: &Path) -> bool {
         .and_then(|name| name.to_str())
         .map(str::to_ascii_lowercase)
         .is_some_and(|name| {
-            name == MCP_REGISTRY_FILENAME || MCP_SUFFIXES.iter().any(|suffix| name.ends_with(suffix))
+            name == MCP_REGISTRY_FILENAME
+                || MCP_SUFFIXES.iter().any(|suffix| name.ends_with(suffix))
         })
 }
 
@@ -199,7 +200,9 @@ fn looks_like_mcp_content(source: &str) -> bool {
 
     if let Some(arr) = parsed.as_array() {
         return arr.first().is_some_and(|item| {
-            item.get("name").and_then(serde_json::Value::as_str).is_some()
+            item.get("name")
+                .and_then(serde_json::Value::as_str)
+                .is_some()
                 && (item.get("inputSchema").is_some()
                     || item.get("input_schema").is_some()
                     || item.get("description").is_some())
@@ -428,7 +431,8 @@ components:
                 }
             }
         }]"#;
-        let loaded = load_schema(tool_list, Path::new("widgets-tools.json"), &world, false).unwrap();
+        let loaded =
+            load_schema(tool_list, Path::new("widgets-tools.json"), &world, false).unwrap();
         assert_eq!(loaded.entities, 1);
         assert_eq!(world.schemas().len(), 1);
         assert_eq!(world.schemas()[0].binding.protocol(), "mcp");

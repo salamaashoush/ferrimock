@@ -158,7 +158,12 @@ pub struct CheckSharedArgs {
     pub rules: Vec<String>,
 
     /// Maximum exploration depth for bounded state-machine verification
-    #[arg(long = "max-depth", global = true, value_name = "N", default_value_t = 12)]
+    #[arg(
+        long = "max-depth",
+        global = true,
+        value_name = "N",
+        default_value_t = 12
+    )]
     pub max_depth: usize,
 
     /// Maximum automaton / state-space state budget
@@ -321,6 +326,7 @@ pub enum CheckSubcommand {
     /// Examples:
     ///   ferrimock check ai http://127.0.0.1:3006/v1/chat/completions --protocol openai_chat
     ///   ferrimock check ai https://api.anthropic.com/v1/messages --protocol anthropic -H "x-api-key: $KEY"
+    #[allow(rustdoc::bare_urls)]
     #[command(verbatim_doc_comment)]
     Ai(CheckAiArgs),
 }

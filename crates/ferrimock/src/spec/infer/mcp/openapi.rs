@@ -271,8 +271,8 @@ fn build_output_schema(book: &SchemaBook, op: &Operation) -> (Option<JsonValue>,
     }
 
     // MCP 2025-11-25 requires `outputSchema` / `structuredContent` to be a JSON object.
-    let is_array = raw.get("type").and_then(JsonValue::as_str) == Some("array")
-        || raw.get("items").is_some();
+    let is_array =
+        raw.get("type").and_then(JsonValue::as_str) == Some("array") || raw.get("items").is_some();
     if is_array {
         let wrapped = json!({
             "type": "object",

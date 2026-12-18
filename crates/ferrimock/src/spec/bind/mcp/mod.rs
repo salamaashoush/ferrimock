@@ -38,11 +38,7 @@ pub struct McpBackend {
 impl McpBackend {
     /// Build an MCP backend from a native [`McpManifest`].
     #[must_use]
-    pub fn build(
-        manifest: &Arc<McpManifest>,
-        world: &Arc<World>,
-        behaviour: Behaviour,
-    ) -> Self {
+    pub fn build(manifest: &Arc<McpManifest>, world: &Arc<World>, behaviour: Behaviour) -> Self {
         let graph = world.graph();
         let mut coverage = McpCoverage::default();
 

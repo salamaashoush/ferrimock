@@ -1392,8 +1392,8 @@ impl ResponseAnalyzer {
 
         for key in sorted_keys {
             let first_val = per_mock.first().and_then(|m| m.get(&key));
-            let all_equal = first_val.is_some()
-                && per_mock.iter().all(|m| m.get(&key) == first_val);
+            let all_equal =
+                first_val.is_some() && per_mock.iter().all(|m| m.get(&key) == first_val);
             if all_equal && let Some(val) = first_val {
                 constant_arguments.push((key, val.clone()));
             } else {
@@ -1452,10 +1452,7 @@ fn flatten_mcp_arg(
 fn is_valid_tera_path(key: &str) -> bool {
     !key.is_empty()
         && key.split('.').all(|seg| {
-            !seg.is_empty()
-                && seg
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            !seg.is_empty() && seg.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
         })
 }
 

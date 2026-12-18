@@ -19,6 +19,7 @@ edition = "2024"
 rust-version = "1.99"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/salamaashoush/ferrimock"
+homepage = "https://salamaashoush.github.io/ferrimock"
 
 [workspace.lints.rust]
 unsafe_code = "deny"

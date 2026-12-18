@@ -2609,9 +2609,7 @@ mod tests {
                 )
                 .expect("should match");
             match &hit.mock.response.body {
-                crate::types::BodySource::Inline(b) => {
-                    String::from_utf8_lossy(b).into_owned()
-                }
+                crate::types::BodySource::Inline(b) => String::from_utf8_lossy(b).into_owned(),
                 other => panic!("expected inline body, got {other:?}"),
             }
         };
@@ -2670,7 +2668,13 @@ mod tests {
         assert!(!from_snake.sequence_repeated_requests);
 
         let serialized = serde_json::to_value(&from_camel).expect("serialize");
-        assert_eq!(serialized.get("excludePreflight"), Some(&serde_json::json!(false)));
-        assert_eq!(serialized.get("urlMatching"), Some(&serde_json::json!("hostScoped")));
+        assert_eq!(
+            serialized.get("excludePreflight"),
+            Some(&serde_json::json!(false))
+        );
+        assert_eq!(
+            serialized.get("urlMatching"),
+            Some(&serde_json::json!("hostScoped"))
+        );
     }
 }

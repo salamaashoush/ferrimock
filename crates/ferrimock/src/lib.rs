@@ -92,13 +92,9 @@ pub mod engine;
 #[cfg(feature = "engine")]
 pub mod handler;
 
-/// Streaming connection runtime: the shared WebSocket connection driver,
-/// SSE upstream passthrough, and per-mock live-connection tracking
 #[cfg(feature = "engine")]
 pub mod streaming;
 
-/// AI / LLM streaming mock protocol drivers (OpenAI Chat & Responses,
-/// Anthropic Messages, Google Gemini)
 #[cfg(feature = "engine")]
 pub mod ai;
 

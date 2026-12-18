@@ -567,10 +567,9 @@ impl HostMatcher {
     pub fn exact_host(&self) -> Option<&str> {
         match self {
             Self::Exact(h) => Some(h.as_str()),
-            Self::ExactOrigin { .. }
-            | Self::AnyOf(_)
-            | Self::Wildcard { .. }
-            | Self::Regex(_) => None,
+            Self::ExactOrigin { .. } | Self::AnyOf(_) | Self::Wildcard { .. } | Self::Regex(_) => {
+                None
+            }
         }
     }
 
@@ -657,9 +656,7 @@ impl HostMatcher {
             Self::ExactOrigin { authority, .. } => {
                 normalized_host == normalize_host(authority.as_str()).as_ref()
             }
-            Self::AnyOf(list) => list
-                .iter()
-                .any(|m| m.matches_normalized(normalized_host)),
+            Self::AnyOf(list) => list.iter().any(|m| m.matches_normalized(normalized_host)),
             Self::Wildcard { suffix } => {
                 normalized_host.len() > suffix.len() && normalized_host.ends_with(suffix.as_str())
             }
@@ -1975,8 +1972,10 @@ pub fn looks_like_response_envelope(raw: &str) -> bool {
     // Zero-alloc streaming top-level key probe: skips values via IgnoredAny and
     // bails immediately on the first unknown top-level key.
     let mut de = serde_json::Deserializer::from_str(trimmed);
-    matches!(serde::Deserializer::deserialize_map(&mut de, EnvelopeProbe), Ok(true))
-        && de.end().is_ok()
+    matches!(
+        serde::Deserializer::deserialize_map(&mut de, EnvelopeProbe),
+        Ok(true)
+    ) && de.end().is_ok()
 }
 
 /// Whether a rendered JSON object describes the response itself rather than
@@ -2846,8 +2845,9 @@ mod tests {
         let dynamic = BodySource::template(r#"{"id": "{{ captures.id }}"}"#);
         assert!(matches!(dynamic, BodySource::Template { .. }));
 
-        let literal_envelope =
-            BodySource::template(r#"{"status": 201, "headers": {"x-a": "1"}, "body": {"ok": true}}"#);
+        let literal_envelope = BodySource::template(
+            r#"{"status": 201, "headers": {"x-a": "1"}, "body": {"ok": true}}"#,
+        );
         assert!(matches!(literal_envelope, BodySource::Template { .. }));
     }
 

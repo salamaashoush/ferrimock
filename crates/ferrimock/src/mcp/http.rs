@@ -18,21 +18,21 @@ use crate::ai::{build_json_response, header_get_ci};
 use crate::config::ai::DurationSpec;
 use crate::config::mcp::{McpResponseConfig, McpServeOptions};
 use crate::config::serve::Behaviour;
+use crate::engine::ResponseGeneratorExt;
 use crate::mcp::SUPPORTED_PROTOCOL_VERSIONS;
 use crate::mcp::auth::{build_oauth_mock_definition, check_bearer_auth};
 use crate::mcp::dispatcher::{McpDispatcher, render_mcp_rpc_response};
+#[cfg(not(feature = "spec"))]
+use crate::mcp::protocol::validate_against_input_schema;
 use crate::mcp::protocol::{
     ERR_INVALID_PARAMS, ERR_INVALID_REQUEST, ERR_PARSE, ERR_SERVER, ERR_SESSION_NOT_FOUND,
     JsonRpcEnvelope, McpPromptDef, McpResourceDef, McpResourceTemplateDef, McpToolDef, id_to_key,
     json_rpc_error, json_rpc_result,
 };
-#[cfg(not(feature = "spec"))]
-use crate::mcp::protocol::validate_against_input_schema;
 use crate::mcp::session::{
     McpCatalogContribution, McpCatalogContributor, McpEndpointGuard, McpEndpointKey,
     McpEndpointPolicy, McpSession, McpSessionStore,
 };
-use crate::engine::ResponseGeneratorExt;
 use crate::template::{ScopedTemplateRuntime, TemplateRuntime};
 use crate::types::{
     DynamicResponse, DynamicStreamFn, DynamicStreamOutcome, McpMatcher, McpPattern, MockDefinition,
@@ -271,15 +271,20 @@ fn handle_lifecycle_get(
         return build_json_response(StatusCode::NOT_ACCEPTABLE, FxHashMap::default(), &body);
     }
 
-    let session =
-        match resolve_session(dispatcher.sessions(), policy, host, dispatcher.mcp_path(), ctx) {
-            Ok(Some(s)) => s,
-            Ok(None) => {
-                let body = json!({ "error": "GET SSE stream requires an active MCP session" });
-                return build_json_response(StatusCode::BAD_REQUEST, FxHashMap::default(), &body);
-            }
-            Err(err_outcome) => return err_outcome,
-        };
+    let session = match resolve_session(
+        dispatcher.sessions(),
+        policy,
+        host,
+        dispatcher.mcp_path(),
+        ctx,
+    ) {
+        Ok(Some(s)) => s,
+        Ok(None) => {
+            let body = json!({ "error": "GET SSE stream requires an active MCP session" });
+            return build_json_response(StatusCode::BAD_REQUEST, FxHashMap::default(), &body);
+        }
+        Err(err_outcome) => return err_outcome,
+    };
 
     // Subscribe BEFORE reading ring buffer so no event is missed.
     let mut bcast_rx = session.broadcast_tx.subscribe();
@@ -644,7 +649,10 @@ impl McpInvocationDriver {
                     .tool_input_schema(host.as_deref(), &self.mcp_path, tool_name)
             });
             if let Some(ref schema) = schema {
-                let args_val = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+                let args_val = params
+                    .get("arguments")
+                    .cloned()
+                    .unwrap_or_else(|| json!({}));
                 let violations = validate_tool_arguments(schema, &args_val);
                 if !violations.is_empty() {
                     let err = json_rpc_error(
@@ -667,7 +675,10 @@ impl McpInvocationDriver {
             McpDriverMode::InnerGenerator(generator) => {
                 let dyn_resp =
                     run_inner_generator(generator, &ctx, self.template_runtime.clone()).await?;
-                if dyn_resp.is_fallthrough() || dyn_resp.is_passthrough() || dyn_resp.is_network_error() {
+                if dyn_resp.is_fallthrough()
+                    || dyn_resp.is_passthrough()
+                    || dyn_resp.is_network_error()
+                {
                     return Ok(DynamicStreamOutcome::Buffered(dyn_resp));
                 }
                 let is_mcp_marker = dyn_resp.headers.as_ref().is_some_and(|h| {
@@ -788,7 +799,8 @@ fn inject_mcp_vars(
         Value::Null
     };
     let session_id = session.map_or(Value::Null, |s| json!(s.id));
-    let protocol_version = session.map_or(Value::Null, |s| json!(s.protocol_version.read().clone()));
+    let protocol_version =
+        session.map_or(Value::Null, |s| json!(s.protocol_version.read().clone()));
 
     vars.insert(
         "mcp".to_string(),
@@ -822,16 +834,16 @@ async fn run_inner_generator(
     let query_str = ctx.uri.split_once('?').map(|(_, q)| q);
     generator
         .generate_dynamic_with_runtime(
-        &ctx.method,
-        &ctx.path,
-        query_str,
-        &header_map,
-        ctx.body_as_bytes(),
-        ctx.captures.clone(),
-        ctx.vars.as_ref(),
-        runtime,
-    )
-    .await
+            &ctx.method,
+            &ctx.path,
+            query_str,
+            &header_map,
+            ctx.body_as_bytes(),
+            ctx.captures.clone(),
+            ctx.vars.as_ref(),
+            runtime,
+        )
+        .await
 }
 
 fn envelope_plain_response(
@@ -893,7 +905,10 @@ fn envelope_plain_response(
                 {
                     out.insert("structuredContent".to_string(), val);
                 }
-                if dyn_resp.status.is_some_and(|s| s.is_client_error() || s.is_server_error()) {
+                if dyn_resp
+                    .status
+                    .is_some_and(|s| s.is_client_error() || s.is_server_error())
+                {
                     out.insert("isError".to_string(), json!(true));
                 }
                 Value::Object(out)
@@ -1185,10 +1200,8 @@ pub fn expand_inline_mcp(
     template_runtime: Option<&TemplateRuntime>,
 ) -> crate::Result<Vec<MockDefinition>> {
     let (endpoint_key, mcp_path) = extract_mcp_endpoint_key(&template.request);
-    let policy = McpEndpointPolicy::from_serve_options(
-        serve_opts,
-        behaviour.validate.validates_request(),
-    );
+    let policy =
+        McpEndpointPolicy::from_serve_options(serve_opts, behaviour.validate.validates_request());
     let policy_guard = Arc::new(sessions.register_policy(endpoint_key, policy));
 
     let mut mocks = Vec::new();

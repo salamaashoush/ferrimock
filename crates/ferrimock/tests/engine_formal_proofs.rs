@@ -36,6 +36,8 @@ use ferrimock::core::world::model::{
     ValueSpec,
 };
 use ferrimock::core::world::store::{EntityStore, StoreConfig};
+#[cfg(feature = "spec")]
+use ferrimock::engine::ResponseGeneratorExt;
 use ferrimock::engine::chaos::{
     CorruptMode, LatencyModel, SplitMix64, corrupt_body, sample_latency, truncated_len,
 };
@@ -44,8 +46,6 @@ use ferrimock::engine::{
     MockValidator, QueryMatcher, RequestMatcher, ResponseGenerator, UrlPattern, WarningType,
     regex_to_matchit_route,
 };
-#[cfg(feature = "spec")]
-use ferrimock::engine::ResponseGeneratorExt;
 use ferrimock::types::looks_like_response_envelope;
 use http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
 use lean_string::LeanString;
@@ -157,8 +157,8 @@ fn arb_spec_mock(idx: usize) -> impl Strategy<Value = SpecMock> {
             1 => Just(Some(("page".to_string(), "2".to_string()))),
         ],
     )
-        .prop_map(move |(priority, method, url, host, header_eq, query_eq)| {
-            SpecMock {
+        .prop_map(
+            move |(priority, method, url, host, header_eq, query_eq)| SpecMock {
                 id: format!("m-{idx}"),
                 priority,
                 method,
@@ -166,8 +166,8 @@ fn arb_spec_mock(idx: usize) -> impl Strategy<Value = SpecMock> {
                 host,
                 header_eq,
                 query_eq,
-            }
-        })
+            },
+        )
 }
 
 fn build_mock_def(spec: &SpecMock) -> MockDefinition {
@@ -189,7 +189,9 @@ fn build_mock_def(spec: &SpecMock) -> MockDefinition {
     let header_matchers = spec
         .header_eq
         .iter()
-        .map(|(k, v)| HeaderMatcher::exact(HeaderName::from_bytes(k.as_bytes()).unwrap(), v.clone()))
+        .map(|(k, v)| {
+            HeaderMatcher::exact(HeaderName::from_bytes(k.as_bytes()).unwrap(), v.clone())
+        })
         .collect();
 
     let query_matchers = spec
@@ -529,7 +531,10 @@ fn arb_candidate_json() -> impl Strategy<Value = String> {
         // Leading/trailing whitespace around JSON objects
         prop::collection::btree_map(arb_envelope_key(), arb_json_leaf(), 1..4).prop_map(|m| {
             let obj: serde_json::Map<String, Value> = m.into_iter().collect();
-            format!("  \n\t{}  \n", serde_json::to_string(&Value::Object(obj)).unwrap())
+            format!(
+                "  \n\t{}  \n",
+                serde_json::to_string(&Value::Object(obj)).unwrap()
+            )
         }),
         // Unicode-escaped envelope keys & malformed JSON
         prop_oneof![
@@ -757,8 +762,16 @@ fn build_order_store() -> Arc<EntityStore> {
     ]);
 
     let mut fields = vec![
-        FieldDef::new("id", ValueSpec::Scalar(Scalar::new(ScalarKind::String)), false),
-        FieldDef::new("status", ValueSpec::Lifecycle(Box::new(order_machine)), false),
+        FieldDef::new(
+            "id",
+            ValueSpec::Scalar(Scalar::new(ScalarKind::String)),
+            false,
+        ),
+        FieldDef::new(
+            "status",
+            ValueSpec::Lifecycle(Box::new(order_machine)),
+            false,
+        ),
     ];
     for i in 0..16 {
         fields.push(FieldDef::new(
@@ -857,10 +870,7 @@ fn concurrent_entity_store_patch_preserves_fields_and_blocks_lifecycle_fork() {
             })
             .collect();
 
-        let ok_count = handles
-            .into_iter()
-            .flat_map(|h| h.join().unwrap())
-            .count();
+        let ok_count = handles.into_iter().flat_map(|h| h.join().unwrap()).count();
         assert_eq!(
             ok_count, 1,
             "round {round}: strictly one lifecycle fork may succeed, got {ok_count}"
@@ -941,7 +951,11 @@ fn doctor_catches_disconnected_cycle_as_unreachable() {
         Provenance::new(Rule::GraphQLSchema, "test"),
     );
     entity.fields = vec![
-        FieldDef::new("id", ValueSpec::Scalar(Scalar::new(ScalarKind::String)), false),
+        FieldDef::new(
+            "id",
+            ValueSpec::Scalar(Scalar::new(ScalarKind::String)),
+            false,
+        ),
         FieldDef::new("status", ValueSpec::Lifecycle(Box::new(machine)), false),
     ];
     entity.seed_count = Some(5);
@@ -1248,7 +1262,10 @@ mocks:
             "16 concurrent POSTs with same Idempotency-Key must create strictly 1 Note"
         );
         for id in &ids {
-            assert_eq!(id, &ids[0], "all concurrent callers must receive the exact same ID");
+            assert_eq!(
+                id, &ids[0],
+                "all concurrent callers must receive the exact same ID"
+            );
         }
 
         // Same key with DIFFERENT payload must return 422 Unprocessable Entity!
@@ -1273,13 +1290,27 @@ mocks:
     async fn concurrent_if_match_cas_allows_strictly_one_update() {
         let registry = load_notes_rest("conditional: true", "id").await;
 
-        let (_, list_body, _) =
-            call_rest(&registry, Method::GET, "/notes", None, HeaderMap::new(), None).await;
+        let (_, list_body, _) = call_rest(
+            &registry,
+            Method::GET,
+            "/notes",
+            None,
+            HeaderMap::new(),
+            None,
+        )
+        .await;
         let id = list_body["items"][0]["id"].as_str().unwrap().to_string();
         let item_path = format!("/notes/{id}");
 
-        let (get_status, _, get_headers) =
-            call_rest(&registry, Method::GET, &item_path, None, HeaderMap::new(), None).await;
+        let (get_status, _, get_headers) = call_rest(
+            &registry,
+            Method::GET,
+            &item_path,
+            None,
+            HeaderMap::new(),
+            None,
+        )
+        .await;
         assert_eq!(get_status, StatusCode::OK);
         let etag = get_headers
             .get("etag")
@@ -1380,7 +1411,9 @@ mocks:
         .await;
         let items = full["items"].as_array().unwrap();
         assert!(
-            !items.iter().any(|n| n["slug"].as_str() == Some("fresh-slug")),
+            !items
+                .iter()
+                .any(|n| n["slug"].as_str() == Some("fresh-slug")),
             "fresh-slug must be hidden by replica_lag using declared primary key `slug`"
         );
         assert_eq!(full["total"].as_u64(), Some(10));
@@ -1433,7 +1466,11 @@ mod mcp_protocol_proofs {
         let mut prev = 0u64;
         for _ in 0..total {
             let (seq, msg) = rx.try_recv().expect("all events delivered");
-            assert_eq!(seq, prev + 1, "broadcast order inverted: {seq} after {prev}");
+            assert_eq!(
+                seq,
+                prev + 1,
+                "broadcast order inverted: {seq} after {prev}"
+            );
             assert_eq!(msg.id.as_deref(), Some(seq.to_string().as_str()));
             prev = seq;
         }
@@ -1464,9 +1501,15 @@ mod mcp_protocol_proofs {
             result: None,
         };
 
-        session.tasks.insert(make_task("t-work", McpTaskStatus::Working));
-        session.tasks.insert(make_task("t-done", McpTaskStatus::Completed));
-        session.tasks.insert(make_task("t-fail", McpTaskStatus::Failed));
+        session
+            .tasks
+            .insert(make_task("t-work", McpTaskStatus::Working));
+        session
+            .tasks
+            .insert(make_task("t-done", McpTaskStatus::Completed));
+        session
+            .tasks
+            .insert(make_task("t-fail", McpTaskStatus::Failed));
 
         // Working -> Cancelled succeeds
         let cancelled = session.tasks.cancel("t-work").unwrap();
@@ -1475,13 +1518,17 @@ mod mcp_protocol_proofs {
         // Second cancel on already-Cancelled fails with AlreadyTerminal
         assert_eq!(
             session.tasks.cancel("t-work"),
-            Err(McpTaskCancelError::AlreadyTerminal(McpTaskStatus::Cancelled))
+            Err(McpTaskCancelError::AlreadyTerminal(
+                McpTaskStatus::Cancelled
+            ))
         );
 
         // Completed and Failed remain immutable!
         assert_eq!(
             session.tasks.cancel("t-done"),
-            Err(McpTaskCancelError::AlreadyTerminal(McpTaskStatus::Completed))
+            Err(McpTaskCancelError::AlreadyTerminal(
+                McpTaskStatus::Completed
+            ))
         );
         assert_eq!(
             session.tasks.get("t-done").unwrap().status,

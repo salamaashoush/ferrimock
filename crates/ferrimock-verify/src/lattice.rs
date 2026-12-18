@@ -227,9 +227,7 @@ impl JsonTree {
                 let Some(arr) = v.as_array() else {
                     return Ok(Err(JsonConflict {
                         path: path.to_string(),
-                        detail: format!(
-                            "type conflict: requires array but constrained to `{v}`"
-                        ),
+                        detail: format!("type conflict: requires array but constrained to `{v}`"),
                     }));
                 };
                 for (&idx, sub) in map {
@@ -306,11 +304,7 @@ impl JsonTree {
     }
 
     /// Returns `true` if `self` is a subset of `other` (every JSON satisfying `self` also satisfies `other`).
-    pub fn is_subset_of(
-        &self,
-        other: &Self,
-        max_states: usize,
-    ) -> Result<bool, UncheckedReason> {
+    pub fn is_subset_of(&self, other: &Self, max_states: usize) -> Result<bool, UncheckedReason> {
         match (self, other) {
             (_, Self::Any) => Ok(true),
             (Self::Exact(v), _) => Ok(other.matches_value(v)),
@@ -628,13 +622,9 @@ fn synthesize_object_avoiding_bt(
         let attempt = self_sub.synthesize_avoiding(entry);
         if let Some(new_val) = attempt {
             let prev = cur_obj.insert(k.clone(), new_val);
-            if let Some(found) = synthesize_object_avoiding_bt(
-                self_map,
-                all_avoids,
-                cur_obj,
-                per_key_avoids,
-                budget,
-            ) {
+            if let Some(found) =
+                synthesize_object_avoiding_bt(self_map, all_avoids, cur_obj, per_key_avoids, budget)
+            {
                 return Some(found);
             }
             if let Some(old_v) = prev {
@@ -797,11 +787,7 @@ impl MethodSet {
                 all: true,
                 standard_mask,
                 custom: BTreeSet::new(),
-                excluded_custom: self
-                    .excluded_custom
-                    .union(&other.custom)
-                    .cloned()
-                    .collect(),
+                excluded_custom: self.excluded_custom.union(&other.custom).cloned().collect(),
             },
             (false, true) => Self {
                 all: false,
@@ -976,11 +962,7 @@ pub struct McpDomain {
 }
 
 impl McpDomain {
-    fn intersect(
-        &self,
-        other: &Self,
-        max_states: usize,
-    ) -> Result<Option<Self>, UncheckedReason> {
+    fn intersect(&self, other: &Self, max_states: usize) -> Result<Option<Self>, UncheckedReason> {
         if self.match_any {
             return Ok(Some(other.clone()));
         }
@@ -1061,11 +1043,7 @@ pub struct AiDomain {
 }
 
 impl AiDomain {
-    fn intersect(
-        &self,
-        other: &Self,
-        max_states: usize,
-    ) -> Result<Option<Self>, UncheckedReason> {
+    fn intersect(&self, other: &Self, max_states: usize) -> Result<Option<Self>, UncheckedReason> {
         let protocols = self.protocols.intersect(other.protocols);
         if protocols.is_empty() {
             return Ok(None);
@@ -1078,7 +1056,8 @@ impl AiDomain {
         if stream.is_empty() {
             return Ok(None);
         }
-        let model = match intersect_opt_sfa(self.model.as_ref(), other.model.as_ref(), max_states)? {
+        let model = match intersect_opt_sfa(self.model.as_ref(), other.model.as_ref(), max_states)?
+        {
             OptInter::Empty => return Ok(None),
             OptInter::Some(s) => s,
         };
@@ -1134,11 +1113,7 @@ pub struct GraphQLDomain {
 }
 
 impl GraphQLDomain {
-    fn intersect(
-        &self,
-        other: &Self,
-        max_states: usize,
-    ) -> Result<Option<Self>, UncheckedReason> {
+    fn intersect(&self, other: &Self, max_states: usize) -> Result<Option<Self>, UncheckedReason> {
         if self.match_any {
             return Ok(Some(other.clone()));
         }
@@ -1366,9 +1341,7 @@ impl RequestDomain {
             if let Some(existing) = headers.get(&name) {
                 let inter = existing.intersect(&opt, max_states)?;
                 if inter.is_empty() {
-                    return Ok(Err(format!(
-                        "contradictory header constraints on `{name}`"
-                    )));
+                    return Ok(Err(format!("contradictory header constraints on `{name}`")));
                 }
                 headers.insert(name, inter);
             } else {
@@ -1397,9 +1370,13 @@ impl RequestDomain {
                                 // Build the set of raw Host header spellings whose normalized form
                                 // is accepted by `host_matcher`. For Exact host `h`, any raw spelling
                                 // matches `(?i)^<h>\.?(?::(?:80|443))?$`.
-                                let raw_host_sfa = raw_host_spellings_sfa(host_matcher, host_sfa, max_states)?;
+                                let raw_host_sfa =
+                                    raw_host_spellings_sfa(host_matcher, host_sfa, max_states)?;
                                 let header_re_sfa = Sfa::from_regex(re.as_str(), max_states)?;
-                                if raw_host_sfa.intersect(&header_re_sfa, max_states)?.is_empty() {
+                                if raw_host_sfa
+                                    .intersect(&header_re_sfa, max_states)?
+                                    .is_empty()
+                                {
                                     return Ok(Err(format!(
                                         "host matcher contradicts `Host` header regex `{}`",
                                         re.as_str()
@@ -1426,10 +1403,7 @@ impl RequestDomain {
                         let re_sfa = Sfa::from_regex(re.as_str(), max_states)?;
                         // Check bare path compatibility (starts with `/`)
                         let bare_path_sfa = Sfa::compile(
-                            &RegAst::Concat(vec![
-                                RegAst::literal("/"),
-                                RegAst::any_utf8_star(),
-                            ]),
+                            &RegAst::Concat(vec![RegAst::literal("/"), RegAst::any_utf8_star()]),
                             max_states,
                         )?;
                         if !re_sfa.intersect(&bare_path_sfa, max_states)?.is_empty() {
@@ -1447,10 +1421,7 @@ impl RequestDomain {
                             host_matcher_ast_for_href(host_matcher)?,
                             RegAst::Alt(vec![
                                 RegAst::Epsilon,
-                                RegAst::Concat(vec![
-                                    RegAst::literal("/"),
-                                    RegAst::any_utf8_star(),
-                                ]),
+                                RegAst::Concat(vec![RegAst::literal("/"), RegAst::any_utf8_star()]),
                             ]),
                         ]);
                         let allowed_href = Sfa::compile(&href_ast, max_states)?;
@@ -1845,19 +1816,17 @@ impl RequestDomain {
             return Ok(None);
         }
 
-        let mut exact_embedded_queries = match (
-            &self.exact_embedded_queries,
-            &other.exact_embedded_queries,
-        ) {
-            (None, x) | (x, None) => x.clone(),
-            (Some(a), Some(b)) => {
-                let inter: BTreeSet<String> = a.intersection(b).cloned().collect();
-                if inter.is_empty() {
-                    return Ok(None);
+        let mut exact_embedded_queries =
+            match (&self.exact_embedded_queries, &other.exact_embedded_queries) {
+                (None, x) | (x, None) => x.clone(),
+                (Some(a), Some(b)) => {
+                    let inter: BTreeSet<String> = a.intersection(b).cloned().collect();
+                    if inter.is_empty() {
+                        return Ok(None);
+                    }
+                    Some(inter)
                 }
-                Some(inter)
-            }
-        };
+            };
 
         // Headers
         let mut headers = self.headers.clone();
@@ -1899,9 +1868,11 @@ impl RequestDomain {
                 return Ok(None);
             }
         }
-        let exact_embedded_query = exact_embedded_queries
-            .as_ref()
-            .and_then(|eqs| (eqs.len() == 1).then(|| eqs.iter().next().cloned()).flatten());
+        let exact_embedded_query = exact_embedded_queries.as_ref().and_then(|eqs| {
+            (eqs.len() == 1)
+                .then(|| eqs.iter().next().cloned())
+                .flatten()
+        });
 
         // Raw body bytes
         let body_bytes = match intersect_opt_sfa(
@@ -2001,11 +1972,7 @@ impl RequestDomain {
     /// match `other`.
     ///
     /// Returns an empty `Vec` if and only if `self ⊆ other`!
-    pub fn subtract(
-        &self,
-        other: &Self,
-        max_states: usize,
-    ) -> Result<Vec<Self>, UncheckedReason> {
+    pub fn subtract(&self, other: &Self, max_states: usize) -> Result<Vec<Self>, UncheckedReason> {
         // Fast path: if completely disjoint, `self \ other == self`.
         if self.intersect(other, max_states)?.is_none() {
             return Ok(vec![self.clone()]);
@@ -2120,8 +2087,9 @@ impl RequestDomain {
                     let q_diff: BTreeSet<String> = cur_qs.difference(other_qs).cloned().collect();
                     if !q_diff.is_empty() {
                         let mut r = narrowed.clone();
-                        r.exact_embedded_query =
-                            (q_diff.len() == 1).then(|| q_diff.iter().next().cloned()).flatten();
+                        r.exact_embedded_query = (q_diff.len() == 1)
+                            .then(|| q_diff.iter().next().cloned())
+                            .flatten();
                         r.exact_embedded_queries = Some(q_diff);
                         residuals.push(r);
                     }
@@ -2130,8 +2098,9 @@ impl RequestDomain {
                     if q_inter.is_empty() {
                         return Ok(residuals);
                     }
-                    narrowed.exact_embedded_query =
-                        (q_inter.len() == 1).then(|| q_inter.iter().next().cloned()).flatten();
+                    narrowed.exact_embedded_query = (q_inter.len() == 1)
+                        .then(|| q_inter.iter().next().cloned())
+                        .flatten();
                     narrowed.exact_embedded_queries = Some(q_inter);
                 }
                 None => {
@@ -2428,9 +2397,9 @@ impl RequestDomain {
             }
 
             // Tool split
-            if let Some(ref ot) = other_mcp.tool {
+            if let Some(ref other_tool) = other_mcp.tool {
                 let ct = cur_mcp.tool.clone().unwrap_or_else(Sfa::all_utf8);
-                let diff = ct.difference(ot, max_states)?;
+                let diff = ct.difference(other_tool, max_states)?;
                 if !diff.is_empty() {
                     let mut r = narrowed.clone();
                     let mut r_mcp = cur_mcp.clone();
@@ -2439,7 +2408,7 @@ impl RequestDomain {
                     r.mcp = Some(r_mcp);
                     residuals.push(r);
                 }
-                let inter = ct.intersect(ot, max_states)?;
+                let inter = ct.intersect(other_tool, max_states)?;
                 if inter.is_empty() {
                     return Ok(residuals);
                 }
@@ -2530,12 +2499,12 @@ impl RequestDomain {
                 avoid_variables: Vec::new(),
                 avoid_introspection: Vec::new(),
             });
-            let ot_diff = cur_gql.op_types & !other_gql.op_types;
-            if ot_diff != 0 {
+            let op_types_diff = cur_gql.op_types & !other_gql.op_types;
+            if op_types_diff != 0 {
                 let mut r = narrowed.clone();
                 let mut r_gql = cur_gql.clone();
                 r_gql.match_any = false;
-                r_gql.op_types = ot_diff;
+                r_gql.op_types = op_types_diff;
                 r.graphql = Some(r_gql);
                 residuals.push(r);
             }
@@ -2578,7 +2547,9 @@ impl RequestDomain {
             }
             if let Some(ref other_intro) = other_gql.introspection {
                 let covered = match &cur_gql.introspection {
-                    Some(cur_i) => cur_i == other_intro || *other_intro == IntrospectionMatcher::Any,
+                    Some(cur_i) => {
+                        cur_i == other_intro || *other_intro == IntrospectionMatcher::Any
+                    }
                     None => false,
                 };
                 if !covered {
@@ -2782,10 +2753,16 @@ fn synthesize_mcp_body(mcp: &McpDomain) -> Option<String> {
         };
         params_obj.insert("name".to_string(), JsonValue::String(name));
     } else if let Some(ref prompt) = mcp.prompt {
-        params_obj.insert("name".to_string(), JsonValue::String(prompt.shortest_witness()?));
+        params_obj.insert(
+            "name".to_string(),
+            JsonValue::String(prompt.shortest_witness()?),
+        );
     }
     if let Some(ref res) = mcp.resource {
-        params_obj.insert("uri".to_string(), JsonValue::String(res.shortest_witness()?));
+        params_obj.insert(
+            "uri".to_string(),
+            JsonValue::String(res.shortest_witness()?),
+        );
     }
     if !matches!(mcp.arguments, JsonTree::Any) || !mcp.avoid_arguments.is_empty() {
         let args_val = if mcp.avoid_arguments.is_empty() {
@@ -2929,9 +2906,7 @@ fn synthesize_graphql_body(gql: &GraphQLDomain) -> Option<String> {
             IntrospectionMatcher::Any | IntrospectionMatcher::Schema => {
                 "query IntrospectionQuery { __schema { queryType { name } } }"
             }
-            IntrospectionMatcher::Type => {
-                "query TypeQuery { __type(name: \"Query\") { name } }"
-            }
+            IntrospectionMatcher::Type => "query TypeQuery { __type(name: \"Query\") { name } }",
             IntrospectionMatcher::TypeName => "query TypeNameQuery { __typename }",
         };
         return Some(json!({ "query": query }).to_string());
@@ -3061,7 +3036,9 @@ fn raw_host_spellings_sfa(
 
 fn host_matcher_ast_for_href(hm: &HostMatcher) -> Result<RegAst, UncheckedReason> {
     match hm {
-        HostMatcher::Exact(h) => Ok(RegAst::ci_ascii_literal(normalize_host(h.as_str()).as_ref())),
+        HostMatcher::Exact(h) => Ok(RegAst::ci_ascii_literal(
+            normalize_host(h.as_str()).as_ref(),
+        )),
         HostMatcher::ExactOrigin { authority, .. } => Ok(RegAst::ci_ascii_literal(
             normalize_host_preserving_port(authority.as_str()).as_ref(),
         )),
@@ -3226,7 +3203,10 @@ fn lower_body_matcher(
         BodyMatcher::Regex(re) => {
             let sfa = Sfa::from_regex(re.as_str(), max_states)?;
             if sfa.is_empty() {
-                return Ok(Err(format!("body regex `{}` matches no strings", re.as_str())));
+                return Ok(Err(format!(
+                    "body regex `{}` matches no strings",
+                    re.as_str()
+                )));
             }
             if let Some(existing) = body_bytes {
                 let inter = existing.intersect(&sfa, max_states)?;
@@ -3415,11 +3395,7 @@ struct LoweredMock {
     permanent: bool,
 }
 
-fn verify_scope(
-    mocks: &[Arc<MockDefinition>],
-    max_states: usize,
-    output: &mut RoutingProofOutput,
-) {
+fn verify_scope(mocks: &[Arc<MockDefinition>], max_states: usize, output: &mut RoutingProofOutput) {
     // 1. Lower every mock and check all 7 UNSAT axioms.
     let mut lowered: Vec<LoweredMock> = Vec::with_capacity(mocks.len());
 
@@ -3740,9 +3716,7 @@ fn verify_scope(
             // Subtract strictly higher-priority permanent blockers
             let higher_preds: Vec<&LoweredMock> = lowered
                 .iter()
-                .filter(|h| {
-                    h.permanent && h.mock.priority > la.mock.priority && h.domain.is_some()
-                })
+                .filter(|h| h.permanent && h.mock.priority > la.mock.priority && h.domain.is_some())
                 .collect();
 
             match subtract_predecessors(&inter, &higher_preds, max_states) {

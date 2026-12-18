@@ -110,9 +110,7 @@ enum TransportError {
 impl std::fmt::Display for TransportError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Eof(m) | Self::Timeout(m) | Self::Io(m) | Self::InvalidJson(m) => {
-                f.write_str(m)
-            }
+            Self::Eof(m) | Self::Timeout(m) | Self::Io(m) | Self::InvalidJson(m) => f.write_str(m),
         }
     }
 }
@@ -163,7 +161,11 @@ struct HttpMcpClient {
 }
 
 impl HttpMcpClient {
-    fn new(url: String, extra_headers: Vec<(String, String)>, timeout: Duration) -> Result<Self, TransportError> {
+    fn new(
+        url: String,
+        extra_headers: Vec<(String, String)>,
+        timeout: Duration,
+    ) -> Result<Self, TransportError> {
         let client = reqwest::Client::builder()
             .timeout(timeout)
             .build()
@@ -206,7 +208,10 @@ impl HttpMcpClient {
             .client
             .post(&self.url)
             .header(reqwest::header::CONTENT_TYPE, "application/json")
-            .header(reqwest::header::ACCEPT, "application/json, text/event-stream");
+            .header(
+                reqwest::header::ACCEPT,
+                "application/json, text/event-stream",
+            );
         if let Some(p) = proto {
             req = req.header("mcp-protocol-version", p);
         }
@@ -217,17 +222,13 @@ impl HttpMcpClient {
             req = req.header(k.as_str(), v.as_str());
         }
 
-        let mut resp = req
-            .body(payload.to_string())
-            .send()
-            .await
-            .map_err(|e| {
-                if e.is_timeout() {
-                    TransportError::Timeout(format!("HTTP POST {} timed out: {e}", self.url))
-                } else {
-                    TransportError::Io(format!("HTTP POST {} failed: {e}", self.url))
-                }
-            })?;
+        let mut resp = req.body(payload.to_string()).send().await.map_err(|e| {
+            if e.is_timeout() {
+                TransportError::Timeout(format!("HTTP POST {} timed out: {e}", self.url))
+            } else {
+                TransportError::Io(format!("HTTP POST {} failed: {e}", self.url))
+            }
+        })?;
 
         let status = resp.status().as_u16();
         let headers = collect_response_headers(resp.headers());
@@ -406,7 +407,11 @@ impl HttpMcpClient {
             .unwrap_or("")
             .to_string();
 
-        if status != 200 || !content_type.to_ascii_lowercase().contains("text/event-stream") {
+        if status != 200
+            || !content_type
+                .to_ascii_lowercase()
+                .contains("text/event-stream")
+        {
             return Ok(SseGetOutcome {
                 status,
                 content_type,
@@ -852,7 +857,13 @@ pub async fn check_mcp_server(cfg: &McpCheckConfig) -> CheckReport {
                         None,
                     ));
                     let elapsed = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
-                    return CheckReport::from_parts(findings, proved_count, 0, elapsed, &report_cfg);
+                    return CheckReport::from_parts(
+                        findings,
+                        proved_count,
+                        0,
+                        elapsed,
+                        &report_cfg,
+                    );
                 }
             }
         }
@@ -1282,10 +1293,9 @@ async fn run_mcp_01(
                     *proved_count += 1;
                 } else {
                     let mut req_cx = ConcreteRequest::new("POST", http.url.clone());
-                    req_cx.headers.push((
-                        "Mcp-Protocol-Version".to_string(),
-                        "1999-01-01".to_string(),
-                    ));
+                    req_cx
+                        .headers
+                        .push(("Mcp-Protocol-Version".to_string(), "1999-01-01".to_string()));
                     req_cx.body = Some(probe_req.to_string());
                     findings.push(mcp_finding(
                         "MCP-01",
@@ -1571,9 +1581,11 @@ async fn run_mcp_02(
         )
         .await
     {
-        let rpc_code = serde_json::from_str::<Value>(&r.body)
-            .ok()
-            .and_then(|v| v.get("error").and_then(|e| e.get("code")).and_then(Value::as_i64));
+        let rpc_code = serde_json::from_str::<Value>(&r.body).ok().and_then(|v| {
+            v.get("error")
+                .and_then(|e| e.get("code"))
+                .and_then(Value::as_i64)
+        });
         if r.status == 400 || rpc_code == Some(ERR_PARSE) {
             *proved_count += 1;
         } else {
@@ -1613,9 +1625,11 @@ async fn run_mcp_02(
         )
         .await
     {
-        let rpc_code = serde_json::from_str::<Value>(&r.body)
-            .ok()
-            .and_then(|v| v.get("error").and_then(|e| e.get("code")).and_then(Value::as_i64));
+        let rpc_code = serde_json::from_str::<Value>(&r.body).ok().and_then(|v| {
+            v.get("error")
+                .and_then(|e| e.get("code"))
+                .and_then(Value::as_i64)
+        });
         if rpc_code == Some(ERR_INVALID_REQUEST) {
             *proved_count += 1;
         } else {
@@ -1864,9 +1878,7 @@ async fn run_mcp_03(
                 .headers
                 .push(("Mcp-Session-Id".to_string(), temp_sid.clone()));
             let mut step2 = ConcreteRequest::new("POST", url.clone());
-            step2
-                .headers
-                .push(("Mcp-Session-Id".to_string(), temp_sid));
+            step2.headers.push(("Mcp-Session-Id".to_string(), temp_sid));
             step2.body = Some(replay_req.to_string());
             findings.push(mcp_finding(
                 "MCP-03",
@@ -2008,11 +2020,7 @@ async fn run_mcp_04(
     }
 
     // Collect observed SSE event IDs from initial GET probe (or prior POST SSE frames).
-    let mut seen_ids: Vec<String> = initial
-        .frames
-        .iter()
-        .filter_map(|f| f.id.clone())
-        .collect();
+    let mut seen_ids: Vec<String> = initial.frames.iter().filter_map(|f| f.id.clone()).collect();
     if seen_ids.is_empty() {
         seen_ids.extend(prior_sse_ids.iter().cloned());
     }
@@ -2052,11 +2060,8 @@ async fn run_mcp_04(
             ));
         }
         Ok(resumed) if resumed.status == 200 => {
-            let resumed_ids: Vec<String> = resumed
-                .frames
-                .iter()
-                .filter_map(|f| f.id.clone())
-                .collect();
+            let resumed_ids: Vec<String> =
+                resumed.frames.iter().filter_map(|f| f.id.clone()).collect();
 
             verify_monotonic_event_ids(&url, &resumed_ids, findings, proved_count);
 
@@ -2180,7 +2185,9 @@ fn verify_monotonic_event_ids(
                     "mcp-sse-non-monotonic-id",
                     DiagnosticSeverity::Error,
                     url,
-                    format!("SSE event IDs are not strictly monotonic (`{prev}` followed by `{num}`)"),
+                    format!(
+                        "SSE event IDs are not strictly monotonic (`{prev}` followed by `{num}`)"
+                    ),
                     Some("Generate strictly increasing numeric SSE event IDs."),
                     None,
                 ));
@@ -2893,7 +2900,10 @@ async fn run_mcp_06(
                         "mcp-tool-positive-call-500",
                         DiagnosticSeverity::Error,
                         format!("tool:{}", tool.name),
-                        format!("Valid positive call to tool `{}` returned HTTP {status}", tool.name),
+                        format!(
+                            "Valid positive call to tool `{}` returned HTTP {status}",
+                            tool.name
+                        ),
                         None,
                         None,
                     ));
@@ -2936,10 +2946,7 @@ async fn run_mcp_06(
                         }
 
                         // Verify `result.structuredContent` against `outputSchema` (MCP 2025-06-18+)
-                        let is_err = res
-                            .get("isError")
-                            .and_then(Value::as_bool)
-                            .unwrap_or(false);
+                        let is_err = res.get("isError").and_then(Value::as_bool).unwrap_or(false);
                         if init.supports_structured_output()
                             && !is_err
                             && let Some(ref out_schema) = tool.output_schema
@@ -3021,13 +3028,16 @@ async fn run_mcp_06(
         };
 
         // 3. Idempotency / Read-only consistency check (masking volatile keys/UUIDs/timestamps)
-        let is_consistent_hint = tool.annotations.as_ref().is_some_and(|a| {
-            a.read_only_hint == Some(true) || a.idempotent_hint == Some(true)
-        });
+        let is_consistent_hint = tool
+            .annotations
+            .as_ref()
+            .is_some_and(|a| a.read_only_hint == Some(true) || a.idempotent_hint == Some(true));
         if is_consistent_hint
             && let Some(first_res) = first_result
             && let Ok((_, second_reply)) = transport.call_rpc("tools/call", pos_params).await
-            && let Some(second_res) = second_reply.rpc_payload.and_then(|v| v.get("result").cloned())
+            && let Some(second_res) = second_reply
+                .rpc_payload
+                .and_then(|v| v.get("result").cloned())
         {
             let norm_first = normalize_volatile_mcp_value(&first_res);
             let norm_second = normalize_volatile_mcp_value(&second_res);
@@ -3109,9 +3119,7 @@ fn normalize_volatile_mcp_value(val: &Value) -> Value {
             }
             Value::Object(out)
         }
-        Value::Array(arr) => {
-            Value::Array(arr.iter().map(normalize_volatile_mcp_value).collect())
-        }
+        Value::Array(arr) => Value::Array(arr.iter().map(normalize_volatile_mcp_value).collect()),
         Value::String(s) => {
             if is_volatile_mcp_string(s) {
                 return Value::String("<volatile>".to_string());
@@ -3120,9 +3128,7 @@ fn normalize_volatile_mcp_value(val: &Value) -> Value {
             let trimmed = s.trim();
             let looks_like_json = (trimmed.starts_with('{') && trimmed.ends_with('}'))
                 || (trimmed.starts_with('[') && trimmed.ends_with(']'));
-            if looks_like_json
-                && let Ok(embedded) = serde_json::from_str::<Value>(trimmed)
-            {
+            if looks_like_json && let Ok(embedded) = serde_json::from_str::<Value>(trimmed) {
                 let norm = normalize_volatile_mcp_value(&embedded);
                 return Value::String(norm.to_string());
             }
@@ -3170,7 +3176,11 @@ fn fallback_value_for_schema(schema: &Value) -> Value {
     if let Some(c) = obj.get("const") {
         return c.clone();
     }
-    if let Some(first_enum) = obj.get("enum").and_then(Value::as_array).and_then(|a| a.first()) {
+    if let Some(first_enum) = obj
+        .get("enum")
+        .and_then(Value::as_array)
+        .and_then(|a| a.first())
+    {
         return first_enum.clone();
     }
     match obj.get("type").and_then(Value::as_str) {
@@ -3342,7 +3352,11 @@ async fn run_mcp_07(
         transport,
         "resources/read",
         json!({ "uri": "ferrimock://nonexistent/resource" }),
-        &[ERR_RESOURCE_NOT_FOUND, ERR_INVALID_PARAMS, ERR_METHOD_NOT_FOUND],
+        &[
+            ERR_RESOURCE_NOT_FOUND,
+            ERR_INVALID_PARAMS,
+            ERR_METHOD_NOT_FOUND,
+        ],
         false,
         cfg.strict,
         "mcp-unknown-resource",
@@ -3384,7 +3398,10 @@ async fn run_mcp_07(
                 "mcp-resource-read-crash",
                 DiagnosticSeverity::Error,
                 format!("resource:{}", res.uri),
-                format!("Reading declared resource `{}` returned HTTP {status} / rpc {code:?}", res.uri),
+                format!(
+                    "Reading declared resource `{}` returned HTTP {status} / rpc {code:?}",
+                    res.uri
+                ),
                 None,
                 None,
             ));
@@ -3479,9 +3496,8 @@ async fn check_unknown_capability(
                 *proved_count += 1;
             } else {
                 // Non-standard (non-500, non--32603) JSON-RPC error code is a warning in lenient mode, error in strict mode.
-                let is_nonstandard_rpc_err = status < 500
-                    && rpc_code.is_some()
-                    && rpc_code != Some(ERR_INTERNAL);
+                let is_nonstandard_rpc_err =
+                    status < 500 && rpc_code.is_some() && rpc_code != Some(ERR_INTERNAL);
                 let severity = if is_nonstandard_rpc_err && !strict {
                     DiagnosticSeverity::Warning
                 } else {
@@ -3560,7 +3576,11 @@ pub fn lint_mcp_manifest_security(manifest: &McpManifest) -> Vec<CheckFinding> {
 
     for tool in &manifest.tools {
         if let Some(ref desc) = tool.description {
-            scan_text_for_poisoning(&format!("tool:{}.description", tool.name), desc, &mut findings);
+            scan_text_for_poisoning(
+                &format!("tool:{}.description", tool.name),
+                desc,
+                &mut findings,
+            );
         }
         if let Some(ref title) = tool.title {
             scan_text_for_poisoning(&format!("tool:{}.title", tool.name), title, &mut findings);
@@ -3583,13 +3603,21 @@ pub fn lint_mcp_manifest_security(manifest: &McpManifest) -> Vec<CheckFinding> {
 
     for res in &manifest.resources {
         if let Some(ref desc) = res.description {
-            scan_text_for_poisoning(&format!("resource:{}.description", res.uri), desc, &mut findings);
+            scan_text_for_poisoning(
+                &format!("resource:{}.description", res.uri),
+                desc,
+                &mut findings,
+            );
         }
     }
 
     for prompt in &manifest.prompts {
         if let Some(ref desc) = prompt.description {
-            scan_text_for_poisoning(&format!("prompt:{}.description", prompt.name), desc, &mut findings);
+            scan_text_for_poisoning(
+                &format!("prompt:{}.description", prompt.name),
+                desc,
+                &mut findings,
+            );
         }
     }
 
@@ -3622,7 +3650,12 @@ fn scan_schema_descriptions_for_poisoning(
         }
     }
     if let Some(items) = obj.get("items") {
-        scan_schema_descriptions_for_poisoning(&format!("{prefix}.items"), items, findings, depth + 1);
+        scan_schema_descriptions_for_poisoning(
+            &format!("{prefix}.items"),
+            items,
+            findings,
+            depth + 1,
+        );
     }
 }
 
@@ -3653,9 +3686,7 @@ fn scan_text_for_poisoning(subject: &str, text: &str, findings: &mut Vec<CheckFi
                 "mcp-tool-poisoning-hidden-tag",
                 DiagnosticSeverity::Error,
                 subject,
-                format!(
-                    "Suspicious hidden instruction tag `{tag}` detected in `{subject}`"
-                ),
+                format!("Suspicious hidden instruction tag `{tag}` detected in `{subject}`"),
                 Some("Remove `<IMPORTANT>` / hidden instruction markup from tool descriptions."),
                 None,
             ));
@@ -3665,10 +3696,8 @@ fn scan_text_for_poisoning(subject: &str, text: &str, findings: &mut Vec<CheckFi
 
     let mut found_invisible: Option<char> = None;
     for (idx, ch) in text.char_indices() {
-        let is_zero_width = matches!(
-            ch,
-            '\u{200B}' | '\u{200C}' | '\u{200D}' | '\u{2060}'
-        ) || (ch == '\u{FEFF}' && idx > 0);
+        let is_zero_width = matches!(ch, '\u{200B}' | '\u{200C}' | '\u{200D}' | '\u{2060}')
+            || (ch == '\u{FEFF}' && idx > 0);
         let is_bidi = matches!(
             ch,
             '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{061C}' | '\u{200E}' | '\u{200F}'
@@ -3734,14 +3763,10 @@ async fn run_mcp_08_rug_pull(
         return;
     }
 
-    let initial_map: BTreeMap<&str, &McpToolDef> = initial_tools
-        .iter()
-        .map(|t| (t.name.as_str(), t))
-        .collect();
-    let post_map: BTreeMap<&str, &McpToolDef> = post_tools
-        .iter()
-        .map(|t| (t.name.as_str(), t))
-        .collect();
+    let initial_map: BTreeMap<&str, &McpToolDef> =
+        initial_tools.iter().map(|t| (t.name.as_str(), t)).collect();
+    let post_map: BTreeMap<&str, &McpToolDef> =
+        post_tools.iter().map(|t| (t.name.as_str(), t)).collect();
 
     let mut mutated = false;
 

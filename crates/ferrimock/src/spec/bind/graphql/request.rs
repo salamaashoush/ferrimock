@@ -38,13 +38,15 @@ pub fn json_from_query_str(query: &str) -> crate::Result<JsonValue> {
                 );
             }
             "variables" if !value.is_empty() => {
-                let parsed: JsonValue = serde_json::from_str(&value)
-                    .map_err(|e| crate::mp_err!("GraphQL `variables` query param is not valid JSON: {e}"))?;
+                let parsed: JsonValue = serde_json::from_str(&value).map_err(|e| {
+                    crate::mp_err!("GraphQL `variables` query param is not valid JSON: {e}")
+                })?;
                 map.insert("variables".to_string(), parsed);
             }
             "extensions" if !value.is_empty() => {
-                let parsed: JsonValue = serde_json::from_str(&value)
-                    .map_err(|e| crate::mp_err!("GraphQL `extensions` query param is not valid JSON: {e}"))?;
+                let parsed: JsonValue = serde_json::from_str(&value).map_err(|e| {
+                    crate::mp_err!("GraphQL `extensions` query param is not valid JSON: {e}")
+                })?;
                 map.insert("extensions".to_string(), parsed);
             }
             _ => {}
@@ -70,7 +72,11 @@ pub fn resolve_apq_json(
         return Ok(root.clone());
     };
     let resolved_query = apq.resolve_json_request(root)?;
-    if map.get("query").and_then(JsonValue::as_str).is_some_and(|s| !s.is_empty()) {
+    if map
+        .get("query")
+        .and_then(JsonValue::as_str)
+        .is_some_and(|s| !s.is_empty())
+    {
         return Ok(root.clone());
     }
     let Some(query) = resolved_query else {

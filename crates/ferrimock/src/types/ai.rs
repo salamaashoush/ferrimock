@@ -211,11 +211,7 @@ impl AiMatcher {
 
     /// Human-readable summary of actual incoming AI request for diagnostics.
     #[must_use]
-    pub fn describe_actual(
-        path: &str,
-        query: Option<&str>,
-        parsed_json: Option<&Value>,
-    ) -> String {
+    pub fn describe_actual(path: &str, query: Option<&str>, parsed_json: Option<&Value>) -> String {
         let info = AiRequestInfo::extract(path, query, parsed_json);
         let mut parts = Vec::new();
         if let Some(proto) = info.inferred_protocol {

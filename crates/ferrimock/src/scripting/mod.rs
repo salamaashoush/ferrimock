@@ -311,9 +311,10 @@ fn build_embedded_mock(vm: &VmHandle, spec: ScriptMockSpec) -> Result<MockDefini
         ScriptMockKind::Http { method, path } => {
             let (pattern, regex) = match path {
                 ScriptPath::Pattern(p) => (p, None),
-                ScriptPath::Regex { source, flags } => {
-                    ("*".to_string(), Some(compile_embedded_js_regex(&source, &flags)?))
-                }
+                ScriptPath::Regex { source, flags } => (
+                    "*".to_string(),
+                    Some(compile_embedded_js_regex(&source, &flags)?),
+                ),
             };
             let mut mock = match method.as_deref() {
                 Some("GET") => handler::http::get(&pattern, handler_fn),
@@ -326,8 +327,7 @@ fn build_embedded_mock(vm: &VmHandle, spec: ScriptMockSpec) -> Result<MockDefini
                 _ => handler::http::all(&pattern, handler_fn),
             };
             if let Some(re) = regex {
-                mock.request.url_patterns =
-                    smallvec::SmallVec::from_elem(UrlPattern::Regex(re), 1);
+                mock.request.url_patterns = smallvec::SmallVec::from_elem(UrlPattern::Regex(re), 1);
             }
             mock
         }

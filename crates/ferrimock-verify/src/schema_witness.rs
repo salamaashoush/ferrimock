@@ -28,7 +28,7 @@ use ferrimock::types::{
 use http::{Method, StatusCode};
 use serde_json::{Map as JsonMap, Number as JsonNumber, Value as JsonValue, json};
 
-use crate::lattice::{RequestDomain, LowerResult, run_witness_against_mocks};
+use crate::lattice::{LowerResult, RequestDomain, run_witness_against_mocks};
 use crate::sfa::{ByteSet, RegAst, Sfa, extract_named_capture_patterns};
 use crate::verdict::{
     CheckCategory, CheckConfig, CheckFinding, ConcreteRequest, Counterexample, DiagnosticSeverity,
@@ -173,10 +173,7 @@ pub enum SchemaExpr {
 impl SchemaExpr {
     /// Lower an OpenAPI [`SchemaRef`] + [`SchemaBook`] into [`SchemaExpr`],
     /// rejecting unsupported dynamic keywords cleanly via [`UncheckedReason`].
-    pub fn from_schema_ref(
-        sref: &SchemaRef,
-        book: &SchemaBook,
-    ) -> Result<Self, UncheckedReason> {
+    pub fn from_schema_ref(sref: &SchemaRef, book: &SchemaBook) -> Result<Self, UncheckedReason> {
         let mut visiting = BTreeSet::new();
         lower_schema_ref(sref, book, &mut visiting, 0)
     }
@@ -394,9 +391,8 @@ fn lower_schema_node(
         );
     }
     let multiple_of = node.validation.as_ref().and_then(|v| v.multiple_of);
-    let integer_only = has_type_constraint
-        && mask.contains(TypeMask::INTEGER)
-        && !mask.contains(TypeMask::NUMBER);
+    let integer_only =
+        has_type_constraint && mask.contains(TypeMask::INTEGER) && !mask.contains(TypeMask::NUMBER);
     if min_bound.is_some() || max_bound.is_some() || multiple_of.is_some() || integer_only {
         conjuncts.push(SchemaExpr::Number {
             integer_only,
@@ -590,8 +586,7 @@ fn lower_raw_json_schema(
                     None
                 };
                 if let Some(target_val) = target {
-                    let sub =
-                        lower_raw_json_schema(target_val, root, defs, visiting, depth + 1)?;
+                    let sub = lower_raw_json_schema(target_val, root, defs, visiting, depth + 1)?;
                     conjuncts.push(sub);
                 }
                 visiting.remove(ref_str);
@@ -628,13 +623,16 @@ fn lower_raw_json_schema(
             }
 
             // Numeric (keep tighter bound when both minimum and exclusiveMinimum exist)
-            let min_from_min = obj.get("minimum").and_then(JsonValue::as_f64).map(|v| Bound {
-                value: v,
-                exclusive: obj
-                    .get("exclusiveMinimum")
-                    .and_then(JsonValue::as_bool)
-                    .unwrap_or(false),
-            });
+            let min_from_min = obj
+                .get("minimum")
+                .and_then(JsonValue::as_f64)
+                .map(|v| Bound {
+                    value: v,
+                    exclusive: obj
+                        .get("exclusiveMinimum")
+                        .and_then(JsonValue::as_bool)
+                        .unwrap_or(false),
+                });
             let min_from_excl = obj
                 .get("exclusiveMinimum")
                 .and_then(JsonValue::as_f64)
@@ -644,13 +642,16 @@ fn lower_raw_json_schema(
                 });
             let min = tighter_min(min_from_min, min_from_excl);
 
-            let max_from_max = obj.get("maximum").and_then(JsonValue::as_f64).map(|v| Bound {
-                value: v,
-                exclusive: obj
-                    .get("exclusiveMaximum")
-                    .and_then(JsonValue::as_bool)
-                    .unwrap_or(false),
-            });
+            let max_from_max = obj
+                .get("maximum")
+                .and_then(JsonValue::as_f64)
+                .map(|v| Bound {
+                    value: v,
+                    exclusive: obj
+                        .get("exclusiveMaximum")
+                        .and_then(JsonValue::as_bool)
+                        .unwrap_or(false),
+                });
             let max_from_excl = obj
                 .get("exclusiveMaximum")
                 .and_then(JsonValue::as_f64)
@@ -779,20 +780,38 @@ fn lower_raw_json_schema(
             // Combinators
             if let Some(arr) = obj.get("allOf").and_then(JsonValue::as_array) {
                 for item in arr {
-                    conjuncts.push(lower_raw_json_schema(item, root, defs, visiting, depth + 1)?);
+                    conjuncts.push(lower_raw_json_schema(
+                        item,
+                        root,
+                        defs,
+                        visiting,
+                        depth + 1,
+                    )?);
                 }
             }
             if let Some(arr) = obj.get("anyOf").and_then(JsonValue::as_array) {
                 let mut branches = Vec::with_capacity(arr.len());
                 for item in arr {
-                    branches.push(lower_raw_json_schema(item, root, defs, visiting, depth + 1)?);
+                    branches.push(lower_raw_json_schema(
+                        item,
+                        root,
+                        defs,
+                        visiting,
+                        depth + 1,
+                    )?);
                 }
                 conjuncts.push(SchemaExpr::AnyOf(branches));
             }
             if let Some(arr) = obj.get("oneOf").and_then(JsonValue::as_array) {
                 let mut branches = Vec::with_capacity(arr.len());
                 for item in arr {
-                    branches.push(lower_raw_json_schema(item, root, defs, visiting, depth + 1)?);
+                    branches.push(lower_raw_json_schema(
+                        item,
+                        root,
+                        defs,
+                        visiting,
+                        depth + 1,
+                    )?);
                 }
                 conjuncts.push(SchemaExpr::OneOf(branches));
             }
@@ -1150,7 +1169,9 @@ fn solve_expr(
 ) -> Result<Option<JsonValue>, UncheckedReason> {
     if depth >= MAX_SCHEMA_DEPTH {
         return Err(UncheckedReason::BudgetExhausted {
-            detail: format!("JSON Schema witness solver exceeded recursion depth ({MAX_SCHEMA_DEPTH})"),
+            detail: format!(
+                "JSON Schema witness solver exceeded recursion depth ({MAX_SCHEMA_DEPTH})"
+            ),
         });
     }
     if *budget == 0 {
@@ -1810,7 +1831,9 @@ fn solve_number(
 
 fn format_regex(fmt: &str) -> Option<&'static str> {
     match fmt {
-        "uuid" => Some(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"),
+        "uuid" => {
+            Some(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+        }
         "date" => Some(r"^[0-9]{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01])$"),
         "date-time" => Some(
             r"^[0-9]{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01])[Tt](?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](?:\.[0-9]+)?(?:[Zz]|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])$",
@@ -2046,7 +2069,12 @@ fn solve_array(
     // 1. Build minimal valid baseline of length `min_items`
     let mut base = Vec::with_capacity(min_items);
     let default_elem = if min_items > 0 {
-        let Some(elem) = solve_expr(&normalize_nnf(&pos_items, false), max_states, budget, depth + 1)?
+        let Some(elem) = solve_expr(
+            &normalize_nnf(&pos_items, false),
+            max_states,
+            budget,
+            depth + 1,
+        )?
         else {
             return Ok(None);
         };
@@ -2219,8 +2247,7 @@ fn falsify_array_negations(
                 .unwrap_or(&[])
                 .iter()
                 .all(|prev| !matches_neg_arr(prev, &grown))
-                && let Some(w) =
-                    falsify_array_negations(&grown, neg_idx + 1, ctx, budget, depth)?
+                && let Some(w) = falsify_array_negations(&grown, neg_idx + 1, ctx, budget, depth)?
             {
                 return Ok(Some(w));
             }
@@ -2276,10 +2303,7 @@ fn falsify_array_negations(
         }
         // Option 3c: jointly negate `neg.items` AND earlier `neg_arrays[i].items` on a single slot
         if !cand.is_empty() {
-            let mut joint_conj = vec![
-                ctx.pos_items.clone(),
-                SchemaExpr::Not(Box::new(ni.clone())),
-            ];
+            let mut joint_conj = vec![ctx.pos_items.clone(), SchemaExpr::Not(Box::new(ni.clone()))];
             for prev in ctx.neg_arrays.get(..neg_idx).unwrap_or(&[]) {
                 if let Some(ref pni) = prev.items {
                     joint_conj.push(SchemaExpr::Not(Box::new(pni.clone())));
@@ -2450,7 +2474,12 @@ fn solve_object(
     for req_key in &required {
         let schema =
             prop_effective_schema(req_key, &properties, forbid_additional, &additional_schemas);
-        let Some(val) = solve_expr(&normalize_nnf(&schema, false), max_states, budget, depth + 1)?
+        let Some(val) = solve_expr(
+            &normalize_nnf(&schema, false),
+            max_states,
+            budget,
+            depth + 1,
+        )?
         else {
             return Ok(None);
         };
@@ -2665,9 +2694,7 @@ fn falsify_object_negations(
 
     // Strategy A: omit a key required by `neg` (if optional for positives and respects `min_props`)
     for nr_key in neg.required {
-        if !ctx.required.contains(nr_key)
-            && cand.contains_key(nr_key)
-            && cand.len() > ctx.min_props
+        if !ctx.required.contains(nr_key) && cand.contains_key(nr_key) && cand.len() > ctx.min_props
         {
             let mut next = cand.clone();
             next.remove(nr_key);
@@ -2697,10 +2724,7 @@ fn falsify_object_negations(
         if matches!(pos_prop, SchemaExpr::Bottom) {
             continue;
         }
-        let mut conj = vec![
-            pos_prop,
-            SchemaExpr::Not(Box::new(neg_prop_schema.clone())),
-        ];
+        let mut conj = vec![pos_prop, SchemaExpr::Not(Box::new(neg_prop_schema.clone()))];
         // Also exclude earlier negations' property constraints on `k` if they constrain `k`
         let mut extra_neg_for_k = false;
         for prev in prev_negs {
@@ -2997,10 +3021,7 @@ fn path_param_ast(node: &SchemaNode, fallback: &RegAst) -> Result<RegAst, Unchec
         .or(node.constraints.pattern.as_ref());
     if let Some(p) = pat {
         let pat_ast = RegAst::from_regex(p.as_str())?;
-        return Ok(RegAst::Inter(
-            Box::new(pat_ast),
-            Box::new(fallback.clone()),
-        ));
+        return Ok(RegAst::Inter(Box::new(pat_ast), Box::new(fallback.clone())));
     }
     // 3. Integer param
     if matches!(node.kind, Some(SchemaKind::Integer)) {
@@ -3148,15 +3169,14 @@ fn check_openapi_completeness(
             // Check whether `path_gap` is covered by body-gated permanent mocks when `oneOf`/`anyOf`
             // requestBody branches are present; in that case let the variant loop below test each
             // branch individually (so e.g. `BankEvent` is reported cleanly by variant name!).
-            let remaining_after_body_mocks = if !one_of_branches.is_empty()
-                && !body_only_covered_paths.is_empty()
-            {
-                path_gap
-                    .difference(&body_only_covered_paths, max_states)
-                    .unwrap_or(path_gap)
-            } else {
-                path_gap
-            };
+            let remaining_after_body_mocks =
+                if !one_of_branches.is_empty() && !body_only_covered_paths.is_empty() {
+                    path_gap
+                        .difference(&body_only_covered_paths, max_states)
+                        .unwrap_or(path_gap)
+                } else {
+                    path_gap
+                };
 
             if !remaining_after_body_mocks.is_empty() {
                 let mut avoid = ByteSet::range(0x00, 0x20);
@@ -3174,15 +3194,17 @@ fn check_openapi_completeness(
                         req.headers
                             .push(("content-type".to_string(), "application/json".to_string()));
                     }
-                    let self_verified =
-                        run_witness_against_mocks(&permanent_mocks, &req).is_none();
+                    let self_verified = run_witness_against_mocks(&permanent_mocks, &req).is_none();
                     let cx = Counterexample::single(
                         format!(
                             "OpenAPI operation `{}` ({} {}) has uncovered path `{uncovered_path}`",
                             op.id, op.method, op.path
                         ),
                         req,
-                        Some(format!("an unrestricted permanent mock covering OpenAPI operation `{}`", op.id)),
+                        Some(format!(
+                            "an unrestricted permanent mock covering OpenAPI operation `{}`",
+                            op.id
+                        )),
                         Some("no unrestricted permanent mock matched this request".to_string()),
                         self_verified,
                     );
@@ -3306,10 +3328,8 @@ fn check_mcp_completeness(
                     for enum_val in enum_arr {
                         let mut obj = base_args.as_object().cloned().unwrap_or_default();
                         obj.insert(prop_name.clone(), enum_val.clone());
-                        arg_variants.push((
-                            format!("{prop_name}={enum_val}"),
-                            JsonValue::Object(obj),
-                        ));
+                        arg_variants
+                            .push((format!("{prop_name}={enum_val}"), JsonValue::Object(obj)));
                     }
                 }
             }
@@ -3342,7 +3362,10 @@ fn check_mcp_completeness(
                         tool.name
                     ),
                     req,
-                    Some(format!("a mock matching MCP tool `{}` ({variant_label})", tool.name)),
+                    Some(format!(
+                        "a mock matching MCP tool `{}` ({variant_label})",
+                        tool.name
+                    )),
                     Some("no mock matched this tools/call request".to_string()),
                     true,
                 );
@@ -3570,7 +3593,10 @@ fn check_graphql_completeness(
                         field.name
                     ),
                     req,
-                    Some(format!("a mock matching GraphQL {op_keyword} `{}`", field.name)),
+                    Some(format!(
+                        "a mock matching GraphQL {op_keyword} `{}`",
+                        field.name
+                    )),
                     Some("no mock matched this GraphQL request".to_string()),
                     true,
                 );
@@ -3800,13 +3826,7 @@ pub fn check_response_contracts(
                 }
                 match &mock.response.body {
                     BodySource::Inline(bytes) | BodySource::FileCached(bytes) => {
-                        validate_mcp_output_bytes(
-                            mock,
-                            &tool.name,
-                            out_schema,
-                            bytes,
-                            &mut output,
-                        );
+                        validate_mcp_output_bytes(mock, &tool.name, out_schema, bytes, &mut output);
                     }
                     BodySource::Template { source, .. } => {
                         let ctx = RequestContext::new();
@@ -4080,12 +4100,9 @@ fn check_tera_capture_json_injection(
         let abs_close = abs_open + 2 + close_rel + 2;
 
         // Only `json_encode` is JSON-safe (HTML `| escape` does NOT escape JSON quotes/backslashes cleanly!)
-        let is_escaped =
-            expr_raw.contains("| json_encode") || expr_raw.contains("|json_encode");
+        let is_escaped = expr_raw.contains("| json_encode") || expr_raw.contains("|json_encode");
 
-        if !is_escaped
-            && let Some(cap_part) = expr_raw.strip_prefix("captures.")
-        {
+        if !is_escaped && let Some(cap_part) = expr_raw.strip_prefix("captures.") {
             let cap_name: String = cap_part
                 .chars()
                 .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
@@ -4162,11 +4179,7 @@ fn check_tera_capture_json_injection(
                         && serde_json::from_str::<JsonValue>(&rendered).is_err()
                     {
                         reported_names.insert(cap_name.clone());
-                        let method = mock
-                            .request
-                            .methods
-                            .first()
-                            .map_or("GET", Method::as_str);
+                        let method = mock.request.methods.first().map_or("GET", Method::as_str);
                         let breaking_path = build_path_with_capture(mock, &cap_name, &bad_cap);
                         let req = ConcreteRequest::new(method, breaking_path);
                         let cx = Counterexample::single(
@@ -4176,7 +4189,9 @@ fn check_tera_capture_json_injection(
                             ),
                             req,
                             Some("valid JSON response body".to_string()),
-                            Some(format!("invalid JSON rendered from `{{{{ captures.{cap_name} }}}}`")),
+                            Some(format!(
+                                "invalid JSON rendered from `{{{{ captures.{cap_name} }}}}`"
+                            )),
                             true,
                         );
                         let kind = if quoted {
@@ -4298,7 +4313,9 @@ fn check_tera_envelope_hijack(
                     })
             });
 
-        if status_is_non_numeric || headers_is_non_object || openapi_expects_payload_with_envelope_keys
+        if status_is_non_numeric
+            || headers_is_non_object
+            || openapi_expects_payload_with_envelope_keys
         {
             let keys: Vec<&str> = obj.keys().map(String::as_str).collect();
             output.findings.push(CheckFinding {
@@ -4402,11 +4419,7 @@ fn normalize_tera_tag_body(raw: &str) -> &str {
         .strip_prefix('-')
         .unwrap_or_else(|| raw.trim())
         .strip_suffix('-')
-        .unwrap_or_else(|| {
-            raw.trim()
-                .strip_prefix('-')
-                .unwrap_or_else(|| raw.trim())
-        })
+        .unwrap_or_else(|| raw.trim().strip_prefix('-').unwrap_or_else(|| raw.trim()))
         .trim()
 }
 
@@ -4757,11 +4770,7 @@ pub fn diff_openapi_breaking(
                 });
                 continue;
             }
-            let Some(resp1) = op1
-                .responses
-                .iter()
-                .find(|r| r.status == resp2.status)
-            else {
+            let Some(resp1) = op1.responses.iter().find(|r| r.status == resp2.status) else {
                 continue;
             };
             let s1_ref = resp1
@@ -4877,11 +4886,14 @@ mod tests {
         }))
         .unwrap();
 
-        let witness = check_subtype(&sub, &sup, 4096)
-            .unwrap()
-            .expect("narrow float interval difference must produce a concrete witness, not Ok(None)");
+        let witness = check_subtype(&sub, &sup, 4096).unwrap().expect(
+            "narrow float interval difference must produce a concrete witness, not Ok(None)",
+        );
         let f = witness.as_f64().expect("witness must be numeric");
-        assert!(f > 0.02 && f < 0.03, "expected witness in (0.02, 0.03), got {f}");
+        assert!(
+            f > 0.02 && f < 0.03,
+            "expected witness in (0.02, 0.03), got {f}"
+        );
     }
 
     #[test]
@@ -4956,7 +4968,10 @@ mod tests {
             "$ref": "#/components/schemas/Status"
         });
         let expr = SchemaExpr::from_json_schema(&comp).unwrap();
-        assert_eq!(generate_witness(&expr, 4096).unwrap(), Some(json!("active")));
+        assert_eq!(
+            generate_witness(&expr, 4096).unwrap(),
+            Some(json!("active"))
+        );
     }
 
     #[test]
@@ -5077,11 +5092,7 @@ paths:
             HeaderName::from_static("x-admin"),
             "secret",
         ));
-        registry.add_mock(mock_def(
-            "admin-only-users",
-            req,
-            BodySource::inline("[]"),
-        ));
+        registry.add_mock(mock_def("admin-only-users", req, BodySource::inline("[]")));
 
         let out = check_api_surface_completeness(
             &registry,
@@ -5148,7 +5159,9 @@ paths:
         // 2. HTML `| escape` is NOT JSON-safe for quoted captures containing `\`!
         let req2 = RequestMatcher {
             methods: SmallVec::from_vec(vec![Method::GET]),
-            url_patterns: SmallVec::from_vec(vec![UrlPattern::path_pattern("/orders/:id").unwrap()]),
+            url_patterns: SmallVec::from_vec(vec![
+                UrlPattern::path_pattern("/orders/:id").unwrap(),
+            ]),
             ..RequestMatcher::default()
         };
         registry.add_mock(mock_def(
@@ -5252,11 +5265,15 @@ paths:
         let (v2_narrowed, _) = parse_openapi(v2_narrowed_yaml).unwrap();
         let breaking = diff_openapi_breaking(&v1, &v2_narrowed, 4096).unwrap();
         assert!(
-            breaking.iter().any(|b| b.message.contains("parameter narrowing")),
+            breaking
+                .iter()
+                .any(|b| b.message.contains("parameter narrowing")),
             "expected narrowed path param breaking change: {breaking:?}"
         );
         assert!(
-            breaking.iter().any(|b| b.message.contains("was added in v2")),
+            breaking
+                .iter()
+                .any(|b| b.message.contains("was added in v2")),
             "expected newly added 418 response status breaking change: {breaking:?}"
         );
         let findings = breaking_changes_to_findings(breaking);

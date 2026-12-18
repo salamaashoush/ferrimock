@@ -36,9 +36,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map as JsonMap, Value as JsonValue, json};
 
-use crate::linearizability::{
-    LinearizabilityConfig, run_concurrent_protocol_checks_with_context,
-};
+use crate::linearizability::{LinearizabilityConfig, run_concurrent_protocol_checks_with_context};
 use crate::report::CheckReport;
 use crate::schema_witness::{SchemaExpr, generate_witness};
 use crate::sfa::Sfa;
@@ -323,7 +321,10 @@ fn group_crud_resources(ops: &[DiscoveredOp]) -> Vec<CrudResourceGroup> {
     let mut groups: Vec<CrudResourceGroup> = by_collection.into_values().collect();
     groups.sort_by_key(|g| {
         (
-            g.collection_path.split('/').filter(|s| !s.is_empty()).count(),
+            g.collection_path
+                .split('/')
+                .filter(|s| !s.is_empty())
+                .count(),
             g.collection_path.clone(),
         )
     });
@@ -365,9 +366,15 @@ fn synthesize_param_value(op: &DiscoveredOp, param_name: &str, max_states: usize
     if lower.contains("uuid") {
         "00000000-0000-4000-8000-000000000001".to_string()
     } else if lower == "id" || lower.ends_with("_id") || lower.ends_with("id") {
-        format!("{}-1", lower.trim_end_matches("_id").trim_end_matches("id").trim_end_matches('_'))
-            .trim_start_matches('-')
-            .to_string()
+        format!(
+            "{}-1",
+            lower
+                .trim_end_matches("_id")
+                .trim_end_matches("id")
+                .trim_end_matches('_')
+        )
+        .trim_start_matches('-')
+        .to_string()
     } else {
         "1".to_string()
     }
@@ -684,7 +691,11 @@ async fn execute_mock_request(
     }
 }
 
-fn bind_produced_vars(step: &SymbolicStep, obs: &HttpObservation, env: &mut FxHashMap<String, String>) {
+fn bind_produced_vars(
+    step: &SymbolicStep,
+    obs: &HttpObservation,
+    env: &mut FxHashMap<String, String>,
+) {
     if step.produces.is_empty() {
         return;
     }
@@ -791,9 +802,7 @@ fn diff_mock_vs_live_json(
                         });
                     }
                     (Some(mv), Some(lv)) => {
-                        diff_mock_vs_live_json(
-                            &child_ptr, key, mv, lv, detector, bound_ids, out,
-                        );
+                        diff_mock_vs_live_json(&child_ptr, key, mv, lv, detector, bound_ids, out);
                     }
                     (None, None) => {}
                 }
@@ -1182,7 +1191,9 @@ impl<'a> OracleCollector<'a> {
                     subject,
                     message: format!("live request failed or timed out: {err}"),
                     location: Some(req.full_url(Some(&self.cfg.target_url))),
-                    fix_hint: Some("Verify target server availability and timeout budget.".to_string()),
+                    fix_hint: Some(
+                        "Verify target server availability and timeout budget.".to_string(),
+                    ),
                     counterexample: Some(Counterexample::single(
                         format!("transport error on {} {}", req.method, req.url),
                         req.clone(),
@@ -1207,7 +1218,9 @@ impl<'a> OracleCollector<'a> {
                     subject,
                     message: format!("live server returned HTTP {}", live.status),
                     location: Some(req.full_url(Some(&self.cfg.target_url))),
-                    fix_hint: Some("Investigate server-side 5xx error on this request.".to_string()),
+                    fix_hint: Some(
+                        "Investigate server-side 5xx error on this request.".to_string(),
+                    ),
                     counterexample: Some(Counterexample::single(
                         format!("{} {} returned HTTP {}", req.method, req.url, live.status),
                         req.clone(),
@@ -1237,10 +1250,13 @@ impl<'a> OracleCollector<'a> {
                     severity: DiagnosticSeverity::Error,
                     verdict: FindingVerdict::Violated,
                     subject: subject.clone(),
-                    message: "live response declared JSON content-type but returned invalid UTF-8/JSON"
-                        .to_string(),
+                    message:
+                        "live response declared JSON content-type but returned invalid UTF-8/JSON"
+                            .to_string(),
                     location: Some(req.full_url(Some(&self.cfg.target_url))),
-                    fix_hint: Some("Ensure JSON endpoints always emit valid UTF-8 JSON.".to_string()),
+                    fix_hint: Some(
+                        "Ensure JSON endpoints always emit valid UTF-8 JSON.".to_string(),
+                    ),
                     counterexample: Some(Counterexample::single(
                         format!("malformed JSON response on {} {}", req.method, req.url),
                         req.clone(),
@@ -1283,10 +1299,7 @@ impl<'a> OracleCollector<'a> {
                                 v.message
                             ),
                             location: Some(req.full_url(Some(&self.cfg.target_url))),
-                            fix_hint: Some(format!(
-                                "Expected {}, got {}.",
-                                v.expected, v.actual
-                            )),
+                            fix_hint: Some(format!("Expected {}, got {}.", v.expected, v.actual)),
                             counterexample: Some(Counterexample::single(
                                 format!(
                                     "OpenAPI contract violation on {} {} ({})",
@@ -1354,10 +1367,7 @@ impl<'a> OracleCollector<'a> {
                     bound_ids,
                     &mut drifts,
                 );
-                if drifts
-                    .iter()
-                    .all(|d| d.kind == DriftKind::ValueDrift)
-                {
+                if drifts.iter().all(|d| d.kind == DriftKind::ValueDrift) {
                     self.bounded_ok += 1;
                 }
                 for drift in drifts {
@@ -1517,7 +1527,10 @@ async fn run_metamorphic_relations(
                         baseline_obs.status, second_obs.status
                     ),
                     location: Some(baseline_req.full_url(Some(&collector.cfg.target_url))),
-                    fix_hint: Some("Ensure GET endpoints are side-effect free and return stable shapes.".to_string()),
+                    fix_hint: Some(
+                        "Ensure GET endpoints are side-effect free and return stable shapes."
+                            .to_string(),
+                    ),
                     counterexample: Some(Counterexample {
                         summary: format!("non-idempotent GET on {}", baseline_req.url),
                         steps: vec![
@@ -1530,7 +1543,9 @@ async fn run_metamorphic_relations(
                             TraceStep {
                                 request: baseline_req.clone(),
                                 advance_clock_ms: None,
-                                expected_note: Some("same status and structure as first GET".to_string()),
+                                expected_note: Some(
+                                    "same status and structure as first GET".to_string(),
+                                ),
                                 actual_note: Some(format!("HTTP {}", second_obs.status)),
                             },
                         ],
@@ -1616,9 +1631,11 @@ async fn run_metamorphic_relations(
                     ("1", "2")
                 };
                 let mut req_p1 = baseline_req.clone();
-                req_p1.url = append_query_param(&append_query_param(&baseline_req.url, lp, "2"), pp, p1_val);
+                req_p1.url =
+                    append_query_param(&append_query_param(&baseline_req.url, lp, "2"), pp, p1_val);
                 let mut req_p2 = baseline_req.clone();
-                req_p2.url = append_query_param(&append_query_param(&baseline_req.url, lp, "2"), pp, p2_val);
+                req_p2.url =
+                    append_query_param(&append_query_param(&baseline_req.url, lp, "2"), pp, p2_val);
 
                 let obs1 = execute_live_request(client, &collector.cfg.target_url, &req_p1).await;
                 let obs2 = execute_live_request(client, &collector.cfg.target_url, &req_p2).await;
@@ -1702,7 +1719,18 @@ async fn run_metamorphic_relations(
     for param in &op.query_params {
         if matches!(
             param.as_str(),
-            "limit" | "per_page" | "page_size" | "pageSize" | "first" | "count" | "take" | "offset" | "page" | "cursor" | "sort" | "sort_by"
+            "limit"
+                | "per_page"
+                | "page_size"
+                | "pageSize"
+                | "first"
+                | "count"
+                | "take"
+                | "offset"
+                | "page"
+                | "cursor"
+                | "sort"
+                | "sort_by"
         ) {
             continue;
         }
@@ -1926,9 +1954,19 @@ async fn run_sandbox_resource_checks(
         .delete_op
         .as_ref()
         .map(|d| d.path_template.clone())
-        .or_else(|| Some(format!("{}/{{{id_var}}}", group.collection_path.trim_end_matches('/'))));
+        .or_else(|| {
+            Some(format!(
+                "{}/{{{id_var}}}",
+                group.collection_path.trim_end_matches('/')
+            ))
+        });
     let item_path_template = group.get_op.as_ref().map_or_else(
-        || format!("{}/{{{id_var}}}", group.collection_path.trim_end_matches('/')),
+        || {
+            format!(
+                "{}/{{{id_var}}}",
+                group.collection_path.trim_end_matches('/')
+            )
+        },
         |g| g.path_template.clone(),
     );
 
@@ -1957,8 +1995,13 @@ async fn run_sandbox_resource_checks(
     }
 
     if let Some(ref upd_op) = group.update_op {
-        let mut upd_step = SymbolicStep::new(next_id, upd_op.method.as_str(), &upd_op.path_template);
-        upd_step.body = Some(synthesize_valid_payload(upd_op, check_cfg.max_states, rng.next_u64()));
+        let mut upd_step =
+            SymbolicStep::new(next_id, upd_op.method.as_str(), &upd_op.path_template);
+        upd_step.body = Some(synthesize_valid_payload(
+            upd_op,
+            check_cfg.max_states,
+            rng.next_u64(),
+        ));
         upd_step.consumes = vec![id_var.clone()];
         seq_steps.push(upd_step);
         next_id += 1;
@@ -2015,11 +2058,7 @@ async fn run_sandbox_resource_checks(
         if step.method.eq_ignore_ascii_case("POST") && (200..300).contains(&obs_live.status) {
             created_live_ok = true;
             if let Some(created_id) = env_live.get(&id_var) {
-                record_discovered_resource_id(
-                    &group.collection_path,
-                    created_id,
-                    known_parent_ids,
-                );
+                record_discovered_resource_id(&group.collection_path, created_id, known_parent_ids);
             }
             if let Some(ref del_tmpl) = delete_path_template
                 && env_live.contains_key(&id_var)
@@ -2053,7 +2092,11 @@ async fn run_sandbox_resource_checks(
         }
 
         // Track ResourceAvailability: first GET after successful POST must be 200.
-        if created_live_ok && !deleted_live_ok && step.method.eq_ignore_ascii_case("GET") && !step.consumes.is_empty() {
+        if created_live_ok
+            && !deleted_live_ok
+            && step.method.eq_ignore_ascii_case("GET")
+            && !step.consumes.is_empty()
+        {
             if obs_live.status == 200 {
                 collector.bounded_ok += 1;
                 if let Some(et) = obs_live.etag() {
@@ -2101,12 +2144,24 @@ async fn run_sandbox_resource_checks(
                 let dl = del_c.clone();
                 let ie = env_c.clone();
                 async move {
-                    let tr = execute_live_sequence_for_shrink(&cl, &bu, au.as_deref(), &cand, dl.as_deref(), &ie).await;
+                    let tr = execute_live_sequence_for_shrink(
+                        &cl,
+                        &bu,
+                        au.as_deref(),
+                        &cand,
+                        dl.as_deref(),
+                        &ie,
+                    )
+                    .await;
                     let mut saw_create = false;
                     for (r, o) in &tr {
                         if r.method == "POST" && (200..300).contains(&o.status) {
                             saw_create = true;
-                        } else if saw_create && r.method == "GET" && o.status != 200 && o.transport_error.is_none() {
+                        } else if saw_create
+                            && r.method == "GET"
+                            && o.status != 200
+                            && o.transport_error.is_none()
+                        {
                             return true;
                         }
                     }
@@ -2119,16 +2174,23 @@ async fn run_sandbox_resource_checks(
         };
 
         let cx_steps = if final_steps.len() < seq_steps.len() {
-            execute_live_sequence_for_shrink(client, &base_url, auth_a, &final_steps, delete_path_template.as_deref(), &base_parent_env)
-                .await
-                .into_iter()
-                .map(|(r, o)| TraceStep {
-                    request: r,
-                    advance_clock_ms: None,
-                    expected_note: Some("HTTP 200 after creation".to_string()),
-                    actual_note: Some(format!("HTTP {}", o.status)),
-                })
-                .collect()
+            execute_live_sequence_for_shrink(
+                client,
+                &base_url,
+                auth_a,
+                &final_steps,
+                delete_path_template.as_deref(),
+                &base_parent_env,
+            )
+            .await
+            .into_iter()
+            .map(|(r, o)| TraceStep {
+                request: r,
+                advance_clock_ms: None,
+                expected_note: Some("HTTP 200 after creation".to_string()),
+                actual_note: Some(format!("HTTP {}", o.status)),
+            })
+            .collect()
         } else {
             live_trace
                 .iter()
@@ -2182,13 +2244,22 @@ async fn run_sandbox_resource_checks(
                 let dl = del_c.clone();
                 let ie = env_c.clone();
                 async move {
-                    let tr = execute_live_sequence_for_shrink(&cl, &bu, au.as_deref(), &cand, dl.as_deref(), &ie).await;
+                    let tr = execute_live_sequence_for_shrink(
+                        &cl,
+                        &bu,
+                        au.as_deref(),
+                        &cand,
+                        dl.as_deref(),
+                        &ie,
+                    )
+                    .await;
                     let mut created = false;
                     let mut deleted = false;
                     for (r, o) in &tr {
                         if r.method == "POST" && (200..300).contains(&o.status) {
                             created = true;
-                        } else if created && r.method == "DELETE" && (200..300).contains(&o.status) {
+                        } else if created && r.method == "DELETE" && (200..300).contains(&o.status)
+                        {
                             deleted = true;
                         } else if deleted && r.method == "GET" && (200..300).contains(&o.status) {
                             return true;
@@ -2284,9 +2355,10 @@ async fn run_sandbox_resource_checks(
             );
             let upd_path = substitute_template(&upd_op.path_template, &env);
             let mut stale_req = ConcreteRequest::new(upd_op.method.as_str(), upd_path);
-            stale_req
-                .headers
-                .push(("if-match".to_string(), "\"stale-ferrimock-etag-000\"".to_string()));
+            stale_req.headers.push((
+                "if-match".to_string(),
+                "\"stale-ferrimock-etag-000\"".to_string(),
+            ));
             stale_req
                 .headers
                 .push(("content-type".to_string(), "application/json".to_string()));
@@ -2341,7 +2413,9 @@ async fn run_sandbox_resource_checks(
         let mut idem_cleanup = LifoCleanupStack::default();
         let idem_key = format!("ferrimock-diff-idem-{}", rng.next_u64());
         let mut step1 = SymbolicStep::new(0, "POST", &create_op.path_template);
-        step1.headers.push(("idempotency-key".to_string(), idem_key.clone()));
+        step1
+            .headers
+            .push(("idempotency-key".to_string(), idem_key.clone()));
         step1.body = Some(valid_payload.clone());
         let req1 = build_concrete_request(&step1, &base_parent_env, auth_a);
         let obs1 = execute_live_request(client, &base_url, &req1).await;
@@ -2370,7 +2444,9 @@ async fn run_sandbox_resource_checks(
                         obj.insert("_ferrimock_mutated".to_string(), json!(true));
                     }
                     let mut step3 = SymbolicStep::new(1, "POST", &create_op.path_template);
-                    step3.headers.push(("idempotency-key".to_string(), idem_key));
+                    step3
+                        .headers
+                        .push(("idempotency-key".to_string(), idem_key));
                     step3.body = Some(mutated);
                     let req3 = build_concrete_request(&step3, &base_parent_env, auth_a);
                     let obs3 = execute_live_request(client, &base_url, &req3).await;
@@ -2566,7 +2642,10 @@ async fn run_sandbox_resource_checks(
     // ------------------------------------------------------------------
     // 4. Tier 5: CrossTenantBola / IgnoredAuth (V077)
     // ------------------------------------------------------------------
-    if let (Some(tok_a), Some(tok_b)) = (collector.cfg.auth_a.as_deref(), collector.cfg.auth_b.as_deref()) {
+    if let (Some(tok_a), Some(tok_b)) = (
+        collector.cfg.auth_a.as_deref(),
+        collector.cfg.auth_b.as_deref(),
+    ) {
         let mut bola_cleanup = LifoCleanupStack::default();
         let mut create_a = SymbolicStep::new(0, "POST", &create_op.path_template);
         create_a.body = Some(valid_payload);

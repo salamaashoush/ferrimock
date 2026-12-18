@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Documentation
+    url: https://salamaashoush.github.io/ferrimock/
+    about: Guides, YAML grammar reference, formal verification docs, and SDK APIs.
+  - name: Report a Security Vulnerability
+    url: https://github.com/salamaashoush/ferrimock/security/advisories/new
+    about: Privately report security vulnerabilities via GitHub Security Advisories instead of opening a public issue.

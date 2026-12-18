@@ -1247,7 +1247,7 @@ export const ECOSYSTEM_CARDS: EcosystemCard[] = [
   {
     name: 'ferrimock',
     role: 'Declarative Mocking & Verification',
-    badge: 'v0.11.0 · THIS REPO',
+    badge: 'THIS REPO',
     summary:
       '102 ns wait-free HTTP/GraphQL/MCP/AI mock engine, stateful World & timed machines, MSW drop-in SDK, and pure-Rust formal verifier.',
     href: '/guide/quickstart',

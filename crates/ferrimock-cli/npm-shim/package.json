@@ -1,13 +1,29 @@
 {
   "name": "@ferrimock/cli",
   "version": "0.11.0",
-  "description": "Ferrimock CLI - HTTP mocking tool with templates, recording, consolidation, and GraphQL support (native binary distribution)",
+  "description": "Ferrimock CLI — declarative mock server, MITM/VCR proxy, HAR consolidator, and pure-Rust formal verifier (native binary distribution)",
   "license": "MIT OR Apache-2.0",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/salamaashoush/ferrimock.git"
+    "url": "git+https://github.com/salamaashoush/ferrimock.git",
+    "directory": "crates/ferrimock-cli/npm-shim"
   },
-  "homepage": "https://github.com/salamaashoush/ferrimock",
+  "homepage": "https://salamaashoush.github.io/ferrimock",
+  "bugs": {
+    "url": "https://github.com/salamaashoush/ferrimock/issues"
+  },
+  "keywords": [
+    "ferrimock",
+    "mock",
+    "msw",
+    "playwright",
+    "openapi",
+    "graphql",
+    "mcp",
+    "llm",
+    "formal-verification",
+    "testing"
+  ],
   "type": "module",
   "bin": {
     "ferrimock": "bin/ferrimock.mjs"

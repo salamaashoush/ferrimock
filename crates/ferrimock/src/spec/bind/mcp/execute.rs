@@ -590,9 +590,9 @@ impl BoundTool {
 
         query.limit = limit;
         query.skip = offset.unwrap_or_else(|| {
-            page_num
-                .filter(|&p| p > 1)
-                .map_or(0, |p| p.saturating_sub(1).saturating_mul(limit.unwrap_or(25)))
+            page_num.filter(|&p| p > 1).map_or(0, |p| {
+                p.saturating_sub(1).saturating_mul(limit.unwrap_or(25))
+            })
         });
 
         let graph = self.world.graph();
@@ -715,11 +715,20 @@ fn build_list_envelope(
     for (name, prop_schema) in props {
         let slot = if name == records_key {
             ListEnvelopeSlot::Records
-        } else if TOTAL_SLOTS.iter().any(|cand| cand.eq_ignore_ascii_case(name)) {
+        } else if TOTAL_SLOTS
+            .iter()
+            .any(|cand| cand.eq_ignore_ascii_case(name))
+        {
             ListEnvelopeSlot::Total
-        } else if LIMIT_ARGS.iter().any(|cand| cand.eq_ignore_ascii_case(name)) {
+        } else if LIMIT_ARGS
+            .iter()
+            .any(|cand| cand.eq_ignore_ascii_case(name))
+        {
             ListEnvelopeSlot::Limit
-        } else if OFFSET_ARGS.iter().any(|cand| cand.eq_ignore_ascii_case(name)) {
+        } else if OFFSET_ARGS
+            .iter()
+            .any(|cand| cand.eq_ignore_ascii_case(name))
+        {
             ListEnvelopeSlot::Offset
         } else if matches!(
             name.to_ascii_lowercase().as_str(),
@@ -760,19 +769,15 @@ pub fn args_ordinal(world_seed: u64, tool_name: &str, args: &JsonValue) -> u64 {
 fn canonicalize_json(value: &JsonValue) -> JsonValue {
     match value {
         JsonValue::Object(map) => {
-            let sorted: BTreeMap<&String, JsonValue> = map
-                .iter()
-                .map(|(k, v)| (k, canonicalize_json(v)))
-                .collect();
+            let sorted: BTreeMap<&String, JsonValue> =
+                map.iter().map(|(k, v)| (k, canonicalize_json(v))).collect();
             let mut out = JsonMap::with_capacity(sorted.len());
             for (k, v) in sorted {
                 out.insert(k.clone(), v);
             }
             JsonValue::Object(out)
         }
-        JsonValue::Array(arr) => {
-            JsonValue::Array(arr.iter().map(canonicalize_json).collect())
-        }
+        JsonValue::Array(arr) => JsonValue::Array(arr.iter().map(canonicalize_json).collect()),
         other => other.clone(),
     }
 }

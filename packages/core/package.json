@@ -1,7 +1,7 @@
 {
   "name": "ferrimock",
   "version": "0.11.0",
-  "description": "High-performance HTTP mocking engine -- core library",
+  "description": "Fast wait-free declarative mocking & pure-Rust formal verification for HTTP, OpenAPI, GraphQL, MCP, and AI/LLM streams — drop-in MSW API for Node.js & Bun",
   "type": "module",
   "main": "./dist/index.mjs",
   "module": "./dist/index.mjs",
@@ -34,7 +34,23 @@
     "@mswjs/interceptors": "^0.44.0",
     "jiti": "^2.6.1"
   },
-  "license": "MIT",
+  "license": "MIT OR Apache-2.0",
+  "homepage": "https://salamaashoush.github.io/ferrimock",
+  "bugs": {
+    "url": "https://github.com/salamaashoush/ferrimock/issues"
+  },
+  "keywords": [
+    "ferrimock",
+    "mock",
+    "msw",
+    "playwright",
+    "openapi",
+    "graphql",
+    "mcp",
+    "llm",
+    "formal-verification",
+    "testing"
+  ],
   "engines": {
     "node": ">= 20.0.0"
   },

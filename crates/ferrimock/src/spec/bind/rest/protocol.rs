@@ -78,7 +78,8 @@ pub fn contract_problem_response(
     direction: crate::spec::validate::ValidationDirection,
     errors: &[crate::spec::validate::ContractViolation],
 ) -> crate::types::DynamicResponse {
-    let body = crate::spec::validate::contract_problem_json(status, operation_id, direction, errors);
+    let body =
+        crate::spec::validate::contract_problem_json(status, operation_id, direction, errors);
     crate::types::DynamicResponse {
         status: Some(status),
         headers: Some(

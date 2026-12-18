@@ -807,7 +807,8 @@ fn read_schema_ref(
         });
         if has_validation_siblings {
             let mut node = read_schema(value, location, defects);
-            node.all_of.insert(0, SchemaRef::Named(LeanString::from(name)));
+            node.all_of
+                .insert(0, SchemaRef::Named(LeanString::from(name)));
             return Some(SchemaRef::Inline(Arc::new(node)));
         }
         return Some(SchemaRef::Named(LeanString::from(name)));
@@ -860,10 +861,7 @@ fn read_schema(value: &JsonValue, location: &str, defects: &mut Vec<SpecDefect>)
         .get("items")
         .and_then(|items| read_schema_ref(items, &format!("{location}[]"), defects));
 
-    let enum_raw = object
-        .get("enum")
-        .and_then(JsonValue::as_array)
-        .cloned();
+    let enum_raw = object.get("enum").and_then(JsonValue::as_array).cloned();
     let enum_values = enum_raw.as_ref().map_or_default(|values| {
         values
             .iter()
@@ -887,12 +885,10 @@ fn read_schema(value: &JsonValue, location: &str, defects: &mut Vec<SpecDefect>)
 
     let additional_properties = match object.get("additionalProperties") {
         Some(JsonValue::Bool(b)) => Some(AdditionalProperties::Bool(*b)),
-        Some(schema @ JsonValue::Object(_)) => read_schema_ref(
-            schema,
-            &format!("{location}.additionalProperties"),
-            defects,
-        )
-        .map(AdditionalProperties::Schema),
+        Some(schema @ JsonValue::Object(_)) => {
+            read_schema_ref(schema, &format!("{location}.additionalProperties"), defects)
+                .map(AdditionalProperties::Schema)
+        }
         _ => None,
     };
 
@@ -915,7 +911,10 @@ fn read_schema(value: &JsonValue, location: &str, defects: &mut Vec<SpecDefect>)
             .unwrap_or(false),
         min_properties: usize_of(object, "minProperties"),
         max_properties: usize_of(object, "maxProperties"),
-        required: required.iter().map(|name| LeanString::from(*name)).collect(),
+        required: required
+            .iter()
+            .map(|name| LeanString::from(*name))
+            .collect(),
         additional_properties,
         one_of: strict_one_of,
         any_of: strict_any_of,

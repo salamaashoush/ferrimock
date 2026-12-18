@@ -465,9 +465,7 @@ fn extract_har_from_zip(data: &[u8]) -> Result<String> {
     }
 
     let har_norm = normalize_zip_path(&har_entry.name);
-    let har_dir = har_norm
-        .rsplit_once('/')
-        .map_or("", |(parent, _)| parent);
+    let har_dir = har_norm.rsplit_once('/').map_or("", |(parent, _)| parent);
 
     let mut entry_map: FxHashMap<String, &ZipEntry> = FxHashMap::default();
     for entry in &entries {

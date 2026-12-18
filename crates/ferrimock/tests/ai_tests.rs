@@ -41,12 +41,11 @@ async fn start_server_from_yaml(yaml: &str) -> TestServer {
         .expect("valid YAML collection");
     let matcher = MockMatcher::new(registry.clone());
 
-    let app = axum::Router::new().fallback(axum::routing::any(
-        move |req: axum::extract::Request| {
+    let app =
+        axum::Router::new().fallback(axum::routing::any(move |req: axum::extract::Request| {
             let matcher = matcher.clone();
             async move { ferrimock::services::serve::handle_request(&matcher, req).await }
-        },
-    ));
+        }));
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
@@ -492,9 +491,17 @@ mocks:
     assert_eq!(event_types[1], "response.in_progress");
     assert_eq!(event_types[2], "response.output_item.added");
     assert_eq!(event_types[3], "response.content_part.added");
-    assert!(event_types.iter().any(|t| t == "response.output_text.delta"));
+    assert!(
+        event_types
+            .iter()
+            .any(|t| t == "response.output_text.delta")
+    );
     assert!(event_types.iter().any(|t| t == "response.output_text.done"));
-    assert!(event_types.iter().any(|t| t == "response.content_part.done"));
+    assert!(
+        event_types
+            .iter()
+            .any(|t| t == "response.content_part.done")
+    );
     assert!(
         event_types
             .iter()
@@ -534,7 +541,10 @@ mocks:
     assert_eq!(follow_up.status(), 200);
     let follow_json: Value = follow_up.json().await.expect("follow-up json");
     assert_eq!(follow_json["previous_response_id"], resp_id);
-    assert_eq!(follow_json["output_text"], "Follow-up after: Initial answer");
+    assert_eq!(
+        follow_json["output_text"],
+        "Follow-up after: Initial answer"
+    );
 
     // C) Strict unknown `previous_response_id` -> 404
     let missing = client

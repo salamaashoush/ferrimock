@@ -479,17 +479,12 @@ impl Machines {
             return guard_fn(key, ctx);
         }
 
-        let expr = self
-            .expr_guards
-            .read()
-            .get(&lookup)
-            .cloned()
-            .or_else(|| {
-                self.declared
-                    .read()
-                    .get(machine)
-                    .and_then(|m| m.guard_expr(name).map(LeanString::from))
-            });
+        let expr = self.expr_guards.read().get(&lookup).cloned().or_else(|| {
+            self.declared
+                .read()
+                .get(machine)
+                .and_then(|m| m.guard_expr(name).map(LeanString::from))
+        });
 
         let Some(expr) = expr else {
             return false;
@@ -673,7 +668,11 @@ impl Machines {
                 MachineSummary {
                     name: name_str,
                     initial: machine.initial().map(|s| s.name.to_string()),
-                    states: machine.states().iter().map(|s| s.name.to_string()).collect(),
+                    states: machine
+                        .states()
+                        .iter()
+                        .map(|s| s.name.to_string())
+                        .collect(),
                     instance_count,
                     guards,
                 }

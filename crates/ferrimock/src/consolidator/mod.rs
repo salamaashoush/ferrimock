@@ -390,11 +390,7 @@ impl MockConsolidator {
     }
 
     /// Process a group of similar mocks using generic data-driven algorithm
-    fn process_mock_group(
-        &self,
-        group_id: usize,
-        group: Vec<MockConfig>,
-    ) -> Result<GroupOutcome> {
+    fn process_mock_group(&self, group_id: usize, group: Vec<MockConfig>) -> Result<GroupOutcome> {
         let mut outcome = GroupOutcome::default();
 
         // A lone recording is kept as it was unless it is to be generalized, in
@@ -657,11 +653,9 @@ impl MockConsolidator {
         }
 
         let url_pattern = self.pattern_detector.generate_smart_url_pattern(&group);
-        let response_analysis = self.response_analyzer.analyze_response_patterns_with_parsed(
-            &group,
-            &parsed_bodies,
-            &url_pattern,
-        )?;
+        let response_analysis = self
+            .response_analyzer
+            .analyze_response_patterns_with_parsed(&group, &parsed_bodies, &url_pattern)?;
 
         // Analyze GraphQL variables if this is a GraphQL group
         let graphql_analysis = ResponseAnalyzer::analyze_graphql_variables(&group);
@@ -1046,12 +1040,7 @@ impl MockConsolidator {
 
         let mut mcp_endpoints: FxHashSet<(Option<String>, String)> = FxHashSet::default();
         for mock in &mocks {
-            if mock.serve.is_none()
-                && mock
-                    .match_config
-                    .as_ref()
-                    .is_some_and(|m| m.mcp.is_some())
-            {
+            if mock.serve.is_none() && mock.match_config.as_ref().is_some_and(|m| m.mcp.is_some()) {
                 mcp_endpoints.insert(Self::mcp_endpoint_identity(mock));
             }
         }
@@ -1067,10 +1056,7 @@ impl MockConsolidator {
                 other_mocks.push(mock);
                 continue;
             }
-            let has_mcp = mock
-                .match_config
-                .as_ref()
-                .is_some_and(|m| m.mcp.is_some());
+            let has_mcp = mock.match_config.as_ref().is_some_and(|m| m.mcp.is_some());
             if has_mcp {
                 mcp_mocks.push(mock);
                 continue;
@@ -1099,10 +1085,7 @@ impl MockConsolidator {
     }
 
     fn mcp_endpoint_identity(mock: &MockConfig) -> (Option<String>, String) {
-        let host = mock
-            .match_config
-            .as_ref()
-            .and_then(|m| m.host.clone());
+        let host = mock.match_config.as_ref().and_then(|m| m.host.clone());
         let raw_url = pattern::request_url(mock);
         let path = raw_url
             .split_once('?')
@@ -1156,6 +1139,7 @@ impl MockConsolidator {
         group: Vec<MockConfig>,
         outcome: &mut GroupOutcome,
     ) {
+        use crate::config::MatchConfig;
         use crate::config::mcp::{
             McpMatchConfig, McpMatchStructured, McpPromptArgConfig, McpPromptConfig,
             McpResourceConfig, McpResourceTemplateConfig, McpResponseConfig, McpServeOptions,
@@ -1163,7 +1147,6 @@ impl MockConsolidator {
         };
         use crate::config::parser::ServeConfig;
         use crate::config::serve::{Behaviour, SERVED_PRIORITY};
-        use crate::config::MatchConfig;
 
         let (host, endpoint_path) = ep_key;
         let mut serve_opts = McpServeOptions {
@@ -1192,10 +1175,7 @@ impl MockConsolidator {
         let mut passthrough_mocks: Vec<MockConfig> = Vec::new();
 
         for mock in group {
-            let mcp_match = mock
-                .match_config
-                .as_ref()
-                .and_then(|m| m.mcp.as_ref());
+            let mcp_match = mock.match_config.as_ref().and_then(|m| m.mcp.as_ref());
 
             let Some(mcp_match) = mcp_match else {
                 // Ephemeral GET / DELETE on the MCP endpoint
@@ -1214,7 +1194,8 @@ impl MockConsolidator {
                     "initialize" => {
                         source_ids_for_serve.push(mock.id.clone());
                         if let Some(res) = Self::extract_mcp_rpc_result(&mock) {
-                            if let Some(ver) = res.get("protocolVersion").and_then(JsonValue::as_str)
+                            if let Some(ver) =
+                                res.get("protocolVersion").and_then(JsonValue::as_str)
                             {
                                 serve_opts.protocol_version = Some(ver.to_string());
                             }
@@ -1245,20 +1226,13 @@ impl MockConsolidator {
                                 if !tool_catalog.contains_key(name) {
                                     tool_catalog_order.push(name.to_string());
                                 }
-                                let annotations = item
-                                    .get("annotations")
-                                    .and_then(|v| {
-                                        serde_json::from_value::<McpToolAnnotationsConfig>(
-                                            v.clone(),
-                                        )
+                                let annotations = item.get("annotations").and_then(|v| {
+                                    serde_json::from_value::<McpToolAnnotationsConfig>(v.clone())
                                         .ok()
-                                    });
-                                let execution = item
-                                    .get("execution")
-                                    .and_then(|v| {
-                                        serde_json::from_value::<McpToolExecutionConfig>(v.clone())
-                                            .ok()
-                                    });
+                                });
+                                let execution = item.get("execution").and_then(|v| {
+                                    serde_json::from_value::<McpToolExecutionConfig>(v.clone()).ok()
+                                });
                                 let input_schema = item
                                     .get("inputSchema")
                                     .or_else(|| item.get("input_schema"))
@@ -1307,10 +1281,8 @@ impl MockConsolidator {
                                 let Some(uri) = item.get("uri").and_then(JsonValue::as_str) else {
                                     continue;
                                 };
-                                let name = item
-                                    .get("name")
-                                    .and_then(JsonValue::as_str)
-                                    .unwrap_or(uri);
+                                let name =
+                                    item.get("name").and_then(JsonValue::as_str).unwrap_or(uri);
                                 if !resource_catalog.contains_key(uri) {
                                     resource_catalog_order.push(uri.to_string());
                                 }
@@ -1349,10 +1321,7 @@ impl MockConsolidator {
                                 else {
                                     continue;
                                 };
-                                if template_catalog
-                                    .iter()
-                                    .any(|t| t.uri_template == uri_tmpl)
-                                {
+                                if template_catalog.iter().any(|t| t.uri_template == uri_tmpl) {
                                     continue;
                                 }
                                 let name = item
@@ -1460,10 +1429,8 @@ impl MockConsolidator {
                 })
                 .collect();
 
-            let (synthesized, used_template) = self.synthesize_mcp_tool_response(
-                &extracted,
-                &arg_analysis.varying_arguments,
-            );
+            let (synthesized, used_template) =
+                self.synthesize_mcp_tool_response(&extracted, &arg_analysis.varying_arguments);
             if calls.len() > 1 {
                 outcome.patterns_detected += 1;
             }
@@ -1552,10 +1519,8 @@ impl MockConsolidator {
                 }
 
                 let templated_text = if self.options.enable_templates && text_samples.len() >= 2 {
-                    let borrowed: Vec<(&str, &FxHashMap<String, JsonValue>)> = text_samples
-                        .iter()
-                        .map(|(t, c)| (t.as_str(), c))
-                        .collect();
+                    let borrowed: Vec<(&str, &FxHashMap<String, JsonValue>)> =
+                        text_samples.iter().map(|(t, c)| (t.as_str(), c)).collect();
                     match analysis::template_mcp_string_with_args(
                         &borrowed,
                         &capture_names,
@@ -1590,12 +1555,8 @@ impl MockConsolidator {
                     });
                 }
 
-                let override_id = format!(
-                    "mcp-resource-template-{}",
-                    override_mocks.len() + 1
-                );
-                let mock_refs: Vec<MockConfig> =
-                    entries.iter().map(|(_, m)| m.clone()).collect();
+                let override_id = format!("mcp-resource-template-{}", override_mocks.len() + 1);
+                let mock_refs: Vec<MockConfig> = entries.iter().map(|(_, m)| m.clone()).collect();
                 outcome.record_group_lineage(&override_id, &mock_refs);
 
                 override_mocks.push(MockConfig {
@@ -1635,16 +1596,17 @@ impl MockConsolidator {
                     if !resource_catalog.contains_key(&uri) {
                         resource_catalog_order.push(uri.clone());
                     }
-                    let entry = resource_catalog.entry(uri.clone()).or_insert_with(|| {
-                        McpResourceConfig {
-                            uri: uri.clone(),
-                            name: uri.clone(),
-                            description: None,
-                            mime_type: None,
-                            text: None,
-                            blob: None,
-                        }
-                    });
+                    let entry =
+                        resource_catalog
+                            .entry(uri.clone())
+                            .or_insert_with(|| McpResourceConfig {
+                                uri: uri.clone(),
+                                name: uri.clone(),
+                                description: None,
+                                mime_type: None,
+                                text: None,
+                                blob: None,
+                            });
                     if resp.mime_type.is_some() {
                         entry.mime_type = resp.mime_type;
                     }
@@ -1722,9 +1684,7 @@ impl MockConsolidator {
                     .unwrap_or_default()
             };
 
-            let desc = extracted
-                .first()
-                .and_then(|(r, _)| r.description.clone());
+            let desc = extracted.first().and_then(|(r, _)| r.description.clone());
 
             if !prompt_catalog.contains_key(&prompt_name) {
                 prompt_catalog_order.push(prompt_name.clone());
@@ -1804,7 +1764,10 @@ impl MockConsolidator {
 
     fn synthesize_mcp_tool_response(
         &self,
-        samples: &[(crate::config::mcp::McpResponseConfig, FxHashMap<String, JsonValue>)],
+        samples: &[(
+            crate::config::mcp::McpResponseConfig,
+            FxHashMap<String, JsonValue>,
+        )],
         varying_keys: &[String],
     ) -> (crate::config::mcp::McpResponseConfig, bool) {
         use crate::config::mcp::McpResponseConfig;
@@ -1855,8 +1818,7 @@ impl MockConsolidator {
         if content_owned.len() == samples.len() {
             let borrowed: Vec<(&JsonValue, &FxHashMap<String, JsonValue>)> =
                 content_owned.iter().map(|(v, a)| (v, *a)).collect();
-            let templated =
-                analysis::template_mcp_value_with_args(&borrowed, varying_keys, "args");
+            let templated = analysis::template_mcp_value_with_args(&borrowed, varying_keys, "args");
             if templated.to_string().contains("{{ args.") {
                 used_template = true;
             }
@@ -1891,7 +1853,11 @@ impl MockConsolidator {
 
         // Template `progress` messages when every sample emitted the same steps
         let first_prog_len = first_resp.progress.len();
-        if first_prog_len > 0 && samples.iter().all(|(r, _)| r.progress.len() == first_prog_len) {
+        if first_prog_len > 0
+            && samples
+                .iter()
+                .all(|(r, _)| r.progress.len() == first_prog_len)
+        {
             for idx in 0..first_prog_len {
                 let msg_samples: Vec<(&str, &FxHashMap<String, JsonValue>)> = samples
                     .iter()

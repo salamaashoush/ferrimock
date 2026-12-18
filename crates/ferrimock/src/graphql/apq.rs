@@ -211,7 +211,10 @@ impl ApqStore {
                 self.insert(&normalized_hash, q.to_string());
                 Ok(Some(q.to_string()))
             }
-            None => self.get(&normalized_hash).map(Some).ok_or(ApqError::NotFound),
+            None => self
+                .get(&normalized_hash)
+                .map(Some)
+                .ok_or(ApqError::NotFound),
         }
     }
 
@@ -255,10 +258,7 @@ mod tests {
         assert_eq!(store.len(), 1);
 
         // 3. Subsequent hash-only -> cache hit
-        assert_eq!(
-            store.resolve(None, Some(&ext)),
-            Ok(Some(query.to_string()))
-        );
+        assert_eq!(store.resolve(None, Some(&ext)), Ok(Some(query.to_string())));
 
         // 4. Wrong hash -> HashMismatch
         let bad_ext = serde_json::json!({
@@ -282,9 +282,6 @@ mod tests {
                 "sha256Hash": "abc",
             }
         });
-        assert_eq!(
-            store.resolve(None, Some(&ext)),
-            Err(ApqError::NotSupported)
-        );
+        assert_eq!(store.resolve(None, Some(&ext)), Err(ApqError::NotSupported));
     }
 }

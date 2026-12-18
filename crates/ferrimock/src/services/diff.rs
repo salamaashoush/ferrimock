@@ -123,15 +123,13 @@ async fn load_mocks_from_directory(dir: &Path) -> Result<Vec<MockConfig>, crate:
             if file_type.is_dir() {
                 stack.push(entry_path);
             } else if file_type.is_file() {
-                let is_mock_file = entry_path
-                    .extension()
-                    .and_then(|s| s.to_str())
-                    .is_some_and(|e| {
-                        matches!(
-                            e.to_ascii_lowercase().as_str(),
-                            "yaml" | "yml" | "json"
-                        )
-                    });
+                let is_mock_file =
+                    entry_path
+                        .extension()
+                        .and_then(|s| s.to_str())
+                        .is_some_and(|e| {
+                            matches!(e.to_ascii_lowercase().as_str(), "yaml" | "yml" | "json")
+                        });
                 if is_mock_file {
                     files.push(entry_path);
                 }
@@ -227,13 +225,19 @@ mod tests {
 
         tokio::fs::write(
             &left_path,
-            sample_har(r#"{"id":"550e8400-e29b-41d4-a716-446655440000","total":10}"#, 200),
+            sample_har(
+                r#"{"id":"550e8400-e29b-41d4-a716-446655440000","total":10}"#,
+                200,
+            ),
         )
         .await
         .expect("write left");
         tokio::fs::write(
             &right_path,
-            sample_har(r#"{"id":"6ba7b810-9dad-11d1-80b4-00c04fd430c8","total":"10"}"#, 200),
+            sample_har(
+                r#"{"id":"6ba7b810-9dad-11d1-80b4-00c04fd430c8","total":"10"}"#,
+                200,
+            ),
         )
         .await
         .expect("write right");
@@ -268,9 +272,12 @@ mod tests {
         let mocks_dir = dir.path().join("mocks");
         tokio::fs::create_dir_all(&mocks_dir).await.expect("mkdir");
 
-        tokio::fs::write(&har_path, sample_har(r#"{"name":"Widget","price":9.5}"#, 200))
-            .await
-            .expect("write har");
+        tokio::fs::write(
+            &har_path,
+            sample_har(r#"{"name":"Widget","price":9.5}"#, 200),
+        )
+        .await
+        .expect("write har");
 
         let mock_yaml = r#"
 mocks:

@@ -200,7 +200,13 @@ pub async fn start(
     let task = if forward_enabled {
         let state_for_task = Arc::clone(&state);
         tokio::spawn(async move {
-            connect::serve(listener, state_for_task, outer_tls_server_config, shutdown_rx).await;
+            connect::serve(
+                listener,
+                state_for_task,
+                outer_tls_server_config,
+                shutdown_rx,
+            )
+            .await;
         })
     } else {
         let app = router(Arc::clone(&state), has_tls);

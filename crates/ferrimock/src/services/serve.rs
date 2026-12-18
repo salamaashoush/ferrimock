@@ -493,8 +493,7 @@ fn throttled_body(body: bytes::Bytes, bytes_per_sec: u64) -> axum::body::Body {
             sent = sent.saturating_add(chunk.len() as u64);
             #[allow(clippy::cast_precision_loss)]
             let target_secs = (sent as f64) / (bytes_per_sec as f64);
-            let target =
-                std::time::Duration::from_secs_f64(target_secs.min(365.0 * 24.0 * 3600.0));
+            let target = std::time::Duration::from_secs_f64(target_secs.min(365.0 * 24.0 * 3600.0));
             if let Some(remaining) = target.checked_sub(start.elapsed()) {
                 tokio::time::sleep(remaining).await;
             }
@@ -589,7 +588,8 @@ pub async fn respond(
     if *method == http::Method::POST
         && let Some(raw) = body
         && raw.iter().copied().find(|b| !b.is_ascii_whitespace()) == Some(b'[')
-        && let Ok(serde_json::Value::Array(items)) = serde_json::from_slice::<serde_json::Value>(raw)
+        && let Ok(serde_json::Value::Array(items)) =
+            serde_json::from_slice::<serde_json::Value>(raw)
         && is_graphql_batch_items(&items)
         && matcher
             .find_graphql_endpoint_match(Some(method), path, query, headers)
@@ -782,9 +782,7 @@ async fn respond_single(
             if *method == http::Method::GET
                 && let Some(q) = env.get("query").and_then(serde_json::Value::as_str)
             {
-                let op_name = env
-                    .get("operationName")
-                    .and_then(serde_json::Value::as_str);
+                let op_name = env.get("operationName").and_then(serde_json::Value::as_str);
                 if is_graphql_mutation_query(q, op_name) {
                     return graphql_get_mutation_not_allowed();
                 }

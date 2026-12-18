@@ -89,10 +89,7 @@ pub fn export_mocks_to_har_with_options(
 
 /// Export recorded HTTP interactions directly to a high-fidelity HAR 1.2 archive.
 pub fn export_recordings_to_har(interactions: &[RecordedInteraction]) -> Result<Har> {
-    let entries: Vec<v1_2::Entries> = interactions
-        .iter()
-        .map(recording_to_har_entry)
-        .collect();
+    let entries: Vec<v1_2::Entries> = interactions.iter().map(recording_to_har_entry).collect();
 
     Ok(Har {
         log: Spec::V1_2(v1_2::Log {
@@ -151,7 +148,8 @@ fn mock_to_har_entry(
         })
         .collect();
 
-    let (post_data, request_body_size) = extract_request_post_data(mock.request.body_matcher.as_ref());
+    let (post_data, request_body_size) =
+        extract_request_post_data(mock.request.body_matcher.as_ref());
 
     // Resolve status, response headers, and body (rendering templates when requested).
     let mut status_code = mock.response.status.as_u16();
@@ -326,26 +324,25 @@ fn recording_to_har_entry(interaction: &RecordedInteraction) -> v1_2::Entries {
     };
 
     let resp_ct = find_header_in_slice(&interaction.response.headers, "content-type");
-    let (content, response_body_size) =
-        if interaction.response.body.starts_with("<binary data:") {
-            let mime = resp_ct.unwrap_or_else(|| "application/octet-stream".to_string());
-            (
-                v1_2::Content {
-                    size: 0,
-                    compression: None,
-                    mime_type: Some(mime),
-                    text: Some(String::new()),
-                    encoding: Some("base64".to_string()),
-                    comment: Some(interaction.response.body.clone()),
-                },
-                0,
-            )
-        } else {
-            build_har_content(
-                BodyPayload::Bytes(interaction.response.body.as_bytes().to_vec()),
-                resp_ct.as_deref(),
-            )
-        };
+    let (content, response_body_size) = if interaction.response.body.starts_with("<binary data:") {
+        let mime = resp_ct.unwrap_or_else(|| "application/octet-stream".to_string());
+        (
+            v1_2::Content {
+                size: 0,
+                compression: None,
+                mime_type: Some(mime),
+                text: Some(String::new()),
+                encoding: Some("base64".to_string()),
+                comment: Some(interaction.response.body.clone()),
+            },
+            0,
+        )
+    } else {
+        build_har_content(
+            BodyPayload::Bytes(interaction.response.body.as_bytes().to_vec()),
+            resp_ct.as_deref(),
+        )
+    };
 
     let duration_ms = interaction.duration.as_secs_f64() * 1000.0;
 
@@ -447,9 +444,9 @@ fn resolve_mock_body(
             .map_err(|e| crate::mp_err!("Template rendering failed for mock '{}': {e}", mock.id))?;
 
             if mock.response.structured_response {
-                Ok(ResolvedBody::Dynamic(DynamicResponse::from_rendered_string(
-                    rendered,
-                )))
+                Ok(ResolvedBody::Dynamic(
+                    DynamicResponse::from_rendered_string(rendered),
+                ))
             } else {
                 Ok(ResolvedBody::Bytes(rendered.into_bytes()))
             }
@@ -492,9 +489,7 @@ fn build_synthetic_request_context(
     }
 
     let (body, body_json) = match &mock.request.body_matcher {
-        Some(BodyMatcher::JsonEquals(val)) => {
-            (serde_json::to_string(val).ok(), Some(val.clone()))
-        }
+        Some(BodyMatcher::JsonEquals(val)) => (serde_json::to_string(val).ok(), Some(val.clone())),
         _ => (None, None),
     };
 
@@ -686,12 +681,14 @@ fn find_header_in_slice(headers: &[(String, String)], target: &str) -> Option<St
 
 /// Build HAR 1.2 `Content` with accurate `mimeType`, byte size, and base64 encoding
 /// for binary payloads.
-fn build_har_content(payload: BodyPayload, header_content_type: Option<&str>) -> (v1_2::Content, i64) {
+fn build_har_content(
+    payload: BodyPayload,
+    header_content_type: Option<&str>,
+) -> (v1_2::Content, i64) {
     match payload {
         BodyPayload::Placeholder(text) => {
             let size = i64::try_from(text.len()).unwrap_or(i64::MAX);
-            let mime = header_content_type
-                .map_or_else(|| "text/plain".to_string(), str::to_string);
+            let mime = header_content_type.map_or_else(|| "text/plain".to_string(), str::to_string);
             (
                 v1_2::Content {
                     size,
@@ -723,10 +720,9 @@ fn build_har_content(payload: BodyPayload, header_content_type: Option<&str>) ->
                     size,
                 )
             } else {
-                let text = String::from_utf8(bytes)
-                    .unwrap_or_else(|err| {
-                        base64::engine::general_purpose::STANDARD.encode(err.into_bytes())
-                    });
+                let text = String::from_utf8(bytes).unwrap_or_else(|err| {
+                    base64::engine::general_purpose::STANDARD.encode(err.into_bytes())
+                });
                 (
                     v1_2::Content {
                         size,
@@ -784,7 +780,11 @@ fn sniff_mime_type(bytes: &[u8]) -> &'static str {
         {
             return "application/json";
         }
-        let lower_prefix: String = trimmed.chars().take(32).collect::<String>().to_ascii_lowercase();
+        let lower_prefix: String = trimmed
+            .chars()
+            .take(32)
+            .collect::<String>()
+            .to_ascii_lowercase();
         if lower_prefix.starts_with("<!doctype html") || lower_prefix.starts_with("<html") {
             return "text/html";
         }
@@ -935,10 +935,13 @@ mod tests {
             .request
             .query_matchers
             .push(QueryMatcher::exact("page", "2"));
-        users_mock.request.header_matchers.push(HeaderMatcher::exact(
-            HeaderName::from_static("x-client-id"),
-            "web-app",
-        ));
+        users_mock
+            .request
+            .header_matchers
+            .push(HeaderMatcher::exact(
+                HeaderName::from_static("x-client-id"),
+                "web-app",
+            ));
 
         // 2. Mock with binary PNG payload (no content-type header -> must sniff image/png + base64)
         let png_mock = make_mock(
@@ -957,7 +960,10 @@ mod tests {
         let mut template_mock = make_mock(
             "greeting-template",
             Method::POST,
-            Some(HostMatcher::exact_origin(Some("http"), "render.acme.dev:8080")),
+            Some(HostMatcher::exact_origin(
+                Some("http"),
+                "render.acme.dev:8080",
+            )),
             "/v1/greet",
             ResponseGenerator::new(
                 StatusCode::CREATED,
@@ -1038,7 +1044,10 @@ mod tests {
 
         // Entry 2: rendered template mock
         assert_eq!(entries[2].request.method, "POST");
-        assert_eq!(entries[2].request.url, "http://render.acme.dev:8080/v1/greet");
+        assert_eq!(
+            entries[2].request.url,
+            "http://render.acme.dev:8080/v1/greet"
+        );
         assert_eq!(entries[2].response.status, 201);
         assert_eq!(
             entries[2].response.content.mime_type.as_deref(),
@@ -1065,7 +1074,11 @@ mod tests {
         assert_eq!(m0.methods, vec!["GET"]);
         assert_eq!(m0.host.as_deref(), Some("api.acme.dev"));
         assert_eq!(m0.urls, vec!["exact:/v1/users?role=admin&page=2"]);
-        match reloaded[0].response_config.as_ref().expect("response_config") {
+        match reloaded[0]
+            .response_config
+            .as_ref()
+            .expect("response_config")
+        {
             ResponseConfig::Structured { headers, body, .. } => {
                 assert_eq!(
                     headers.get("x-service").map(String::as_str),
@@ -1086,7 +1099,11 @@ mod tests {
         let m1 = reloaded[1].match_config.as_ref().expect("match_config");
         assert_eq!(m1.host.as_deref(), Some("cdn.acme.dev"));
         assert_eq!(m1.urls, vec!["exact:/assets/logo.png"]);
-        match reloaded[1].response_config.as_ref().expect("response_config") {
+        match reloaded[1]
+            .response_config
+            .as_ref()
+            .expect("response_config")
+        {
             ResponseConfig::Structured { headers, body, .. } => {
                 assert_eq!(headers.get("x-asset").map(String::as_str), Some("logo"));
                 let decoded = base64::engine::general_purpose::STANDARD
@@ -1102,7 +1119,11 @@ mod tests {
         assert_eq!(m2.methods, vec!["POST"]);
         assert_eq!(m2.host.as_deref(), Some("render.acme.dev:8080"));
         assert_eq!(m2.urls, vec!["exact:/v1/greet"]);
-        match reloaded[2].response_config.as_ref().expect("response_config") {
+        match reloaded[2]
+            .response_config
+            .as_ref()
+            .expect("response_config")
+        {
             ResponseConfig::Structured { status, body, .. } => {
                 assert_eq!(*status, Some(201));
                 let rendered_json: serde_json::Value =
@@ -1146,7 +1167,10 @@ mod tests {
         assert_eq!(entries.len(), 1);
         let e = &entries[0];
         assert_eq!(e.request.method, "POST");
-        assert_eq!(e.request.url, "https://shop.example.com/v1/orders?dry_run=true");
+        assert_eq!(
+            e.request.url,
+            "https://shop.example.com/v1/orders?dry_run=true"
+        );
         assert_eq!(e.request.query_string.len(), 1);
         assert_eq!(e.request.query_string[0].name, "dry_run");
         assert_eq!(e.request.query_string[0].value, "true");
@@ -1165,7 +1189,10 @@ mod tests {
     #[test]
     fn sniff_mime_type_identifies_common_formats() {
         assert_eq!(sniff_mime_type(br#"{"ok":true}"#), "application/json");
-        assert_eq!(sniff_mime_type(b"<!DOCTYPE html><html></html>"), "text/html");
+        assert_eq!(
+            sniff_mime_type(b"<!DOCTYPE html><html></html>"),
+            "text/html"
+        );
         assert_eq!(sniff_mime_type(b"<svg xmlns='x'></svg>"), "image/svg+xml");
         assert_eq!(sniff_mime_type(b"%PDF-1.7\n"), "application/pdf");
         assert_eq!(sniff_mime_type(&[0xFF, 0xD8, 0xFF, 0xE0]), "image/jpeg");

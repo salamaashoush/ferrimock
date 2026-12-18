@@ -216,7 +216,11 @@ pub fn from_har_entry(index: usize, entry: &v1_2::Entries) -> RecordedInteractio
         .content
         .mime_type
         .as_deref()
-        .is_some_and(|m| m.trim_start().to_ascii_lowercase().starts_with("text/event-stream"))
+        .is_some_and(|m| {
+            m.trim_start()
+                .to_ascii_lowercase()
+                .starts_with("text/event-stream")
+        })
         || entry.response.headers.iter().any(|h| {
             h.name.eq_ignore_ascii_case("content-type")
                 && h.value

@@ -98,12 +98,8 @@ where
         let payload: Value = match serde_json::from_str(trimmed) {
             Ok(v) => v,
             Err(e) => {
-                let err = json_rpc_error(
-                    &Value::Null,
-                    ERR_PARSE,
-                    format!("Parse error: {e}"),
-                    None,
-                );
+                let err =
+                    json_rpc_error(&Value::Null, ERR_PARSE, format!("Parse error: {e}"), None);
                 write_json_line(&writer, &err).await?;
                 continue;
             }
@@ -292,7 +288,10 @@ async fn dispatch_stdio_request<W: AsyncWrite + Unpin>(
                 let err = json_rpc_error(
                     req_id,
                     ERR_METHOD_NOT_FOUND,
-                    format!("No MCP mock matched method '{method}' on {}", opts.endpoint_path),
+                    format!(
+                        "No MCP mock matched method '{method}' on {}",
+                        opts.endpoint_path
+                    ),
                     None,
                 );
                 write_json_line(writer, &err).await?;

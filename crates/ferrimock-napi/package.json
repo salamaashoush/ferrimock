@@ -1,7 +1,7 @@
 {
   "name": "@ferrimock/node",
   "version": "0.11.0",
-  "description": "High-performance HTTP mocking engine with MSW-style handler API for Node.js",
+  "description": "Native Rust NAPI-RS bindings for the Ferrimock HTTP, OpenAPI, GraphQL, MCP, AI/LLM mocking and formal verification engine",
   "main": "index.js",
   "module": "index.mjs",
   "types": "index.d.ts",
@@ -12,15 +12,22 @@
       "default": "./index.js"
     }
   },
-  "license": "MIT",
+  "license": "MIT OR Apache-2.0",
+  "homepage": "https://salamaashoush.github.io/ferrimock",
+  "bugs": {
+    "url": "https://github.com/salamaashoush/ferrimock/issues"
+  },
   "keywords": [
-    "napi-rs",
-    "mock",
-    "http",
-    "testing",
-    "msw",
     "ferrimock",
-    "graphql"
+    "mock",
+    "msw",
+    "playwright",
+    "openapi",
+    "graphql",
+    "mcp",
+    "llm",
+    "formal-verification",
+    "testing"
   ],
   "files": [
     "index.d.ts",

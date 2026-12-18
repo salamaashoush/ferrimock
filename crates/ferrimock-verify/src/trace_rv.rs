@@ -321,7 +321,9 @@ fn parse_har_timestamp_ms(raw: &str, fallback_idx: usize) -> u64 {
             return u64::try_from(ms).unwrap_or(0);
         }
     }
-    u64::try_from(fallback_idx).unwrap_or(0).saturating_mul(1_000)
+    u64::try_from(fallback_idx)
+        .unwrap_or(0)
+        .saturating_mul(1_000)
 }
 
 fn split_url(raw: &str) -> (String, String, Option<String>) {
@@ -368,9 +370,7 @@ fn detect_protocol(
     {
         return TraceProtocol::OpenAiResponses;
     }
-    if lower_path.contains("/chat/completions")
-        || resp_text.contains("\"chat.completion.chunk\"")
-    {
+    if lower_path.contains("/chat/completions") || resp_text.contains("\"chat.completion.chunk\"") {
         return TraceProtocol::OpenAiChat;
     }
     if lower_path.contains("/v1/messages")
@@ -384,7 +384,8 @@ fn detect_protocol(
     if lower_path.contains("generatecontent")
         || lower_path.contains("streamgeneratecontent")
         || (resp_text.contains("\"candidates\"") && resp_text.contains("\"modelVersion\""))
-        || resp_json.is_some_and(|v| v.get("candidates").is_some() && v.get("modelVersion").is_some())
+        || resp_json
+            .is_some_and(|v| v.get("candidates").is_some() && v.get("modelVersion").is_some())
     {
         return TraceProtocol::Gemini;
     }
@@ -401,10 +402,8 @@ fn detect_protocol(
         .and_then(|v| v.get("method"))
         .and_then(Value::as_str)
         .unwrap_or("");
-    let looks_like_mcp_method = matches!(
-        req_method,
-        "initialize" | "ping"
-    ) || req_method.starts_with("tools/")
+    let looks_like_mcp_method = matches!(req_method, "initialize" | "ping")
+        || req_method.starts_with("tools/")
         || req_method.starts_with("resources/")
         || req_method.starts_with("prompts/")
         || req_method.starts_with("notifications/")
@@ -492,7 +491,12 @@ pub fn check_har_trace(
 
     // 2. V061: Machine Trajectory & State::empty Monitor
     if run_all_trace || config.includes(CheckCategory::Machine) {
-        monitor_machine_trajectories(&events, registry.machines(), &mut findings, &mut proved_count);
+        monitor_machine_trajectories(
+            &events,
+            registry.machines(),
+            &mut findings,
+            &mut proved_count,
+        );
     }
 
     // 3. V062: Cross-Origin Secret / PII Taint Leak Monitor
@@ -509,13 +513,7 @@ pub fn check_har_trace(
     let run_ai = run_all_trace || config.includes(CheckCategory::Ai);
     let run_mcp = run_all_trace || config.includes(CheckCategory::Mcp);
     if run_ai || run_mcp {
-        monitor_embedded_ai_and_mcp(
-            &events,
-            run_ai,
-            run_mcp,
-            &mut findings,
-            &mut proved_count,
-        );
+        monitor_embedded_ai_and_mcp(&events, run_ai, run_mcp, &mut findings, &mut proved_count);
     }
 
     // 6. V065: AGORA-Style World Drift Monitor
@@ -525,7 +523,12 @@ pub fn check_har_trace(
 
     // 7. Declarative InvariantConfig Parametric FO-LTL / MTL Monitor
     if run_all_trace || config.includes(CheckCategory::Invariant) {
-        evaluate_declarative_invariants(&events, extra_invariants, &mut findings, &mut proved_count);
+        evaluate_declarative_invariants(
+            &events,
+            extra_invariants,
+            &mut findings,
+            &mut proved_count,
+        );
     }
 
     let elapsed = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -583,9 +586,14 @@ fn monitor_openapi_contracts(
                         event.method, event.path, op.id
                     ),
                     location: None,
-                    fix_hint: Some("Align client requests with the declared OpenAPI schema.".to_string()),
+                    fix_hint: Some(
+                        "Align client requests with the declared OpenAPI schema.".to_string(),
+                    ),
                     counterexample: Some(Counterexample::single(
-                        format!("Trace step {} violated OpenAPI request contract", event.index),
+                        format!(
+                            "Trace step {} violated OpenAPI request contract",
+                            event.index
+                        ),
                         event.to_concrete_request(),
                         Some(format!("Valid request for OpenAPI `{}`", op.id)),
                         Some(detail),
@@ -722,7 +730,11 @@ fn monitor_machine_trajectories(
 
     let declared_list: Vec<(lean_string::LeanString, Machine)> = names
         .iter()
-        .filter_map(|name| machines.get(name.as_str()).map(|m| (name.clone(), (*m).clone())))
+        .filter_map(|name| {
+            machines
+                .get(name.as_str())
+                .map(|m| (name.clone(), (*m).clone()))
+        })
         .collect();
 
     for (machine_name, machine) in &declared_list {
@@ -1259,8 +1271,7 @@ fn harvest_secrets_from_event(
             if token.len() >= 8 {
                 add(token, "Authorization credential");
             }
-        } else if matches!(lower.as_str(), "x-api-key" | "api-key" | "x-auth-token")
-            && v.len() >= 8
+        } else if matches!(lower.as_str(), "x-api-key" | "api-key" | "x-auth-token") && v.len() >= 8
         {
             add(v, "API key header");
         } else if lower == "cookie" {
@@ -1320,11 +1331,7 @@ fn harvest_secrets_from_event(
     }
 }
 
-fn collect_sensitive_json_fields(
-    val: &Value,
-    add: &mut impl FnMut(&str, &str),
-    depth: usize,
-) {
+fn collect_sensitive_json_fields(val: &Value, add: &mut impl FnMut(&str, &str), depth: usize) {
     if depth > 16 {
         return;
     }
@@ -1355,10 +1362,7 @@ fn redact_secret(raw: &str) -> String {
         "***".to_string()
     } else {
         let prefix: String = chars.iter().take(4).collect();
-        let suffix: String = chars
-            .iter()
-            .skip(chars.len().saturating_sub(2))
-            .collect();
+        let suffix: String = chars.iter().skip(chars.len().saturating_sub(2)).collect();
         format!("{prefix}...{suffix}")
     }
 }
@@ -1656,9 +1660,7 @@ fn monitor_embedded_ai_and_mcp(
 
                 if let Some(ref resp_j) = event.resp_json {
                     check_mcp_rpc_id_match(event, req_id, resp_j.get("id"), findings, proved_count);
-                } else if is_sse_resp
-                    && let Some(ref raw_sse) = event.resp_body
-                {
+                } else if is_sse_resp && let Some(ref raw_sse) = event.resp_body {
                     let mut parser = SseFrameParser::default();
                     let mut frames = parser.push(raw_sse);
                     frames.extend(parser.push("\n\n"));
@@ -1938,10 +1940,7 @@ fn evaluate_declarative_invariants(
         for (slice_key, slice_events) in slices {
             // 1. `precedes` with optional `within` MTL time window
             if let Some(ref prec) = inv.precedes {
-                let window_ms = prec
-                    .within
-                    .as_deref()
-                    .and_then(parse_duration_ms);
+                let window_ms = prec.within.as_deref().and_then(parse_duration_ms);
                 let mut last_before: Option<&TraceEvent> = None;
                 let mut slice_violated = false;
 
@@ -2327,10 +2326,9 @@ fn extract_scope_key(inv: &InvariantConfig, ev: &TraceEvent) -> String {
 
 fn resolve_scope_atom(key: &str, ev: &TraceEvent) -> String {
     match key {
-        "session" | "session_id" | "mcp_session_id" => ev
-            .session_id
-            .clone()
-            .unwrap_or_else(|| "none".to_string()),
+        "session" | "session_id" | "mcp_session_id" => {
+            ev.session_id.clone().unwrap_or_else(|| "none".to_string())
+        }
         "origin" => ev.origin.clone(),
         "path" => ev.path.clone(),
         "method" => ev.method.clone(),
@@ -2427,7 +2425,11 @@ pub fn parse_duration_ms(raw: &str) -> Option<u64> {
         return v.trim().parse::<u64>().ok();
     }
     if let Some(v) = s.strip_suffix('s') {
-        return v.trim().parse::<u64>().ok().map(|n| n.saturating_mul(1_000));
+        return v
+            .trim()
+            .parse::<u64>()
+            .ok()
+            .map(|n| n.saturating_mul(1_000));
     }
     if let Some(v) = s.strip_suffix('m') {
         return v
@@ -2602,7 +2604,10 @@ fn tokenize_predicate(input: &str) -> Vec<PredToken> {
                 let mut word = String::new();
                 while let Some(&c) = chars.get(i) {
                     if c.is_whitespace()
-                        || matches!(c, '(' | ')' | '[' | ']' | ',' | '"' | '\'' | '!' | '>' | '<')
+                        || matches!(
+                            c,
+                            '(' | ')' | '[' | ']' | ',' | '"' | '\'' | '!' | '>' | '<'
+                        )
                         || (c == '|' && chars.get(i + 1) == Some(&'|'))
                         || (c == '&' && chars.get(i + 1) == Some(&'&'))
                         || (c == '=' && chars.get(i + 1) == Some(&'='))
@@ -2861,8 +2866,7 @@ fn eval_in_list(lhs: &str, list: &[ParsedLiteral], ev: &TraceEvent) -> bool {
     let Some(lhs_val) = resolve_trace_field(lhs, ev) else {
         return list.iter().any(ParsedLiteral::is_bare_null);
     };
-    list.iter()
-        .any(|lit| value_matches_literal(&lhs_val, lit))
+    list.iter().any(|lit| value_matches_literal(&lhs_val, lit))
 }
 
 fn resolve_trace_field(path: &str, ev: &TraceEvent) -> Option<Value> {

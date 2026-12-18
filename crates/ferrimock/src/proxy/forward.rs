@@ -224,8 +224,8 @@ async fn match_mock(
         None
     };
 
-    let mut req = MockRequest::new(method, path, query, request_headers, body.as_deref())
-        .with_scheme(scheme);
+    let mut req =
+        MockRequest::new(method, path, query, request_headers, body.as_deref()).with_scheme(scheme);
     if let Some(h) = host {
         req = req.with_host(h);
     }
@@ -252,9 +252,7 @@ async fn drive_streaming_mock(
     };
 
     let body_bytes = pending.bytes(state.config.max_buffered_request).await;
-    let body_ref = body_bytes
-        .as_deref()
-        .filter(|bytes| !bytes.is_empty());
+    let body_ref = body_bytes.as_deref().filter(|bytes| !bytes.is_empty());
     let tracker = matcher.streaming_connections();
 
     match mock.streaming.as_ref() {

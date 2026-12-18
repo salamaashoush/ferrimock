@@ -16,15 +16,7 @@ use crate::types::MockDefinition;
 /// How strictly an OpenAPI-backed REST mount validates traffic against its
 /// specification.
 #[derive(
-    Debug,
-    Clone,
-    Copy,
-    Default,
-    PartialEq,
-    Eq,
-    Hash,
-    serde::Serialize,
-    serde::Deserialize,
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
 )]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "lowercase")]
@@ -251,11 +243,7 @@ fn expand_mcp(
     #[cfg(feature = "spec")]
     let should_use_schema = serve.schema().is_some()
         || (!has_inline_capabilities
-            && world.is_some_and(|w| {
-                w.schemas()
-                    .iter()
-                    .any(|s| s.binding.protocol() == "mcp")
-            }));
+            && world.is_some_and(|w| w.schemas().iter().any(|s| s.binding.protocol() == "mcp")));
 
     #[cfg(not(feature = "spec"))]
     let should_use_schema = serve.schema().is_some();
@@ -284,13 +272,7 @@ fn expand_mcp(
 
     let default_opts = super::mcp::McpServeOptions::default();
     let opts = serve.mcp().unwrap_or(&default_opts);
-    crate::mcp::http::expand_inline_mcp(
-        mock,
-        opts,
-        serve.behaviour(),
-        sessions,
-        template_runtime,
-    )
+    crate::mcp::http::expand_inline_mcp(mock, opts, serve.behaviour(), sessions, template_runtime)
 }
 
 #[cfg(all(feature = "mcp", feature = "spec"))]

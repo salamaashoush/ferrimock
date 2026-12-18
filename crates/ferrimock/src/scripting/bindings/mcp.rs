@@ -5,7 +5,9 @@
 #![allow(clippy::needless_pass_by_value)]
 
 use rquickjs::function::{Func, Opt, This};
-use rquickjs::{Class, Ctx, Exception, Function, JsLifetime, Object, Persistent, Value, class::Trace};
+use rquickjs::{
+    Class, Ctx, Exception, Function, JsLifetime, Object, Persistent, Value, class::Trace,
+};
 use serde_json::{Value as JsonValue, json};
 use tokio::sync::mpsc;
 
@@ -178,7 +180,13 @@ fn mcp_resource<'js>(
     handler: Function<'js>,
     options: Opt<Object<'js>>,
 ) -> rquickjs::Result<()> {
-    register_mcp(&ctx, ScriptMcpTarget::Resource(uri), None, handler, options.0)
+    register_mcp(
+        &ctx,
+        ScriptMcpTarget::Resource(uri),
+        None,
+        handler,
+        options.0,
+    )
 }
 
 fn mcp_prompt<'js>(
@@ -472,12 +480,7 @@ impl McpStreamWriter {
 #[rquickjs::methods]
 impl McpStreamWriter {
     /// Emit an MCP `notifications/message` log notification.
-    pub fn log(
-        &self,
-        level: String,
-        data: Value<'_>,
-        logger: Opt<String>,
-    ) -> rquickjs::Result<()> {
+    pub fn log(&self, level: String, data: Value<'_>, logger: Opt<String>) -> rquickjs::Result<()> {
         let data_json = js_to_json(data)?;
         let mut p = serde_json::Map::new();
         p.insert("level".to_string(), json!(level));
@@ -536,7 +539,9 @@ impl McpStreamWriter {
 /// Extract an [`McpResponseConfig`] if `value` was created by `McpResponse.*`.
 pub fn extract_mcp_response_config(value: &Value<'_>) -> Option<McpResponseConfig> {
     let obj = value.as_object()?;
-    let is_mcp = obj.get::<_, bool>("__ferrimockMcpResponse").unwrap_or(false);
+    let is_mcp = obj
+        .get::<_, bool>("__ferrimockMcpResponse")
+        .unwrap_or(false);
     if !is_mcp {
         return None;
     }
@@ -647,12 +652,19 @@ mod tests {
         })
         .to_string();
         let m = matcher
-            .find_match(&::http::Method::POST, "/mcp", None, &headers, Some(body.as_bytes()))
+            .find_match(
+                &::http::Method::POST,
+                "/mcp",
+                None,
+                &headers,
+                Some(body.as_bytes()),
+            )
             .expect("deploy_service matched");
         let Some(StreamingResponse::DynamicStream(stream_fn)) = &m.mock.streaming else {
             panic!("expected DynamicStream");
         };
-        let mut ctx = RequestContext::from_request("POST", "/mcp", None, &headers, Some(body.as_bytes()));
+        let mut ctx =
+            RequestContext::from_request("POST", "/mcp", None, &headers, Some(body.as_bytes()));
         ctx.captures = m.captures;
         match stream_fn(ctx).await.unwrap() {
             DynamicStreamOutcome::Buffered(resp) => {
@@ -676,19 +688,33 @@ mod tests {
         })
         .to_string();
         let m2 = matcher
-            .find_match(&::http::Method::POST, "/mcp", None, &headers, Some(stream_body.as_bytes()))
+            .find_match(
+                &::http::Method::POST,
+                "/mcp",
+                None,
+                &headers,
+                Some(stream_body.as_bytes()),
+            )
             .expect("stream_deploy matched");
         let Some(StreamingResponse::DynamicStream(stream_fn2)) = &m2.mock.streaming else {
             panic!("expected DynamicStream");
         };
-        let mut ctx2 = RequestContext::from_request("POST", "/mcp", None, &headers, Some(stream_body.as_bytes()));
+        let mut ctx2 = RequestContext::from_request(
+            "POST",
+            "/mcp",
+            None,
+            &headers,
+            Some(stream_body.as_bytes()),
+        );
         ctx2.captures = m2.captures;
         match stream_fn2(ctx2).await.unwrap() {
             DynamicStreamOutcome::Sse { mut rx, .. } => {
                 let mut frames = Vec::new();
                 while let Some(msg) = rx.recv().await {
                     match msg {
-                        SseSinkMsg::Message(m) => frames.push(serde_json::from_str::<Value>(&m.data).unwrap()),
+                        SseSinkMsg::Message(m) => {
+                            frames.push(serde_json::from_str::<Value>(&m.data).unwrap());
+                        }
                         SseSinkMsg::Close => break,
                         SseSinkMsg::Error => panic!("unexpected error"),
                     }
@@ -713,12 +739,19 @@ mod tests {
         })
         .to_string();
         let m3 = matcher
-            .find_match(&::http::Method::POST, "/mcp", None, &headers, Some(res_body.as_bytes()))
+            .find_match(
+                &::http::Method::POST,
+                "/mcp",
+                None,
+                &headers,
+                Some(res_body.as_bytes()),
+            )
             .expect("resource matched");
         let Some(StreamingResponse::DynamicStream(stream_fn3)) = &m3.mock.streaming else {
             panic!("expected DynamicStream");
         };
-        let mut ctx3 = RequestContext::from_request("POST", "/mcp", None, &headers, Some(res_body.as_bytes()));
+        let mut ctx3 =
+            RequestContext::from_request("POST", "/mcp", None, &headers, Some(res_body.as_bytes()));
         ctx3.captures = m3.captures;
         match stream_fn3(ctx3).await.unwrap() {
             DynamicStreamOutcome::Buffered(resp) => {
@@ -737,17 +770,32 @@ mod tests {
         })
         .to_string();
         let m4 = matcher
-            .find_match(&::http::Method::POST, "/mcp", None, &headers, Some(prompt_body.as_bytes()))
+            .find_match(
+                &::http::Method::POST,
+                "/mcp",
+                None,
+                &headers,
+                Some(prompt_body.as_bytes()),
+            )
             .expect("prompt matched");
         let Some(StreamingResponse::DynamicStream(stream_fn4)) = &m4.mock.streaming else {
             panic!("expected DynamicStream");
         };
-        let mut ctx4 = RequestContext::from_request("POST", "/mcp", None, &headers, Some(prompt_body.as_bytes()));
+        let mut ctx4 = RequestContext::from_request(
+            "POST",
+            "/mcp",
+            None,
+            &headers,
+            Some(prompt_body.as_bytes()),
+        );
         ctx4.captures = m4.captures;
         match stream_fn4(ctx4).await.unwrap() {
             DynamicStreamOutcome::Buffered(resp) => {
                 let v: Value = serde_json::from_slice(&resp.body).unwrap();
-                assert_eq!(v["result"]["messages"][0]["content"]["text"], "Triage checkout");
+                assert_eq!(
+                    v["result"]["messages"][0]["content"]["text"],
+                    "Triage checkout"
+                );
             }
             DynamicStreamOutcome::Sse { .. } => panic!("expected buffered"),
         }

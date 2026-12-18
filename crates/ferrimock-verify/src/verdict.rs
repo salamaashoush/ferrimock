@@ -21,7 +21,10 @@ pub enum ProofVerdict<W> {
     /// Violated with a concrete counterexample witness `W`.
     Violated(W),
     /// Verified up to a finite exploration bound without finding a violation.
-    BoundedOk { depth: usize, states_explored: usize },
+    BoundedOk {
+        depth: usize,
+        states_explored: usize,
+    },
     /// Verification could not decide the property; explicit reason reported.
     Unchecked(UncheckedReason),
 }

@@ -526,10 +526,7 @@ fn check_reachable(field: &FieldDef, subject: &str, report: &mut Report) {
             report.fail(
                 Check::UnreachableState,
                 format!("{subject}.{}", state.name),
-                format!(
-                    "`{}` is not reachable from `{}`",
-                    state.name, initial.name
-                ),
+                format!("`{}` is not reachable from `{}`", state.name, initial.name),
             );
         }
     }

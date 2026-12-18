@@ -362,7 +362,10 @@ async fn graphql_over_get_succeeds_for_queries_and_rejects_mutations_with_405() 
         .get(server.url_with_query(
             "/graphql",
             &[
-                ("query", "query GetBanner($tag: String!) { banner(tag: $tag) }"),
+                (
+                    "query",
+                    "query GetBanner($tag: String!) { banner(tag: $tag) }",
+                ),
                 ("operationName", "GetBanner"),
                 ("variables", r#"{"tag":"vip"}"#),
             ],
@@ -703,7 +706,9 @@ async fn entity_store_live_subscriptions_over_graphql_transport_ws() {
 
     // 1. Handshake: connection_init -> connection_ack
     ws_tx
-        .send(WsMsg::Text(json!({ "type": "connection_init" }).to_string().into()))
+        .send(WsMsg::Text(
+            json!({ "type": "connection_init" }).to_string().into(),
+        ))
         .await
         .unwrap();
     let ack = next_ws_json(&mut ws_rx).await;
@@ -825,10 +830,7 @@ async fn entity_store_live_subscriptions_over_graphql_transport_ws() {
     let deleted_frame = next_ws_json(&mut ws_rx).await;
     assert_eq!(deleted_frame["type"], "next");
     assert_eq!(deleted_frame["id"], "sub-deleted");
-    assert_eq!(
-        deleted_frame["payload"]["data"]["userDeleted"],
-        created_id
-    );
+    assert_eq!(deleted_frame["payload"]["data"]["userDeleted"], created_id);
 
     // 7. Cancel `sub-created` with `complete` and verify subsequent creates don't fire on it
     ws_tx

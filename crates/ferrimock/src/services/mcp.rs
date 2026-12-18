@@ -9,9 +9,7 @@ use tokio::io::{AsyncBufRead, AsyncWrite};
 
 use crate::engine::{MockMatcher, MockRegistry};
 use crate::mcp::http::extract_mcp_endpoint_key;
-use crate::mcp::protocol::{
-    McpPromptDef, McpResourceDef, McpResourceTemplateDef, McpToolDef,
-};
+use crate::mcp::protocol::{McpPromptDef, McpResourceDef, McpResourceTemplateDef, McpToolDef};
 use crate::mcp::stdio::{StdioServeOptions, serve_stdio as run_stdio_transport};
 
 #[cfg(feature = "upstream-relay")]
@@ -108,7 +106,8 @@ pub async fn load_mcp_registry(
 /// List all MCP endpoints and their merged tools/resources/templates/prompts
 /// from a mocks directory or file.
 pub async fn list(input: McpListInput) -> crate::Result<McpListOutput> {
-    let registry = load_mcp_registry(input.mocks_dir.as_deref(), input.mock_file.as_deref()).await?;
+    let registry =
+        load_mcp_registry(input.mocks_dir.as_deref(), input.mock_file.as_deref()).await?;
     Ok(summarize_registry(&registry, input.url.as_deref()))
 }
 

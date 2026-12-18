@@ -766,8 +766,16 @@ mod tests {
         };
 
         let vocab = [
-            "id", "name", "email", "status", "created_at", "updated_at", "meta", "items",
-            "total", "cursor",
+            "id",
+            "name",
+            "email",
+            "status",
+            "created_at",
+            "updated_at",
+            "meta",
+            "items",
+            "total",
+            "cursor",
         ];
 
         // Edge cases: empty slice, singleton, all-empty sets, all-identical sets.

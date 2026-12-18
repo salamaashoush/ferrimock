@@ -253,7 +253,10 @@ pub async fn check_ai_endpoint_with_timeout(
             "AI-00",
             "ai-endpoint-http-status",
             url,
-            format!("Expected HTTP 2xx SSE response, got HTTP {}", status.as_u16()),
+            format!(
+                "Expected HTTP 2xx SSE response, got HTTP {}",
+                status.as_u16()
+            ),
             Some("Check API credentials, model name, and request payload."),
         );
         f.counterexample = Some(Counterexample::single(
@@ -268,16 +271,17 @@ pub async fn check_ai_endpoint_with_timeout(
         return CheckReport::from_parts(findings, proved_count, 0, elapsed_ms, &cfg);
     }
 
-    if content_type.to_ascii_lowercase().contains("text/event-stream") {
+    if content_type
+        .to_ascii_lowercase()
+        .contains("text/event-stream")
+    {
         proved_count += 1;
     } else {
         findings.push(ai_finding(
             "AI-00",
             "ai-endpoint-content-type",
             url,
-            format!(
-                "Expected Content-Type containing `text/event-stream`, got `{content_type}`"
-            ),
+            format!("Expected Content-Type containing `text/event-stream`, got `{content_type}`"),
             Some("Ensure streaming mode is enabled and `Content-Type: text/event-stream` is set."),
         ));
     }
@@ -697,9 +701,7 @@ fn check_openai_chat(
                                         "AI-01",
                                         "ai-openai-chat-tool-id-changed",
                                         format!("openai_chat#tool[{tc_idx}]"),
-                                        format!(
-                                            "Tool call index {tc_idx} changed `id` mid-stream"
-                                        ),
+                                        format!("Tool call index {tc_idx} changed `id` mid-stream"),
                                         None,
                                     ));
                                 }
@@ -1059,9 +1061,7 @@ fn check_openai_responses(
                         "AI-02",
                         "ai-openai-responses-invalid-start",
                         format!("openai_responses#frame[{frame_idx}]"),
-                        format!(
-                            "Terminal event `{event_type}` arrived before `response.created`"
-                        ),
+                        format!("Terminal event `{event_type}` arrived before `response.created`"),
                         None,
                     ));
                 }
@@ -1076,9 +1076,7 @@ fn check_openai_responses(
                         "AI-02",
                         "ai-openai-responses-invalid-start",
                         format!("openai_responses#frame[{frame_idx}]"),
-                        format!(
-                            "First event must be `response.created`, got `{event_type}`"
-                        ),
+                        format!("First event must be `response.created`, got `{event_type}`"),
                         None,
                     ));
                     lifecycle = ResponsesLifecycle::InProgress;
@@ -1186,7 +1184,9 @@ fn check_openai_responses(
                         "AI-02",
                         "ai-openai-responses-double-close-item",
                         format!("openai_responses#output[{out_idx}]"),
-                        format!("`response.output_item.done` emitted twice for output_index {out_idx}"),
+                        format!(
+                            "`response.output_item.done` emitted twice for output_index {out_idx}"
+                        ),
                         None,
                     )),
                     None => findings.push(ai_finding(
@@ -1202,7 +1202,10 @@ fn check_openai_responses(
             }
             "response.output_text.delta" => {
                 let out_idx = obj.get("output_index").and_then(Value::as_u64).unwrap_or(0);
-                let content_idx = obj.get("content_index").and_then(Value::as_u64).unwrap_or(0);
+                let content_idx = obj
+                    .get("content_index")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
                 let delta = obj.get("delta").and_then(Value::as_str).unwrap_or("");
                 reassembled_text.push_str(delta);
                 if let Some(item) = items.get_mut(&out_idx) {
@@ -1235,7 +1238,10 @@ fn check_openai_responses(
             }
             "response.output_text.done" => {
                 let out_idx = obj.get("output_index").and_then(Value::as_u64).unwrap_or(0);
-                let content_idx = obj.get("content_index").and_then(Value::as_u64).unwrap_or(0);
+                let content_idx = obj
+                    .get("content_index")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
                 let done_text = obj.get("text").and_then(Value::as_str).unwrap_or("");
                 if let Some(item) = items.get(&out_idx) {
                     let streamed = item
@@ -1969,10 +1975,7 @@ fn check_gemini(
                                 }
                                 let args = fc.get("args").cloned().unwrap_or_else(|| json!({}));
                                 let mut tc = ReassembledToolCall {
-                                    id: fc
-                                        .get("id")
-                                        .and_then(Value::as_str)
-                                        .map(str::to_string),
+                                    id: fc.get("id").and_then(Value::as_str).map(str::to_string),
                                     name: name.clone(),
                                     raw_arguments: args.to_string(),
                                     parsed_arguments: Some(args.clone()),

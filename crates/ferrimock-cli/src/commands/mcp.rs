@@ -31,6 +31,7 @@ pub enum McpAction {
     ///   ferrimock mcp introspect http://localhost:3006/mcp -o ops.mcp.json
     ///   ferrimock mcp introspect https://mcp.example.test/mcp --bearer "$TOKEN" --format yaml
     ///   ferrimock mcp introspect http://localhost:8080/mcp -H "X-Tenant: acme"
+    #[allow(rustdoc::bare_urls)]
     #[command(visible_alias = "inspect", verbatim_doc_comment)]
     Introspect {
         /// Target MCP Streamable HTTP endpoint URL
@@ -224,17 +225,18 @@ pub async fn execute(command: McpCommand) -> Result<()> {
                     .map_err(|e| anyhow::anyhow!("{e}"))
             } else {
                 let bind_host = host.unwrap_or_else(|| "127.0.0.1".to_string());
-                let handle = ferrimock::services::serve::start(ferrimock::services::serve::ServeInput {
-                    port,
-                    host: bind_host,
-                    mocks_dir: mocks,
-                    mock_file,
-                    watch,
-                    cors,
-                    ..Default::default()
-                })
-                .await
-                .map_err(|e| anyhow::anyhow!("{e}"))?;
+                let handle =
+                    ferrimock::services::serve::start(ferrimock::services::serve::ServeInput {
+                        port,
+                        host: bind_host,
+                        mocks_dir: mocks,
+                        mock_file,
+                        watch,
+                        cors,
+                        ..Default::default()
+                    })
+                    .await
+                    .map_err(|e| anyhow::anyhow!("{e}"))?;
 
                 let summary = mcp_service::summarize_registry(&handle.registry, None);
                 crate::say!(

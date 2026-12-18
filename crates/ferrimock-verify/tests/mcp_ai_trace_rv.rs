@@ -38,9 +38,7 @@ use ferrimock::types::{
 use ferrimock_verify::ai_oracle::{
     AiStreamProtocol, check_ai_endpoint, check_sse_stream, extract_tool_schemas_from_request,
 };
-use ferrimock_verify::mcp_oracle::{
-    McpCheckConfig, check_mcp_server, lint_mcp_manifest_security,
-};
+use ferrimock_verify::mcp_oracle::{McpCheckConfig, check_mcp_server, lint_mcp_manifest_security};
 use ferrimock_verify::trace_rv::{check_har_trace, matches_trace_predicate, parse_har_trace};
 use ferrimock_verify::verdict::{CheckConfig, FindingVerdict};
 use futures::stream;
@@ -89,10 +87,7 @@ async fn start_router(app: axum::Router) -> InProcessServer {
 
 async fn start_ferrimock_from_yaml(yaml: &str) -> (InProcessServer, MockRegistry) {
     let registry = MockRegistry::isolated();
-    registry
-        .load_yaml_str(yaml)
-        .await
-        .expect("load valid YAML");
+    registry.load_yaml_str(yaml).await.expect("load valid YAML");
     let matcher = MockMatcher::new(registry.clone());
 
     let app = axum::Router::new().fallback(axum::routing::any(move |req: Request| {
@@ -213,17 +208,13 @@ async fn dispatch_matcher_request(matcher: &MockMatcher, req: Request) -> Respon
         }
         _ => {
             // Standard HTTP routing semantics: if another method matches this path, return 405.
-            let has_other_method = matcher
-                .registry()
-                .get_all_mocks()
-                .iter()
-                .any(|m| {
-                    m.request.url_patterns.iter().any(|p| match p {
-                        ferrimock::types::UrlPattern::Exact(s) => s.as_str() == path.as_str(),
-                        ferrimock::types::UrlPattern::Prefix(s) => path.starts_with(s.as_str()),
-                        _ => false,
-                    })
-                });
+            let has_other_method = matcher.registry().get_all_mocks().iter().any(|m| {
+                m.request.url_patterns.iter().any(|p| match p {
+                    ferrimock::types::UrlPattern::Exact(s) => s.as_str() == path.as_str(),
+                    ferrimock::types::UrlPattern::Prefix(s) => path.starts_with(s.as_str()),
+                    _ => false,
+                })
+            });
             if has_other_method {
                 (
                     StatusCode::METHOD_NOT_ALLOWED,
@@ -262,7 +253,10 @@ fn format_sse_message(msg: &SseMessage) -> String {
     out
 }
 
-async fn collect_ai_sse_bytes(handler: &ferrimock::types::DynamicStreamFn, ctx: RequestContext) -> Vec<u8> {
+async fn collect_ai_sse_bytes(
+    handler: &ferrimock::types::DynamicStreamFn,
+    ctx: RequestContext,
+) -> Vec<u8> {
     let outcome = handler(ctx).await.expect("handler ok");
     let DynamicStreamOutcome::Sse { mut rx, .. } = outcome else {
         panic!("expected SSE stream outcome");
@@ -704,7 +698,9 @@ fn offline_mcp_manifest_security_lint_catches_poisoning_and_passes_clean() {
     .unwrap();
     let findings = lint_mcp_manifest_security(&poisoned);
     assert!(
-        findings.iter().any(|f| f.code == "MCP-08" && f.rule == "mcp-tool-poisoning"),
+        findings
+            .iter()
+            .any(|f| f.code == "MCP-08" && f.rule == "mcp-tool-poisoning"),
         "expected prompt injection finding: {findings:?}"
     );
     assert!(
@@ -915,7 +911,11 @@ fn ai_oracle_catches_broken_streams_across_all_protocols() {
         "data: [DONE]\n\n",
         "data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"model\":\"gpt-4o\",\"choices\":[]}\n\n",
     );
-    let chat_res = check_sse_stream(AiStreamProtocol::OpenAiChat, broken_chat.as_bytes(), &schemas);
+    let chat_res = check_sse_stream(
+        AiStreamProtocol::OpenAiChat,
+        broken_chat.as_bytes(),
+        &schemas,
+    );
     let chat_rules: Vec<&str> = chat_res.findings.iter().map(|f| f.rule.as_str()).collect();
     assert!(
         chat_rules.contains(&"ai-openai-chat-invalid-tool-json"),
@@ -1031,10 +1031,7 @@ fn har_entry(
     req_obj.insert("headers".to_string(), Value::Array(req_hdrs));
     req_obj.insert("queryString".to_string(), json!([]));
     req_obj.insert("headersSize".to_string(), json!(-1));
-    req_obj.insert(
-        "bodySize".to_string(),
-        json!(req_body.map_or(0, str::len)),
-    );
+    req_obj.insert("bodySize".to_string(), json!(req_body.map_or(0, str::len)));
     if let Some(body) = req_body {
         req_obj.insert(
             "postData".to_string(),
@@ -1099,7 +1096,10 @@ fn trace_rv_catches_cross_origin_base64_secret_exfiltration_v062() {
 
     let registry = MockRegistry::isolated();
     let report = check_har_trace(&har, &registry, &[], &[], &CheckConfig::default());
-    assert!(!report.is_ok(), "cross-origin Base64 secret leak must be caught");
+    assert!(
+        !report.is_ok(),
+        "cross-origin Base64 secret leak must be caught"
+    );
     let leak = report
         .findings
         .iter()
@@ -1299,7 +1299,10 @@ fn trace_rv_enforces_mtl_precedes_within_5m_on_mcp_trace() {
         std::slice::from_ref(&invariant),
         &CheckConfig::default(),
     );
-    assert!(!r2.is_ok(), "stale approval (> 5m) must fail MTL window check");
+    assert!(
+        !r2.is_ok(),
+        "stale approval (> 5m) must fail MTL window check"
+    );
     assert!(
         r2.findings
             .iter()
@@ -1471,7 +1474,10 @@ fn trace_rv_catches_embedded_broken_openai_responses_sse_v064() {
 
     let registry = MockRegistry::isolated();
     let report = check_har_trace(&har, &registry, &[], &[], &CheckConfig::default());
-    assert!(!report.is_ok(), "embedded broken OpenAI Responses SSE must fail");
+    assert!(
+        !report.is_ok(),
+        "embedded broken OpenAI Responses SSE must fail"
+    );
     assert!(
         report
             .findings
@@ -1513,7 +1519,9 @@ paths:
 
     let cooldown_inv = InvariantConfig {
         id: LeanString::from("order-poll-cooldown"),
-        description: Some(LeanString::from("Do not poll same order within 2s after 503")),
+        description: Some(LeanString::from(
+            "Do not poll same order within 2s after 503",
+        )),
         severity: InvariantSeverity::Error,
         machine: None,
         on: None,
@@ -1810,7 +1818,11 @@ fn ai_oracle_hardening_truncated_sse_queued_citations_zero_arg_and_gemini_block(
         "data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"model\":\"gpt-4o\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Hi\"},\"finish_reason\":\"stop\"}]}\n\n",
         "data: [DONE]" // missing `\n\n`!
     );
-    let trunc_res = check_sse_stream(AiStreamProtocol::OpenAiChat, truncated_chat.as_bytes(), &empty);
+    let trunc_res = check_sse_stream(
+        AiStreamProtocol::OpenAiChat,
+        truncated_chat.as_bytes(),
+        &empty,
+    );
     assert!(
         trunc_res
             .findings
@@ -1923,7 +1935,10 @@ fn trace_rv_hardening_expression_parser_409_machine_and_v062_elapsed_delta() {
     assert!(matches_trace_predicate("amount == 1", ev));
     assert!(matches_trace_predicate("amount == 1.0", ev));
     assert!(matches_trace_predicate("state in ['paid', 'shipped']", ev));
-    assert!(!matches_trace_predicate("state in ['draft', 'cancelled']", ev));
+    assert!(!matches_trace_predicate(
+        "state in ['draft', 'cancelled']",
+        ev
+    ));
     // Missing field `typo_field != "foo"` MUST be false (prevents silent typo bugs)!
     assert!(!matches_trace_predicate("typo_field != \"foo\"", ev));
     assert!(matches_trace_predicate("typo_field == null", ev));

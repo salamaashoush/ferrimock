@@ -47,12 +47,11 @@ async fn start_server_from_yaml(yaml: &str) -> TestServer {
         .expect("valid YAML collection");
     let matcher = MockMatcher::new(registry.clone());
 
-    let app = axum::Router::new().fallback(axum::routing::any(
-        move |req: axum::extract::Request| {
+    let app =
+        axum::Router::new().fallback(axum::routing::any(move |req: axum::extract::Request| {
             let matcher = matcher.clone();
             async move { ferrimock::services::serve::handle_request(&matcher, req).await }
-        },
-    ));
+        }));
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
@@ -186,7 +185,10 @@ mocks:
         assert_eq!(meta_resp.status(), 200);
         let meta: Value = meta_resp.json().await.expect("meta json");
         assert_eq!(meta["resource"], "https://mcp.example.test/mcp");
-        assert_eq!(meta["authorization_servers"][0], "https://auth.example.test");
+        assert_eq!(
+            meta["authorization_servers"][0],
+            "https://auth.example.test"
+        );
         assert_eq!(meta["bearer_methods_supported"][0], "header");
     }
 
@@ -271,7 +273,10 @@ mocks:
     assert!(!session_id.is_empty());
     let init_json: Value = init_resp.json().await.expect("init json");
     assert_eq!(init_json["result"]["protocolVersion"], "2025-11-25");
-    assert_eq!(init_json["result"]["serverInfo"]["name"], "ferrimock-demo-mcp");
+    assert_eq!(
+        init_json["result"]["serverInfo"]["name"],
+        "ferrimock-demo-mcp"
+    );
 
     // 7. `notifications/initialized` -> 202 Accepted empty body
     let notif_resp = client
@@ -309,7 +314,10 @@ mocks:
         .await
         .expect("invalid args json");
     assert_eq!(invalid_args["error"]["code"], -32602);
-    assert_eq!(invalid_args["error"]["data"]["violations"][0]["pointer"], "/target");
+    assert_eq!(
+        invalid_args["error"]["data"]["violations"][0]["pointer"],
+        "/target"
+    );
 
     // 8. `tools/list`, `resources/read`, `prompts/get`
     let tools_json: Value = client
@@ -441,14 +449,20 @@ mocks:
         }
     }
 
-    assert!(replied_elicitation, "must receive and reply to elicitation/create");
+    assert!(
+        replied_elicitation,
+        "must receive and reply to elicitation/create"
+    );
     // Event IDs: res_read (1), prompt_get (2), then 5 SSE events for deploy_service (3..=7)
     assert_eq!(all_frames.len(), 5, "expected 5 SSE events: {all_frames:?}");
     let first_sse_id = all_frames[0].id.clone().expect("event id");
 
     let log_msg: Value = serde_json::from_str(&all_frames[0].data).unwrap();
     assert_eq!(log_msg["method"], "notifications/message");
-    assert_eq!(log_msg["params"]["data"], "Preparing deployment for eu-west-1");
+    assert_eq!(
+        log_msg["params"]["data"],
+        "Preparing deployment for eu-west-1"
+    );
 
     let prog_msg: Value = serde_json::from_str(&all_frames[1].data).unwrap();
     assert_eq!(prog_msg["method"], "notifications/progress");
@@ -904,14 +918,8 @@ mocks:
         .json()
         .await
         .expect("idle log json");
-    assert_eq!(
-        log_idle["result"]["contents"][0]["text"],
-        "payments: idle"
-    );
-    assert_eq!(
-        log_idle["result"]["contents"][0]["mimeType"],
-        "text/plain"
-    );
+    assert_eq!(log_idle["result"]["contents"][0]["text"], "payments: idle");
+    assert_eq!(log_idle["result"]["contents"][0]["mimeType"], "text/plain");
 
     // Fire machine transition via REST -> MCP resource immediately reflects `running` state!
     let fire_resp = client

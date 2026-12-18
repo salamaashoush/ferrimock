@@ -36,7 +36,11 @@ pub fn requests_graphql_ws_subprotocol(headers: &http::HeaderMap) -> bool {
         .iter()
         .filter_map(|v| v.to_str().ok())
         .flat_map(|v| v.split(','))
-        .any(|proto| proto.trim().eq_ignore_ascii_case(GRAPHQL_TRANSPORT_WS_PROTOCOL))
+        .any(|proto| {
+            proto
+                .trim()
+                .eq_ignore_ascii_case(GRAPHQL_TRANSPORT_WS_PROTOCOL)
+        })
 }
 
 /// Whether `Accept` requests `text/event-stream` (`graphql-sse`).

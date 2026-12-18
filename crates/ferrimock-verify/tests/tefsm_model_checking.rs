@@ -99,7 +99,12 @@ invariants:
     assert!(ce.self_verified, "counterexample must be self-verified");
     assert_eq!(ce.loop_start, None);
     // Exact minimal 3-step BFS trace: draft -> paid -> shipped -> cancelled
-    assert_eq!(ce.steps.len(), 3, "expected 3-step minimal trace: {:#?}", ce.steps);
+    assert_eq!(
+        ce.steps.len(),
+        3,
+        "expected 3-step minimal trace: {:#?}",
+        ce.steps
+    );
 
     // Step 0: POST /api/orders/ord-1/pay with concrete JSON body `{"total": 1}`
     assert_eq!(ce.steps[0].request.method, "POST");
@@ -167,9 +172,9 @@ invariants:
 
     let out = check_machines_and_invariants(&registry, &[], &CheckConfig::default());
     assert!(
-        !out.findings
-            .iter()
-            .any(|f| f.subject == "shipped-never-cancelled" && f.verdict == FindingVerdict::Violated),
+        !out.findings.iter().any(
+            |f| f.subject == "shipped-never-cancelled" && f.verdict == FindingVerdict::Violated
+        ),
         "expected shipped-never-cancelled to be proved when shadowed: {:#?}",
         out.findings
     );
@@ -343,7 +348,8 @@ invariants:
     assert!(
         !out.findings
             .iter()
-            .any(|f| f.subject == "pending-eventually-settled" && f.verdict == FindingVerdict::Violated),
+            .any(|f| f.subject == "pending-eventually-settled"
+                && f.verdict == FindingVerdict::Violated),
         "pure idle-wait urgent timer should prove liveness: {:#?}",
         out.findings
     );
@@ -587,9 +593,9 @@ machines:
 
     // Shadowed 30s timer on `waiting`
     assert!(
-        out.findings
-            .iter()
-            .any(|f| f.code == "V032" && f.rule == "shadowed-timer" && f.subject == "timers.waiting"),
+        out.findings.iter().any(|f| f.code == "V032"
+            && f.rule == "shadowed-timer"
+            && f.subject == "timers.waiting"),
         "expected V032 shadowed-timer on timers.waiting: {:#?}",
         out.findings
     );
@@ -1077,16 +1083,20 @@ invariants:
     let out = check_machines_and_invariants(&reg, &[], &CheckConfig::default());
 
     assert!(
-        out.findings.iter().any(|f| f.subject == "eventually-expires"
-            && f.rule == "invariant-eventually"
-            && f.verdict == FindingVerdict::Violated),
+        out.findings
+            .iter()
+            .any(|f| f.subject == "eventually-expires"
+                && f.rule == "invariant-eventually"
+                && f.verdict == FindingVerdict::Violated),
         "retry self-loop resets timer and MUST violate unbounded liveness: {:#?}",
         out.findings
     );
     assert!(
-        out.findings.iter().any(|f| f.subject == "expires-within-10s"
-            && f.rule == "invariant-bounded-response"
-            && f.verdict == FindingVerdict::Violated),
+        out.findings
+            .iter()
+            .any(|f| f.subject == "expires-within-10s"
+                && f.rule == "invariant-bounded-response"
+                && f.verdict == FindingVerdict::Violated),
         "retry self-loop MUST violate bounded response within 10s: {:#?}",
         out.findings
     );
@@ -1134,13 +1144,19 @@ fn test_guard_solver_float_midpoint_multivar_chain_arrays_undefined_and_non_tera
         "body_json.ratio > 0 and body_json.ratio < 1",
     );
     let GuardStatus::Satisfiable(w_ratio) = g_ratio.status else {
-        panic!("expected `ratio > 0 and ratio < 1` to be Satisfiable, got {:?}", g_ratio.status);
+        panic!(
+            "expected `ratio > 0 and ratio < 1` to be Satisfiable, got {:?}",
+            g_ratio.status
+        );
     };
     let mut req = ferrimock_verify::verdict::ConcreteRequest::new("POST", "/test");
     w_ratio.apply_to_request(&mut req);
     let body: serde_json::Value = serde_json::from_str(req.body.as_deref().unwrap()).unwrap();
     let ratio = body["ratio"].as_f64().unwrap();
-    assert!(ratio > 0.0 && ratio < 1.0, "expected 0 < ratio < 1, got {ratio}");
+    assert!(
+        ratio > 0.0 && ratio < 1.0,
+        "expected 0 < ratio < 1, got {ratio}"
+    );
 
     // 2. Multi-variable chain: `a > 0 and b > a and c > b and d > c and d < 5` MUST be SAT!
     let g_chain = analyze_guard_expr(
@@ -1201,7 +1217,10 @@ fn test_guard_solver_float_midpoint_multivar_chain_arrays_undefined_and_non_tera
         "body_json.total > 0 and body_json.coupon is undefined",
     );
     let GuardStatus::Satisfiable(w_undef) = g_undef.status else {
-        panic!("expected undefined guard Satisfiable, got {:?}", g_undef.status);
+        panic!(
+            "expected undefined guard Satisfiable, got {:?}",
+            g_undef.status
+        );
     };
     let mut undef_req = ferrimock_verify::verdict::ConcreteRequest::new("POST", "/checkout");
     w_undef.apply_to_request(&mut undef_req);
@@ -1316,10 +1335,9 @@ mocks:
 
     let out_op = check_machines_and_invariants(&reg_op, &[], &CheckConfig::default());
     assert!(
-        !out_op
-            .findings
-            .iter()
-            .any(|f| (f.code == "V030" || f.code == "V031") && f.verdict == FindingVerdict::Violated),
+        !out_op.findings.iter().any(
+            |f| (f.code == "V030" || f.code == "V031") && f.verdict == FindingVerdict::Violated
+        ),
         "opaque handler mock must prevent false V030/V031 violations: {:#?}",
         out_op.findings
     );

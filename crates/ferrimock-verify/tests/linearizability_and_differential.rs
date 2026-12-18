@@ -508,7 +508,10 @@ fn linearizability_catches_and_minimizes_violations_across_all_specs() {
             ..
         } => {
             assert_eq!(partition, "users/u1");
-            assert!(minimal_ops.len() <= 3, "expected minimized conflict, got {minimal_ops:?}");
+            assert!(
+                minimal_ops.len() <= 3,
+                "expected minimized conflict, got {minimal_ops:?}"
+            );
             assert!(minimal_ops.contains(&4));
             assert!(timeline_ascii.contains("Timeline"));
             assert!(timeline_ascii.contains("GET users/u1"));
@@ -806,24 +809,38 @@ async fn cas_put(
         let cur = state.version.load(Ordering::SeqCst);
         let expected = format!("\"v{cur}\"");
         if if_match.as_deref() != Some(expected.as_str()) {
-            return (StatusCode::PRECONDITION_FAILED, HeaderMap::new(), Json(json!({ "error": "stale" })));
+            return (
+                StatusCode::PRECONDITION_FAILED,
+                HeaderMap::new(),
+                Json(json!({ "error": "stale" })),
+            );
         }
         let next = cur + 1;
         state.version.store(next, Ordering::SeqCst);
         let mut headers = HeaderMap::new();
-        headers.insert("etag", HeaderValue::from_str(&format!("\"v{next}\"")).unwrap());
+        headers.insert(
+            "etag",
+            HeaderValue::from_str(&format!("\"v{next}\"")).unwrap(),
+        );
         (StatusCode::OK, headers, Json(json!({ "version": next })))
     } else {
         // BUGGY: TOCTOU race between checking If-Match and incrementing version!
         let cur = state.version.load(Ordering::SeqCst);
         let expected = format!("\"v{cur}\"");
         if if_match.as_deref() != Some(expected.as_str()) {
-            return (StatusCode::PRECONDITION_FAILED, HeaderMap::new(), Json(json!({ "error": "stale" })));
+            return (
+                StatusCode::PRECONDITION_FAILED,
+                HeaderMap::new(),
+                Json(json!({ "error": "stale" })),
+            );
         }
         tokio::time::sleep(std::time::Duration::from_millis(25)).await;
         let next = state.version.fetch_add(1, Ordering::SeqCst) + 1;
         let mut headers = HeaderMap::new();
-        headers.insert("etag", HeaderValue::from_str(&format!("\"v{next}\"")).unwrap());
+        headers.insert(
+            "etag",
+            HeaderValue::from_str(&format!("\"v{next}\"")).unwrap(),
+        );
         (StatusCode::OK, headers, Json(json!({ "version": next })))
     }
 }
@@ -964,17 +981,11 @@ async fn structural_json_and_step_shrinker_reduces_to_minimal_failing_payload() 
     })
     .await;
 
-    assert_eq!(
-        shrunk_json,
-        json!({ "user": { "age": 10, "role": "a" } })
-    );
+    assert_eq!(shrunk_json, json!({ "user": { "age": 10, "role": "a" } }));
 
     // Step-level shrinking drops optional query params & headers while shrinking body.
     let mut step = SymbolicStep::new(0, "POST", "/orders");
-    step.query = vec![
-        ("debug".into(), "true".into()),
-        ("keep".into(), "1".into()),
-    ];
+    step.query = vec![("debug".into(), "true".into()), ("keep".into(), "1".into())];
     step.headers = vec![
         ("x-noise".into(), "abc".into()),
         ("x-required".into(), "yes".into()),
@@ -995,7 +1006,10 @@ async fn structural_json_and_step_shrinker_reduces_to_minimal_failing_payload() 
     .await;
 
     assert_eq!(shrunk_step.query, vec![("keep".into(), "1".into())]);
-    assert_eq!(shrunk_step.headers, vec![("x-required".into(), "yes".into())]);
+    assert_eq!(
+        shrunk_step.headers,
+        vec![("x-required".into(), "yes".into())]
+    );
     assert_eq!(shrunk_step.body, Some(json!({ "b": "a" })));
 }
 
@@ -1181,7 +1195,10 @@ async fn items_create(
     Json(body): Json<Value>,
 ) -> impl IntoResponse {
     let Some(obj) = body.as_object() else {
-        return (StatusCode::BAD_REQUEST, Json(json!({ "error": "expected object" })));
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "expected object" })),
+        );
     };
     if !state.buggy {
         let name_ok = obj.get("name").and_then(Value::as_str).is_some();
@@ -1246,7 +1263,10 @@ fn build_items_router(state: ItemsServerState) -> Router {
 #[tokio::test]
 async fn differential_refinement_passes_conformant_server_and_cleans_up_lifo() {
     let registry = MockRegistry::new();
-    registry.load_yaml_str(ITEMS_MOCK_YAML).await.expect("load yaml");
+    registry
+        .load_yaml_str(ITEMS_MOCK_YAML)
+        .await
+        .expect("load yaml");
     let (table, _) = parse_openapi(ITEMS_OPENAPI).expect("parse openapi");
     let tables = vec![Arc::new(table)];
 
@@ -1260,13 +1280,18 @@ async fn differential_refinement_passes_conformant_server_and_cleans_up_lifo() {
         mode: DiffMode::Safe,
         ..DifferentialConfig::default()
     };
-    let safe_report = check_against_live(&registry, &tables, &safe_cfg, &CheckConfig::default()).await;
+    let safe_report =
+        check_against_live(&registry, &tables, &safe_cfg, &CheckConfig::default()).await;
     assert!(
         safe_report.is_ok(),
         "expected Safe differential check to pass, got:\n{}",
         safe_report.render_text()
     );
-    assert_eq!(store_ref.lock().await.len(), 5, "Safe mode must not mutate live store");
+    assert_eq!(
+        store_ref.lock().await.len(),
+        5,
+        "Safe mode must not mutate live store"
+    );
 
     // 2. Sandbox mode passes cleanly AND LIFO cleanup leaves zero orphaned created items.
     let sandbox_cfg = DifferentialConfig {
@@ -1291,7 +1316,10 @@ async fn differential_refinement_passes_conformant_server_and_cleans_up_lifo() {
 #[tokio::test]
 async fn differential_refinement_catches_all_five_bug_classes_and_shrinks() {
     let registry = MockRegistry::new();
-    registry.load_yaml_str(ITEMS_MOCK_YAML).await.expect("load yaml");
+    registry
+        .load_yaml_str(ITEMS_MOCK_YAML)
+        .await
+        .expect("load yaml");
     let (table, _) = parse_openapi(ITEMS_OPENAPI).expect("parse openapi");
     let tables = vec![Arc::new(table)];
 
@@ -1427,7 +1455,10 @@ async fn differential_safe_mode_with_concurrency_never_mutates_live_server() {
                 let w = Arc::clone(&w1);
                 async move {
                     w.fetch_add(1, Ordering::SeqCst);
-                    (StatusCode::CREATED, Json(json!({ "id": "2", "name": "b", "price": 6 })))
+                    (
+                        StatusCode::CREATED,
+                        Json(json!({ "id": "2", "name": "b", "price": 6 })),
+                    )
                 }
             }),
         )
@@ -1436,7 +1467,11 @@ async fn differential_safe_mode_with_concurrency_never_mutates_live_server() {
             get(|| async {
                 let mut h = HeaderMap::new();
                 h.insert("etag", HeaderValue::from_static("\"v1\""));
-                (StatusCode::OK, h, Json(json!({ "id": "1", "name": "a", "price": 5 })))
+                (
+                    StatusCode::OK,
+                    h,
+                    Json(json!({ "id": "1", "name": "a", "price": 5 })),
+                )
             })
             .put(move || {
                 let w = Arc::clone(&w2);
@@ -1464,7 +1499,8 @@ async fn differential_safe_mode_with_concurrency_never_mutates_live_server() {
         concurrency: Some(4),
         ..DifferentialConfig::default()
     };
-    let report = check_against_live(&registry, &[Arc::new(table)], &cfg, &CheckConfig::default()).await;
+    let report =
+        check_against_live(&registry, &[Arc::new(table)], &cfg, &CheckConfig::default()).await;
 
     assert_eq!(
         write_hits.load(Ordering::SeqCst),
@@ -1810,7 +1846,8 @@ mocks:
         mode: DiffMode::Safe,
         ..DifferentialConfig::default()
     };
-    let drift_report = check_against_live(&registry, &[], &drift_cfg, &CheckConfig::default()).await;
+    let drift_report =
+        check_against_live(&registry, &[], &drift_cfg, &CheckConfig::default()).await;
     assert!(
         drift_report
             .findings
@@ -2030,7 +2067,10 @@ paths:
                 tokio::time::sleep(std::time::Duration::from_millis(20)).await;
                 let next = vp.fetch_add(1, Ordering::SeqCst) + 1;
                 let mut h = HeaderMap::new();
-                h.insert("etag", HeaderValue::from_str(&format!("\"d{next}\"")).unwrap());
+                h.insert(
+                    "etag",
+                    HeaderValue::from_str(&format!("\"d{next}\"")).unwrap(),
+                );
                 (StatusCode::OK, h, Json(json!({ "title": "updated" })))
             }
         }),
@@ -2056,10 +2096,7 @@ paths:
                 report.render_text()
             )
         });
-    let cx = cas_finding
-        .counterexample
-        .as_ref()
-        .expect("counterexample");
+    let cx = cas_finding.counterexample.as_ref().expect("counterexample");
     assert!(!cx.steps.is_empty());
     assert_eq!(cx.steps[0].request.method, "PUT");
     assert!(cx.steps[0].request.url.contains("/documents/"));

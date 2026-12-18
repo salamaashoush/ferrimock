@@ -482,12 +482,15 @@ fn apply_config_to_report(
 
 fn looks_like_file_path(trimmed: &str) -> bool {
     let path = Path::new(trimmed);
-    path.extension().and_then(|e| e.to_str()).is_some_and(|ext| {
-        matches!(
-            ext.to_ascii_lowercase().as_str(),
-            "yaml" | "yml" | "json" | "graphql" | "gql" | "sdl" | "har"
-        )
-    }) || trimmed.contains('/')
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| {
+            matches!(
+                ext.to_ascii_lowercase().as_str(),
+                "yaml" | "yml" | "json" | "graphql" | "gql" | "sdl" | "har"
+            )
+        })
+        || trimmed.contains('/')
         || trimmed.contains('\\')
 }
 
@@ -889,9 +892,16 @@ async fn load_dir_and_file(
             )));
         }
         registry
-            .load_from_directory_with(dir_path, DirLoadOptions { load_scripts: false })
+            .load_from_directory_with(
+                dir_path,
+                DirLoadOptions {
+                    load_scripts: false,
+                },
+            )
             .await
-            .map_err(|e| Error::from_reason(format!("Failed to load mocks from `{dir_str}`: {e}")))?;
+            .map_err(|e| {
+                Error::from_reason(format!("Failed to load mocks from `{dir_str}`: {e}"))
+            })?;
         let dir_collections = load_directory_collections(dir_path).await?;
         collection_configs.extend(dir_collections);
     }
@@ -967,7 +977,13 @@ pub async fn check_mocks(options_json: String) -> Result<String> {
             &extra_invariants,
             &config,
         );
-        return build_report_payload(report, Some(&registry), &collection_configs, &opts.common, None);
+        return build_report_payload(
+            report,
+            Some(&registry),
+            &collection_configs,
+            &opts.common,
+            None,
+        );
     }
 
     let mut verifier =
@@ -977,7 +993,13 @@ pub async fn check_mocks(options_json: String) -> Result<String> {
     }
 
     let report = verifier.run();
-    build_report_payload(report, Some(&registry), &collection_configs, &opts.common, None)
+    build_report_payload(
+        report,
+        Some(&registry),
+        &collection_configs,
+        &opts.common,
+        None,
+    )
 }
 
 /// Audit a live Streamable HTTP or stdio MCP server against MCP 2025-11-25 (`MCP-01..09`).
@@ -1055,15 +1077,9 @@ pub async fn check_ai_endpoint(options_json: String) -> Result<String> {
     let timeout = Duration::from_millis(opts.timeout_ms.unwrap_or(30_000).max(100));
     let check_cfg = build_check_config(&opts.common)?;
 
-    let raw_report = check_ai_endpoint_with_timeout(
-        &opts.url,
-        protocol,
-        &headers,
-        body,
-        &tool_schemas,
-        timeout,
-    )
-    .await;
+    let raw_report =
+        check_ai_endpoint_with_timeout(&opts.url, protocol, &headers, body, &tool_schemas, timeout)
+            .await;
     let report = apply_config_to_report(raw_report, &opts.common, &check_cfg);
     build_report_payload(report, None, &[], &opts.common, Some(opts.url.as_str()))
 }
@@ -1102,8 +1118,7 @@ pub async fn check_against_live(options_json: String) -> Result<String> {
         timeout_ms: opts.timeout_ms.unwrap_or(defaults.timeout_ms),
     };
 
-    let report =
-        verify_check_against_live(&registry, &openapi_tables, &diff_cfg, &check_cfg).await;
+    let report = verify_check_against_live(&registry, &openapi_tables, &diff_cfg, &check_cfg).await;
     build_report_payload(
         report,
         Some(&registry),

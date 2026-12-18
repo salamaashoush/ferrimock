@@ -191,7 +191,11 @@ fn times_and_once_predecessor_is_conditionally_shadowed_not_dead_code() {
 
     let mut first = base_mock("first-once", 100, req_get(UrlPattern::exact("/api/status")));
     first.once = true;
-    let second = base_mock("second-steady", 50, req_get(UrlPattern::exact("/api/status")));
+    let second = base_mock(
+        "second-steady",
+        50,
+        req_get(UrlPattern::exact("/api/status")),
+    );
 
     registry.add_mock(first);
     registry.add_mock(second);
@@ -281,8 +285,14 @@ fn reachable_equal_priority_ambiguity_produces_self_verified_witness() {
         .find(|f| f.rule == "equal-priority-ambiguity")
         .expect("expected equal-priority-ambiguity finding");
     assert_eq!(amb.code, "V004");
-    let cx = amb.counterexample.as_ref().expect("expected ambiguity witness");
-    assert!(cx.self_verified, "ambiguity witness must be Cedar self-verified");
+    let cx = amb
+        .counterexample
+        .as_ref()
+        .expect("expected ambiguity witness");
+    assert!(
+        cx.self_verified,
+        "ambiguity witness must be Cedar self-verified"
+    );
     assert!(cx.steps[0].request.url.starts_with("/api/users/"));
 }
 
@@ -340,19 +350,19 @@ fn all_seven_unsat_matcher_classes_are_proved() {
 
     // 6. Header regex conjunction contradiction (`^Bearer ` ∧ `^Basic `)
     let mut r6 = req_get(UrlPattern::exact("/api/auth"));
-    r6.header_matchers.push(
-        HeaderMatcher::regex(HeaderName::from_static("authorization"), r"^Bearer ").unwrap(),
-    );
-    r6.header_matchers.push(
-        HeaderMatcher::regex(HeaderName::from_static("authorization"), r"^Basic ").unwrap(),
-    );
+    r6.header_matchers
+        .push(HeaderMatcher::regex(HeaderName::from_static("authorization"), r"^Bearer ").unwrap());
+    r6.header_matchers
+        .push(HeaderMatcher::regex(HeaderName::from_static("authorization"), r"^Basic ").unwrap());
     registry.add_mock(base_mock("unsat-6-header-regex", 100, r6));
 
     // 7. HostMatcher vs `Host` header contradiction
     let mut r7 = req_get(UrlPattern::exact("/api/host"));
     r7.host = Some(HostMatcher::exact("api.alpha.com"));
-    r7.header_matchers
-        .push(HeaderMatcher::exact(HeaderName::from_static("host"), "api.beta.com"));
+    r7.header_matchers.push(HeaderMatcher::exact(
+        HeaderName::from_static("host"),
+        "api.beta.com",
+    ));
     registry.add_mock(base_mock("unsat-7-host-clash", 100, r7));
 
     let report = Verifier::new(&registry).run();
@@ -369,10 +379,9 @@ fn all_seven_unsat_matcher_classes_are_proved() {
         "unsat-7-host-clash",
     ] {
         assert!(
-            report
-                .findings
-                .iter()
-                .any(|f| f.code == "V001" && f.rule == "unsatisfiable-matcher" && f.subject == expected_id),
+            report.findings.iter().any(|f| f.code == "V001"
+                && f.rule == "unsatisfiable-matcher"
+                && f.subject == expected_id),
             "expected V001 unsatisfiable-matcher for `{expected_id}`, got:\n{}",
             report.render_text()
         );
@@ -522,15 +531,13 @@ components:
         .collect();
 
     assert!(
-        incomplete
-            .iter()
-            .any(|f| f.subject.contains("/users/{id}") && f.counterexample.as_ref().is_some_and(|c| c.self_verified)),
+        incomplete.iter().any(|f| f.subject.contains("/users/{id}")
+            && f.counterexample.as_ref().is_some_and(|c| c.self_verified)),
         "expected OpenAPI path regex gap witness for /users/{{id}}: {incomplete:?}"
     );
     assert!(
-        incomplete
-            .iter()
-            .any(|f| f.subject.contains("BankEvent") && f.counterexample.as_ref().is_some_and(|c| c.self_verified)),
+        incomplete.iter().any(|f| f.subject.contains("BankEvent")
+            && f.counterexample.as_ref().is_some_and(|c| c.self_verified)),
         "expected OpenAPI oneOf BankEvent gap witness: {incomplete:?}"
     );
     assert!(
@@ -683,10 +690,9 @@ paths:
         report.render_text()
     );
     assert!(
-        report
-            .findings
-            .iter()
-            .any(|f| f.code == "V012" && f.rule == "template-json-injection" && f.subject.contains("order-template-inj")),
+        report.findings.iter().any(|f| f.code == "V012"
+            && f.rule == "template-json-injection"
+            && f.subject.contains("order-template-inj")),
         "expected Tera V012 capture JSON injection: {}",
         report.render_text()
     );
@@ -699,18 +705,16 @@ paths:
         report.render_text()
     );
     assert!(
-        report
-            .findings
-            .iter()
-            .any(|f| f.code == "V013" && f.rule == "envelope-hijack" && f.subject == "health-envelope-hijack"),
+        report.findings.iter().any(|f| f.code == "V013"
+            && f.rule == "envelope-hijack"
+            && f.subject == "health-envelope-hijack"),
         "expected V013 envelope hijack warning: {}",
         report.render_text()
     );
     assert!(
-        report
-            .findings
-            .iter()
-            .any(|f| f.code == "U001" && f.verdict == FindingVerdict::Unchecked && f.subject == "dynamic-opaque-handler"),
+        report.findings.iter().any(|f| f.code == "U001"
+            && f.verdict == FindingVerdict::Unchecked
+            && f.subject == "dynamic-opaque-handler"),
         "expected U001 opaque-handler unchecked finding: {}",
         report.render_text()
     );
@@ -784,7 +788,11 @@ paths:
     let (v2, _) = parse_openapi(v2_breaking_yaml).unwrap();
 
     let changes = diff_openapi_breaking(&v1, &v2, 4096).unwrap();
-    assert_eq!(changes.len(), 2, "expected 1 request narrowing + 1 response widening: {changes:?}");
+    assert_eq!(
+        changes.len(),
+        2,
+        "expected 1 request narrowing + 1 response widening: {changes:?}"
+    );
 
     let req_change = changes
         .iter()
@@ -797,7 +805,10 @@ paths:
         .find(|c| c.message.contains("response widening"))
         .expect("expected response covariance breaking change");
     let resp_w = resp_change.witness.as_ref().unwrap();
-    assert_eq!(resp_w.get("status").and_then(Value::as_str), Some("pending_review"));
+    assert_eq!(
+        resp_w.get("status").and_then(Value::as_str),
+        Some("pending_review")
+    );
 
     // Non-breaking evolution: v2 widens request enum and narrows response enum -> 0 breaking changes!
     let v2_safe_yaml = r#"
@@ -846,10 +857,16 @@ paths:
     );
 
     // Pattern-aware subtyping witness
-    let s_sub = SchemaExpr::from_json_schema(&json!({ "type": "string", "pattern": "^[a-z0-9]+$" })).unwrap();
-    let s_sup = SchemaExpr::from_json_schema(&json!({ "type": "string", "pattern": "^[0-9]+$" })).unwrap();
+    let s_sub =
+        SchemaExpr::from_json_schema(&json!({ "type": "string", "pattern": "^[a-z0-9]+$" }))
+            .unwrap();
+    let s_sup =
+        SchemaExpr::from_json_schema(&json!({ "type": "string", "pattern": "^[0-9]+$" })).unwrap();
     let w = check_subtype(&s_sub, &s_sup, 4096).unwrap().unwrap();
-    assert!(w.as_str().is_some_and(|s| s.chars().all(|c| c.is_ascii_lowercase())));
+    assert!(
+        w.as_str()
+            .is_some_and(|s| s.chars().all(|c| c.is_ascii_lowercase()))
+    );
     assert!(generate_witness(&s_sup, 4096).unwrap().is_some());
 }
 
@@ -1080,7 +1097,8 @@ components:
         report
             .findings
             .iter()
-            .any(|f| f.code == "V024" && (f.subject.contains("NodeA") || f.subject.contains("NodeB")))
+            .any(|f| f.code == "V024"
+                && (f.subject.contains("NodeA") || f.subject.contains("NodeB")))
     );
 }
 
@@ -1123,7 +1141,10 @@ fn sarif_junit_accept_lenient_and_all_four_repro_exporters() {
     let sarif_str = strict_report.to_sarif_json().unwrap();
     let sarif: Value = serde_json::from_str(&sarif_str).unwrap();
     assert_eq!(sarif["version"], "2.1.0");
-    assert_eq!(sarif["runs"][0]["tool"]["driver"]["name"], "ferrimock-verify");
+    assert_eq!(
+        sarif["runs"][0]["tool"]["driver"]["name"],
+        "ferrimock-verify"
+    );
     assert!(
         !sarif["runs"][0]["results"].as_array().unwrap().is_empty(),
         "SARIF results must include violations"
@@ -1141,12 +1162,20 @@ fn sarif_junit_accept_lenient_and_all_four_repro_exporters() {
     assert_eq!(parsed_json["violatedCount"], 1);
 
     // 4. All 4 `--export-repro` formats
-    let curl = export_repro(&strict_report, ReproFormat::Curl, Some("http://localhost:3000"));
+    let curl = export_repro(
+        &strict_report,
+        ReproFormat::Curl,
+        Some("http://localhost:3000"),
+    );
     assert!(curl.starts_with("#!/usr/bin/env bash"));
     assert!(curl.contains("curl -sS -X 'GET'"));
     assert!(curl.contains("http://localhost:3000/items/"));
 
-    let vitest = export_repro(&strict_report, ReproFormat::Vitest, Some("http://localhost:3000"));
+    let vitest = export_repro(
+        &strict_report,
+        ReproFormat::Vitest,
+        Some("http://localhost:3000"),
+    );
     assert!(vitest.contains("import { setupServer } from 'ferrimock/node';"));
     assert!(vitest.contains("describe('ferrimock-verify counterexamples'"));
     assert!(vitest.contains("fetch("));
@@ -1155,7 +1184,11 @@ fn sarif_junit_accept_lenient_and_all_four_repro_exporters() {
     assert!(rust.contains("#[tokio::test]"));
     assert!(rust.contains("MockRequest::new"));
 
-    let har_str = export_repro(&strict_report, ReproFormat::Har, Some("http://localhost:3000"));
+    let har_str = export_repro(
+        &strict_report,
+        ReproFormat::Har,
+        Some("http://localhost:3000"),
+    );
     let har: Value = serde_json::from_str(&har_str).unwrap();
     assert_eq!(har["log"]["version"], "1.2");
     assert_eq!(har["log"]["creator"]["name"], "ferrimock-verify");
@@ -1345,8 +1378,16 @@ fn exact_embedded_query_subtraction_and_multi_url_embedded_queries() {
         ..RequestMatcher::default()
     };
     multi_reg.add_mock(base_mock("multi-q", 100, multi_req));
-    multi_reg.add_mock(base_mock("other-q3", 50, req_get(UrlPattern::exact("/a?x=3"))));
-    multi_reg.add_mock(base_mock("shadowed-q1", 50, req_get(UrlPattern::exact("/a?x=1"))));
+    multi_reg.add_mock(base_mock(
+        "other-q3",
+        50,
+        req_get(UrlPattern::exact("/a?x=3")),
+    ));
+    multi_reg.add_mock(base_mock(
+        "shadowed-q1",
+        50,
+        req_get(UrlPattern::exact("/a?x=1")),
+    ));
 
     let multi_report = Verifier::new(&multi_reg).run();
     assert!(
@@ -1373,15 +1414,17 @@ fn exact_embedded_query_subtraction_and_multi_url_embedded_queries() {
 #[test]
 fn host_matcher_exact_vs_exact_origin_https_self_verification_and_v004_symmetry() {
     // 1. SFA parity: `Exact("api.example.com")` and `ExactOrigin("https", "api.example.com:443")` intersect
-    let exact_sfa =
-        Sfa::from_host_matcher(&HostMatcher::exact("api.example.com"), 4096).unwrap();
+    let exact_sfa = Sfa::from_host_matcher(&HostMatcher::exact("api.example.com"), 4096).unwrap();
     let origin_sfa = Sfa::from_host_matcher(
         &HostMatcher::exact_origin(Some("https"), "api.example.com:443"),
         4096,
     )
     .unwrap();
     let inter = exact_sfa.intersect(&origin_sfa, 4096).unwrap();
-    assert!(!inter.is_empty(), "Exact and ExactOrigin(:443) must intersect");
+    assert!(
+        !inter.is_empty(),
+        "Exact and ExactOrigin(:443) must intersect"
+    );
     assert!(inter.accepts("api.example.com:443"));
 
     // 2. Equal-priority ambiguity with HTTPS ExactOrigin self-verification passes!
@@ -1403,7 +1446,10 @@ fn host_matcher_exact_vs_exact_origin_https_self_verification_and_v004_symmetry(
         .find(|f| f.code == "V004" && f.rule == "equal-priority-ambiguity")
         .expect("expected V004 equal-priority ambiguity between Exact and HTTPS ExactOrigin");
     let cx = amb.counterexample.as_ref().expect("expected witness");
-    assert!(cx.self_verified, "HTTPS ExactOrigin witness must self-verify");
+    assert!(
+        cx.self_verified,
+        "HTTPS ExactOrigin witness must self-verify"
+    );
     assert_eq!(cx.steps[0].request.scheme(), Some("https"));
 
     // 3. Higher-priority Exact shadows lower-priority HTTPS ExactOrigin (self-verified V002)
@@ -1442,7 +1488,11 @@ fn host_matcher_exact_vs_exact_origin_https_self_verification_and_v004_symmetry(
 
     // 5. V004 symmetry: non-permanent `lb` (`once: true`) must be skipped just like `la`
     let sym_reg = MockRegistry::isolated();
-    sym_reg.add_mock(base_mock("perm-first", 100, req_get(UrlPattern::exact("/sym"))));
+    sym_reg.add_mock(base_mock(
+        "perm-first",
+        100,
+        req_get(UrlPattern::exact("/sym")),
+    ));
     let mut once_second = base_mock("once-second", 100, req_get(UrlPattern::exact("/sym")));
     once_second.once = true;
     sym_reg.add_mock(once_second);
@@ -1476,12 +1526,18 @@ fn sfa_anchored_regex_crlf_glob_escapes_named_captures_and_hopcroft_minimization
     assert!(!esc_glob.accepts("a"));
 
     let inv_glob = Sfa::from_glob("[z-a]", 4096);
-    assert!(inv_glob.is_err(), "inverted glob range [z-a] must be rejected");
+    assert!(
+        inv_glob.is_err(),
+        "inverted glob range [z-a] must be rejected"
+    );
 
     let neg_glob = Sfa::from_glob("[!a]", 4096).unwrap();
     assert!(!neg_glob.accepts("a"));
     assert!(neg_glob.accepts("b"));
-    assert!(neg_glob.accepts("é"), "negated glob class must accept UTF-8 scalars");
+    assert!(
+        neg_glob.accepts("é"),
+        "negated glob class must accept UTF-8 scalars"
+    );
     assert!(!neg_glob.accepts("bb"));
 
     // 4. `extract_named_capture_patterns`: `(?<name>...)`, `(?P<name>...)`, `[)]`, nested groups
@@ -1577,12 +1633,9 @@ fn json_tree_subset_avoiding_and_cross_domain_json_byte_regex() {
         report.render_text()
     );
     assert!(
-        report
-            .findings
-            .iter()
-            .any(|f| f.code == "U003"
-                && f.verdict == FindingVerdict::Unchecked
-                && f.subject == "cross-json-byte-unchecked"),
+        report.findings.iter().any(|f| f.code == "U003"
+            && f.verdict == FindingVerdict::Unchecked
+            && f.subject == "cross-json-byte-unchecked"),
         "expected U003 CrossDomainJsonByteRegex on JsonPath + Regex:\n{}",
         report.render_text()
     );
@@ -1646,7 +1699,10 @@ fn repro_sanitization_header_casing_bodyless_fetch_deterministic_har_and_report_
 
     // 1. `render_text()` renders `timeline_ascii` indented
     let text = report.render_text();
-    assert!(text.contains("timeline:"), "expected timeline header:\n{text}");
+    assert!(
+        text.contains("timeline:"),
+        "expected timeline header:\n{text}"
+    );
     assert!(
         text.contains("      t=0ms   GET /search"),
         "expected indented timeline lines:\n{text}"
@@ -1740,7 +1796,10 @@ fn repro_sanitization_header_casing_bodyless_fetch_deterministic_har_and_report_
     };
     let info_report =
         CheckReport::from_parts(vec![info_only_finding], 1, 0, 5, &CheckConfig::default());
-    assert!(info_report.is_ok(), "Info-severity finding must not fail is_ok()");
+    assert!(
+        info_report.is_ok(),
+        "Info-severity finding must not fail is_ok()"
+    );
     let junit = info_report.to_junit_xml();
     assert!(
         junit.contains("failures=\"0\""),
@@ -1779,9 +1838,7 @@ fn offline_verifier_emits_u090_for_online_categories_and_deduplicates_serve_beha
     ] {
         assert!(
             report.findings.iter().any(|f| {
-                f.code == "U090"
-                    && f.verdict == FindingVerdict::Unchecked
-                    && f.category == cat
+                f.code == "U090" && f.verdict == FindingVerdict::Unchecked && f.category == cat
             }),
             "expected U090 finding for {cat}, got:\n{}",
             report.render_text()

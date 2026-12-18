@@ -170,7 +170,8 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn consolidate_with_declarative_profile_applies_literals_placeholders_overrides_and_redaction() {
+    async fn consolidate_with_declarative_profile_applies_literals_placeholders_overrides_and_redaction()
+     {
         let dir = tempfile::tempdir().expect("tempdir");
         let input_path = dir.path().join("recordings.json");
         let profile_path = dir.path().join("profile.yaml");

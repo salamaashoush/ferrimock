@@ -378,10 +378,7 @@ fn render_tool_call_result(
     resp: &McpResponseConfig,
     ctx: &RequestContext,
 ) -> Value {
-    let tool_name = params
-        .get("name")
-        .and_then(Value::as_str)
-        .unwrap_or("tool");
+    let tool_name = params.get("name").and_then(Value::as_str).unwrap_or("tool");
 
     let content = if let Some(ref blocks) = resp.content {
         blocks

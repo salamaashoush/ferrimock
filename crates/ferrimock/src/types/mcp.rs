@@ -21,10 +21,7 @@ pub enum McpPattern {
     Regex(Regex),
     /// RFC 6570 simple URI template (`logs://service/{name}`, `repo://{owner}/{+path}`).
     /// Captures named placeholders into `MockMatch.captures`.
-    UriTemplate {
-        template: String,
-        regex: Regex,
-    },
+    UriTemplate { template: String, regex: Regex },
 }
 
 impl McpPattern {
@@ -154,8 +151,7 @@ pub fn compile_uri_template_regex(template: &str) -> crate::Result<Regex> {
     regex_str.push_str(&regex::escape(rest));
     regex_str.push('$');
 
-    Regex::new(&regex_str)
-        .map_err(|e| crate::mp_err!("Invalid MCP URI template '{template}': {e}"))
+    Regex::new(&regex_str).map_err(|e| crate::mp_err!("Invalid MCP URI template '{template}': {e}"))
 }
 
 /// First-class MCP JSON-RPC request matcher.

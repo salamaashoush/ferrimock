@@ -425,7 +425,13 @@ fn build_users_backend(mode: ValidationMode) -> (Arc<World>, RestBackend) {
             Path::new("test"),
         )
         .unwrap();
-    load_schema(USERS_BACKEND_SPEC, Path::new("users.openapi.yaml"), &world, false).unwrap();
+    load_schema(
+        USERS_BACKEND_SPEC,
+        Path::new("users.openapi.yaml"),
+        &world,
+        false,
+    )
+    .unwrap();
 
     let (table, _) = parse_openapi(USERS_BACKEND_SPEC).unwrap();
     let table = Arc::new(table);
@@ -511,10 +517,8 @@ fn openapi_30_strict_request_validation_and_json_pointers() {
             { "sku": "SKU-042", "quantity": 1 }
         ]
     });
-    let errors = validator.validate_operation_request(
-        "createOrder",
-        &json_request("POST", "/orders", &valid_body),
-    );
+    let errors = validator
+        .validate_operation_request("createOrder", &json_request("POST", "/orders", &valid_body));
     assert!(errors.is_empty(), "expected valid request, got: {errors:?}");
 
     // Invalid request exercising:
@@ -536,10 +540,8 @@ fn openapi_30_strict_request_validation_and_json_pointers() {
             { "sku": "SKU-999", "quantity": 0 }
         ]
     });
-    let errors = validator.validate_operation_request(
-        "createOrder",
-        &json_request("POST", "/orders", &bad_body),
-    );
+    let errors = validator
+        .validate_operation_request("createOrder", &json_request("POST", "/orders", &bad_body));
 
     assert!(
         errors
@@ -581,10 +583,8 @@ fn openapi_30_strict_request_validation_and_json_pointers() {
     // 3.0 boolean exclusiveMaximum (`discount: 100` fails `< 100`) and `multipleOf: 0.5` (`discount: 10.3`)
     let mut bad_bounds = valid_body.clone();
     bad_bounds["discount"] = json!(100);
-    let errors = validator.validate_operation_request(
-        "createOrder",
-        &json_request("POST", "/orders", &bad_bounds),
-    );
+    let errors = validator
+        .validate_operation_request("createOrder", &json_request("POST", "/orders", &bad_bounds));
     assert!(
         errors
             .iter()
@@ -593,10 +593,8 @@ fn openapi_30_strict_request_validation_and_json_pointers() {
     );
 
     bad_bounds["discount"] = json!(10.3);
-    let errors = validator.validate_operation_request(
-        "createOrder",
-        &json_request("POST", "/orders", &bad_bounds),
-    );
+    let errors = validator
+        .validate_operation_request("createOrder", &json_request("POST", "/orders", &bad_bounds));
     assert!(
         errors
             .iter()
@@ -607,10 +605,8 @@ fn openapi_30_strict_request_validation_and_json_pointers() {
     // Non-nullable field rejects null
     let mut bad_null = valid_body;
     bad_null["customerEmail"] = JsonValue::Null;
-    let errors = validator.validate_operation_request(
-        "createOrder",
-        &json_request("POST", "/orders", &bad_null),
-    );
+    let errors = validator
+        .validate_operation_request("createOrder", &json_request("POST", "/orders", &bad_null));
     assert!(
         errors
             .iter()
@@ -632,8 +628,10 @@ fn parameter_validation_covers_path_query_header_and_cookie() {
         "x-tenant-id".to_string(),
         "550e8400-e29b-41d4-a716-446655440000".to_string(),
     );
-    ctx.headers
-        .insert("Cookie".to_string(), "session_id=abcdef123456; other=1".to_string());
+    ctx.headers.insert(
+        "Cookie".to_string(),
+        "session_id=abcdef123456; other=1".to_string(),
+    );
     let errors = validator.validate_operation_request("listOrders", &ctx);
     assert!(errors.is_empty(), "expected valid params, got: {errors:?}");
 
@@ -657,9 +655,7 @@ fn parameter_validation_covers_path_query_header_and_cookie() {
     );
     assert!(
         errors.iter().any(|e| {
-            e.location == ViolationLocation::Query
-                && e.pointer == "/status"
-                && e.keyword == "enum"
+            e.location == ViolationLocation::Query && e.pointer == "/status" && e.keyword == "enum"
         }),
         "expected query /status enum violation: {errors:?}"
     );
@@ -780,7 +776,10 @@ fn request_and_response_content_type_status_priority_and_readonly_writeonly() {
         Some("application/json"),
         valid_response.to_string().as_bytes(),
     );
-    assert!(errors.is_empty(), "expected valid response, got: {errors:?}");
+    assert!(
+        errors.is_empty(),
+        "expected valid response, got: {errors:?}"
+    );
 
     // Response status resolution: Range `4XX` requires `application/problem+json` + `status`
     let errors = validator.validate_operation_response(
@@ -811,7 +810,10 @@ fn request_and_response_content_type_status_priority_and_readonly_writeonly() {
         Some("application/json"),
         br#"{"error":"overloaded"}"#,
     );
-    assert!(errors.is_empty(), "default fallback should pass: {errors:?}");
+    assert!(
+        errors.is_empty(),
+        "default fallback should pass: {errors:?}"
+    );
 
     // Undeclared status on `createOrder` (only declares 201)
     let errors = validator.validate_operation_response(
@@ -843,10 +845,8 @@ fn openapi_31_features_discriminator_const_types_not_additional_schema_and_cycle
         "metadata": { "age": 3, "weight": 5 },
         "forbiddenTag": "friendly"
     });
-    let errors = validator.validate_operation_request(
-        "registerPet",
-        &json_request("POST", "/pets", &valid_cat),
-    );
+    let errors = validator
+        .validate_operation_request("registerPet", &json_request("POST", "/pets", &valid_cat));
     assert!(errors.is_empty(), "expected valid 3.1 cat, got: {errors:?}");
 
     // Invalid Cat: discriminator pinpoints nested violations!
@@ -862,10 +862,8 @@ fn openapi_31_features_discriminator_const_types_not_additional_schema_and_cycle
         "metadata": { "good": 2, "bad": 0 },
         "forbiddenTag": "banned"
     });
-    let errors = validator.validate_operation_request(
-        "registerPet",
-        &json_request("POST", "/pets", &bad_cat),
-    );
+    let errors = validator
+        .validate_operation_request("registerPet", &json_request("POST", "/pets", &bad_cat));
     assert!(
         errors
             .iter()
@@ -893,10 +891,8 @@ fn openapi_31_features_discriminator_const_types_not_additional_schema_and_cycle
 
     // Unknown discriminator value
     let bad_disc = json!({ "petType": "dragon", "name": "Smaug" });
-    let errors = validator.validate_operation_request(
-        "registerPet",
-        &json_request("POST", "/pets", &bad_disc),
-    );
+    let errors = validator
+        .validate_operation_request("registerPet", &json_request("POST", "/pets", &bad_disc));
     assert!(
         errors
             .iter()
@@ -916,10 +912,8 @@ fn openapi_31_features_discriminator_const_types_not_additional_schema_and_cycle
             }
         ]
     });
-    let errors = validator.validate_operation_request(
-        "createNode",
-        &json_request("POST", "/nodes", &bad_tree),
-    );
+    let errors = validator
+        .validate_operation_request("createNode", &json_request("POST", "/nodes", &bad_tree));
     assert!(
         errors
             .iter()
@@ -944,8 +938,9 @@ fn openapi_31_features_discriminator_const_types_not_additional_schema_and_cycle
 
     // `oneOf` rejects when 2 branches match; `anyOf` accepts when 2 branches match!
     let both_match = json!({ "x": 1, "y": 2 });
-    let one_of_ref =
-        ferrimock::spec::infer::openapi::document::SchemaRef::Named(LeanString::from("StrictOneOf"));
+    let one_of_ref = ferrimock::spec::infer::openapi::document::SchemaRef::Named(LeanString::from(
+        "StrictOneOf",
+    ));
     let any_of_ref = ferrimock::spec::infer::openapi::document::SchemaRef::Named(LeanString::from(
         "FlexibleAnyOf",
     ));
@@ -1136,19 +1131,15 @@ components:
     query_ctx.uri = "/items?tags=a,b,c&limit=notanint".to_string();
     let errors = validator.validate_operation_request("queryItems", &query_ctx);
     assert!(
-        errors
-            .iter()
-            .any(|e| e.location == ViolationLocation::Query
-                && e.pointer == "/tags"
-                && e.keyword == "maxItems"),
+        errors.iter().any(|e| e.location == ViolationLocation::Query
+            && e.pointer == "/tags"
+            && e.keyword == "maxItems"),
         "expected comma-separated array maxItems error: {errors:?}"
     );
     assert!(
-        errors
-            .iter()
-            .any(|e| e.location == ViolationLocation::Query
-                && e.pointer == "/limit"
-                && e.keyword == "type"),
+        errors.iter().any(|e| e.location == ViolationLocation::Query
+            && e.pointer == "/limit"
+            && e.keyword == "type"),
         "expected invalid integer coercion type error: {errors:?}"
     );
 
@@ -1266,8 +1257,13 @@ fn all_five_validation_modes_enforced_end_to_end_on_bound_operations() {
             "expected minLength error in RFC 9457 payload: {problem}"
         );
         for err in errs {
-            for key in ["location", "pointer", "keyword", "message", "expected", "actual"] {
-                assert!(err.get(key).is_some(), "missing RFC 9457 error key `{key}`: {err}");
+            for key in [
+                "location", "pointer", "keyword", "message", "expected", "actual",
+            ] {
+                assert!(
+                    err.get(key).is_some(),
+                    "missing RFC 9457 error key `{key}`: {err}"
+                );
             }
         }
 
@@ -1358,7 +1354,10 @@ fn all_five_validation_modes_enforced_end_to_end_on_bound_operations() {
             .unwrap();
 
         let bad_req = json_request("POST", "/users", &json!({ "name": "A" }));
-        assert_eq!(create_op.answer(&bad_req).status, Some(StatusCode::BAD_REQUEST));
+        assert_eq!(
+            create_op.answer(&bad_req).status,
+            Some(StatusCode::BAD_REQUEST)
+        );
 
         // Undeclared 404 response passes through untouched in `request` mode
         let mut missing_ctx = RequestContext::new();
@@ -1367,7 +1366,10 @@ fn all_five_validation_modes_enforced_end_to_end_on_bound_operations() {
         missing_ctx
             .captures
             .insert("user_id".to_string(), "does-not-exist".to_string());
-        assert_eq!(get_op.answer(&missing_ctx).status, Some(StatusCode::NOT_FOUND));
+        assert_eq!(
+            get_op.answer(&missing_ctx).status,
+            Some(StatusCode::NOT_FOUND)
+        );
         assert_eq!(violations_for_world(&world).len(), 1);
     }
 

@@ -3,10 +3,14 @@ name = "ferrimock-cli"
 version.workspace = true
 authors.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Ferrimock CLI - HTTP mocking tool with templates, recording, consolidation, and GraphQL support"
+homepage.workspace = true
+description = "Ferrimock CLI — declarative mock server, MITM/VCR proxy, HAR consolidator, and pure-Rust formal verifier"
 readme = "../../README.md"
+keywords = ["mock", "cli", "testing", "mcp", "openapi"]
+categories = ["command-line-utilities", "development-tools::testing"]
 
 [[bin]]
 name = "ferrimock"

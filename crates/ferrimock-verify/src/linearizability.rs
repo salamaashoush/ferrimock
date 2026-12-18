@@ -53,8 +53,12 @@ pub trait SequentialSpec: Send + Sync {
 
     /// Deterministic sequential transition: return `Some(next_state)` if `(input, output)`
     /// is valid from `state`, or `None` if it violates the sequential specification.
-    fn step(&self, state: &Self::State, input: &Self::Input, output: &Self::Output)
-    -> Option<Self::State>;
+    fn step(
+        &self,
+        state: &Self::State,
+        input: &Self::Input,
+        output: &Self::Output,
+    ) -> Option<Self::State>;
 
     /// Human-readable one-line description of an operation for ASCII timelines and diagnostics.
     fn describe_op(&self, input: &Self::Input, output: &Self::Output) -> String;
@@ -374,9 +378,7 @@ fn search_partition_wgl<S: SequentialSpec>(
         unlift_pair(&mut arena, frame.call_node);
         linearized.clear(frame.op_idx);
         current_state = frame.saved_state;
-        entry = arena
-            .get(frame.call_node)
-            .map_or(NONE_IDX, |n| n.next);
+        entry = arena.get(frame.call_node).map_or(NONE_IDX, |n| n.next);
     }
 }
 
@@ -409,8 +411,8 @@ fn minimize_failing_partition<S: SequentialSpec>(
         if now >= deadline {
             return PartitionSearchResult::Unknown { explored_states: 0 };
         }
-        let remaining_ms = u64::try_from(deadline.saturating_duration_since(now).as_millis())
-            .unwrap_or(u64::MAX);
+        let remaining_ms =
+            u64::try_from(deadline.saturating_duration_since(now).as_millis()).unwrap_or(u64::MAX);
         if remaining_ms == 0 {
             return PartitionSearchResult::Unknown { explored_states: 0 };
         }
@@ -674,9 +676,7 @@ pub fn render_timeline_ascii<S: SequentialSpec>(
 }
 
 fn scale_ts(offset: u64, span: u64, max_col: usize) -> usize {
-    let scaled = u128::from(offset)
-        .saturating_mul(max_col as u128)
-        / u128::from(span.max(1));
+    let scaled = u128::from(offset).saturating_mul(max_col as u128) / u128::from(span.max(1));
     usize::try_from(scaled).unwrap_or(max_col).min(max_col)
 }
 
@@ -754,7 +754,13 @@ pub fn check_linearizability<S: SequentialSpec>(
                 let timeline_ascii = render_timeline_ascii(spec, &part_label, &minimal_refs);
                 let op_summaries: Vec<String> = minimal_refs
                     .iter()
-                    .map(|op| format!("#{} ({})", op.op_id, spec.describe_op(&op.input, &op.output)))
+                    .map(|op| {
+                        format!(
+                            "#{} ({})",
+                            op.op_id,
+                            spec.describe_op(&op.input, &op.output)
+                        )
+                    })
                     .collect();
                 let explanation = format!(
                     "no sequential linearization exists for partition `{part_label}` across {} minimal conflicting operations: {}",
@@ -963,16 +969,25 @@ impl SequentialSpec for CrudSpec {
             .map_or_else(String::new, |v| format!(" ({v:?})"));
         match input {
             CrudOp::Create { entity, key, value } => {
-                format!("CREATE {entity}/{key} = {value:?} -> {}{val_suffix}", output.status)
+                format!(
+                    "CREATE {entity}/{key} = {value:?} -> {}{val_suffix}",
+                    output.status
+                )
             }
             CrudOp::Get { entity, key } => {
                 format!("GET {entity}/{key} -> {}{val_suffix}", output.status)
             }
             CrudOp::Put { entity, key, value } => {
-                format!("PUT {entity}/{key} = {value:?} -> {}{val_suffix}", output.status)
+                format!(
+                    "PUT {entity}/{key} = {value:?} -> {}{val_suffix}",
+                    output.status
+                )
             }
             CrudOp::Patch { entity, key, value } => {
-                format!("PATCH {entity}/{key} = {value:?} -> {}{val_suffix}", output.status)
+                format!(
+                    "PATCH {entity}/{key} = {value:?} -> {}{val_suffix}",
+                    output.status
+                )
             }
             CrudOp::Delete { entity, key } => {
                 format!("DELETE {entity}/{key} -> {}", output.status)
@@ -1177,9 +1192,7 @@ impl SequentialSpec for OptimisticCasSpec {
                 (None, _) => (output.status == 404).then_some(None),
             },
             CasOp::Write {
-                if_match,
-                new_etag,
-                ..
+                if_match, new_etag, ..
             } => match if_match {
                 Some(expected) => {
                     if state.as_deref() == Some(expected.as_str()) {
@@ -1316,7 +1329,11 @@ impl<S: SequentialSpec> SequentialSpec for BoundedStalenessSpec<S> {
         output: &Self::Output,
     ) -> Option<Self::State> {
         if input.is_read {
-            let floor = state.client_floor.get(&input.client_id).copied().unwrap_or(0);
+            let floor = state
+                .client_floor
+                .get(&input.client_id)
+                .copied()
+                .unwrap_or(0);
             // Pick the earliest committed state in the window with version >= client floor
             // that validates the read (maximizing monotonicity headroom for future reads).
             for (ver, snap) in &state.history {
@@ -1623,21 +1640,18 @@ impl SequentialSpec for McpSessionSpec {
                 }
             },
             McpSessionOp::Initialized { .. } => match state.phase {
-                McpSessionPhase::Initializing => {
-                    (status == 200 || status == 202 || status == 204).then(|| McpSessionState {
+                McpSessionPhase::Initializing => (status == 200 || status == 202 || status == 204)
+                    .then(|| McpSessionState {
                         phase: McpSessionPhase::Ready,
                         tasks: state.tasks.clone(),
-                    })
-                }
+                    }),
                 McpSessionPhase::Deleted => (status == 404).then(|| state.clone()),
                 McpSessionPhase::Uninit | McpSessionPhase::Ready => {
                     (status == 400 || status == 404).then(|| state.clone())
                 }
             },
             McpSessionOp::Call { .. } => match state.phase {
-                McpSessionPhase::Ready => {
-                    (status == 200 || status == 202).then(|| state.clone())
-                }
+                McpSessionPhase::Ready => (status == 200 || status == 202).then(|| state.clone()),
                 McpSessionPhase::Deleted => (status == 404).then(|| state.clone()),
                 McpSessionPhase::Uninit | McpSessionPhase::Initializing => {
                     (status == 400 || status == 404).then(|| state.clone())
@@ -1747,11 +1761,7 @@ struct DiscoveredCollectionTarget {
     update_payload: JsonValue,
 }
 
-fn synthesize_op_payload(
-    op: &Operation,
-    table: &OperationTable,
-    fallback: JsonValue,
-) -> JsonValue {
+fn synthesize_op_payload(op: &Operation, table: &OperationTable, fallback: JsonValue) -> JsonValue {
     let schema_ref = op
         .request_content_types
         .iter()
@@ -2356,8 +2366,7 @@ async fn check_crud_race_http_detailed(
             barrier_c.wait().await;
             let call_ns = u64::try_from(origin.elapsed().as_nanos()).unwrap_or(u64::MAX);
             let is_write = idx % 2 == 0;
-            let new_val = extract_tracked_value(&upd_body)
-                .unwrap_or_else(|| format!("v-{idx}"));
+            let new_val = extract_tracked_value(&upd_body).unwrap_or_else(|| format!("v-{idx}"));
             let (resp, concrete) = if is_write {
                 let body_str = upd_body.to_string();
                 let mut builder = client_c
@@ -2931,7 +2940,9 @@ fn linearizability_unknown_finding(
             "linearizability search exceeded budget after {explored_states} states ({elapsed_ms}ms)"
         ),
         location: Some(subject.to_string()),
-        fix_hint: Some("Increase `step_budget` or `timeout_ms` in LinearizabilityConfig.".to_string()),
+        fix_hint: Some(
+            "Increase `step_budget` or `timeout_ms` in LinearizabilityConfig.".to_string(),
+        ),
         counterexample: None,
     }
 }
@@ -2951,7 +2962,10 @@ fn linearizability_unchecked_finding(
         subject: subject.to_string(),
         message: message.to_string(),
         location: Some(subject.to_string()),
-        fix_hint: Some("Provide an OpenAPI specification or responsive endpoint supporting this protocol law.".to_string()),
+        fix_hint: Some(
+            "Provide an OpenAPI specification or responsive endpoint supporting this protocol law."
+                .to_string(),
+        ),
         counterexample: None,
     }
 }

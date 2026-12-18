@@ -414,11 +414,12 @@ pub fn machine_of(declared: &MachineConfig) -> crate::Result<crate::core::machin
     match lifecycle_of("machine", &declared.states, declared.on.as_ref())? {
         crate::core::world::overrides::FieldRule::Lifecycle(mut machine) => {
             if let Some(guards) = &declared.guards {
-                machine = machine.with_guards(
-                    guards
-                        .iter()
-                        .map(|(name, expr)| (LeanString::from(name.as_str()), LeanString::from(expr.as_str()))),
-                );
+                machine = machine.with_guards(guards.iter().map(|(name, expr)| {
+                    (
+                        LeanString::from(name.as_str()),
+                        LeanString::from(expr.as_str()),
+                    )
+                }));
             }
             Ok(machine)
         }
@@ -797,9 +798,11 @@ fn fragment_of(id: &str, response: &ResponseConfig, default_status: u16) -> crat
         // A bare string is a body, and it is the author's to make valid JSON in
         // this position — the same contract the structured-template form has
         // always had.
-        ResponseConfig::Template(text) => {
-            (default_status, rustc_hash::FxHashMap::default(), text.clone())
-        }
+        ResponseConfig::Template(text) => (
+            default_status,
+            rustc_hash::FxHashMap::default(),
+            text.clone(),
+        ),
         ResponseConfig::Structured {
             status,
             headers,
@@ -1095,7 +1098,9 @@ impl ServeConfig {
     pub fn mcp(&self) -> Option<&super::mcp::McpServeOptions> {
         match self {
             Self::Protocol(_) | Self::Explicit { mcp: None, .. } => None,
-            Self::Explicit { mcp: Some(opts), .. } => Some(opts),
+            Self::Explicit {
+                mcp: Some(opts), ..
+            } => Some(opts),
         }
     }
 }

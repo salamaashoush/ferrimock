@@ -412,7 +412,11 @@ pub struct McpSamplingConfig {
 pub struct McpToolAnnotationsConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
-    #[serde(default, alias = "readOnlyHint", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        alias = "readOnlyHint",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub read_only_hint: Option<bool>,
     #[serde(
         default,
@@ -438,7 +442,11 @@ pub struct McpToolAnnotationsConfig {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct McpToolExecutionConfig {
-    #[serde(default, alias = "taskSupport", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        alias = "taskSupport",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub task_support: Option<String>,
 }
 

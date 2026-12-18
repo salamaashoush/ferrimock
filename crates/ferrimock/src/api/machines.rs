@@ -139,7 +139,11 @@ pub async fn get_machine(
         .map(|s| StateSpec {
             name: s.name.to_string(),
             weight: s.weight,
-            empty: s.empty.iter().map(std::string::ToString::to_string).collect(),
+            empty: s
+                .empty
+                .iter()
+                .map(std::string::ToString::to_string)
+                .collect(),
             on: s
                 .on
                 .iter()

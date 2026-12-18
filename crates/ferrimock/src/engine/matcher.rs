@@ -236,7 +236,7 @@ impl MockMatcher {
     /// Find a matching mock for a borrowed [`MockRequest`], optionally skipping
     /// mock IDs in `exclude`.
     ///
-    /// Executes wait-free against the registry's compiled [`RoutingSnapshot`]:
+    /// Executes wait-free against the registry's compiled `RoutingSnapshot`:
     /// Tier 1 exact `(host, path)` / `(host, path, query)` hash tables, Tier 2
     /// `matchit` radix routers, and Tier 3 early-terminating dynamic fallback.
     pub fn find_match_request(
@@ -1094,7 +1094,10 @@ impl MockMatcher {
         for (key, value) in url::form_urlencoded::parse(q.as_bytes()) {
             match key.as_ref() {
                 "query" => {
-                    map.insert("query".to_string(), serde_json::Value::String(value.into_owned()));
+                    map.insert(
+                        "query".to_string(),
+                        serde_json::Value::String(value.into_owned()),
+                    );
                 }
                 "operationName" if !value.is_empty() => {
                     map.insert(
@@ -1255,13 +1258,13 @@ impl MockMatcher {
         // Check introspection matcher if specified
         if let Some(introspection_matcher) = &graphql_matcher.introspection_matcher {
             #[cfg(feature = "graphql")]
-            let matched = parsed_doc
-                .as_ref()
-                .is_some_and(|doc| doc.matches_introspection(introspection_matcher, explicit_op_name));
-            #[cfg(not(feature = "graphql"))]
-            let matched = resolved_query.as_deref().is_some_and(|q| {
-                Self::matches_introspection_fallback(introspection_matcher, q)
+            let matched = parsed_doc.as_ref().is_some_and(|doc| {
+                doc.matches_introspection(introspection_matcher, explicit_op_name)
             });
+            #[cfg(not(feature = "graphql"))]
+            let matched = resolved_query
+                .as_deref()
+                .is_some_and(|q| Self::matches_introspection_fallback(introspection_matcher, q));
             if !matched {
                 return false;
             }
@@ -2995,9 +2998,12 @@ mocks:
         let matcher = MockMatcher::new(registry);
         let headers = HeaderMap::new();
 
-        let req_a = MockRequest::from_url(&Method::GET, "https://alpha.test/v1/data", &headers, None);
-        let req_b = MockRequest::from_url(&Method::GET, "https://beta.test/v1/data", &headers, None);
-        let req_c = MockRequest::from_url(&Method::GET, "https://gamma.test/v1/data", &headers, None);
+        let req_a =
+            MockRequest::from_url(&Method::GET, "https://alpha.test/v1/data", &headers, None);
+        let req_b =
+            MockRequest::from_url(&Method::GET, "https://beta.test/v1/data", &headers, None);
+        let req_c =
+            MockRequest::from_url(&Method::GET, "https://gamma.test/v1/data", &headers, None);
 
         assert_eq!(
             matcher.find_match_request(&req_a, &[]).unwrap().mock.id,

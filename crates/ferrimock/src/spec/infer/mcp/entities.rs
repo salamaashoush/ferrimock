@@ -128,9 +128,7 @@ impl CandidateEntity {
 
     fn merge_fields(&mut self, incoming: Vec<FieldDef>) {
         for field in incoming {
-            self.fields
-                .entry(field.name.to_string())
-                .or_insert(field);
+            self.fields.entry(field.name.to_string()).or_insert(field);
         }
     }
 }
@@ -152,11 +150,10 @@ pub fn to_entity_graph(manifest: &McpManifest) -> McpInference {
             if let Some((entity_name, obj_schema, key_field)) =
                 extract_entity_from_output(output_schema, &defs, tool_noun_entity.as_deref())
             {
-                let fields =
-                    fields_from_object_schema(&obj_schema, &defs, &entity_name, 0);
-                let entry = candidates.entry(entity_name).or_insert_with(|| {
-                    CandidateEntity::new(format!("mcp:tool:{}", tool.name))
-                });
+                let fields = fields_from_object_schema(&obj_schema, &defs, &entity_name, 0);
+                let entry = candidates
+                    .entry(entity_name)
+                    .or_insert_with(|| CandidateEntity::new(format!("mcp:tool:{}", tool.name)));
                 if entry.key_field.is_none() {
                     entry.key_field = Some(LeanString::from(key_field.as_str()));
                 }
@@ -174,12 +171,12 @@ pub fn to_entity_graph(manifest: &McpManifest) -> McpInference {
             match verb {
                 CrudVerb::Create | CrudVerb::Update => {
                     if let Some(obj_schema) = unwrap_input_object(&tool.input_schema, &defs) {
-                        let fields =
-                            fields_from_object_schema(&obj_schema, &defs, &entity_name, 0);
+                        let fields = fields_from_object_schema(&obj_schema, &defs, &entity_name, 0);
                         if !fields.is_empty() {
-                            let entry = candidates.entry(entity_name.clone()).or_insert_with(|| {
-                                CandidateEntity::new(format!("mcp:tool:{}", tool.name))
-                            });
+                            let entry =
+                                candidates.entry(entity_name.clone()).or_insert_with(|| {
+                                    CandidateEntity::new(format!("mcp:tool:{}", tool.name))
+                                });
                             if entry.key_field.is_none()
                                 && let Some(kf) = detect_key_field(&obj_schema, &entity_name)
                             {
@@ -229,14 +226,12 @@ pub fn to_entity_graph(manifest: &McpManifest) -> McpInference {
             continue;
         }
 
-        let key_field = cand
-            .key_field
-            .unwrap_or_else(|| LeanString::from("id"));
+        let key_field = cand.key_field.unwrap_or_else(|| LeanString::from("id"));
 
         // Ensure the key field itself is declared in `fields`.
         if !cand.fields.contains_key(key_field.as_str()) {
-            let id_scalar = Scalar::new(ScalarKind::Id)
-                .with_semantic(crate::type_detector::FieldType::Uuid);
+            let id_scalar =
+                Scalar::new(ScalarKind::Id).with_semantic(crate::type_detector::FieldType::Uuid);
             cand.fields.insert(
                 key_field.to_string(),
                 FieldDef::new(key_field.clone(), ValueSpec::Scalar(id_scalar), false),
@@ -294,7 +289,8 @@ fn apply_foreign_keys(graph: &mut EntityGraph, entity_names: &FxHashSet<LeanStri
             if !matches!(field.value, ValueSpec::Scalar(_)) {
                 continue;
             }
-            if let Some(target) = foreign_key_target(field.name.as_str(), &entity_name, entity_names)
+            if let Some(target) =
+                foreign_key_target(field.name.as_str(), &entity_name, entity_names)
             {
                 let fk_name = field.name.clone();
                 field.value = ValueSpec::Relation(Box::new(Relation::new(
@@ -302,10 +298,7 @@ fn apply_foreign_keys(graph: &mut EntityGraph, entity_names: &FxHashSet<LeanStri
                     Cardinality::One,
                     Carrier::ForeignKey(fk_name.clone()),
                     Confidence::HEURISTIC,
-                    Provenance::new(
-                        Rule::ForeignKeyName,
-                        format!("{entity_name}.{fk_name}"),
-                    ),
+                    Provenance::new(Rule::ForeignKeyName, format!("{entity_name}.{fk_name}")),
                 )));
             }
         }
@@ -346,7 +339,8 @@ pub fn correlate_resource_templates(
             continue;
         };
 
-        if let Some(entity) = match_template_to_entity(&tmpl.uri_template, &tmpl.name, key_param, graph)
+        if let Some(entity) =
+            match_template_to_entity(&tmpl.uri_template, &tmpl.name, key_param, graph)
         {
             bindings.push(ResourceBinding {
                 uri_template: LeanString::from(tmpl.uri_template.as_str()),
@@ -503,13 +497,11 @@ fn extract_entity_from_output(
                     && let Some(items) = p_obj.get("items")
                 {
                     let (item_schema, item_ref) = resolve_ref(items, defs, 0);
-                    let fallback = tool_noun
-                        .map(str::to_string)
-                        .or_else(|| {
-                            let s = singularize(&to_snake_case(prop_name));
-                            (!matches!(s.as_str(), "item" | "entry" | "result" | "data" | "record"))
-                                .then(|| to_pascal_case(&s))
-                        });
+                    let fallback = tool_noun.map(str::to_string).or_else(|| {
+                        let s = singularize(&to_snake_case(prop_name));
+                        (!matches!(s.as_str(), "item" | "entry" | "result" | "data" | "record"))
+                            .then(|| to_pascal_case(&s))
+                    });
                     if let Some(name) =
                         entity_name_for_object(item_schema, item_ref, fallback.as_deref())
                         && let Some(key) = detect_key_field(item_schema, &name)
@@ -518,13 +510,11 @@ fn extract_entity_from_output(
                     }
                 }
                 if is_object_schema(p_obj) {
-                    let fallback = tool_noun
-                        .map(str::to_string)
-                        .or_else(|| {
-                            let s = singularize(&to_snake_case(prop_name));
-                            (!matches!(s.as_str(), "data" | "result" | "payload"))
-                                .then(|| to_pascal_case(&s))
-                        });
+                    let fallback = tool_noun.map(str::to_string).or_else(|| {
+                        let s = singularize(&to_snake_case(prop_name));
+                        (!matches!(s.as_str(), "data" | "result" | "payload"))
+                            .then(|| to_pascal_case(&s))
+                    });
                     if let Some(name) =
                         entity_name_for_object(p_resolved, p_ref, fallback.as_deref())
                         && let Some(key) = detect_key_field(p_resolved, &name)
@@ -539,10 +529,7 @@ fn extract_entity_from_output(
     None
 }
 
-fn unwrap_input_object(
-    schema: &JsonValue,
-    defs: &JsonMap<String, JsonValue>,
-) -> Option<JsonValue> {
+fn unwrap_input_object(schema: &JsonValue, defs: &JsonMap<String, JsonValue>) -> Option<JsonValue> {
     let (resolved, _) = resolve_ref(schema, defs, 0);
     let obj = resolved.as_object()?;
     let props = obj.get("properties").and_then(JsonValue::as_object)?;
@@ -681,16 +668,9 @@ fn fields_from_object_schema(
         .filter_map(|prop_name| {
             let prop_schema = props.get(prop_name)?;
             let (resolved, _) = resolve_ref(prop_schema, defs, 0);
-            let nullable = resolved
-                .as_object()
-                .is_some_and(is_nullable_schema);
-            let value = json_schema_to_value_spec_inner(
-                resolved,
-                defs,
-                prop_name.as_str(),
-                owner,
-                depth,
-            );
+            let nullable = resolved.as_object().is_some_and(is_nullable_schema);
+            let value =
+                json_schema_to_value_spec_inner(resolved, defs, prop_name.as_str(), owner, depth);
             let field = FieldDef::new(prop_name.as_str(), value, nullable);
             Some(if required.contains(prop_name.as_str()) {
                 field
@@ -764,9 +744,9 @@ fn json_schema_to_value_spec_inner(
 
     for comp_key in ["oneOf", "anyOf"] {
         if let Some(branches) = obj.get(comp_key).and_then(JsonValue::as_array)
-            && let Some(first) = branches.iter().find(|b| {
-                b.get("type").and_then(JsonValue::as_str) != Some("null")
-            })
+            && let Some(first) = branches
+                .iter()
+                .find(|b| b.get("type").and_then(JsonValue::as_str) != Some("null"))
             && depth < MAX_EMBED_DEPTH
         {
             return json_schema_to_value_spec_inner(first, defs, field_name, owner, depth + 1);
@@ -864,22 +844,16 @@ fn scalar_kind_from_value(val: &JsonValue) -> ScalarKind {
 }
 
 fn constraints_from_json(obj: &JsonMap<String, JsonValue>) -> Constraints {
-    let min = obj
-        .get("minimum")
-        .and_then(JsonValue::as_f64)
-        .or_else(|| {
-            obj.get("exclusiveMinimum")
-                .and_then(JsonValue::as_f64)
-                .map(|v| v + 1.0)
-        });
-    let max = obj
-        .get("maximum")
-        .and_then(JsonValue::as_f64)
-        .or_else(|| {
-            obj.get("exclusiveMaximum")
-                .and_then(JsonValue::as_f64)
-                .map(|v| v - 1.0)
-        });
+    let min = obj.get("minimum").and_then(JsonValue::as_f64).or_else(|| {
+        obj.get("exclusiveMinimum")
+            .and_then(JsonValue::as_f64)
+            .map(|v| v + 1.0)
+    });
+    let max = obj.get("maximum").and_then(JsonValue::as_f64).or_else(|| {
+        obj.get("exclusiveMaximum")
+            .and_then(JsonValue::as_f64)
+            .map(|v| v - 1.0)
+    });
     let min_length = obj
         .get("minLength")
         .and_then(JsonValue::as_u64)

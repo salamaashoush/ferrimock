@@ -47,7 +47,9 @@ impl OutputFormat {
             "json" => Ok(Self::Json),
             "sarif" => Ok(Self::Sarif),
             "junit" => Ok(Self::Junit),
-            other => bail!("Unsupported output format '{other}': expected text, json, sarif, or junit"),
+            other => {
+                bail!("Unsupported output format '{other}': expected text, json, sarif, or junit")
+            }
         }
     }
 
@@ -143,9 +145,7 @@ fn accept_rule_with_aliases(mut cfg: CheckConfig, raw: &str) -> CheckConfig {
             cfg = cfg.accept_rule("V002");
         }
         "unsat-matcher" => {
-            cfg = cfg
-                .accept_rule("unsatisfiable-matcher")
-                .accept_rule("V001");
+            cfg = cfg.accept_rule("unsatisfiable-matcher").accept_rule("V001");
         }
         "unsatisfiable-matcher" => {
             cfg = cfg.accept_rule("V001");
@@ -492,11 +492,9 @@ pub async fn run_check(opts: &CheckOptions) -> Result<CheckReport> {
         }
         for (path, schema) in opts.graphql.iter().zip(graphql_schemas.iter()) {
             let graph = ferrimock::spec::infer::graphql::to_entity_graph(schema);
-            let _ = registry.world().add_schema(
-                path,
-                Binding::GraphQL(Arc::clone(schema)),
-                &graph,
-            );
+            let _ = registry
+                .world()
+                .add_schema(path, Binding::GraphQL(Arc::clone(schema)), &graph);
         }
     }
 
@@ -583,8 +581,9 @@ pub async fn run_check_mcp(opts: &CheckMcpOptions) -> Result<CheckReport> {
             let src = tokio::fs::read_to_string(path)
                 .await
                 .with_context(|| format!("Failed to read MCP manifest '{}'", path.display()))?;
-            let parsed = McpManifest::parse_str(&src)
-                .map_err(|e| anyhow::anyhow!("Failed to parse MCP manifest '{}': {e}", path.display()))?;
+            let parsed = McpManifest::parse_str(&src).map_err(|e| {
+                anyhow::anyhow!("Failed to parse MCP manifest '{}': {e}", path.display())
+            })?;
             Some(Arc::new(parsed))
         }
         None => None,
@@ -613,12 +612,14 @@ pub async fn run_check_ai(opts: &CheckAiOptions) -> Result<CheckReport> {
 
     let mut tool_schemas = std::collections::HashMap::default();
     if let Some(ref schema_path) = opts.tool_schema {
-        let src = tokio::fs::read_to_string(schema_path).await.with_context(|| {
-            format!(
-                "Failed to read tool schema file '{}'",
-                schema_path.display()
-            )
-        })?;
+        let src = tokio::fs::read_to_string(schema_path)
+            .await
+            .with_context(|| {
+                format!(
+                    "Failed to read tool schema file '{}'",
+                    schema_path.display()
+                )
+            })?;
         let parsed: serde_json::Value = serde_json::from_str(&src).with_context(|| {
             format!(
                 "Failed to parse tool schema file '{}' as JSON",
@@ -818,10 +819,9 @@ async fn load_registry_and_collections(
             || is_mcp_document(&target_path)
             || is_graphql_document(&target_path)
         {
-            registry
-                .load_schema_file(&target_path)
-                .await
-                .map_err(|e| anyhow::anyhow!("Failed to load schema '{}': {e}", target_path.display()))?;
+            registry.load_schema_file(&target_path).await.map_err(|e| {
+                anyhow::anyhow!("Failed to load schema '{}': {e}", target_path.display())
+            })?;
         } else {
             let collection = MockCollectionConfig::from_file(&target_path)
                 .await
@@ -904,8 +904,9 @@ async fn load_openapi_files(paths: &[PathBuf]) -> Result<Vec<Arc<OperationTable>
         let src = tokio::fs::read_to_string(path)
             .await
             .with_context(|| format!("Failed to read OpenAPI spec '{}'", path.display()))?;
-        let (table, _) = parse_openapi(&src)
-            .map_err(|e| anyhow::anyhow!("Failed to parse OpenAPI spec '{}': {e}", path.display()))?;
+        let (table, _) = parse_openapi(&src).map_err(|e| {
+            anyhow::anyhow!("Failed to parse OpenAPI spec '{}': {e}", path.display())
+        })?;
         tables.push(Arc::new(table));
     }
     Ok(tables)
@@ -917,8 +918,9 @@ async fn load_mcp_manifest_files(paths: &[PathBuf]) -> Result<Vec<Arc<McpManifes
         let src = tokio::fs::read_to_string(path)
             .await
             .with_context(|| format!("Failed to read MCP manifest '{}'", path.display()))?;
-        let manifest = McpManifest::parse_str(&src)
-            .map_err(|e| anyhow::anyhow!("Failed to parse MCP manifest '{}': {e}", path.display()))?;
+        let manifest = McpManifest::parse_str(&src).map_err(|e| {
+            anyhow::anyhow!("Failed to parse MCP manifest '{}': {e}", path.display())
+        })?;
         manifests.push(Arc::new(manifest));
     }
     Ok(manifests)

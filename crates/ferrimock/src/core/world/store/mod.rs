@@ -1798,9 +1798,10 @@ impl EntityStore {
     ) -> crate::Result<Written> {
         match self.patch_if(entity, key, values, replace, |_| true)? {
             ConditionalWrite::Applied(written) => Ok(written),
-            ConditionalWrite::PreconditionFailed => {
-                Err(crate::mp_err!("precondition failed for `{}` `{key}`", entity.name))
-            }
+            ConditionalWrite::PreconditionFailed => Err(crate::mp_err!(
+                "precondition failed for `{}` `{key}`",
+                entity.name
+            )),
         }
     }
 
@@ -1883,9 +1884,10 @@ impl EntityStore {
     fn remove(&self, entity: &EntityType, key: &EntityKey) -> crate::Result<Written> {
         match self.remove_if(entity, key, |_| true)? {
             ConditionalWrite::Applied(written) => Ok(written),
-            ConditionalWrite::PreconditionFailed => {
-                Err(crate::mp_err!("precondition failed for `{}` `{key}`", entity.name))
-            }
+            ConditionalWrite::PreconditionFailed => Err(crate::mp_err!(
+                "precondition failed for `{}` `{key}`",
+                entity.name
+            )),
         }
     }
 
@@ -2040,8 +2042,7 @@ impl EntityStore {
                     continue;
                 };
                 let polymorphic = relation.concrete_targets().len() > 1;
-                let ownership =
-                    self.ownership(child_entity.as_str(), entity, field_name.as_str());
+                let ownership = self.ownership(child_entity.as_str(), entity, field_name.as_str());
 
                 for child_index in ownership.children_of(parent_index) {
                     let Some(child_key) = usize::try_from(child_index)
@@ -3240,8 +3241,15 @@ mod wave3_store_tests {
 
     fn make_blog_store(users: usize, posts: usize, cascade: bool) -> EntityStore {
         let mut graph = EntityGraph::new();
-        let id_field = |name: &str| FieldDef::new(name, ValueSpec::Scalar(Scalar::new(ScalarKind::Id)), false);
-        let str_field = |name: &str| FieldDef::new(name, ValueSpec::Scalar(Scalar::new(ScalarKind::String)), false);
+        let id_field =
+            |name: &str| FieldDef::new(name, ValueSpec::Scalar(Scalar::new(ScalarKind::Id)), false);
+        let str_field = |name: &str| {
+            FieldDef::new(
+                name,
+                ValueSpec::Scalar(Scalar::new(ScalarKind::String)),
+                false,
+            )
+        };
 
         let user = EntityType::new(
             "User",
@@ -3359,7 +3367,12 @@ mod wave3_store_tests {
         let _ = rx.try_recv().unwrap(); // Created Post
 
         store
-            .apply("User", Mutation::Remove { key: created.key.clone() })
+            .apply(
+                "User",
+                Mutation::Remove {
+                    key: created.key.clone(),
+                },
+            )
             .unwrap();
 
         let mut deleted = Vec::new();
@@ -3413,9 +3426,7 @@ mod wave3_store_tests {
 
         // Delete u0: should delete new_post and remaining u0 derived posts,
         // while keeping moved_key (which now belongs to u1)!
-        store
-            .apply("User", Mutation::Remove { key: u0 })
-            .unwrap();
+        store.apply("User", Mutation::Remove { key: u0 }).unwrap();
 
         assert!(
             store.get("Post", &new_post.key).is_none(),

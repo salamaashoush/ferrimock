@@ -12,8 +12,7 @@ use serde_json::{Map as JsonMap, Value as JsonValue, json};
 
 use crate::core::{EntityQuery, World};
 use crate::mcp::protocol::{
-    ERR_RESOURCE_NOT_FOUND, McpResourceDef, McpResourceTemplateDef, json_rpc_error,
-    json_rpc_result,
+    ERR_RESOURCE_NOT_FOUND, McpResourceDef, McpResourceTemplateDef, json_rpc_error, json_rpc_result,
 };
 use crate::spec::infer::mcp::entities::{ResourceBinding, singularize, to_pascal_case};
 use crate::types::McpPattern;
@@ -37,11 +36,7 @@ impl BoundResource {
             .get("uri")
             .and_then(JsonValue::as_str)
             .unwrap_or(self.def.uri.as_str());
-        let mime = self
-            .def
-            .mime_type
-            .as_deref()
-            .unwrap_or("application/json");
+        let mime = self.def.mime_type.as_deref().unwrap_or("application/json");
 
         // If the resource URI scheme corresponds to a live entity in World, serve live records.
         let text = if let Some(entity_records) = self.try_live_collection_text(uri) {
@@ -125,10 +120,7 @@ impl BoundResourceTemplate {
         params: &JsonValue,
         existing_captures: &FxHashMap<String, String>,
     ) -> JsonValue {
-        let uri = params
-            .get("uri")
-            .and_then(JsonValue::as_str)
-            .unwrap_or("");
+        let uri = params.get("uri").and_then(JsonValue::as_str).unwrap_or("");
 
         let mut captures = existing_captures.clone();
         if captures.is_empty()
@@ -147,11 +139,7 @@ impl BoundResourceTemplate {
             if let Some(key_str) = key {
                 return match self.world.get(binding.entity.as_str(), key_str) {
                     Some(record) => {
-                        let mime = self
-                            .def
-                            .mime_type
-                            .as_deref()
-                            .unwrap_or("application/json");
+                        let mime = self.def.mime_type.as_deref().unwrap_or("application/json");
                         let text = serde_json::to_string_pretty(&record)
                             .unwrap_or_else(|_| record.to_string());
                         json_rpc_result(
@@ -168,7 +156,10 @@ impl BoundResourceTemplate {
                     None => json_rpc_error(
                         req_id,
                         ERR_RESOURCE_NOT_FOUND,
-                        format!("{} '{}' not found for resource '{}'", binding.entity, key_str, uri),
+                        format!(
+                            "{} '{}' not found for resource '{}'",
+                            binding.entity, key_str, uri
+                        ),
                         Some(json!({ "uri": uri, "entity": binding.entity, "id": key_str })),
                     ),
                 };
@@ -194,10 +185,7 @@ impl BoundResourceTemplate {
             });
             serde_json::to_string_pretty(&payload).unwrap_or_else(|_| payload.to_string())
         } else {
-            let mut pairs: Vec<String> = captures
-                .iter()
-                .map(|(k, v)| format!("{k}={v}"))
-                .collect();
+            let mut pairs: Vec<String> = captures.iter().map(|(k, v)| format!("{k}={v}")).collect();
             pairs.sort();
             if pairs.is_empty() {
                 format!("Resource {} ({uri})", self.def.name)

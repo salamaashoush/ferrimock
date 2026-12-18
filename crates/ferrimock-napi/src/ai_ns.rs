@@ -110,12 +110,7 @@ fn build_ai_handler_mock(
     }
 
     let mut mock_def = handler::http::post("*", bridge.handler_fn.clone());
-    let suffix = mock_def
-        .id
-        .rsplit(':')
-        .next()
-        .unwrap_or("0")
-        .to_string();
+    let suffix = mock_def.id.rsplit(':').next().unwrap_or("0").to_string();
     mock_def.id = format!("handler:{id_prefix}:{suffix}").into();
     mock_def.request.ai_matcher = Some(matcher);
 

@@ -90,9 +90,9 @@ pub async fn introspect_server(opts: &IntrospectOptions) -> crate::Result<McpMan
     .await?;
 
     let session_id = init_reply.session_id;
-    let init_payload = init_reply.rpc_payload.ok_or_else(|| {
-        crate::mp_err!("MCP server returned empty body for initialize request")
-    })?;
+    let init_payload = init_reply
+        .rpc_payload
+        .ok_or_else(|| crate::mp_err!("MCP server returned empty body for initialize request"))?;
 
     if let Some(err) = init_payload.get("error") {
         return Err(crate::mp_err!("MCP initialize failed: {err}"));
@@ -240,11 +240,10 @@ async fn send_rpc_post(
         req = req.header(k.as_str(), v.as_str());
     }
 
-    let resp = req
-        .json(payload)
-        .send()
-        .await
-        .map_err(|e| crate::mp_err!("HTTP request to MCP endpoint '{}' failed: {e}", opts.url))?;
+    let resp =
+        req.json(payload).send().await.map_err(|e| {
+            crate::mp_err!("HTTP request to MCP endpoint '{}' failed: {e}", opts.url)
+        })?;
 
     let status = resp.status();
     let resp_sid = resp

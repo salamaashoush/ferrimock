@@ -393,9 +393,10 @@ mod tests {
     async fn it_answers_a_query() {
         let (_world, backend) = backend();
         let apq = ApqStore::new();
-        let response = answer_with_apq(&backend, &apq, post(r#"{"query":"{ users { id name } }"}"#))
-            .await
-            .unwrap();
+        let response =
+            answer_with_apq(&backend, &apq, post(r#"{"query":"{ users { id name } }"}"#))
+                .await
+                .unwrap();
 
         let payload: serde_json::Value = serde_json::from_slice(&response.body).unwrap();
         assert!(payload.get("errors").is_none(), "unexpected: {payload}");

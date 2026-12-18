@@ -1203,8 +1203,10 @@ mocks:
     let config: MockCollectionConfig = serde_yaml_ng::from_str(yaml).unwrap();
     let mock_def = config.into_mock_definitions().await.unwrap();
     let matcher = mock_def[0].request.body_matcher.as_ref().unwrap();
-    // Should match first element
-    assert!(matcher.matches(b"text1 is here", None));
+    // Should require all elements (BodyMatcher::All)
+    assert!(matcher.matches(b"text1 and text2 are here", None));
+    assert!(!matcher.matches(b"text1 is here", None));
+    assert!(!matcher.matches(b"text2 is here", None));
 }
 
 #[tokio::test]

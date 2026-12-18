@@ -303,7 +303,10 @@ async fn broken_mock_reports_violations_across_all_formats_and_repros() {
         .expect("run text check");
     assert!(!text_out.status.success(), "expected non-zero exit code");
     let text_stdout = String::from_utf8_lossy(&text_out.stdout);
-    assert!(text_stdout.contains("[FAIL]"), "text stdout:\n{text_stdout}");
+    assert!(
+        text_stdout.contains("[FAIL]"),
+        "text stdout:\n{text_stdout}"
+    );
     assert!(text_stdout.contains("shadowed-mock"));
     assert!(text_stdout.contains("shipped-never-cancelled"));
 
@@ -350,7 +353,10 @@ async fn broken_mock_reports_violations_across_all_formats_and_repros() {
             .unwrap_or("")
             .contains("sarif-2.1.0")
     );
-    assert_eq!(sarif["runs"][0]["tool"]["driver"]["name"], "ferrimock-verify");
+    assert_eq!(
+        sarif["runs"][0]["tool"]["driver"]["name"],
+        "ferrimock-verify"
+    );
     let sarif_results = sarif["runs"][0]["results"]
         .as_array()
         .expect("sarif results array");
@@ -747,14 +753,7 @@ async fn check_mcp_passes_against_in_process_ferrimock_serve_mcp_server() {
     let bin = ferrimock_bin();
     let cli_out = tokio::task::spawn_blocking(move || {
         Command::new(bin)
-            .args([
-                "check",
-                "mcp",
-                &url_for_cli,
-                "--strict",
-                "--format",
-                "json",
-            ])
+            .args(["check", "mcp", &url_for_cli, "--strict", "--format", "json"])
             .output()
             .expect("spawn ferrimock check mcp")
     })
@@ -1025,23 +1024,21 @@ async fn cli_against_safe_with_concurrency_emits_u080_and_never_mutates_server()
         )
         .route(
             "/api/items/{id}",
-            axum::routing::get(|| async {
-                axum::Json(json!({ "id": "item-1", "name": "alpha" }))
-            })
-            .put(move || {
-                let m = Arc::clone(&mutations_put);
-                async move {
-                    m.fetch_add(1, Ordering::SeqCst);
-                    axum::Json(json!({ "id": "item-1", "name": "mutated" }))
-                }
-            })
-            .delete(move || {
-                let m = Arc::clone(&mutations_del);
-                async move {
-                    m.fetch_add(1, Ordering::SeqCst);
-                    axum::http::StatusCode::NO_CONTENT
-                }
-            }),
+            axum::routing::get(|| async { axum::Json(json!({ "id": "item-1", "name": "alpha" })) })
+                .put(move || {
+                    let m = Arc::clone(&mutations_put);
+                    async move {
+                        m.fetch_add(1, Ordering::SeqCst);
+                        axum::Json(json!({ "id": "item-1", "name": "mutated" }))
+                    }
+                })
+                .delete(move || {
+                    let m = Arc::clone(&mutations_del);
+                    async move {
+                        m.fetch_add(1, Ordering::SeqCst);
+                        axum::http::StatusCode::NO_CONTENT
+                    }
+                }),
         );
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")

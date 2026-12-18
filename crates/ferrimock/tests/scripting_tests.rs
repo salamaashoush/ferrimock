@@ -924,7 +924,7 @@ graphql.mutation(/^Update/, ({ operationName }) =>
     assert_eq!(body["data"]["id"], "u1");
     assert_eq!(body["data"]["hasQuery"], true);
 
-    // graphql.link scopes via native matchers: exact path + Host header.
+    // graphql.link scopes via native matchers: exact path + first-class host matcher.
     let link_mock = &mocks[1];
     assert!(
         link_mock
@@ -934,7 +934,13 @@ graphql.mutation(/^Update/, ({ operationName }) =>
             .any(|p| p.matches("/graphql")),
         "link mock must match the endpoint path"
     );
-    assert_eq!(link_mock.request.header_matchers.len(), 1);
+    let host = link_mock
+        .request
+        .host
+        .as_ref()
+        .expect("link mock must scope by host");
+    assert!(host.matches("api.github.com"));
+    assert!(!host.matches("api.other.com"));
 
     // RegExp operation names compile into the native matcher.
     let regex_mock = &mocks[2];

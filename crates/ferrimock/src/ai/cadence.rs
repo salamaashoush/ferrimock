@@ -171,7 +171,9 @@ impl TokenCadence {
     #[must_use]
     pub fn tokenize(&self, text: &str, ctx: &RequestContext) -> Vec<String> {
         match &self.chunk_by {
-            ChunkBy::Explicit(tokens) => tokens.iter().map(|t| render_template_str(t, ctx)).collect(),
+            ChunkBy::Explicit(tokens) => {
+                tokens.iter().map(|t| render_template_str(t, ctx)).collect()
+            }
             ChunkBy::Word => split_word_tokens(text),
             ChunkBy::Char => text.chars().map(|c| c.to_string()).collect(),
             ChunkBy::FixedChars(n) => chunk_string_chars(text, (*n).max(1)),

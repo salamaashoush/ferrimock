@@ -3,9 +3,12 @@ name = "ferrimock-ml"
 version.workspace = true
 authors.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+homepage.workspace = true
 description = "Learned field-type classification for ferrimock's consolidation engine"
+readme = "../../README.md"
 
 [dependencies]
 burn = { version = "0.22.1", default-features = false, features = ["std", "flex", "optim"] }

@@ -69,12 +69,10 @@ async fn start_server_with_registry(registry: MockRegistry) -> TestServer {
 
     let api_router = create_mock_router().with_state(api_state);
 
-    let app = api_router.fallback(axum::routing::any(
-        move |req: axum::extract::Request| {
-            let matcher = matcher.clone();
-            async move { ferrimock::services::serve::handle_request(&matcher, req).await }
-        },
-    ));
+    let app = api_router.fallback(axum::routing::any(move |req: axum::extract::Request| {
+        let matcher = matcher.clone();
+        async move { ferrimock::services::serve::handle_request(&matcher, req).await }
+    }));
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
@@ -459,13 +457,11 @@ mocks:
     )
     .await;
     assert_eq!(
-        q1["result"]["structuredContent"],
-        q2["result"]["structuredContent"],
+        q1["result"]["structuredContent"], q2["result"]["structuredContent"],
         "canonical args hash must make synthesis deterministic regardless of key order"
     );
     assert_ne!(
-        q1["result"]["structuredContent"],
-        q3["result"]["structuredContent"],
+        q1["result"]["structuredContent"], q3["result"]["structuredContent"],
         "different arguments must synthesize distinct outputs"
     );
     assert!(q1["result"]["structuredContent"]["amount"].is_number());

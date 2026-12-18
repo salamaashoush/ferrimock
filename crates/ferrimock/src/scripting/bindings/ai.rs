@@ -151,10 +151,7 @@ fn parse_cadence_config(obj: &serde_json::Map<String, JsonValue>) -> CadenceConf
     }
 }
 
-fn apply_common_ai_opts(
-    cfg: &mut AiResponseConfig,
-    opts: &serde_json::Map<String, JsonValue>,
-) {
+fn apply_common_ai_opts(cfg: &mut AiResponseConfig, opts: &serde_json::Map<String, JsonValue>) {
     if let Some(m) = opts.get("model").and_then(JsonValue::as_str) {
         cfg.model = Some(m.to_string());
     }
@@ -167,7 +164,11 @@ fn apply_common_ai_opts(
     }
     if let Some(stream_val) = opts.get("stream") {
         if let Some(b) = stream_val.as_bool() {
-            cfg.stream = if b { StreamMode::True } else { StreamMode::False };
+            cfg.stream = if b {
+                StreamMode::True
+            } else {
+                StreamMode::False
+            };
         } else if stream_val.as_str() == Some("auto") {
             cfg.stream = StreamMode::Auto;
         }
@@ -295,21 +296,24 @@ fn register_ai_handler<'js>(
     second: Option<Value<'js>>,
     third: Option<Object<'js>>,
 ) -> rquickjs::Result<()> {
-    let (filter_obj, handler_val, opts_obj): (Option<Object<'js>>, Value<'js>, Option<Object<'js>>) =
-        if first.is_function() {
-            let opts = second.and_then(Value::into_object);
-            (None, first, opts)
-        } else {
-            let filter = first.into_object();
-            let handler = second.ok_or_else(|| {
-                Exception::throw_type(ctx, "AI handler registration requires a resolver function")
-            })?;
-            (filter, handler, third)
-        };
+    let (filter_obj, handler_val, opts_obj): (
+        Option<Object<'js>>,
+        Value<'js>,
+        Option<Object<'js>>,
+    ) = if first.is_function() {
+        let opts = second.and_then(Value::into_object);
+        (None, first, opts)
+    } else {
+        let filter = first.into_object();
+        let handler = second.ok_or_else(|| {
+            Exception::throw_type(ctx, "AI handler registration requires a resolver function")
+        })?;
+        (filter, handler, third)
+    };
 
-    let handler = handler_val.into_function().ok_or_else(|| {
-        Exception::throw_type(ctx, "AI handler resolver must be a function")
-    })?;
+    let handler = handler_val
+        .into_function()
+        .ok_or_else(|| Exception::throw_type(ctx, "AI handler resolver must be a function"))?;
 
     let mut filter = ScriptAiFilter::default();
     let mut endpoint: Option<String> = None;
@@ -496,10 +500,7 @@ fn ai_resp_tool_calls<'js>(
             .get("id")
             .and_then(JsonValue::as_str)
             .map(str::to_string);
-        let arguments = obj
-            .get("arguments")
-            .cloned()
-            .unwrap_or_else(|| json!({}));
+        let arguments = obj.get("arguments").cloned().unwrap_or_else(|| json!({}));
         let argument_chunk_chars = obj
             .get("argumentChunkChars")
             .or_else(|| obj.get("argument_chunk_chars"))
@@ -779,16 +780,31 @@ mod tests {
         })
         .to_string();
         let m1 = matcher
-            .find_match(&::http::Method::POST, "/v1/chat/completions", None, &::http::HeaderMap::new(), Some(turn1.as_bytes()))
+            .find_match(
+                &::http::Method::POST,
+                "/v1/chat/completions",
+                None,
+                &::http::HeaderMap::new(),
+                Some(turn1.as_bytes()),
+            )
             .expect("openai chat matched");
         let Some(StreamingResponse::DynamicStream(sf1)) = &m1.mock.streaming else {
             panic!("expected DynamicStream");
         };
-        let ctx1 = RequestContext::from_request("POST", "/v1/chat/completions", None, &::http::HeaderMap::new(), Some(turn1.as_bytes()));
+        let ctx1 = RequestContext::from_request(
+            "POST",
+            "/v1/chat/completions",
+            None,
+            &::http::HeaderMap::new(),
+            Some(turn1.as_bytes()),
+        );
         match sf1(ctx1).await.unwrap() {
             DynamicStreamOutcome::Buffered(resp) => {
                 let v: Value = serde_json::from_slice(&resp.body).unwrap();
-                assert_eq!(v["choices"][0]["message"]["tool_calls"][0]["function"]["name"], "deploy_service");
+                assert_eq!(
+                    v["choices"][0]["message"]["tool_calls"][0]["function"]["name"],
+                    "deploy_service"
+                );
             }
             DynamicStreamOutcome::Sse { .. } => panic!("expected buffered JSON"),
         }
@@ -804,7 +820,13 @@ mod tests {
             ]
         })
         .to_string();
-        let ctx2 = RequestContext::from_request("POST", "/v1/chat/completions", None, &::http::HeaderMap::new(), Some(turn2.as_bytes()));
+        let ctx2 = RequestContext::from_request(
+            "POST",
+            "/v1/chat/completions",
+            None,
+            &::http::HeaderMap::new(),
+            Some(turn2.as_bytes()),
+        );
         match sf1(ctx2).await.unwrap() {
             DynamicStreamOutcome::Sse { mut rx, .. } => {
                 let mut combined = String::new();
@@ -830,12 +852,24 @@ mod tests {
         })
         .to_string();
         let m2 = matcher
-            .find_match(&::http::Method::POST, "/v1/messages", None, &::http::HeaderMap::new(), Some(anth.as_bytes()))
+            .find_match(
+                &::http::Method::POST,
+                "/v1/messages",
+                None,
+                &::http::HeaderMap::new(),
+                Some(anth.as_bytes()),
+            )
             .expect("anthropic matched");
         let Some(StreamingResponse::DynamicStream(sf2)) = &m2.mock.streaming else {
             panic!("expected DynamicStream");
         };
-        let ctx3 = RequestContext::from_request("POST", "/v1/messages", None, &::http::HeaderMap::new(), Some(anth.as_bytes()));
+        let ctx3 = RequestContext::from_request(
+            "POST",
+            "/v1/messages",
+            None,
+            &::http::HeaderMap::new(),
+            Some(anth.as_bytes()),
+        );
         match sf2(ctx3).await.unwrap() {
             DynamicStreamOutcome::Sse { mut rx, .. } => {
                 let mut text = String::new();
@@ -858,16 +892,31 @@ mod tests {
         })
         .to_string();
         let m3 = matcher
-            .find_match(&::http::Method::POST, "/v1beta/models/gemini-2.5-pro:generateContent", None, &::http::HeaderMap::new(), Some(gem.as_bytes()))
+            .find_match(
+                &::http::Method::POST,
+                "/v1beta/models/gemini-2.5-pro:generateContent",
+                None,
+                &::http::HeaderMap::new(),
+                Some(gem.as_bytes()),
+            )
             .expect("gemini matched");
         let Some(StreamingResponse::DynamicStream(sf3)) = &m3.mock.streaming else {
             panic!("expected DynamicStream");
         };
-        let ctx4 = RequestContext::from_request("POST", "/v1beta/models/gemini-2.5-pro:generateContent", None, &::http::HeaderMap::new(), Some(gem.as_bytes()));
+        let ctx4 = RequestContext::from_request(
+            "POST",
+            "/v1beta/models/gemini-2.5-pro:generateContent",
+            None,
+            &::http::HeaderMap::new(),
+            Some(gem.as_bytes()),
+        );
         match sf3(ctx4).await.unwrap() {
             DynamicStreamOutcome::Buffered(resp) => {
                 let v: Value = serde_json::from_slice(&resp.body).unwrap();
-                assert_eq!(v["candidates"][0]["content"]["parts"][0]["text"], "Gemini model=gemini-2.5-pro");
+                assert_eq!(
+                    v["candidates"][0]["content"]["parts"][0]["text"],
+                    "Gemini model=gemini-2.5-pro"
+                );
             }
             DynamicStreamOutcome::Sse { .. } => panic!("expected buffered"),
         }

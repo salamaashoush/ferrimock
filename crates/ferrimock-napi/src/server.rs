@@ -45,7 +45,11 @@ type SseStreamMap = Arc<
     Mutex<
         FxHashMap<
             String,
-            Arc<tokio::sync::Mutex<tokio::sync::mpsc::UnboundedReceiver<ferrimock::types::SseSinkMsg>>>,
+            Arc<
+                tokio::sync::Mutex<
+                    tokio::sync::mpsc::UnboundedReceiver<ferrimock::types::SseSinkMsg>,
+                >,
+            >,
         >,
     >,
 >;
@@ -708,11 +712,7 @@ impl FerrimockServer {
     /// Assert that `id` satisfied an expectation (`exactly`, `atLeast`, `atMost`, or `never`).
     /// Throws on mismatch.
     #[napi]
-    pub fn verify_expectation(
-        &self,
-        id: String,
-        expectation: JsVerifyExpectation,
-    ) -> Result<u32> {
+    pub fn verify_expectation(&self, id: String, expectation: JsVerifyExpectation) -> Result<u32> {
         let expected = match (
             expectation.exactly,
             expectation.at_least,
@@ -1271,12 +1271,8 @@ impl FerrimockServer {
                             #[allow(unsafe_code)]
                             return unsafe { Unknown::from_napi_value(env.raw(), p.raw()) };
                         }
-                        let mut matched = build_matched_response(
-                            &mock_id,
-                            default_status,
-                            &def_headers,
-                            dynamic,
-                        );
+                        let mut matched =
+                            build_matched_response(&mock_id, default_status, &def_headers, dynamic);
                         merge_extra_headers(&mut matched, &mcp_session_headers);
                         #[allow(unsafe_code)]
                         let raw = unsafe { ToNapiValue::to_napi_value(env.raw(), Some(matched))? };
@@ -2672,12 +2668,8 @@ fn continue_async_fallthrough(
                             )?;
                             return Ok(MaybePromise(p.raw()));
                         }
-                        let mut matched = build_matched_response(
-                            &mock_id,
-                            default_status,
-                            &def_headers,
-                            dynamic,
-                        );
+                        let mut matched =
+                            build_matched_response(&mock_id, default_status, &def_headers, dynamic);
                         merge_extra_headers(&mut matched, &mcp_session_headers);
                         MaybePromise::resolved(&ctx.env, Some(matched))
                     }
@@ -2740,12 +2732,8 @@ fn continue_async_fallthrough(
                         )?;
                         return Ok(MaybePromise(p.raw()));
                     }
-                    let mut matched = build_matched_response(
-                        &mock_id,
-                        default_status,
-                        &def_headers,
-                        dynamic,
-                    );
+                    let mut matched =
+                        build_matched_response(&mock_id, default_status, &def_headers, dynamic);
                     merge_extra_headers(&mut matched, &mcp_session_headers);
                     return MaybePromise::resolved(env, Some(matched));
                 }
@@ -3043,13 +3031,8 @@ fn build_patch_upstream_action(
         };
     let post_delay = mock_def.response.delay;
 
-    let mut request_context = RequestContext::from_request(
-        http_method.as_str(),
-        path,
-        query,
-        header_map,
-        body_bytes,
-    );
+    let mut request_context =
+        RequestContext::from_request(http_method.as_str(), path, query, header_map, body_bytes);
     request_context.captures = captures.clone();
     request_context.vars = mock_def.vars.clone();
 
@@ -3483,12 +3466,8 @@ fn continue_async_action_fallthrough(
                             }
                         }
                     }
-                    let action = dynamic_to_matched_action(
-                        &mock_id,
-                        default_status,
-                        &def_headers,
-                        dynamic,
-                    );
+                    let action =
+                        dynamic_to_matched_action(&mock_id, default_status, &def_headers, dynamic);
                     return MaybePromise::resolved_action(env, action);
                 }
                 None => {

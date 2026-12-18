@@ -17,9 +17,7 @@ use crate::ai::{
     resolve_usage, should_fire_fault,
 };
 use crate::config::ai::{AiConfig, AiFaultConfig, AiFaultKind, StreamMode};
-use crate::types::{
-    DynamicStreamFn, DynamicStreamOutcome, RequestContext, SseMessage, SseSinkMsg,
-};
+use crate::types::{DynamicStreamFn, DynamicStreamOutcome, RequestContext, SseMessage, SseSinkMsg};
 
 const DEFAULT_ANTHROPIC_MODEL: &str = "claude-sonnet-4-5-20250929";
 const DEFAULT_THINKING_SIGNATURE: &str = "EqoBCkYIARgCKkBferrimockSignature0123456789abcdef";
@@ -67,7 +65,9 @@ fn anthropic_headers(config: &AiConfig, req_seq: u64) -> FxHashMap<String, Strin
     headers.insert("request-id".to_string(), request_id);
     headers.insert(
         "anthropic-ratelimit-requests-limit".to_string(),
-        rl.and_then(|r| r.limit_requests).unwrap_or(1000).to_string(),
+        rl.and_then(|r| r.limit_requests)
+            .unwrap_or(1000)
+            .to_string(),
     );
     headers.insert(
         "anthropic-ratelimit-requests-remaining".to_string(),
@@ -175,13 +175,10 @@ pub(crate) async fn handle_anthropic(
         .reasoning
         .as_deref()
         .map(|r| render_template_str(r, ctx));
-    let signature = config
-        .thinking_signature
-        .as_deref()
-        .map_or_else(
-            || DEFAULT_THINKING_SIGNATURE.to_string(),
-            |s| render_template_str(s, ctx),
-        );
+    let signature = config.thinking_signature.as_deref().map_or_else(
+        || DEFAULT_THINKING_SIGNATURE.to_string(),
+        |s| render_template_str(s, ctx),
+    );
     let tool_calls = resolve_tool_calls(config, ctx, "toolu");
 
     let tokens = if config.tokens.is_some()

@@ -275,7 +275,9 @@ pub fn generate_pdf(request: &FakePdfRequest) -> Result<FakePdfOutput, crate::Fe
 }
 
 /// Compose `request.count.max(1)` PDF documents from a [`FakePdfRequest`].
-pub fn generate_pdfs(request: &FakePdfRequest) -> Result<Vec<FakePdfOutput>, crate::FerrimockError> {
+pub fn generate_pdfs(
+    request: &FakePdfRequest,
+) -> Result<Vec<FakePdfOutput>, crate::FerrimockError> {
     let spec = build_spec(request)?;
     let count = request.count.max(1);
     let mut outputs = Vec::with_capacity(count);

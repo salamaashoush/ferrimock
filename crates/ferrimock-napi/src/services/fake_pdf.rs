@@ -77,9 +77,9 @@ fn build_request(input: JsFakePdfInput) -> FakePdfRequest {
         tables: input.tables.unwrap_or(defaults.tables),
         images: input.images.unwrap_or(defaults.images),
         charts: input.charts.unwrap_or(defaults.charts),
-        lists: input
-            .lists
-            .map_or(defaults.lists, |v| v.into_iter().map(|n| n as usize).collect()),
+        lists: input.lists.map_or(defaults.lists, |v| {
+            v.into_iter().map(|n| n as usize).collect()
+        }),
         key_values: input.key_values.map_or(defaults.key_values, |v| {
             v.into_iter().map(|n| n as usize).collect()
         }),

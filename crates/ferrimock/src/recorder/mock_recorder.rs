@@ -805,10 +805,7 @@ impl MockRecorder {
 
             match kind {
                 Kind::ToolCall => {
-                    cfg.is_error = res
-                        .get("isError")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false);
+                    cfg.is_error = res.get("isError").and_then(Value::as_bool).unwrap_or(false);
                     cfg.structured_content = res.get("structuredContent").cloned();
                     if let Some(blocks) = res.get("content").and_then(Value::as_array) {
                         if blocks.len() == 1
@@ -1119,8 +1116,7 @@ impl MockRecorder {
                     &interaction.response.body,
                     sse_events,
                     strip_delay,
-                )
-            {
+                ) {
                 let extra_headers = Self::mcp_extra_headers(&interaction.response.headers);
                 let resp = Some(ReturnConfig::Structured {
                     status: None,
@@ -1152,7 +1148,11 @@ impl MockRecorder {
                     mcp: None,
                     ai: None,
                 });
-                (resp, Some(Self::build_sse_config(events, strip_delay)), None)
+                (
+                    resp,
+                    Some(Self::build_sse_config(events, strip_delay)),
+                    None,
+                )
             } else {
                 // Determine if we should use file-based body storage
                 let use_file = Self::should_use_file_body(
@@ -1493,8 +1493,7 @@ impl MockRecorder {
                     &interaction.response.body,
                     sse_events,
                     self.filter_options.strip_delay,
-                )
-            {
+                ) {
                 let extra_headers = Self::mcp_extra_headers(&interaction.response.headers);
                 let resp = Some(ReturnConfig::Structured {
                     status: None,

@@ -2,7 +2,7 @@
 //!
 //! A [`MockDefinition`](super::MockDefinition) carrying a
 //! [`StreamingResponse`] drives a long-lived connection instead of
-//! producing a buffered [`DynamicResponse`](super::DynamicResponse) —
+//! producing a buffered [`DynamicResponse`] —
 //! the serve layer branches on it before response generation.
 
 use std::fmt;

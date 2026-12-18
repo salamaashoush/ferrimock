@@ -260,11 +260,7 @@ pub fn is_breaking_status_change(left: u16, right: u16) -> bool {
 }
 
 /// Parse two HAR JSON strings and compute their semantic [`DiffReport`].
-pub fn diff_har_strs(
-    left_har: &str,
-    right_har: &str,
-    options: &DiffOptions,
-) -> Result<DiffReport> {
+pub fn diff_har_strs(left_har: &str, right_har: &str, options: &DiffOptions) -> Result<DiffReport> {
     let left = parse_har(left_har)?;
     let right = parse_har(right_har)?;
     diff_hars(&left, &right, options)
@@ -404,7 +400,10 @@ fn endpoint_key_from_har_entry(entry: &v1_2::Entries) -> EndpointKey {
         (Some(authority), parsed.path().to_string())
     } else {
         let without_fragment = raw_url.split('#').next().unwrap_or(raw_url);
-        let without_query = without_fragment.split('?').next().unwrap_or(without_fragment);
+        let without_query = without_fragment
+            .split('?')
+            .next()
+            .unwrap_or(without_fragment);
         (None, without_query.to_string())
     };
 
@@ -510,15 +509,14 @@ fn endpoint_key_from_mock(mock: &MockConfig) -> Option<EndpointKey> {
         (Some(authority), parsed.path().to_string())
     } else {
         let without_fragment = stripped.split('#').next().unwrap_or(stripped);
-        let without_query = without_fragment.split('?').next().unwrap_or(without_fragment);
+        let without_query = without_fragment
+            .split('?')
+            .next()
+            .unwrap_or(without_fragment);
         (None, without_query.to_string())
     };
 
-    let host = mc
-        .host
-        .as_deref()
-        .map(extract_config_host)
-        .or(parsed_host);
+    let host = mc.host.as_deref().map(extract_config_host).or(parsed_host);
 
     Some(EndpointKey::new(method, host, path))
 }
@@ -1194,8 +1192,16 @@ fn is_timestamp_field_name(field_name: &str) -> bool {
     if field_name.is_empty() {
         return false;
     }
-    semantic::contains_any_field_pattern(field_name, &["timestamp", "created_at", "updated_at", "expires_at", "issued_at"])
-        || semantic::matches_any_field_name(field_name, &["iat", "exp", "nbf", "ts"])
+    semantic::contains_any_field_pattern(
+        field_name,
+        &[
+            "timestamp",
+            "created_at",
+            "updated_at",
+            "expires_at",
+            "issued_at",
+        ],
+    ) || semantic::matches_any_field_name(field_name, &["iat", "exp", "nbf", "ts"])
 }
 
 fn looks_like_jwt(s: &str) -> bool {
@@ -1431,7 +1437,10 @@ mod tests {
                 "plan": "pro",
                 "price": 29.0
             }"#,
-            &[("date", "Mon, 01 Jan 2025 00:00:00 GMT"), ("x-request-id", "aaa")],
+            &[
+                ("date", "Mon, 01 Jan 2025 00:00:00 GMT"),
+                ("x-request-id", "aaa")
+            ],
             20.0,
         )]));
 
@@ -1443,13 +1452,16 @@ mod tests {
                 "id": 2002,
                 "uuid": "6ba7b810-9dad-11d1-80b4-00c04fd430c8",
                 "created_at": "2026-06-15T14:30:00Z",
-                "token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIyIn0.sig_beta",
+                "token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJiZXRhIn0.sig_beta",
                 "request_id": "req_111222333",
                 "user_id": "987654321098",
                 "plan": "pro",
                 "price": 29.0
             }"#,
-            &[("date", "Tue, 15 Jun 2026 00:00:00 GMT"), ("x-request-id", "bbb")],
+            &[
+                ("date", "Tue, 15 Jun 2026 00:00:00 GMT"),
+                ("x-request-id", "bbb")
+            ],
             22.0,
         )]));
 
@@ -1479,7 +1491,7 @@ mod tests {
                 "id": 3003,
                 "uuid": null,
                 "created_at": "2026-06-15T14:30:00Z",
-                "token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIzIn0.sig_gamma",
+                "token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJnYW1tYSJ9.sig_gamma",
                 "request_id": "req_555666777",
                 "user_id": "555555555555",
                 "plan": "enterprise",
@@ -1498,7 +1510,11 @@ mod tests {
         assert_eq!(diff.schema_changes[0].pointer, "/uuid");
         assert!(diff.schema_changes[0].breaking);
         // Only non-volatile business fields `plan` and `price` appear in value_diffs
-        let diff_ptrs: Vec<&str> = diff.value_diffs.iter().map(|v| v.pointer.as_str()).collect();
+        let diff_ptrs: Vec<&str> = diff
+            .value_diffs
+            .iter()
+            .map(|v| v.pointer.as_str())
+            .collect();
         assert_eq!(diff_ptrs, vec!["/plan", "/price"]);
     }
 
@@ -1568,7 +1584,10 @@ mocks:
         assert!(cross.added.is_empty());
         assert!(cross.removed.is_empty());
         assert_eq!(cross.breaking_count, 1);
-        assert_eq!(cross.changed[0].endpoint.host.as_deref(), Some("api.example.com"));
+        assert_eq!(
+            cross.changed[0].endpoint.host.as_deref(),
+            Some("api.example.com")
+        );
         assert_eq!(cross.changed[0].schema_changes[0].pointer, "/email");
     }
 

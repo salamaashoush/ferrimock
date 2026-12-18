@@ -874,7 +874,7 @@ impl MockRegistry {
         self.load_collection(collection, path).await
     }
 
-    /// Load an already-parsed [`MockCollectionConfig`] associated with `path`.
+    /// Load an already-parsed [`MockCollectionConfig`](crate::config::MockCollectionConfig) associated with `path`.
     ///
     /// Avoids double-parsing when a caller needs to inspect the unlowered
     /// collection configuration before registering it into this registry.
@@ -1582,9 +1582,10 @@ impl MockRegistry {
     pub(crate) fn disable_if_exhausted(&self, id: &str, counter: &Arc<AtomicU32>) {
         let mut disabled = false;
         if let Some(mut entry) = self.mocks.get_mut(id)
-            && self.remaining_uses.get(id).is_some_and(|r| {
-                Arc::ptr_eq(r.value(), counter) && r.load(Ordering::Acquire) == 0
-            })
+            && self
+                .remaining_uses
+                .get(id)
+                .is_some_and(|r| Arc::ptr_eq(r.value(), counter) && r.load(Ordering::Acquire) == 0)
             && entry.value().enabled
         {
             let mut mock = (**entry.value()).clone();
@@ -1709,19 +1710,11 @@ impl MockRegistry {
         let global = self.global_chaos.load();
         if let Some(ref profile) = *global {
             let seq = self.next_chaos_seq(&mock.id);
-            return Some(super::chaos::evaluate_chaos(
-                profile,
-                mock.id.as_str(),
-                seq,
-            ));
+            return Some(super::chaos::evaluate_chaos(profile, mock.id.as_str(), seq));
         }
         let profile = mock.chaos.as_ref()?;
         let seq = self.next_chaos_seq(&mock.id);
-        Some(super::chaos::evaluate_chaos(
-            profile,
-            mock.id.as_str(),
-            seq,
-        ))
+        Some(super::chaos::evaluate_chaos(profile, mock.id.as_str(), seq))
     }
 
     // ===== Recording Methods =====
@@ -1944,7 +1937,7 @@ impl MockRegistry {
 
     /// Reset every match count — call between tests.
     ///
-    /// Zeroes shared counters in-place so live [`RoutingSnapshot`] entries stay
+    /// Zeroes shared counters in-place so live `RoutingSnapshot` entries stay
     /// synchronized without requiring a snapshot rebuild.
     pub fn reset_match_counts(&self) {
         for entry in self.match_counts.iter() {

@@ -59,12 +59,12 @@ impl TestServer {
         };
 
         let fallback_matcher = matcher.clone();
-        let app = create_mock_router()
-            .with_state(api_state)
-            .fallback(any(move |req: axum::extract::Request| {
+        let app = create_mock_router().with_state(api_state).fallback(any(
+            move |req: axum::extract::Request| {
                 let m = fallback_matcher.clone();
                 async move { ferrimock::services::serve::handle_request(&m, req).await }
-            }));
+            },
+        ));
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
@@ -235,8 +235,14 @@ mocks:
         }
     }
 
-    assert_eq!(limited_hits, 5, "EXACTLY 5 concurrent requests must hit limited-5");
-    assert_eq!(fallback_hits, 27, "Remaining 27 requests must fall through to fallback");
+    assert_eq!(
+        limited_hits, 5,
+        "EXACTLY 5 concurrent requests must hit limited-5"
+    );
+    assert_eq!(
+        fallback_hits, 27,
+        "Remaining 27 requests must fall through to fallback"
+    );
     assert_eq!(server.registry.match_count("limited-5"), 5);
     assert_eq!(server.registry.remaining_uses("limited-5"), Some(0));
     assert!(
@@ -469,11 +475,23 @@ mocks:
         )
     });
 
-    assert!(saw_tcp_reset, "expected at least one tcp_reset fault in 60 hits");
+    assert!(
+        saw_tcp_reset,
+        "expected at least one tcp_reset fault in 60 hits"
+    );
     assert!(saw_status, "expected at least one status fault in 60 hits");
-    assert!(saw_truncate, "expected at least one truncate_body fault in 60 hits");
-    assert!(saw_corrupt, "expected at least one corrupt_body fault in 60 hits");
-    assert!(saw_normal, "expected at least one clean response in 60 hits");
+    assert!(
+        saw_truncate,
+        "expected at least one truncate_body fault in 60 hits"
+    );
+    assert!(
+        saw_corrupt,
+        "expected at least one corrupt_body fault in 60 hits"
+    );
+    assert!(
+        saw_normal,
+        "expected at least one clean response in 60 hits"
+    );
 }
 
 #[tokio::test]
@@ -549,8 +567,14 @@ mocks:
 "#;
     let server = TestServer::start_yaml(yaml).await;
     let client = http_client();
-    let res = client.get(format!("{}/reset", server.base_url)).send().await;
-    assert!(res.is_err(), "tcp_reset must cause a transport error in reqwest");
+    let res = client
+        .get(format!("{}/reset", server.base_url))
+        .send()
+        .await;
+    assert!(
+        res.is_err(),
+        "tcp_reset must cause a transport error in reqwest"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -656,7 +680,7 @@ mocks:
     let body = resp.bytes().await.unwrap();
     assert!(
         serde_json::from_slice::<serde_json::Value>(&body).is_err(),
-        "corrupt_body invalid_json must produce unparseable JSON, got: {:?}",
+        "corrupt_body invalid_json must produce unparsable JSON, got: {:?}",
         String::from_utf8_lossy(&body)
     );
 
@@ -716,7 +740,10 @@ mocks:
     let body = resp.text().await.unwrap();
     let elapsed = started.elapsed();
 
-    assert_eq!(body, payload, "throttled body must arrive completely intact");
+    assert_eq!(
+        body, payload,
+        "throttled body must arrive completely intact"
+    );
     assert!(
         elapsed >= Duration::from_millis(220),
         "expected throttled transfer >= 220ms for 1200B @ 4000B/s, took {elapsed:?}"
@@ -806,8 +833,14 @@ mocks:
         text.contains("event: error") && text.contains("chaos_sse_abort"),
         "expected injected error event in {text:?}"
     );
-    assert!(!text.contains("evt-3"), "evt-3 must not be emitted: {text:?}");
-    assert!(!text.contains("evt-4"), "evt-4 must not be emitted: {text:?}");
+    assert!(
+        !text.contains("evt-3"),
+        "evt-3 must not be emitted: {text:?}"
+    );
+    assert!(
+        !text.contains("evt-4"),
+        "evt-4 must not be emitted: {text:?}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -859,9 +892,7 @@ mocks:
         .unwrap();
     assert_eq!(r1.status(), 503);
     assert_eq!(
-        r1.headers()
-            .get(CHAOS_HEADER)
-            .and_then(|v| v.to_str().ok()),
+        r1.headers().get(CHAOS_HEADER).and_then(|v| v.to_str().ok()),
         Some("status;seq=0")
     );
     assert_eq!(r1.text().await.unwrap(), "injected-503");
@@ -872,9 +903,7 @@ mocks:
         .await
         .unwrap();
     assert_eq!(
-        r2.headers()
-            .get(CHAOS_HEADER)
-            .and_then(|v| v.to_str().ok()),
+        r2.headers().get(CHAOS_HEADER).and_then(|v| v.to_str().ok()),
         Some("status;seq=1")
     );
 
@@ -893,9 +922,7 @@ mocks:
         .unwrap();
     assert_eq!(r3.status(), 503);
     assert_eq!(
-        r3.headers()
-            .get(CHAOS_HEADER)
-            .and_then(|v| v.to_str().ok()),
+        r3.headers().get(CHAOS_HEADER).and_then(|v| v.to_str().ok()),
         Some("status;seq=0")
     );
 
@@ -918,7 +945,10 @@ mocks:
 
     // 5. GET & DELETE /__ferrimock/contract/violations are live (verify::router() merged!).
     let violations_resp = client
-        .get(format!("{}/__ferrimock/contract/violations", server.base_url))
+        .get(format!(
+            "{}/__ferrimock/contract/violations",
+            server.base_url
+        ))
         .send()
         .await
         .unwrap();
@@ -928,7 +958,10 @@ mocks:
     assert_eq!(v_json["violations"], serde_json::json!([]));
 
     let clear_v_resp = client
-        .delete(format!("{}/__ferrimock/contract/violations", server.base_url))
+        .delete(format!(
+            "{}/__ferrimock/contract/violations",
+            server.base_url
+        ))
         .send()
         .await
         .unwrap();

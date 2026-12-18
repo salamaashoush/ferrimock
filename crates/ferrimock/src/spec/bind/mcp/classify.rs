@@ -164,14 +164,12 @@ fn output_entity_hint(schema: &JsonValue, graph: &EntityGraph) -> Option<OutputH
                 });
             }
         }
-        if let Some(entity) = match_schema_to_entity(p_res, p_ref, graph)
-            .or_else(|| {
-                p_obj
-                    .contains_key("properties")
-                    .then(|| find_entity_by_noun(prop_name, graph))
-                    .flatten()
-            })
-        {
+        if let Some(entity) = match_schema_to_entity(p_res, p_ref, graph).or_else(|| {
+            p_obj
+                .contains_key("properties")
+                .then(|| find_entity_by_noun(prop_name, graph))
+                .flatten()
+        }) {
             return Some(OutputHint {
                 entity,
                 is_list: false,
@@ -234,7 +232,10 @@ fn detect_key_arg(tool: &McpToolDef, entity: &str, graph: &EntityGraph) -> LeanS
     }
 
     // 4. Any `*_id` property
-    if let Some(id_key) = props.keys().find(|k| k.ends_with("_id") || k.ends_with("Id")) {
+    if let Some(id_key) = props
+        .keys()
+        .find(|k| k.ends_with("_id") || k.ends_with("Id"))
+    {
         return LeanString::from(id_key.as_str());
     }
 

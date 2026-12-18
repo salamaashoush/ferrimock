@@ -216,11 +216,11 @@ fn export_vitest(items: &[(&CheckFinding, &Counterexample)], base_url: Option<&s
             match finding.category {
                 CheckCategory::Contract | CheckCategory::Mcp | CheckCategory::Ai => {
                     let _ = writeln!(out, "    expect(res{step_idx}.ok).toBe(true);");
-                    let _ = writeln!(out, "    const body{step_idx} = await res{step_idx}.text();");
                     let _ = writeln!(
                         out,
-                        "    expect(body{step_idx}.length).toBeGreaterThan(0);"
+                        "    const body{step_idx} = await res{step_idx}.text();"
                     );
+                    let _ = writeln!(out, "    expect(body{step_idx}.length).toBeGreaterThan(0);");
                 }
                 CheckCategory::Routing => {
                     let _ = writeln!(
@@ -335,7 +335,10 @@ fn export_rust(items: &[(&CheckFinding, &Counterexample)], _base_url: Option<&st
                 "    let mut req_{step_idx} = MockRequest::new(&method_{step_idx}, {path:?}, {query_expr}, &headers_{step_idx}, {body_expr});"
             );
             if let Some(ref host) = step.request.host {
-                let _ = writeln!(out, "    req_{step_idx} = req_{step_idx}.with_host({host:?});");
+                let _ = writeln!(
+                    out,
+                    "    req_{step_idx} = req_{step_idx}.with_host({host:?});"
+                );
             }
             if let Some(scheme) = step.request.scheme() {
                 let _ = writeln!(

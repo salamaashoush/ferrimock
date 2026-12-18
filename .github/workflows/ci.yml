@@ -108,11 +108,39 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo doc --workspace --all-features --no-deps
 
+  pins:
+    name: Version pins
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: ./scripts/release.sh --verify-pins
+
+  docs-site:
+    name: Docs site build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.3.14"
+      - name: Install site dependencies
+        working-directory: site
+        run: bun install --frozen-lockfile
+      - name: Build documentation site
+        working-directory: site
+        run: bun run build
+
   # Gate job: all cheap checks must pass
   basics:
     name: Basics gate
     runs-on: ubuntu-latest
-    needs: [fmt, typos, clippy, doc, doctor]
+    needs: [fmt, typos, clippy, doc, doctor, pins, docs-site]
     if: always()
     steps:
       - name: Verify all checks passed
@@ -121,7 +149,9 @@ jobs:
                 "${{ needs.typos.result }}" != "success" ||
                 "${{ needs.clippy.result }}" != "success" ||
                 "${{ needs.doc.result }}" != "success" ||
-                "${{ needs.doctor.result }}" != "success" ]]; then
+                "${{ needs.doctor.result }}" != "success" ||
+                "${{ needs.pins.result }}" != "success" ||
+                "${{ needs.docs-site.result }}" != "success" ]]; then
             echo "One or more basic checks failed"
             exit 1
           fi
@@ -183,7 +213,7 @@ jobs:
       - name: Build JS packages
         run: bun run build
       - name: Run JS tests
-        run: bun test ./packages/core/test/ ./crates/ferrimock-napi/test/
+        run: bun test ./packages/core/test/ ./packages/core/tests/ ./packages/playwright/test/ ./crates/ferrimock-napi/test/
 
   # ---------------------------------------------------------------------------
   # Feature flag verification
@@ -367,6 +397,7 @@ jobs:
     name: CI conclusion
     if: always()
     needs:
+      - basics
       - test-rust
       - test-napi
       - features

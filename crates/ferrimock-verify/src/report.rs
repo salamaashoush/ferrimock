@@ -222,7 +222,10 @@ impl CheckReport {
                 .as_deref()
                 .unwrap_or("ferrimock-registry.yaml");
 
-            let mut msg_text = format!("[{}] {}: {}", finding.code, finding.subject, finding.message);
+            let mut msg_text = format!(
+                "[{}] {}: {}",
+                finding.code, finding.subject, finding.message
+            );
             if let Some(ref cx) = finding.counterexample {
                 let _ = write!(msg_text, " | Witness: {}", cx.summary);
             }

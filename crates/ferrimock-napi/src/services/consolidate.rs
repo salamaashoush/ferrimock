@@ -41,8 +41,9 @@ fn parse_inline_profile(
             serde_json::Value::String(s) => DeclarativeProfile::from_str_auto(&s)
                 .map_err(|e| Error::from_reason(e.to_string()))?,
             other => {
-                let p: DeclarativeProfile = serde_json::from_value(other)
-                    .map_err(|e| Error::from_reason(format!("Invalid consolidation profile: {e}")))?;
+                let p: DeclarativeProfile = serde_json::from_value(other).map_err(|e| {
+                    Error::from_reason(format!("Invalid consolidation profile: {e}"))
+                })?;
                 p.validate()
                     .map_err(|e| Error::from_reason(e.to_string()))?;
                 p

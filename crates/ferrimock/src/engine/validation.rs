@@ -596,7 +596,9 @@ impl MockValidator {
                                 error_type: ErrorType::TemplateError,
                                 message: format!("Invalid response.mcp template: {e}"),
                                 snippet: None,
-                                suggestion: Some("Check Tera template syntax in response.mcp".to_string()),
+                                suggestion: Some(
+                                    "Check Tera template syntax in response.mcp".to_string(),
+                                ),
                                 line_number: None,
                             });
                         }
@@ -714,7 +716,9 @@ impl MockValidator {
                             serve.protocol()
                         ),
                         snippet: None,
-                        suggestion: Some("Use serve: graphql, serve: rest, or serve: mcp".to_string()),
+                        suggestion: Some(
+                            "Use serve: graphql, serve: rest, or serve: mcp".to_string(),
+                        ),
                         line_number: None,
                     });
                 }
@@ -1274,33 +1278,22 @@ impl MockValidator {
                             _ => true,
                         }
                 }
-                (
-                    HostMatcher::Exact(exact),
-                    HostMatcher::ExactOrigin { authority, .. },
-                )
-                | (
-                    HostMatcher::ExactOrigin { authority, .. },
-                    HostMatcher::Exact(exact),
-                ) => exact.as_str() == crate::types::normalize_host(authority.as_str()).as_ref(),
+                (HostMatcher::Exact(exact), HostMatcher::ExactOrigin { authority, .. })
+                | (HostMatcher::ExactOrigin { authority, .. }, HostMatcher::Exact(exact)) => {
+                    exact.as_str() == crate::types::normalize_host(authority.as_str()).as_ref()
+                }
                 (HostMatcher::Wildcard { suffix }, HostMatcher::Exact(exact))
                 | (HostMatcher::Exact(exact), HostMatcher::Wildcard { suffix }) => {
                     exact.len() > suffix.len() && exact.ends_with(suffix.as_str())
                 }
-                (
-                    HostMatcher::Wildcard { suffix },
-                    HostMatcher::ExactOrigin { authority, .. },
-                )
-                | (
-                    HostMatcher::ExactOrigin { authority, .. },
-                    HostMatcher::Wildcard { suffix },
-                ) => {
+                (HostMatcher::Wildcard { suffix }, HostMatcher::ExactOrigin { authority, .. })
+                | (HostMatcher::ExactOrigin { authority, .. }, HostMatcher::Wildcard { suffix }) => {
                     let norm = crate::types::normalize_host(authority.as_str());
                     norm.len() > suffix.len() && norm.ends_with(suffix.as_str())
                 }
-                (
-                    HostMatcher::Wildcard { suffix: s1 },
-                    HostMatcher::Wildcard { suffix: s2 },
-                ) => s1.ends_with(s2.as_str()) || s2.ends_with(s1.as_str()),
+                (HostMatcher::Wildcard { suffix: s1 }, HostMatcher::Wildcard { suffix: s2 }) => {
+                    s1.ends_with(s2.as_str()) || s2.ends_with(s1.as_str())
+                }
                 (HostMatcher::Exact(exact), HostMatcher::Regex(re))
                 | (HostMatcher::Regex(re), HostMatcher::Exact(exact)) => {
                     re.is_match(exact.as_str())
@@ -1465,8 +1458,12 @@ impl MockValidator {
             return false;
         }
         if let (Some(t1), Some(t2)) = (
-            m1.tool.as_ref().and_then(crate::types::McpPattern::as_exact),
-            m2.tool.as_ref().and_then(crate::types::McpPattern::as_exact),
+            m1.tool
+                .as_ref()
+                .and_then(crate::types::McpPattern::as_exact),
+            m2.tool
+                .as_ref()
+                .and_then(crate::types::McpPattern::as_exact),
         ) && t1 != t2
         {
             return true;

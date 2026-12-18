@@ -70,10 +70,9 @@ pub fn discriminate_by_request_body(
             continue;
         }
         if let Ok(first_json) = serde_json::from_str::<JsonValue>(first)
-            && bodies
-                .iter()
-                .skip(1)
-                .all(|body| serde_json::from_str::<JsonValue>(body).ok().as_ref() == Some(&first_json))
+            && bodies.iter().skip(1).all(|body| {
+                serde_json::from_str::<JsonValue>(body).ok().as_ref() == Some(&first_json)
+            })
         {
             continue;
         }

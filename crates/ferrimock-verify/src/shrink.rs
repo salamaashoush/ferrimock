@@ -76,7 +76,10 @@ pub fn is_dependency_valid(steps: &[SymbolicStep]) -> bool {
 
 /// Internal validity check scoped to variables actually produced somewhere in the
 /// original sequence (allowing pre-bound/external variables if any existed).
-fn is_dependency_valid_within(steps: &[SymbolicStep], produced_anywhere: &FxHashSet<String>) -> bool {
+fn is_dependency_valid_within(
+    steps: &[SymbolicStep],
+    produced_anywhere: &FxHashSet<String>,
+) -> bool {
     let mut available: FxHashSet<&str> = FxHashSet::default();
     for step in steps {
         for var in &step.consumes {
@@ -282,10 +285,8 @@ where
                 .iter()
                 .filter_map(|&idx| current.get(idx).cloned())
                 .collect();
-            let candidate: Vec<SymbolicStep> = candidate_indexed
-                .iter()
-                .map(|(_, s)| s.clone())
-                .collect();
+            let candidate: Vec<SymbolicStep> =
+                candidate_indexed.iter().map(|(_, s)| s.clone()).collect();
             if !is_dependency_valid_within(&candidate, &produced_anywhere) {
                 continue;
             }
@@ -324,10 +325,8 @@ where
             if candidate_indexed.is_empty() || candidate_indexed.len() >= current.len() {
                 continue;
             }
-            let candidate: Vec<SymbolicStep> = candidate_indexed
-                .iter()
-                .map(|(_, s)| s.clone())
-                .collect();
+            let candidate: Vec<SymbolicStep> =
+                candidate_indexed.iter().map(|(_, s)| s.clone()).collect();
             if !is_dependency_valid_within(&candidate, &produced_anywhere) {
                 continue;
             }
@@ -690,8 +689,7 @@ async fn shrink_string_at<F, Fut>(
                 cand_chars.extend(chars.iter().take(start).copied());
                 cand_chars.extend(chars.iter().skip(end).copied());
                 let cand_str: String = cand_chars.iter().copied().collect();
-                if try_replace_at(root, path, JsonValue::String(cand_str), budget, reproduces)
-                    .await
+                if try_replace_at(root, path, JsonValue::String(cand_str), budget, reproduces).await
                 {
                     chars = cand_chars;
                     shrank_middle = true;

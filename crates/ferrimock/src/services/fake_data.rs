@@ -285,15 +285,33 @@ pub fn all_generators() -> Vec<GeneratorInfo> {
 fn scalar_and_composite_generators() -> Vec<GeneratorInfo> {
     vec![
         // Identity
-        generator_info("name", "identity", "Full name (first + last)", "John Smith", ""),
+        generator_info(
+            "name",
+            "identity",
+            "Full name (first + last)",
+            "John Smith",
+            "",
+        ),
         generator_info("first_name", "identity", "First name only", "John", ""),
         generator_info("last_name", "identity", "Last name only", "Smith", ""),
         generator_info("username", "identity", "Username", "john_smith42", ""),
         generator_info("password", "identity", "Random password", "xK9#mP2$vL", ""),
         generator_info("title", "identity", "Title (Mr., Mrs., Dr.)", "Mr.", ""),
-        generator_info("suffix", "identity", "Name suffix (Jr., Sr., III)", "Jr.", ""),
+        generator_info(
+            "suffix",
+            "identity",
+            "Name suffix (Jr., Sr., III)",
+            "Jr.",
+            "",
+        ),
         // Contact
-        generator_info("email", "contact", "Email address", "john.smith@example.com", ""),
+        generator_info(
+            "email",
+            "contact",
+            "Email address",
+            "john.smith@example.com",
+            "",
+        ),
         generator_info(
             "free_email",
             "contact",
@@ -302,9 +320,21 @@ fn scalar_and_composite_generators() -> Vec<GeneratorInfo> {
             "",
         ),
         generator_info("phone", "contact", "Phone number", "(555) 123-4567", ""),
-        generator_info("cell_phone", "contact", "Cell phone number", "(555) 987-6543", ""),
+        generator_info(
+            "cell_phone",
+            "contact",
+            "Cell phone number",
+            "(555) 987-6543",
+            "",
+        ),
         // Company
-        generator_info("company", "company", "Company name", "TechCorp Industries", ""),
+        generator_info(
+            "company",
+            "company",
+            "Company name",
+            "TechCorp Industries",
+            "",
+        ),
         generator_info("company_suffix", "company", "Company suffix", "Inc.", ""),
         generator_info(
             "job_title",
@@ -315,10 +345,22 @@ fn scalar_and_composite_generators() -> Vec<GeneratorInfo> {
         ),
         generator_info("industry", "company", "Industry name", "Technology", ""),
         generator_info("job_field", "company", "Job field", "Engineering", ""),
-        generator_info("job_position", "company", "Job position level", "Manager", ""),
+        generator_info(
+            "job_position",
+            "company",
+            "Job position level",
+            "Manager",
+            "",
+        ),
         generator_info("job_seniority", "company", "Seniority level", "Senior", ""),
         // Internet
-        generator_info("url", "internet", "Full URL", "https://example.com/page", ""),
+        generator_info(
+            "url",
+            "internet",
+            "Full URL",
+            "https://example.com/page",
+            "",
+        ),
         generator_info("domain", "internet", "Domain name", "example.com", ""),
         generator_info("ipv4", "internet", "IPv4 address", "192.168.1.1", ""),
         generator_info(
@@ -328,8 +370,20 @@ fn scalar_and_composite_generators() -> Vec<GeneratorInfo> {
             "2001:0db8:85a3::8a2e:0370:7334",
             "",
         ),
-        generator_info("mac_address", "internet", "MAC address", "00:1A:2B:3C:4D:5E", ""),
-        generator_info("user_agent", "internet", "Browser user agent", "Mozilla/5.0...", ""),
+        generator_info(
+            "mac_address",
+            "internet",
+            "MAC address",
+            "00:1A:2B:3C:4D:5E",
+            "",
+        ),
+        generator_info(
+            "user_agent",
+            "internet",
+            "Browser user agent",
+            "Mozilla/5.0...",
+            "",
+        ),
         generator_info("color", "internet", "Hex color code", "#FF5722", ""),
         // Finance
         generator_info(
@@ -354,11 +408,29 @@ fn scalar_and_composite_generators() -> Vec<GeneratorInfo> {
         ),
         generator_info("time", "datetime", "Time only", "10:30:45", ""),
         generator_info("iso_date", "datetime", "ISO date only", "2024-01-15", ""),
-        generator_info("unix_timestamp", "datetime", "Unix timestamp", "1705318245", ""),
-        generator_info("relative_time", "datetime", "Relative time string", "2 hours ago", ""),
+        generator_info(
+            "unix_timestamp",
+            "datetime",
+            "Unix timestamp",
+            "1705318245",
+            "",
+        ),
+        generator_info(
+            "relative_time",
+            "datetime",
+            "Relative time string",
+            "2 hours ago",
+            "",
+        ),
         // Location
         generator_info("street", "location", "Street name", "Main Street", ""),
-        generator_info("street_address", "location", "Full street address", "123 Main St", ""),
+        generator_info(
+            "street_address",
+            "location",
+            "Full street address",
+            "123 Main St",
+            "",
+        ),
         generator_info("city", "location", "City name", "New York", ""),
         generator_info("state", "location", "State name", "California", ""),
         generator_info("state_abbr", "location", "State abbreviation", "CA", ""),
@@ -366,10 +438,22 @@ fn scalar_and_composite_generators() -> Vec<GeneratorInfo> {
         generator_info("country", "location", "Country name", "United States", ""),
         generator_info("country_code", "location", "Country code", "US", ""),
         generator_info("latitude", "location", "Geographic latitude", "40.7128", ""),
-        generator_info("longitude", "location", "Geographic longitude", "-74.0060", ""),
+        generator_info(
+            "longitude",
+            "location",
+            "Geographic longitude",
+            "-74.0060",
+            "",
+        ),
         // Text
         generator_info("word", "text", "Single word", "lorem", ""),
-        generator_info("words", "text", "Multiple words", "lorem ipsum dolor", "-w/--words"),
+        generator_info(
+            "words",
+            "text",
+            "Multiple words",
+            "lorem ipsum dolor",
+            "-w/--words",
+        ),
         generator_info(
             "sentence",
             "text",
@@ -414,7 +498,13 @@ fn scalar_and_composite_generators() -> Vec<GeneratorInfo> {
             "1234567890123",
             "",
         ),
-        generator_info("short_hash", "identifiers", "Short hash (git-style)", "a1b2c3d", ""),
+        generator_info(
+            "short_hash",
+            "identifiers",
+            "Short hash (git-style)",
+            "a1b2c3d",
+            "",
+        ),
         generator_info(
             "sha256",
             "identifiers",
@@ -422,21 +512,27 @@ fn scalar_and_composite_generators() -> Vec<GeneratorInfo> {
             "3f78c4d0f5e6a7b8...",
             "",
         ),
+        generator_info("md5", "identifiers", "MD5 hash", "d41d8cd98f00b204...", ""),
         generator_info(
-            "md5",
+            "base64",
             "identifiers",
-            "MD5 hash",
-            "d41d8cd98f00b204...",
+            "Base64 string",
+            "SGVsbG8gV29ybGQ=",
             "",
         ),
-        generator_info("base64", "identifiers", "Base64 string", "SGVsbG8gV29ybGQ=", ""),
         generator_info("jwt", "identifiers", "JWT-like token", "eyJhbGciOi...", ""),
         generator_info("isbn", "identifiers", "ISBN-10", "0-123-45678-9", ""),
         generator_info("isbn13", "identifiers", "ISBN-13", "978-0-123-45678-6", ""),
         generator_info("etag", "identifiers", "HTTP ETag", "\"abc123def456\"", ""),
         // Web
         generator_info("boolean", "web", "Random boolean", "true", ""),
-        generator_info("filename", "web", "Filename with extension", "document.pdf", ""),
+        generator_info(
+            "filename",
+            "web",
+            "Filename with extension",
+            "document.pdf",
+            "",
+        ),
         generator_info(
             "file_size",
             "web",
@@ -667,7 +763,11 @@ mod tests {
     #[test]
     fn every_non_media_catalogue_entry_generates_a_value() {
         let all = list_generators(None, None);
-        assert!(all.len() >= 70, "expected full catalogue, got {}", all.len());
+        assert!(
+            all.len() >= 70,
+            "expected full catalogue, got {}",
+            all.len()
+        );
 
         for entry in &all {
             if matches!(entry.category.as_str(), "image" | "pdf") {
@@ -697,10 +797,7 @@ mod tests {
         }
 
         let pdfs = list_generators(Some("pdf"), None);
-        assert_eq!(
-            pdfs.len(),
-            crate::fake_data::document::PdfPreset::ALL.len()
-        );
+        assert_eq!(pdfs.len(), crate::fake_data::document::PdfPreset::ALL.len());
         for preset in crate::fake_data::document::PdfPreset::ALL {
             assert!(
                 pdfs.iter().any(|g| g.name == preset.name()),

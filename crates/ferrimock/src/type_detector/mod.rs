@@ -562,7 +562,12 @@ impl Default for TypeDetector {
 mod tests;
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::float_cmp)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::float_cmp
+)]
 mod sampling_tests {
     use super::*;
     use serde_json::json;
@@ -597,7 +602,13 @@ mod sampling_tests {
         // 5,000 entries where 4,800 are null/"N/A" and 200 are real emails:
         // null/empty filtering must run before strided sampling so real values survive.
         let mut sparse: Vec<JsonValue> = (0..4_800)
-            .map(|i| if i % 2 == 0 { JsonValue::Null } else { json!("N/A") })
+            .map(|i| {
+                if i % 2 == 0 {
+                    JsonValue::Null
+                } else {
+                    json!("N/A")
+                }
+            })
             .collect();
         sparse.extend((0..200).map(|i| json!(format!("sparse{i}@company.io"))));
         let sparse_refs: Vec<&JsonValue> = sparse.iter().collect();
@@ -610,6 +621,9 @@ mod sampling_tests {
         // Verify strided_sample length and determinism directly.
         let sampled = strided_sample(&email_refs, MAX_TYPE_DETECT_SAMPLES);
         assert_eq!(sampled.len(), MAX_TYPE_DETECT_SAMPLES);
-        assert_eq!(sampled, strided_sample(&email_refs, MAX_TYPE_DETECT_SAMPLES));
+        assert_eq!(
+            sampled,
+            strided_sample(&email_refs, MAX_TYPE_DETECT_SAMPLES)
+        );
     }
 }

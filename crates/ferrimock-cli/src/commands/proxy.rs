@@ -176,7 +176,8 @@ async fn start_recording_if_configured(
     if let Some(cassette) = &options.cassette
         && matches!(vcr, VcrMode::RecordNew | VcrMode::RecordAll)
     {
-        let (dir, session_name, format) = resolve_cassette_target(cassette, &options.record_format)?;
+        let (dir, session_name, format) =
+            resolve_cassette_target(cassette, &options.record_format)?;
         let session = proxy
             .state()
             .start_recording(&dir, session_name, format)
@@ -340,11 +341,7 @@ fn build_tls(options: &ProxyOptions) -> Result<Option<TlsConfig>> {
     }
 }
 
-fn report(
-    proxy: &ferrimock::proxy::ProxyHandle,
-    options: &ProxyOptions,
-    ca_dir: Option<&Path>,
-) {
+fn report(proxy: &ferrimock::proxy::ProxyHandle, options: &ProxyOptions, ca_dir: Option<&Path>) {
     crate::say!();
     crate::say!("{}", ui::header("ferrimock proxy"));
     crate::say!("{}", ui::kv("listening", &ui::code(&proxy.url())));
@@ -354,7 +351,10 @@ fn report(
             "{}",
             ui::kv(
                 "mode",
-                &format!("forward proxy (mitm: {})", proxy.state().config.forward.mitm)
+                &format!(
+                    "forward proxy (mitm: {})",
+                    proxy.state().config.forward.mitm
+                )
             )
         );
         if let Some(dir) = ca_dir
@@ -369,10 +369,7 @@ fn report(
     }
 
     if proxy.state().config.vcr != VcrMode::Passthrough {
-        crate::say!(
-            "{}",
-            ui::kv("vcr", &proxy.state().config.vcr.to_string())
-        );
+        crate::say!("{}", ui::kv("vcr", &proxy.state().config.vcr.to_string()));
     }
 
     // Printed in resolution order, and a host-scoped route says so: two rules
