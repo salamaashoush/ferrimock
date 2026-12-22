@@ -343,6 +343,7 @@ fn lifecycle_rank(field: &str) -> Option<u8> {
 }
 
 /// Whether a field says when something happened to its record.
+#[cfg(feature = "spec")]
 pub(crate) fn is_lifecycle_time(field: &str) -> bool {
     let lowered = field.to_ascii_lowercase();
     let reads_as_time = ["at", "on", "date", "time", "timestamp"]

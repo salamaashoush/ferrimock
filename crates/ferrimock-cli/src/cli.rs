@@ -183,7 +183,8 @@ pub enum Command {
     ///
     /// Editors with a YAML language server complete and check a mock file that
     /// starts with
-    ///   # yaml-language-server: $schema=https://salamaashoush.github.io/ferrimock/mock.schema.json
+    ///
+    ///     # yaml-language-server: $schema=https://salamaashoush.github.io/ferrimock/mock.schema.json
     #[command(verbatim_doc_comment)]
     Schema,
 

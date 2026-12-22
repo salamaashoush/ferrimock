@@ -1,6 +1,6 @@
 //! First-class Model Context Protocol (MCP) protocol kernel.
 //!
-//! Transport-agnostic JSON-RPC 2.0 + MCP `2026-07-28` ([`modern`]) and `2025-11-25` /
+//! Transport-agnostic JSON-RPC 2.0 + MCP `2026-07-28` ([`modern`](crate::mcp::modern)) and `2025-11-25` /
 //! `2025-06-18` / `2025-03-26` protocol primitives, registry-scoped session store, OAuth 2.1 RFC 9728 metadata,
 //! manifest parser, dispatcher, and Streamable HTTP adapter.
 
