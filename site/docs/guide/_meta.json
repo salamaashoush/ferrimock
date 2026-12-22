@@ -23,5 +23,10 @@
     "type": "file",
     "name": "from-msw",
     "label": "Migrating from MSW & WireMock"
+  },
+  {
+    "type": "file",
+    "name": "agents",
+    "label": "Coding Agents"
   }
 ]

@@ -35,7 +35,7 @@ mocks:
       content-type: application/json
     template: |-
       {
-        "id": "{{ captures.id }}",
+        "id": {{ captures.id | json_encode }},
         "name": "{{ fake_name() }}"
       }
 - id: express-multiple-params
@@ -50,8 +50,8 @@ mocks:
       content-type: application/json
     template: |-
       {
-        "user_id": "{{ captures.user_id }}",
-        "file_id": "{{ captures.file_id }}"
+        "user_id": {{ captures.user_id | json_encode }},
+        "file_id": {{ captures.file_id | json_encode }}
       }
 - id: glob-pattern
   match:
@@ -64,7 +64,7 @@ mocks:
       content-type: application/json
     template: |-
       {
-        "path": "{{ path }}",
+        "path": {{ path | json_encode }},
         "matched": "glob"
       }
 - id: regex-pattern
@@ -80,7 +80,7 @@ mocks:
     template: |-
       {
         "api_version": "detected",
-        "path": "{{ path }}"
+        "path": {{ path | json_encode }}
       }
 - id: prefix-explicit
   match:
@@ -492,7 +492,7 @@ mocks:
   match:
     methods:
     - GET
-    url: /api/users/:id
+    url: /api/accounts/:id
     headers:
       authorization: "?"
   response:
@@ -501,7 +501,7 @@ mocks:
       content-type: application/json
     template: |-
       {
-        "id": "{{ captures.id }}",
+        "id": {{ captures.id | json_encode }},
         "name": "{{ fake_name() }}",
         "email": "{{ fake_email() }}",
         "role": "user",
@@ -524,7 +524,7 @@ mocks:
   match:
     methods:
     - GET
-    url: /api/items
+    url: /api/pages
     query:
       limit: \d+
       page: \d+

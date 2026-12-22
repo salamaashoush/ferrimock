@@ -39,18 +39,24 @@ pub enum OutputFormat {
     Json,
     Sarif,
     Junit,
+    /// GitHub Actions annotations, which a pull request shows at their line,
+    /// and the text report after them.
+    Github,
 }
 
 impl OutputFormat {
-    /// Parse a format label (`text`, `json`, `sarif`, `junit`).
+    /// Parse a format label (`text`, `json`, `sarif`, `junit`, `github`).
     pub fn parse(raw: &str) -> Result<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "text" => Ok(Self::Text),
             "json" => Ok(Self::Json),
             "sarif" => Ok(Self::Sarif),
             "junit" => Ok(Self::Junit),
+            "github" => Ok(Self::Github),
             other => {
-                bail!("Unsupported output format '{other}': expected text, json, sarif, or junit")
+                bail!(
+                    "Unsupported output format '{other}': expected text, json, sarif, junit, or github"
+                )
             }
         }
     }
@@ -63,6 +69,7 @@ impl OutputFormat {
             Self::Json => "json",
             Self::Sarif => "sarif",
             Self::Junit => "junit",
+            Self::Github => "github",
         }
     }
 }
@@ -894,7 +901,79 @@ pub fn render_report(report: &CheckReport, format: OutputFormat) -> Result<Strin
             .to_sarif_json()
             .context("Failed to serialize verification report as SARIF 2.1.0"),
         OutputFormat::Junit => Ok(report.to_junit_xml()),
+        OutputFormat::Github => Ok(github_annotations(report)),
     }
+}
+
+/// `::error file=mocks/a.yaml,line=7::...` for every error and warning.
+fn github_annotations(report: &CheckReport) -> String {
+    use std::fmt::Write as _;
+
+    let escape = |text: &str| {
+        text.replace('%', "%25")
+            .replace('\r', "%0D")
+            .replace('\n', "%0A")
+    };
+    let property = |text: &str| escape(text).replace(':', "%3A").replace(',', "%2C");
+    // GitHub shows ten of each kind, so the errors go first.
+    let mut out = String::new();
+    for (severity, command) in [
+        (DiagnosticSeverity::Error, "error"),
+        (DiagnosticSeverity::Warning, "warning"),
+    ] {
+        for found in report.findings.iter().filter(|f| f.severity == severity) {
+            let place = found
+                .location
+                .as_deref()
+                .and_then(|at| place_in_repository(at, &found.subject));
+            let at = place.map_or_else(String::new, |(file, line)| {
+                format!("file={},line={line},", property(&file))
+            });
+            let mut text = format!("{}: {}", found.subject, found.message);
+            if let Some(hint) = &found.fix_hint {
+                let _ = write!(text, "\n{hint}");
+            }
+            let title = property(&format!("{} {}", found.code, found.rule));
+            let _ = writeln!(out, "::{command} {at}title={title}::{}", escape(&text));
+        }
+    }
+    // A line of the report must not be taken for another command.
+    let _ = write!(out, "{}", report.render_text().replace("\n::", "\n ::"));
+    out
+}
+
+/// The file and line of a finding: what its location says, or else where the
+/// mock it is about begins.
+fn place_in_repository(location: &str, subject: &str) -> Option<(String, usize)> {
+    let numbered = location
+        .rsplit_once(':')
+        .and_then(|(file, line)| Some((file, line.parse::<usize>().ok()?)));
+    let (file, line) = match numbered {
+        Some((file, line)) => (file, Some(line)),
+        None => (location, None),
+    };
+    let text = std::fs::read_to_string(file).ok()?;
+    let id = subject.split([' ', ':', '#']).next().unwrap_or(subject);
+    let line = line.unwrap_or_else(|| {
+        text.lines()
+            .position(|line| {
+                line.split_once("id:").is_some_and(|(_, rest)| {
+                    rest.trim_start_matches([' ', '"', '\'']).starts_with(id)
+                })
+            })
+            .map_or(1, |at| at + 1)
+    });
+    let here = std::env::current_dir().ok();
+    let file = here
+        .and_then(|here| {
+            Path::new(file)
+                .strip_prefix(here)
+                .ok()
+                .map(Path::to_path_buf)
+        })
+        .unwrap_or_else(|| PathBuf::from(file));
+    let file = file.to_string_lossy().replace('\\', "/");
+    Some((file.trim_start_matches("./").to_string(), line))
 }
 
 /// Write the rendered verification report and optional exported reproducer to

@@ -98,6 +98,12 @@ jobs:
       # _many_arrivals_there_are` is the constraint that would have to give.
       # The finding is still printed on every run; anything else still fails.
       - run: cargo run --release -p ferrimock-cli -- world doctor crates/ferrimock/tests/fixtures/doctor --accept crowded-day
+      # The action people use, with the binary built above.
+      - run: echo "$PWD/target/release" >> "$GITHUB_PATH"
+      - uses: ./
+        with:
+          path: examples/conformance/orders.yaml
+          openapi: examples/conformance/orders.openapi.yaml
 
   doc:
     name: Documentation

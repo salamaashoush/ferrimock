@@ -442,6 +442,67 @@ async fn an_openapi_document_is_served_as_it_is() {
     server.terminate();
 }
 
+/// People copy these files, so they have to pass what we tell people to run.
+#[test]
+fn the_example_mocks_pass_the_check() {
+    let examples = concat!(env!("CARGO_MANIFEST_DIR"), "/../../mocks/examples");
+    let directory = tempfile::tempdir().unwrap();
+    for entry in std::fs::read_dir(examples).unwrap() {
+        let file = entry.unwrap().path();
+        if !file.is_file() {
+            continue;
+        }
+        let name = file.to_str().unwrap();
+        let output = ferrimock(&["check", name, "--lenient"], directory.path());
+        assert!(output.status.success(), "{name}: {}", text(&output));
+    }
+}
+
+/// What a pull request shows beside the line that is wrong.
+#[test]
+fn a_finding_is_annotated_at_its_line() {
+    let directory = tempfile::tempdir().unwrap();
+    std::fs::write(
+        directory.path().join("a.yaml"),
+        "mocks:\n  - id: first\n    match: GET /a\n    delai: 2s\n    response: { body: x }\n  - id: second\n    match: GET /a\n    response: { body: y }\n",
+    )
+    .unwrap();
+    let output = ferrimock(&["check", "a.yaml", "-f", "github"], directory.path());
+    assert!(!output.status.success());
+    let said = String::from_utf8(output.stdout).unwrap();
+    let annotations: Vec<&str> = said.lines().filter(|l| l.starts_with("::")).collect();
+    assert!(
+        annotations
+            .iter()
+            .any(|l| l.starts_with("::error file=a.yaml,line=4,title=V007 unknown-key::")),
+        "{said}"
+    );
+    assert!(
+        annotations
+            .iter()
+            .any(|l| l.contains("file=a.yaml,line=6,") && l.contains("second")),
+        "{said}"
+    );
+}
+
+#[test]
+fn conform_without_a_workflow_says_what_to_do() {
+    let directory = tempfile::tempdir().unwrap();
+    std::fs::write(
+        directory.path().join("api.yaml"),
+        "openapi: 3.1.0\ninfo: { title: a, version: '1' }\npaths: {}\n",
+    )
+    .unwrap();
+    let args = ["check", "conform", "http://127.0.0.1:9", "api.yaml"];
+    let output = ferrimock(&args, directory.path());
+    let said = text(&output);
+    assert!(!output.status.success(), "{said}");
+    assert!(
+        said.contains("no state machine") && said.contains("check live URL api.yaml"),
+        "{said}"
+    );
+}
+
 #[test]
 fn a_misspelled_key_fails_the_check() {
     let directory = tempfile::tempdir().unwrap();

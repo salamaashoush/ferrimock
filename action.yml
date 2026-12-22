@@ -1,0 +1,69 @@
+name: ferrimock check
+description: Check mocks, API descriptions and running servers with ferrimock, and show what is wrong in the pull request.
+branding:
+  icon: check-circle
+  color: orange
+inputs:
+  path:
+    description: Mock file or directory.
+    default: mocks
+  openapi:
+    description: OpenAPI documents the mocks have to keep to, one per line.
+    default: ""
+  command:
+    description: "Kind of check: empty for the mocks themselves, or `conform` or `live` for the server at `url`."
+    default: ""
+  url:
+    description: Address of a server that an earlier step started. For `conform` and `live`.
+    default: ""
+  args:
+    description: Further arguments, one per line, such as `--strict`.
+    default: ""
+  version:
+    description: Version of ferrimock to install when the runner has none.
+    default: latest
+  working-directory:
+    description: Directory to run in.
+    default: .
+runs:
+  using: composite
+  steps:
+    - name: Install ferrimock
+      shell: bash
+      env:
+        VERSION: ${{ inputs.version }}
+      run: command -v ferrimock >/dev/null || npm install --global --no-fund --no-audit "@ferrimock/cli@${VERSION}"
+    - name: Check
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      # Inputs go through the environment: in the script itself they would be
+      # code.
+      env:
+        CHECK_PATH: ${{ inputs.path }}
+        OPENAPI: ${{ inputs.openapi }}
+        COMMAND: ${{ inputs.command }}
+        URL: ${{ inputs.url }}
+        ARGS: ${{ inputs.args }}
+      run: |
+        arguments=()
+        case "$COMMAND" in
+          "") ;;
+          conform | live) arguments+=("$COMMAND" "$URL") ;;
+          *) echo "::error::command has to be empty, conform or live, not $COMMAND"; exit 2 ;;
+        esac
+        arguments+=("$CHECK_PATH" --format github)
+        while IFS= read -r file; do
+          [ -z "$file" ] || arguments+=(--openapi "$file")
+        done <<< "$OPENAPI"
+        while IFS= read -r argument; do
+          [ -z "$argument" ] || arguments+=("$argument")
+        done <<< "$ARGS"
+        set -o pipefail
+        ferrimock check "${arguments[@]}" | tee "$RUNNER_TEMP/ferrimock.txt" && status=0 || status=$?
+        {
+          echo '### ferrimock check'
+          echo '```text'
+          grep -v '^::' "$RUNNER_TEMP/ferrimock.txt" || true
+          echo '```'
+        } >> "$GITHUB_STEP_SUMMARY"
+        exit "$status"

@@ -101,20 +101,31 @@ name: Check mocks
 on: [pull_request]
 permissions:
   contents: read
-  security-events: write
 jobs:
   check:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: npm install -g @ferrimock/cli
-      - run: ferrimock check ./mocks --openapi api.yaml --format sarif -o ferrimock.sarif
-      - uses: github/codeql-action/upload-sarif@v3
-        if: always()
-        with: { sarif_file: ferrimock.sarif }
+      - uses: salamaashoush/ferrimock@v0.13.0
+        with:
+          path: mocks
+          openapi: api.yaml
 ```
 
-The findings then show up in the pull request. `--format junit` suits other systems, and `--format json` scripts.
+Every error and warning is shown in the pull request, at the line it is about. The action needs no permission beyond reading the repository.
+
+To check your server as well, start it in an earlier step:
+
+```yaml
+      - run: npm start &
+      - uses: salamaashoush/ferrimock@v0.13.0
+        with:
+          command: conform
+          url: http://127.0.0.1:8080
+          path: orders.yaml
+```
+
+Elsewhere, install `@ferrimock/cli` from npm and run `ferrimock check`. `--format junit` suits most CI systems, `--format sarif` code scanning, and `--format json` scripts.
 
 To adopt it on a project that already has findings, accept them one by one with `--accept V004` or `--accept shadowed-mock`. Accepted findings stay visible and stop failing the run. `--lenient` does the same for all warnings.
 

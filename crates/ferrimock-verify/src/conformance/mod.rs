@@ -218,6 +218,17 @@ pub async fn check_conformance(
             )),
         }
     }
+    if model.machines.is_empty() && outcome.findings.is_empty() {
+        let mut found = blocked(
+            "conformance-no-machine",
+            "machines",
+            "there is no state machine to compare the server with",
+        );
+        found.fix_hint = Some(
+            "Describe the workflow under `machines:`, or let `ferrimock check learn` write down the one the server has. What an API description promises without a workflow is tested by `ferrimock check live URL api.yaml --sandbox --concurrency 8`.".to_string(),
+        );
+        outcome.findings.push(found);
+    }
     outcome.elapsed_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
     CheckReport::from_outcome(outcome, config)
 }

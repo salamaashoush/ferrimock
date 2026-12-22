@@ -15,7 +15,7 @@ mocks:
       content-type: application/json
     template: |-
       {
-        "id": "{{ captures.id }}"
+        "id": {{ captures.id | json_encode }}
       }
 - id: ultra-flat-string-match
   priority: 200
@@ -119,7 +119,7 @@ mocks:
     status: 200
     template: |-
       {
-        "userId": "{{ captures.userId }}",
+        "userId": {{ captures.userId | json_encode }},
         "name": "{{ fake_name() }}",
         "email": "{{ fake_email() }}",
         "joinedAt": "{{ now() | date(format="%Y-%m-%d") }}"

@@ -81,7 +81,7 @@ mocks:
   match:
     methods:
     - GET
-    url: /api/reports/(?P<report_id>\w+)
+    url: /api/summaries/(?P<report_id>\w+)
   response:
     status: 200
     headers:
@@ -110,7 +110,7 @@ mocks:
       content-type: application/json
     template: |-
       {
-        "id": "{{ captures.user_id }}",
+        "id": {{ captures.user_id | json_encode }},
         "name": "{{ fake_name() }}",
         "email": "{{ fake_email() }}",
         "avatar": "{{ fake_png_data_uri(width=200, height=200, color='#FF5722') }}",

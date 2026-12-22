@@ -32,13 +32,13 @@ paths:
     post:
       operationId: payOrder
       requestBody: { $ref: "#/components/requestBodies/Amount" }
-      responses: { "200": { description: Paid }, "409": { description: Not payable } }
+      responses: { "200": { description: Paid }, "409": { description: Not payable }, "422": { description: Amount is not positive } }
   /orders/{id}/refund:
     parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
     post:
       operationId: refundOrder
       requestBody: { $ref: "#/components/requestBodies/Amount" }
-      responses: { "200": { description: Refunded }, "409": { description: Not refundable } }
+      responses: { "200": { description: Refunded }, "409": { description: Not refundable }, "422": { description: More than was paid } }
   /orders/{id}/cancel:
     parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
     post:

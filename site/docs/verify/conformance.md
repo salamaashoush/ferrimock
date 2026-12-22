@@ -14,6 +14,8 @@ All of it reads the same file, so the mock your frontend uses, the design you pr
 
 A spec validator looks at one response at a time. It cannot tell you that an order was shipped before it was paid, because both responses are valid. That is what this checks.
 
+If all you have is an OpenAPI file, there is no workflow to follow yet. Test what the file does promise, creating, changing and deleting records one at a time and all at once, with `ferrimock check live URL api.yaml --sandbox --concurrency 8`, and let `check learn` write down the workflow.
+
 ## Quick start
 
 ```yaml

@@ -51,7 +51,7 @@
         "headers": {
           "content-type": "application/json"
         },
-        "template": "{\n  \"id\": \"{{ captures.id }}\",\n  \"name\": \"{{ fake_name() }}\"\n}"
+        "template": "{\n  \"id\": {{ captures.id | json_encode }},\n  \"name\": \"{{ fake_name() }}\"\n}"
       }
     },
     {
@@ -68,7 +68,7 @@
         "headers": {
           "content-type": "application/json"
         },
-        "template": "{\n  \"user_id\": \"{{ captures.user_id }}\",\n  \"file_id\": \"{{ captures.file_id }}\"\n}"
+        "template": "{\n  \"user_id\": {{ captures.user_id | json_encode }},\n  \"file_id\": {{ captures.file_id | json_encode }}\n}"
       }
     },
     {
@@ -84,7 +84,7 @@
         "headers": {
           "content-type": "application/json"
         },
-        "template": "{\n  \"path\": \"{{ path }}\",\n  \"matched\": \"glob\"\n}"
+        "template": "{\n  \"path\": {{ path | json_encode }},\n  \"matched\": \"glob\"\n}"
       }
     },
     {
@@ -101,7 +101,7 @@
         "headers": {
           "content-type": "application/json"
         },
-        "template": "{\n  \"api_version\": \"detected\",\n  \"path\": \"{{ path }}\"\n}"
+        "template": "{\n  \"api_version\": \"detected\",\n  \"path\": {{ path | json_encode }}\n}"
       }
     },
     {
@@ -717,7 +717,7 @@
         "methods": [
           "GET"
         ],
-        "url": "/api/users/:id",
+        "url": "/api/accounts/:id",
         "headers": {
           "authorization": "?"
         }
@@ -727,7 +727,7 @@
         "headers": {
           "content-type": "application/json"
         },
-        "template": "{\n  \"id\": \"{{ captures.id }}\",\n  \"name\": \"{{ fake_name() }}\",\n  \"email\": \"{{ fake_email() }}\",\n  \"role\": \"user\",\n  \"created_at\": \"{{ fake_iso_date() }}\",\n  \"profile\": {\n    \"avatar\": \"{{ fake_avatar() }}\",\n    \"bio\": \"{{ fake_sentence(words=10) }}\",\n    \"location\": {\n      \"city\": \"{{ fake_city() }}\",\n      \"country\": \"{{ fake_country() }}\"\n    }\n  },\n  \"stats\": {\n    \"login_count\": {{ fake_number(min=1, max=1000) }},\n    \"last_login\": \"{{ fake_iso_date() }}\"\n  }\n}"
+        "template": "{\n  \"id\": {{ captures.id | json_encode }},\n  \"name\": \"{{ fake_name() }}\",\n  \"email\": \"{{ fake_email() }}\",\n  \"role\": \"user\",\n  \"created_at\": \"{{ fake_iso_date() }}\",\n  \"profile\": {\n    \"avatar\": \"{{ fake_avatar() }}\",\n    \"bio\": \"{{ fake_sentence(words=10) }}\",\n    \"location\": {\n      \"city\": \"{{ fake_city() }}\",\n      \"country\": \"{{ fake_country() }}\"\n    }\n  },\n  \"stats\": {\n    \"login_count\": {{ fake_number(min=1, max=1000) }},\n    \"last_login\": \"{{ fake_iso_date() }}\"\n  }\n}"
       }
     },
     {
@@ -737,7 +737,7 @@
         "methods": [
           "GET"
         ],
-        "url": "/api/items",
+        "url": "/api/pages",
         "query": {
           "limit": "\\d+",
           "page": "\\d+"

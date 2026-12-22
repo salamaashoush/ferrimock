@@ -26,6 +26,8 @@ pub enum ReportFormat {
     Sarif,
     /// JUnit XML
     Junit,
+    /// Annotations on the pull request, for GitHub Actions
+    Github,
 }
 
 impl From<ReportFormat> for OutputFormat {
@@ -35,6 +37,7 @@ impl From<ReportFormat> for OutputFormat {
             ReportFormat::Json => Self::Json,
             ReportFormat::Sarif => Self::Sarif,
             ReportFormat::Junit => Self::Junit,
+            ReportFormat::Github => Self::Github,
         }
     }
 }

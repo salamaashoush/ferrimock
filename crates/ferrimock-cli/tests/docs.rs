@@ -47,6 +47,7 @@ fn line_of(text: &str, offset: usize) -> usize {
 fn pages() -> Vec<PathBuf> {
     let mut pages = vec![root().join("README.md")];
     files_below(&root().join("site/docs"), &["md", "mdx"], &mut pages);
+    files_below(&root().join("skills"), &["md"], &mut pages);
     pages.retain(|p| !p.ends_with("changelog.md"));
     pages
 }
