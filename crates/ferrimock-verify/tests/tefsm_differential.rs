@@ -490,9 +490,9 @@ fn violated(claim: &Claim, history: &[Record], now: u64) -> bool {
                 .any(|(i, _)| anchors.iter().any(|(a, _)| a < i))
         }
         Claim::Precedes(before, target, within) => {
-            let befores = when(before);
+            let earlier = when(before);
             when(target).iter().any(|(i, at)| {
-                !befores
+                !earlier
                     .iter()
                     .any(|(b, seen)| b < i && within.is_none_or(|w| at - seen <= w))
             })

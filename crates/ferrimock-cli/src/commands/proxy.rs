@@ -57,7 +57,7 @@ pub struct ProxyOptions {
 /// Examples:
 ///   ferrimock proxy http://localhost:5173
 ///   ferrimock proxy -r /api=http://localhost:8080 -r /=http://localhost:5173 -m ./mocks
-///   ferrimock proxy https://api.example.com --record ./recordings
+///   ferrimock proxy http://localhost:8080 --record ./recordings
 ///   ferrimock proxy --forward --cassette checkout.yaml --vcr replay-strict
 #[derive(Args, Debug, Clone)]
 #[command(verbatim_doc_comment)]

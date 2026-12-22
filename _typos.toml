@@ -14,6 +14,25 @@ Ded = "Ded"
 sur = "sur"
 # First-Order Linear Temporal Logic (`FO-LTL`)
 FO = "FO"
+# Conformance test method by Luo, Petrenko and von Bochmann
+HSI = "HSI"
+
+# Tests that misspell on purpose, to see it reported.
+[type.misspelled]
+extend-glob = [
+  "tefsm_model_checking.rs",
+  "mcp_ai_trace_rv.rs",
+  "schema_differential.rs",
+  "check_cli.rs",
+]
+[type.misspelled.extend-words]
+ba = "ba"
+payed = "payed"
+respnse = "respnse"
+rety = "rety"
+shiped = "shiped"
+stauts = "stauts"
+strin = "strin"
 
 [files]
 extend-exclude = [

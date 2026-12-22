@@ -3,7 +3,7 @@
 //!
 //! The solver enumerates one representative per equivalence class of values, so
 //! "nothing satisfies this" is a decision only when every class of every field
-//! was enumerable. [`Solved::Unknown`] is everything else.
+//! was enumerable. `Solved::Unknown` is everything else.
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};

@@ -31,7 +31,7 @@ pub enum McpAction {
     ///
     /// Examples:
     ///   ferrimock mcp introspect http://localhost:3006/mcp -o ops.mcp.json
-    ///   ferrimock mcp introspect https://mcp.example.com/mcp -H "Authorization: Bearer $TOKEN" -o ops.mcp.yaml
+    ///   ferrimock mcp introspect http://localhost:8080/mcp -H "Authorization: Bearer $TOKEN" -o ops.mcp.yaml
     #[command(verbatim_doc_comment)]
     Introspect {
         /// Address of the MCP endpoint

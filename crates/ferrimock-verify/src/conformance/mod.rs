@@ -5,7 +5,7 @@
 //! a live server and compares every answer, [`learn_machine`] goes the other
 //! way and writes down the machine a server implements.
 //!
-//! What a clean run means is stated precisely in [`suite`]: a deterministic
+//! What a clean run means is stated precisely in `suite`: a deterministic
 //! server with at most `extra` states more than the model *is* the model, as
 //! far as these requests can tell. Races, data rules and random walks look for
 //! what lies outside that statement, and prove nothing when they find nothing.

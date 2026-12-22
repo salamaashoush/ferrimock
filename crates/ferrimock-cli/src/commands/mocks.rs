@@ -77,7 +77,7 @@ pub struct NewArgs {
     #[arg(short = 'i', long)]
     pub interactive: bool,
 
-    /// File to write [default: <ID>.yaml among your mocks]
+    /// File to write [default: named after the mock, among your mocks]
     #[arg(short = 'o', long, value_name = "FILE", value_hint = ValueHint::FilePath)]
     pub output: Option<String>,
 }

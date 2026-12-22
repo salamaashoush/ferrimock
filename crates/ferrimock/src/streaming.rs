@@ -234,7 +234,7 @@ async fn dial_ws_upstream(
     evt_tx: mpsc::UnboundedSender<UpstreamEvent>,
 ) -> Option<mpsc::UnboundedSender<WsUpstreamCmd>> {
     let _ = evt_tx.send(UpstreamEvent::Error(format!(
-        "ws upstream passthrough to {url} requires the `server` feature"
+        "ws upstream passthrough to {url} requires the `upstream-relay` feature"
     )));
     None
 }
@@ -555,7 +555,7 @@ pub async fn run_sse_upstream(
     }
 }
 
-#[cfg(not(feature = "server"))]
+#[cfg(not(feature = "upstream-relay"))]
 #[allow(clippy::unused_async)]
 pub async fn run_sse_upstream(
     url: String,
@@ -563,7 +563,7 @@ pub async fn run_sse_upstream(
     evt_tx: mpsc::UnboundedSender<SseUpstreamEvent>,
 ) {
     let _ = evt_tx.send(SseUpstreamEvent::Error(format!(
-        "sse upstream passthrough to {url} requires the `server` feature"
+        "sse upstream passthrough to {url} requires the `upstream-relay` feature"
     )));
 }
 

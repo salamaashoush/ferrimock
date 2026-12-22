@@ -55,7 +55,7 @@ ferrimock new
 | `--collection <NAME>` | Collection it belongs to |
 | `--kind <KIND>` | What kind of connection it answers: `http`, `sse`, `ws` (default: `http`) |
 | `-i, --interactive` | Ask, starting from the flags given |
-| `-o, --output <FILE>` | File to write (default: &lt;ID>.yaml among your mocks) |
+| `-o, --output <FILE>` | File to write (default: named after the mock, among your mocks) |
 
 ### `ferrimock serve`
 

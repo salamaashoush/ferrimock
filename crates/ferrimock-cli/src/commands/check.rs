@@ -441,7 +441,7 @@ pub struct McpArgs {
 ///
 /// Examples:
 ///   ferrimock check ai http://localhost:3006/v1/chat/completions --protocol openai_chat
-///   ferrimock check ai https://api.anthropic.com/v1/messages --protocol anthropic -H "x-api-key: $KEY"
+///   ferrimock check ai http://localhost:8080/v1/messages --protocol anthropic -H "x-api-key: $KEY"
 #[derive(Args, Debug, Clone)]
 #[command(verbatim_doc_comment)]
 pub struct AiArgs {
