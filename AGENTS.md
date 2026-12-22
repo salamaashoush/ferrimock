@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-Ferrimock is a high-performance HTTP mocking engine for Node.js, powered by Rust via NAPI. It provides an MSW-compatible API that is 4-6x faster than MSW on Bun and 3-5x on Node (see Benchmarking), plus declarative YAML/JSON mocks with Tera template rendering and 150+ fake data generators.
+Ferrimock is a high-performance HTTP mocking engine for Node.js, powered by Rust via NAPI. It provides an MSW-compatible API that is 4-6x faster than MSW 2 on Bun and 3-5x on Node, and about 20x faster than MSW 3 on Node (see Benchmarking), plus declarative YAML/JSON mocks with Tera template rendering and 150+ fake data generators.
 
 ## Workspace Structure
 
@@ -199,7 +199,7 @@ Flow:
    - Declarative mock: response already built in Rust
    - Handler mock: `FunctionRef::borrow_back()` + `Function::call()` (~1us direct napi_call_function)
    - Async handlers: detected via `napi_is_promise`, chained with `PromiseRaw::then()`
-4. Result: JS handler calls are 3-6x faster than MSW, depending on runtime and scenario
+4. Result: JS handler calls are 3-6x faster than MSW 2, depending on runtime and scenario
 
 Key files:
 - `handler_bridge.rs` - TSFN (server mode) + FunctionRef (interceptor mode)

@@ -2,7 +2,7 @@
 
 **Sub-microsecond declarative mocking & pure-Rust formal verification for HTTP, GraphQL, MCP (`2026-07-28`), and AI/LLM streaming.**
 
-`ferrimock` pairs a wait-free Rust matching engine (`27.6 ns` miss, `101.9 ns` Tier 1 hit) with a drop-in MSW API for Node/Bun (**4–6× faster than MSW** in Bun, 3–5× in Node), native `.har` / `.har.gz` / Playwright `.har.zip` replay, declarative consolidation profiles, a spec-driven relational Entity `World`, timed state machines, deterministic `SplitMix64` chaos injection, unified fake data/image/PDF generators, and **`ferrimock check`** — a 100% pure-Rust formal verification suite with zero C++/Z3 dependencies.
+`ferrimock` pairs a wait-free Rust matching engine (`27.6 ns` miss, `101.9 ns` Tier 1 hit) with a drop-in MSW API for Node/Bun (**4–6× faster than MSW 2** in Bun, 3–5× in Node, and about 20× faster than MSW 3 in Node), native `.har` / `.har.gz` / Playwright `.har.zip` replay, declarative consolidation profiles, a spec-driven relational Entity `World`, timed state machines, deterministic `SplitMix64` chaos injection, unified fake data/image/PDF generators, and **`ferrimock check`** — a 100% pure-Rust formal verification suite with zero C++/Z3 dependencies.
 
 - **Documentation:** **[https://salamaashoush.github.io/ferrimock/](https://salamaashoush.github.io/ferrimock/)**
   - [Quick Start](https://salamaashoush.github.io/ferrimock/guide/quickstart) · [Writing Mocks](https://salamaashoush.github.io/ferrimock/guide/writing-mocks) · [YAML Grammar](https://salamaashoush.github.io/ferrimock/guide/yaml-grammar) · [Formal Verification](https://salamaashoush.github.io/ferrimock/verify/overview) · [Node/Bun SDK](https://salamaashoush.github.io/ferrimock/sdk/node) · [Playwright Adapter](https://salamaashoush.github.io/ferrimock/sdk/playwright) · [Rust SDK](https://salamaashoush.github.io/ferrimock/sdk/rust) · [CLI Reference](https://salamaashoush.github.io/ferrimock/cli/reference) · [Benchmarks](https://salamaashoush.github.io/ferrimock/comparison/benchmarks)
@@ -38,13 +38,13 @@
 
 ### Bun Head-to-Head vs MSW (Isolated Processes)
 
-| Scenario | Ferrimock | MSW | Speedup |
+| Scenario | Ferrimock | MSW 2.15 | Speedup |
 |---|---:|---:|---:|
 | Static JSON | **3.0 µs** | 18.4 µs | **6.2x faster** |
 | Handler with path parameters | **3.9 µs** | 17.0 µs | **4.4x faster** |
 | Handler with fake data | **4.0 µs** | 26.2 µs | **6.5x faster** |
 
-Apple M5 Max, December 2026. On Node the same runs are 3.3x to 4.9x faster ([details](https://salamaashoush.github.io/ferrimock/comparison/benchmarks)).
+Apple M5 Max, December 2026. On Node the same runs are 3.3x to 4.9x faster, and about 20x faster than MSW 3, which goes through Node's own networking code ([details](https://salamaashoush.github.io/ferrimock/comparison/benchmarks)).
 
 ### Linear `O(N)` HAR Consolidator
 

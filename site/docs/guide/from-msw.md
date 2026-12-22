@@ -130,7 +130,7 @@ await server.loadMockFile("./recordings/checkout.har.zip", {
 
 ### 4. Performance Gains
 
-Intercepting a request takes 3 to 4 µs on Bun, where MSW takes 17 to 26 µs. On Node it is 8 to 10 µs against 31 to 47 µs ([how this was measured](/comparison/benchmarks)).
+Intercepting a request takes 3 to 4 µs on Bun, where MSW 2 takes 17 to 26 µs. On Node it is 8 to 12 µs against 31 to 47 µs for MSW 2 and about 200 µs for MSW 3 ([how this was measured](/comparison/benchmarks)).
 
 ## From WireMock
 

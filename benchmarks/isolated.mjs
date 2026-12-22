@@ -24,9 +24,13 @@ if (LIB === "ferrimock") {
   const { fake } = await import(path.join(REPO, "crates", "ferrimock-napi", "index.js"));
   gen = () => ({ id: fake.uuid(), name: fake.name(), email: fake.email() });
 } else {
-  const msw = await import("msw");
-  ({ http, HttpResponse } = msw);
-  ({ setupServer } = await import("msw/node"));
+  if (process.env.BENCH_MSW === "3") {
+    ({ http, HttpResponse } = await import("msw3/http"));
+    ({ setupServer } = await import("msw3/node"));
+  } else {
+    ({ http, HttpResponse } = await import("msw"));
+    ({ setupServer } = await import("msw/node"));
+  }
   const { faker } = await import("@faker-js/faker");
   gen = () => ({ id: faker.string.uuid(), name: faker.person.fullName(), email: faker.internet.email() });
 }

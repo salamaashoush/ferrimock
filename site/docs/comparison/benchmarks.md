@@ -47,7 +47,7 @@ Wait-free `ArcSwap` 3-tier routing snapshot + 3-tier compiled template engine (z
 
 Loading two `fetch()` interceptors into the same Node/Bun process introduces an **8× order-dependent penalty** on whichever library loads second (for example, MSW measures `28.9 µs` alone vs `232.5 µs` when stacked after another interceptor). To eliminate stacking bias completely, `benchmarks/fair.mjs` spawns each library in its **own isolated process** (`isolated.mjs`) and alternates execution order across passes:
 
-| Scenario | Runtime | Ferrimock | MSW | Speedup |
+| Scenario | Runtime | Ferrimock | MSW 2.15 | Speedup |
 |---|---|---:|---:|---:|
 | Static JSON | Bun | **3.0 µs** | 18.4 µs | **6.2x** |
 | Handler with path parameters | Bun | **3.9 µs** | 17.0 µs | **4.4x** |
@@ -56,7 +56,15 @@ Loading two `fetch()` interceptors into the same Node/Bun process introduces an 
 | Handler with path parameters | Node | **7.6 µs** | 34.5 µs | **4.5x** |
 | Handler with fake data | Node | **9.6 µs** | 46.5 µs | **4.9x** |
 
-Median of three passes on an Apple M5 Max, December 2026. MSW uses Faker for the fake data. Run it yourself; the ratio depends on the machine and runtime.
+MSW 3 intercepts below Node's HTTP client instead of in front of it, so every request goes through Node's own networking code. That is closer to a real request and takes longer:
+
+| Scenario | Runtime | Ferrimock | MSW 3.0.13 | Speedup |
+|---|---|---:|---:|---:|
+| Static JSON | Node | **10.2 µs** | 201.7 µs | **20x** |
+| Handler with path parameters | Node | **12.0 µs** | 225.8 µs | **19x** |
+| Handler with fake data | Node | **10.0 µs** | 216.7 µs | **22x** |
+
+Median of three passes on an Apple M5 Max, December 2026. MSW uses Faker for the fake data. MSW 3.0.13 did not intercept `fetch` in Bun 1.5, so it has no Bun row. Run it yourself; the ratio depends on the machine and runtime.
 
 ### 3. Linear `O(N)` HAR Consolidator (`consolidator_scale`)
 
@@ -109,6 +117,7 @@ cd benchmarks && npm install
 # 3. Run isolated alternating passes under Bun (or Node)
 bun fair.mjs
 BENCH_RUNTIME=node node fair.mjs
+BENCH_RUNTIME=node BENCH_MSW=3 node fair.mjs   # MSW 3 instead of 2
 ```
 
 ### Standalone Mock Server Comparison & Ergonomics Matrix

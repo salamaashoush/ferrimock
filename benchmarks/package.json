@@ -12,6 +12,7 @@
     "@mockoon/cli": "^9.8.0",
     "@stoplight/prism-cli": "^5.16.0",
     "json-server": "1.0.0-beta.15",
-    "msw": "^2.15.0"
+    "msw": "^2.15.0",
+    "msw3": "npm:msw@^3.0.13"
   }
 }

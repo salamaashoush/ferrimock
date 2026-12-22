@@ -199,7 +199,7 @@ function Speed() {
               <dt>{scenario}</dt>
               {[
                 { name: 'ferrimock', time: ferrimock },
-                { name: 'MSW', time: msw },
+                { name: 'MSW 2', time: msw },
               ].map(({ name, time }) => (
                 <dd key={name} data-name={name}>
                   <span>{name}</span>
@@ -212,7 +212,7 @@ function Speed() {
         </dl>
         <p className="fm-note">
           Bun on an Apple M5 Max, each library in a process of its own. In Node
-          it is 3 to 5 times.{' '}
+          it is 3 to 5 times, and about 20 times against MSW 3.{' '}
           <Link href="/comparison/benchmarks">Method and all numbers</Link>
         </p>
       </div>
