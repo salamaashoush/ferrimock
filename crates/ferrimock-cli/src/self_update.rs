@@ -61,7 +61,7 @@ pub async fn run(check_only: bool) -> Result<()> {
     println!("   {}", release.html_url.dimmed());
 
     if check_only {
-        println!("\n   Run {} to update", "ferrimock self-update".green());
+        println!("\n   Run {} to update", "ferrimock update".green());
         return Ok(());
     }
 

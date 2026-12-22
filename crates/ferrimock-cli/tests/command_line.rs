@@ -1,0 +1,410 @@
+//! Keeps the command line consistent: one meaning per flag, the same words for
+//! the same things, and an overview that names everything there is.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::process::{Command as Process, Output, Stdio};
+
+use clap::{Command, CommandFactory};
+use ferrimock_cli::cli::{Cli, duration};
+
+/// Every command below `command`, by the words that call it.
+fn below(command: &Command, words: &str, out: &mut Vec<(String, Command)>) {
+    for sub in command.get_subcommands() {
+        let words = format!("{words} {}", sub.get_name());
+        out.push((words.clone(), sub.clone()));
+        below(sub, &words, out);
+    }
+}
+
+fn commands() -> Vec<(String, Command)> {
+    let mut out = Vec::new();
+    below(&Cli::command(), "ferrimock", &mut out);
+    out
+}
+
+fn ferrimock(args: &[&str], directory: &Path) -> Output {
+    Process::new(env!("CARGO_BIN_EXE_ferrimock"))
+        .args(args)
+        .current_dir(directory)
+        .env_remove("MOCKS_DIR")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap()
+}
+
+fn text(output: &Output) -> String {
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    )
+}
+
+#[test]
+fn clap_accepts_the_definition() {
+    Cli::command().debug_assert();
+}
+
+#[test]
+fn the_overview_names_every_command() {
+    let output = ferrimock(&["--help"], Path::new("."));
+    let overview = String::from_utf8(output.stdout).unwrap();
+    for command in Cli::command().get_subcommands() {
+        let line = format!("  {} ", command.get_name());
+        assert!(
+            overview.contains(&line),
+            "`{}` is missing",
+            command.get_name()
+        );
+        assert!(
+            command.get_about().is_some(),
+            "`{}` says nothing",
+            command.get_name()
+        );
+    }
+    assert!(!overview.contains('\u{1b}'), "no colors into a pipe");
+}
+
+#[test]
+fn a_short_flag_means_one_thing() {
+    let mut meanings: BTreeMap<char, BTreeMap<String, Vec<String>>> = BTreeMap::new();
+    for (words, command) in commands() {
+        for flag in command.get_arguments().filter(|a| !a.is_positional()) {
+            if let (Some(short), Some(long)) = (flag.get_short(), flag.get_long()) {
+                meanings
+                    .entry(short)
+                    .or_default()
+                    .entry(long.to_string())
+                    .or_default()
+                    .push(words.clone());
+            }
+        }
+    }
+    let torn: Vec<_> = meanings
+        .iter()
+        .filter(|(_, longs)| longs.len() > 1)
+        .collect();
+    assert!(torn.is_empty(), "{torn:#?}");
+}
+
+#[test]
+fn every_flag_says_what_it_does_and_none_has_a_second_name() {
+    for (words, command) in commands() {
+        assert_eq!(command.get_all_aliases().count(), 0, "{words}");
+        for argument in command.get_arguments() {
+            let name = argument.get_id();
+            assert!(argument.get_help().is_some(), "{words} {name}");
+            assert!(
+                argument.get_all_aliases().is_none_or(|a| a.is_empty()),
+                "{words} {name}"
+            );
+            assert!(!argument.is_hide_set(), "{words} {name}");
+        }
+    }
+}
+
+/// clap panics when a command reuses the name of a global option.
+#[test]
+fn global_options_keep_their_names() {
+    let cli = Cli::command();
+    let global: Vec<&str> = cli.get_arguments().map(|a| a.get_id().as_str()).collect();
+    for (words, command) in commands() {
+        for argument in command.get_arguments() {
+            let name = argument.get_id().as_str();
+            assert!(!global.contains(&name), "{words} --{name}");
+        }
+    }
+}
+
+/// `mocks:` paths are positional wherever they are the subject.
+#[test]
+fn mocks_are_named_the_same_way_everywhere() {
+    for (words, command) in commands() {
+        for argument in command.get_arguments() {
+            let long = argument.get_long().unwrap_or("");
+            assert!(
+                !["dir", "mock-file", "mocks-dir", "file", "json", "debug"].contains(&long),
+                "{words} --{long}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_duration_needs_a_unit() {
+    assert_eq!(duration("500ms").unwrap().as_millis(), 500);
+    assert_eq!(duration("5s").unwrap().as_secs(), 5);
+    assert_eq!(duration("2m").unwrap().as_secs(), 120);
+    for wrong in ["5", "", "s", "5h", "-1s", "1.5s"] {
+        assert!(duration(wrong).is_err(), "{wrong}");
+    }
+}
+
+/// The path of a mock from nothing to a check, with the defaults.
+#[test]
+fn the_everyday_commands_work_on_one_directory() {
+    let directory = tempfile::tempdir().unwrap();
+    let here = directory.path();
+    let run = |args: &[&str]| {
+        let output = ferrimock(args, here);
+        assert!(output.status.success(), "{args:?}\n{}", text(&output));
+        text(&output)
+    };
+    let missing = ferrimock(&["check"], here);
+    assert!(!missing.status.success());
+    assert!(
+        text(&missing).contains("there is no `mocks` here"),
+        "{}",
+        text(&missing)
+    );
+
+    run(&[
+        "new",
+        "/api/users/:id",
+        "--id",
+        "get-user",
+        "-d",
+        "{\"a\": 1}",
+    ]);
+    assert!(here.join("mocks/get-user.yaml").is_file());
+    assert!(run(&["list"]).contains("get-user"));
+    assert!(run(&["show", "get-user"]).contains("get-user"));
+    assert!(run(&["test", "/api/users/7?x=1"]).contains("get-user"));
+    run(&["format"]);
+    run(&["format", "--check"]);
+    assert!(run(&["check"]).contains("PASS"));
+    run(&["check", "mocks/get-user.yaml"]);
+    run(&["export", "-o", "all.har"]);
+    run(&["import", "all.har", "-o", "mocks/again.yaml"]);
+    assert!(run(&["list", "mocks/again.yaml"]).contains("/api/users"));
+    run(&["fake", "image", "avatar", "--size", "32", "-o", "a.png"]);
+    run(&["fake", "render", "{{ fake_name() }}"]);
+
+    let explained = ferrimock(&["test", "/nope", "--explain"], here);
+    assert!(
+        text(&explained).contains("url expected /api/users/:id"),
+        "{}",
+        text(&explained)
+    );
+}
+
+/// Mocks used to live one level deeper by default, and may still.
+#[test]
+fn a_collections_directory_is_found() {
+    let directory = tempfile::tempdir().unwrap();
+    let nested = directory.path().join("mocks/collections");
+    std::fs::create_dir_all(&nested).unwrap();
+    std::fs::write(
+        nested.join("a.yaml"),
+        "mocks:\n  - { id: deep, match: 'GET /a', response: { body: x } }\n",
+    )
+    .unwrap();
+    assert!(text(&ferrimock(&["list"], directory.path())).contains("deep"));
+}
+
+/// A command that runs until it is told to stop.
+struct Running {
+    child: std::process::Child,
+    log: std::path::PathBuf,
+}
+
+impl Running {
+    fn start(args: &[&str], directory: &Path, log: &str) -> Self {
+        let log = directory.join(log);
+        let out = std::fs::File::create(&log).unwrap();
+        let child = Process::new(env!("CARGO_BIN_EXE_ferrimock"))
+            .args(args)
+            .current_dir(directory)
+            .env_remove("MOCKS_DIR")
+            .stdin(Stdio::null())
+            .stdout(out.try_clone().unwrap())
+            .stderr(out)
+            .spawn()
+            .unwrap();
+        Self { child, log }
+    }
+
+    fn output(&self) -> String {
+        std::fs::read_to_string(&self.log).unwrap()
+    }
+
+    /// As a supervisor would.
+    fn terminate(mut self) -> String {
+        let status = Process::new("kill")
+            .arg(self.child.id().to_string())
+            .status()
+            .unwrap();
+        assert!(status.success());
+        assert!(self.child.wait().unwrap().success(), "{}", self.output());
+        self.output()
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+/// The body of `path`, once the server answers with `wanted` in it.
+async fn until(port: u16, path: &str, wanted: &str) {
+    let mut last = String::new();
+    for _ in 0..100 {
+        if let Ok(response) = reqwest::get(format!("http://127.0.0.1:{port}{path}")).await {
+            last = response.text().await.unwrap_or_default();
+            if last.contains(wanted) {
+                return;
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    panic!("{path} never answered {wanted:?}, but {last:?}");
+}
+
+fn write_mock(directory: &Path, body: &str) {
+    std::fs::create_dir_all(directory.join("mocks")).unwrap();
+    std::fs::write(
+        directory.join("mocks/a.yaml"),
+        format!(
+            "mocks:\n  - id: greeting\n    match: 'GET /a/:x'\n    response:\n      body: {body}\n"
+        ),
+    )
+    .unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn servers_log_reload_and_stop_cleanly() {
+    let directory = tempfile::tempdir().unwrap();
+    let here = directory.path();
+    write_mock(here, "first");
+    let (port, proxy_port, recorder_port) = (free_port(), free_port(), free_port());
+    // The port of the configuration file counts when no flag names one.
+    std::fs::write(here.join("ferrimock.toml"), format!("port = {port}\n")).unwrap();
+
+    let server = Running::start(&["serve", "--watch", "--log"], here, "serve.log");
+    until(port, "/a/1", "first").await;
+    let upstream = format!("http://127.0.0.1:{port}");
+    let proxy = Running::start(
+        &[
+            "proxy",
+            &upstream,
+            "--port",
+            &proxy_port.to_string(),
+            "--watch",
+            "--log",
+        ],
+        here,
+        "proxy.log",
+    );
+    until(proxy_port, "/a/1", "first").await;
+    let recorder = Running::start(
+        &[
+            "proxy",
+            &upstream,
+            "--port",
+            &recorder_port.to_string(),
+            "--no-mocks",
+            "--record",
+            "rec",
+            "--record-format",
+            "har",
+        ],
+        here,
+        "recorder.log",
+    );
+    until(recorder_port, "/a/2", "first").await;
+
+    write_mock(here, "second");
+    until(port, "/a/1", "second").await;
+    until(proxy_port, "/a/1", "second").await;
+
+    recorder.terminate();
+    let log = proxy.terminate();
+    assert!(log.contains("mocked"), "{log}");
+    let log = server.terminate();
+    assert!(log.contains("GET /a/1 200 greeting"), "{log}");
+    assert!(!log.contains('\u{1b}'), "no colors into a file: {log}");
+
+    let recording = std::fs::read_dir(here.join("rec"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let recording = recording.to_str().unwrap();
+    let imported = ferrimock(&["import", recording, "-o", "again.yaml"], here);
+    assert!(imported.status.success(), "{}", text(&imported));
+    assert!(
+        here.join("again.yaml").exists(),
+        "{}\n{}",
+        text(&imported),
+        std::fs::read_to_string(recording).unwrap()
+    );
+    assert!(
+        std::fs::read_to_string(here.join("again.yaml"))
+            .unwrap()
+            .contains("/a/2")
+    );
+}
+
+#[test]
+fn mocks_are_shown_the_way_they_are_written() {
+    let directory = tempfile::tempdir().unwrap();
+    write_mock(directory.path(), "x   # kept");
+    let listed = text(&ferrimock(&["list"], directory.path()));
+    assert!(
+        listed.contains("/a/:x") && !listed.contains("Regex"),
+        "{listed}"
+    );
+    let shown = ferrimock(&["show", "greeting"], directory.path());
+    assert!(
+        String::from_utf8_lossy(&shown.stdout)
+            .ends_with("- id: greeting\n  match: 'GET /a/:x'\n  response:\n    body: x   # kept\n"),
+        "{}",
+        text(&shown)
+    );
+    let tested = text(&ferrimock(&["test", "/a/b%20c"], directory.path()));
+    assert!(tested.contains("b c"), "{tested}");
+    assert!(text(&ferrimock(&["list", "--id", "nope"], directory.path())).contains('0'));
+}
+
+#[test]
+fn format_reads_stdin_and_fails_on_what_it_cannot_read() {
+    let directory = tempfile::tempdir().unwrap();
+    std::fs::create_dir(directory.path().join("mocks")).unwrap();
+    std::fs::write(directory.path().join("mocks/bad.yaml"), "mocks: [\n").unwrap();
+    assert!(!ferrimock(&["format"], directory.path()).status.success());
+
+    let mut child = Process::new(env!("CARGO_BIN_EXE_ferrimock"))
+        .args(["format", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::io::Write::write_all(
+        &mut child.stdin.take().unwrap(),
+        b"mocks:\n    - {id: a, match: 'GET /a', response: {body: x}}\n",
+    )
+    .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success());
+    assert!(String::from_utf8_lossy(&output.stdout).starts_with("mocks:\n"));
+}

@@ -13,8 +13,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 pub struct Config {
     /// Default mock collections directory
     pub collections_dir: Option<String>,
-    /// Default recordings directory
-    pub recordings_dir: Option<String>,
     /// Default mock server port
     pub port: Option<u16>,
     /// Default mock server host
@@ -43,12 +41,19 @@ pub fn is_quiet() -> bool {
     QUIET.load(Ordering::Relaxed)
 }
 
-/// Resolve the mock collections directory: `MOCKS_DIR` env > config > default.
+/// Where mocks are, unless a command says otherwise: the `MOCKS_DIR` variable,
+/// then `collections_dir`, then `mocks/collections` if there is one, then
+/// `mocks`.
 pub fn mocks_dir() -> String {
     std::env::var("MOCKS_DIR")
         .ok()
+        .filter(|dir| !dir.trim().is_empty())
         .or_else(|| get().collections_dir.clone())
-        .unwrap_or_else(|| "mocks/collections".to_string())
+        .unwrap_or_else(|| {
+            let nested = "mocks/collections";
+            let found = Path::new(nested).is_dir();
+            (if found { nested } else { "mocks" }).to_string()
+        })
 }
 
 /// Configured default server port, if any.

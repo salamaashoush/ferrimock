@@ -30,6 +30,12 @@ pub fn action(msg: &str) -> String {
     format!("{} {}", "->".cyan(), msg.cyan())
 }
 
+/// `1 mock`, `2 mocks`.
+pub fn count(n: usize, one: &str) -> String {
+    let s = if n == 1 { "" } else { "s" };
+    format!("{n} {one}{s}")
+}
+
 // --- Formatting Utilities ---
 
 pub fn header(msg: &str) -> String {
@@ -111,10 +117,18 @@ impl SpinnerExt for ProgressBar {
 
 // --- Tables ---
 
+/// Columns, without lines around them.
 pub fn table() -> Table {
     let mut t = Table::new();
-    t.load_style(presets::UTF8_FULL);
+    t.load_style(presets::NOTHING);
     t
+}
+
+/// Print a table flush with the left edge.
+pub fn print_table(table: &Table) {
+    for line in table.lines() {
+        println!("{}", line.strip_prefix(' ').unwrap_or(&line).trim_end());
+    }
 }
 
 pub fn table_header(text: &str) -> Cell {

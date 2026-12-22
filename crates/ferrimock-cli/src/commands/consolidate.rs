@@ -56,24 +56,6 @@ pub async fn consolidate_mocks(args: ConsolidateArgs) -> anyhow::Result<()> {
         verbose,
     } = args;
 
-    crate::say!("{}", ui::action("Consolidating mock collection"));
-    crate::say!();
-    crate::say!("{}", ui::kv("Input", &ui::path(&input)));
-    crate::say!("{}", ui::kv("Output", &ui::path(&output)));
-    crate::say!("{}", ui::kv("Format", &format));
-    if let Some(ref path) = profile_path {
-        crate::say!("{}", ui::kv("Profile", &ui::path(&path.to_string_lossy())));
-    } else if let Some(ref inline) = profile {
-        crate::say!(
-            "{}",
-            ui::kv("Profile", inline.name.as_deref().unwrap_or("declarative"))
-        );
-    }
-    if let Some(recording) = verify.as_ref() {
-        crate::say!("{}", ui::kv("Verify against", &ui::path(recording)));
-    }
-    crate::say!();
-
     let resolved_profile = if let Some(inline) = profile {
         inline
             .validate()
@@ -87,26 +69,6 @@ pub async fn consolidate_mocks(args: ConsolidateArgs) -> anyhow::Result<()> {
     } else {
         ferrimock::profile::default_profile()
     };
-
-    if verbose {
-        crate::say!("{}", ui::header("Optimization Settings"));
-        crate::say!(
-            "{}",
-            ui::kv("  Min pattern threshold", &ui::number(min_pattern))
-        );
-        crate::say!("{}", ui::kv("  Pagination detection", "automatic"));
-        crate::say!("{}", ui::kv("  ID pattern detection", "automatic"));
-        crate::say!(
-            "{}",
-            ui::kv("  Template extraction", &enable_templates.to_string())
-        );
-        crate::say!(
-            "{}",
-            ui::kv("  Generalize lone recordings", &generalize.to_string())
-        );
-        crate::say!("{}", ui::kv("  Profile", resolved_profile.name()));
-        crate::say!();
-    }
 
     let options = ConsolidatorOptions {
         enable_consolidation: true,
@@ -155,14 +117,11 @@ pub async fn consolidate_mocks(args: ConsolidateArgs) -> anyhow::Result<()> {
     };
     spinner.finish_and_clear();
 
-    crate::say!();
-    print_stats(&consolidator);
-
     let spinner = ui::spinner("Saving consolidated mocks...");
     let content = match format.to_lowercase().as_str() {
         "json" => serde_json::to_string_pretty(&consolidated)?,
         "yaml" | "yml" => {
-            serde_yaml_ng::to_string(&consolidated).context("YAML serialization error")?
+            ferrimock::yaml::to_string(&consolidated).context("YAML serialization error")?
         }
         _ => {
             anyhow::bail!("Invalid format: {format}. Use 'json' or 'yaml'");
@@ -171,21 +130,16 @@ pub async fn consolidate_mocks(args: ConsolidateArgs) -> anyhow::Result<()> {
     tokio::fs::write(&output, content).await?;
     spinner.finish_and_clear();
 
-    crate::say!("{}", ui::success("Successfully consolidated mocks!"));
-    crate::say!();
-    crate::say!("{}", ui::kv("Output file", &ui::path(&output)));
-
-    if let (Ok(input_metadata), Ok(output_metadata)) =
-        (std::fs::metadata(&input), std::fs::metadata(&output))
-    {
-        let input_size = input_metadata.len();
-        let output_size = output_metadata.len();
-        #[allow(clippy::cast_precision_loss)]
-        let savings = (1.0 - (output_size as f64 / input_size as f64)) * 100.0;
-
-        crate::say!("{}", ui::kv("Input size", &ui::format_bytes(input_size)));
-        crate::say!("{}", ui::kv("Output size", &ui::format_bytes(output_size)));
-        crate::say!("{}", ui::kv("Space saved", &format!("{savings:.1}%")));
+    let stats = consolidator.stats();
+    crate::say!(
+        "{}  {} from {}, {:.0}% fewer",
+        ui::success(&output),
+        ui::count(stats.consolidated_count, "mock"),
+        stats.original_count,
+        stats.reduction_ratio * 100.0
+    );
+    if verbose {
+        print_stats(&consolidator);
     }
 
     if let Some(report) = report {
@@ -208,40 +162,13 @@ pub async fn consolidate_mocks(args: ConsolidateArgs) -> anyhow::Result<()> {
 
 fn print_stats(consolidator: &MockConsolidator) {
     let stats = consolidator.stats();
-    crate::say!("{}", ui::header("Consolidation"));
-    crate::say!(
-        "{}",
-        ui::kv("  Original mocks", &ui::number(stats.original_count))
-    );
-    crate::say!(
-        "{}",
-        ui::kv(
-            "  Consolidated mocks",
-            &ui::number(stats.consolidated_count)
-        )
-    );
-    crate::say!(
-        "{}",
-        ui::kv(
-            "  Reduction",
-            &format!("{:.1}%", stats.reduction_ratio * 100.0)
-        )
-    );
-    crate::say!(
-        "{}",
-        ui::kv("  Patterns detected", &ui::number(stats.patterns_detected))
-    );
-    crate::say!(
-        "{}",
-        ui::kv(
-            "  Duplicates removed",
-            &ui::number(stats.duplicates_removed)
-        )
-    );
-    crate::say!(
-        "{}",
-        ui::kv("  Templates created", &ui::number(stats.templates_created))
-    );
+    for (name, value) in [
+        ("patterns", stats.patterns_detected),
+        ("duplicates", stats.duplicates_removed),
+        ("templates", stats.templates_created),
+    ] {
+        crate::say!("{}", ui::kv(name, &ui::number(value)));
+    }
 }
 
 /// Render the replay report.

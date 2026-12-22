@@ -23,7 +23,7 @@ name = "ferrimock_cli"
 path = "src/lib.rs"
 
 [dependencies]
-ferrimock = { version = "0.12.0", path = "../ferrimock", default-features = false, features = ["engine", "fake-media", "graphql", "spec", "server", "scripting", "proxy"] }
+ferrimock = { version = "0.12.0", path = "../ferrimock", default-features = false, features = ["consolidator", "fake-media", "graphql", "spec", "server", "scripting", "proxy"] }
 ferrimock-verify = { version = "0.12.0", path = "../ferrimock-verify" }
 
 # CLI utilities
@@ -42,12 +42,10 @@ tokio = { workspace = true }
 reqwest = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-serde_yaml_ng = { workspace = true }
 
 # Other
 base64 = { workspace = true }
 jiff = { workspace = true }
-har = { workspace = true }
 lean_string = { workspace = true }
 toml = "1.2"
 tracing = { workspace = true }
@@ -58,6 +56,7 @@ axum = { workspace = true }
 tower-http = { workspace = true }
 
 [dev-dependencies]
+regex = { workspace = true }
 tempfile = { workspace = true }
 
 [lints]

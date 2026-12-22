@@ -276,7 +276,7 @@ fn run_streaming_wizard(
     crate::say!();
     crate::say!(
         "{}",
-        ui::dim("Tip: edit the scaffolded rules/events, then `ferrimock mock serve` to try it")
+        ui::dim("Tip: edit the scaffolded rules/events, then `ferrimock serve` to try it")
     );
     Ok(())
 }
@@ -880,7 +880,7 @@ fn step_review_and_save(state: &WizardState) -> anyhow::Result<()> {
     println!(
         "{}",
         ui::dim(&format!(
-            "Tip: Test with: ferrimock mock test -m {} {}",
+            "Tip: Test with: ferrimock test {1} -X {0}",
             state.methods.first().unwrap_or(&"GET".to_string()),
             state
                 .url_pattern

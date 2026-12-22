@@ -15,7 +15,7 @@ binaries that also run on glibc systems), Windows (x64). On any other
 platform install from source:
 
 ```sh
-cargo install @ferrimock/cli --locked
+cargo install ferrimock-cli --locked
 ```
 
 The full documentation lives in the

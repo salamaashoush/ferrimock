@@ -9,42 +9,26 @@ pub async fn export_to_har(
     output: String,
     collection_filter: Option<String>,
 ) -> anyhow::Result<()> {
+    let path = dir.unwrap_or_else(crate::config::mocks_dir);
+    export_to_har_from(std::path::Path::new(&path), &output, collection_filter).await
+}
+
+/// Write the mocks of a file or directory as a HAR file.
+pub async fn export_to_har_from(
+    path: &std::path::Path,
+    output: &str,
+    collection_filter: Option<String>,
+) -> anyhow::Result<()> {
     use ferrimock::engine::export_mocks_to_har;
 
-    let collections_dir = dir.unwrap_or_else(crate::config::mocks_dir);
-
-    crate::say!("{}", ui::action("Exporting mocks to HAR format"));
-    crate::say!();
-    crate::say!("{}", ui::kv("Source", &ui::path(&collections_dir)));
-    crate::say!("{}", ui::kv("Output", &ui::path(&output)));
-    crate::say!();
-
-    // Load all mocks
-    let spinner = ui::spinner("Loading mocks...");
     let registry = MockRegistry::new();
-    let count = registry
-        .load_from_directory(&collections_dir)
+    super::load_path(&registry, path)
         .await
-        .map_err(|e| anyhow::anyhow!(e))
         .context("Failed to load mocks")?;
-    spinner.finish_and_clear();
-
-    println!(
-        "{}",
-        ui::success(&format!("Loaded {} mock definition(s)", ui::number(count)))
-    );
-    crate::say!();
 
     // Get mocks and optionally filter by collection
     let mocks = registry.get_all_mocks();
     let filtered_mocks: Vec<_> = if let Some(ref filter) = collection_filter {
-        println!(
-            "{}",
-            ui::info(&format!(
-                "Filtering by collection: {}",
-                ui::emphasis(filter)
-            ))
-        );
         mocks
             .into_iter()
             .filter(|m| m.id.contains(filter))
@@ -53,33 +37,17 @@ pub async fn export_to_har(
         mocks
     };
 
-    if filtered_mocks.is_empty() {
-        crate::say!("{}", ui::warning("No mocks found matching the filter"));
-        return Ok(());
-    }
-
-    println!(
-        "{}",
-        ui::info(&format!(
-            "Exporting {} mock(s) to HAR...",
-            ui::number(filtered_mocks.len())
-        ))
-    );
-    crate::say!();
-
-    // Convert to HAR
-    let spinner = ui::spinner("Converting to HAR format...");
+    anyhow::ensure!(!filtered_mocks.is_empty(), "there is no mock to export");
     let har = export_mocks_to_har(&filtered_mocks).context("Failed to export to HAR")?;
-    spinner.finish_and_clear();
 
     // Write to file
     let content = serde_json::to_string_pretty(&har)?;
-    tokio::fs::write(&output, content).await?;
+    tokio::fs::write(output, content).await?;
 
-    crate::say!("{}", ui::success("Successfully exported mocks to HAR"));
-    crate::say!();
-    crate::say!("{}", ui::kv("Output", &ui::path(&output)));
-    crate::say!("{}", ui::kv("Entries", &ui::number(filtered_mocks.len())));
-
+    crate::say!(
+        "{}  {}",
+        ui::success(output),
+        ui::count(filtered_mocks.len(), "mock")
+    );
     Ok(())
 }

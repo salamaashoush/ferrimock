@@ -47,13 +47,6 @@ pub fn format_for(output: &str) -> String {
 pub async fn convert_har(opts: ConvertHarOptions) -> anyhow::Result<()> {
     use ferrimock::config::{HarLoadOptions, HarLoader, MockCollectionConfig};
 
-    crate::say!("{}", ui::action("Converting HAR file to mock collection"));
-    crate::say!();
-    crate::say!("{}", ui::kv("Input", &ui::path(&opts.input)));
-    crate::say!("{}", ui::kv("Output", &ui::path(&opts.output)));
-    crate::say!("{}", ui::kv("Format", &opts.format));
-    crate::say!();
-
     // Derive body_output_dir from output file's parent directory if extraction is enabled
     let body_output_dir = if opts.extract_bodies {
         std::path::Path::new(&opts.output)
@@ -114,15 +107,6 @@ pub async fn convert_har(opts: ConvertHarOptions) -> anyhow::Result<()> {
         .await
         .context("Failed to convert HAR to mocks")?;
     spinner.finish_and_clear();
-
-    println!(
-        "{}",
-        ui::success(&format!(
-            "Loaded {} mock definition(s)",
-            ui::number(mocks.len())
-        ))
-    );
-    crate::say!();
 
     // Interactive mode: show each mock and allow editing
     let final_mocks = if opts.interactive {
@@ -226,6 +210,11 @@ pub async fn convert_har(opts: ConvertHarOptions) -> anyhow::Result<()> {
     };
 
     if final_mocks.is_empty() {
+        anyhow::ensure!(
+            opts.interactive,
+            "{} has no request to import, or all of them were left out",
+            opts.input
+        );
         crate::say!("{}", ui::warning("No mocks to save (all were skipped)"));
         return Ok(());
     }
@@ -250,6 +239,7 @@ pub async fn convert_har(opts: ConvertHarOptions) -> anyhow::Result<()> {
         machines: None,
         chaos: None,
         invariants: Vec::new(),
+        conformance: std::collections::BTreeMap::new(),
     };
 
     // Write to output file based on format
@@ -258,7 +248,7 @@ pub async fn convert_har(opts: ConvertHarOptions) -> anyhow::Result<()> {
     let content = match opts.format.to_lowercase().as_str() {
         "json" => serde_json::to_string_pretty(&collection)?,
         "yaml" | "yml" => {
-            serde_yaml_ng::to_string(&collection).context("YAML serialization error")?
+            ferrimock::yaml::to_string(&collection).context("YAML serialization error")?
         }
         _ => {
             anyhow::bail!("Invalid format: {}. Use 'json' or 'yaml'", opts.format);
@@ -268,13 +258,11 @@ pub async fn convert_har(opts: ConvertHarOptions) -> anyhow::Result<()> {
     tokio::fs::write(&opts.output, content).await?;
     spinner.finish_and_clear();
 
-    println!(
-        "{}",
-        ui::success("Successfully converted HAR to mock collection")
+    crate::say!(
+        "{}  {}",
+        ui::success(&opts.output),
+        ui::count(collection.mocks.len(), "mock")
     );
-    crate::say!();
-    crate::say!("{}", ui::kv("Output", &ui::path(&opts.output)));
-    crate::say!("{}", ui::kv("Mocks", &ui::number(collection.mocks.len())));
 
     Ok(())
 }

@@ -38,7 +38,7 @@ function significantLines(file) {
  */
 const DECLARED = {
   "Record real traffic to mocks": {
-    ferrimock: "yes — HAR import + `mock convert`",
+    ferrimock: "yes — HAR import + `import`",
     mockoon: "yes — proxy mode with recording",
     prism: "partial — `prism proxy` validates, does not persist mocks",
     "json-server": "no",
@@ -54,7 +54,7 @@ const DECLARED = {
     source: "tool docs, Aug 2026",
   },
   "Explain why a request did not match": {
-    ferrimock: "yes — per-criterion near misses in the 404 and `mock test --debug`",
+    ferrimock: "yes — per-criterion near misses in the 404 and `test --explain`",
     mockoon: "partial — request logs show the request, not the failed criterion",
     prism: "yes — spec validation errors",
     "json-server": "no",

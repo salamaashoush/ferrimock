@@ -1,0 +1,37 @@
+scalar Money
+
+type Query {
+  viewer: User
+  folder(id: ID!): Folder
+  folders: [Folder!]!
+  order(id: ID!): Order
+  orders: [Order!]!
+}
+
+type Mutation {
+  createFolder(name: String!): Folder
+}
+
+type User {
+  id: ID!
+  name: String!
+  email: String!
+  handle: String!
+}
+
+type Folder {
+  id: ID!
+  name: String!
+  owner: User!
+}
+
+type Order {
+  id: ID!
+  code: String!
+  currency: String!
+  items_count: Int!
+  price: Money!
+  source: String!
+  status: String!
+  total: Float!
+}

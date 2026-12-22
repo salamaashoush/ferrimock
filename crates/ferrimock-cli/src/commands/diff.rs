@@ -10,40 +10,43 @@ use ferrimock::engine::har_diff::{
 use ferrimock::services::diff as diff_service;
 use std::fmt::Write as _;
 
-/// Compare two HAR recordings or mock collections for semantic & breaking changes
+/// Compare two recordings or collections for breaking changes
+///
+/// For two OpenAPI documents use `ferrimock check spec`.
+///
+/// Examples:
+///   ferrimock diff before.har after.har
+///   ferrimock diff before.har after.har --ignore-volatile --fail-on-breaking
 #[derive(Args, Debug, Clone)]
+#[command(verbatim_doc_comment)]
 pub struct DiffCommand {
-    /// Baseline (left) HAR file, mock collection file, or mocks directory
-    #[arg(value_name = "LEFT", value_hint = ValueHint::AnyPath)]
+    /// Recording, mock file or directory to compare with
+    #[arg(value_name = "OLD", value_hint = ValueHint::AnyPath)]
     pub left: String,
 
-    /// Candidate (right) HAR file, mock collection file, or mocks directory
-    #[arg(value_name = "RIGHT", value_hint = ValueHint::AnyPath)]
+    /// Recording, mock file or directory that replaces it
+    #[arg(value_name = "NEW", value_hint = ValueHint::AnyPath)]
     pub right: String,
 
-    /// Output machine-readable JSON diff report
-    #[arg(long)]
-    pub json: bool,
-
-    /// Exit with a non-zero status code when breaking changes are detected
+    /// Fail when a change would break clients
     #[arg(long)]
     pub fail_on_breaking: bool,
 
-    /// Ignore volatile/dynamic value churn (UUIDs, timestamps, JWTs, request IDs, numeric IDs)
+    /// Ignore values that differ every time: ids, times, tokens
     #[arg(long)]
     pub ignore_volatile: bool,
 
-    /// Additional response header name(s) to ignore (repeatable)
-    #[arg(
-        long = "ignore-header",
-        value_name = "HEADER",
-        action = clap::ArgAction::Append
-    )]
+    /// Ignore this response header (repeatable)
+    #[arg(long = "ignore-header", value_name = "NAME")]
     pub ignore_headers: Vec<String>,
 
-    /// Latency regression percentage threshold (default: 50.0)
-    #[arg(long = "latency-threshold", value_name = "PCT", default_value = "50.0")]
+    /// Report answers that got slower by this many percent
+    #[arg(long, value_name = "PERCENT", default_value_t = 50.0)]
     pub latency_threshold: f64,
+
+    /// How to print the result
+    #[arg(short = 'f', long, value_enum, default_value_t)]
+    pub format: super::mocks::TextOrJson,
 }
 
 /// Execute `ferrimock diff`.
@@ -58,7 +61,7 @@ pub async fn execute(cmd: DiffCommand) -> anyhow::Result<()> {
     .map_err(|e| anyhow::anyhow!(e))
     .with_context(|| format!("Failed to diff '{}' against '{}'", cmd.left, cmd.right))?;
 
-    if cmd.json {
+    if cmd.format == super::mocks::TextOrJson::Json {
         let rendered = serde_json::to_string_pretty(&output.report)
             .context("Failed to serialize diff report as JSON")?;
         println!("{rendered}");
@@ -344,7 +347,7 @@ mod tests {
         let res = execute(DiffCommand {
             left: left.to_string_lossy().into_owned(),
             right: right.to_string_lossy().into_owned(),
-            json: true,
+            format: crate::commands::mocks::TextOrJson::Json,
             fail_on_breaking: true,
             ignore_volatile: false,
             ignore_headers: vec![],

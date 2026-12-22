@@ -1,81 +1,50 @@
-//! `ferrimock check` — formal verification, trace runtime verification,
-//! live differential testing, Quint export, MCP auditing, and AI SSE checking.
+//! `ferrimock check`: proofs about mocks, and tests of recordings and servers.
 
 use std::path::PathBuf;
+use std::time::Duration;
 
 use anyhow::{Result, bail};
-use clap::{ArgAction, Args, Subcommand, ValueEnum, ValueHint};
-use ferrimock_verify::{AiStreamProtocol, DiffMode, ReproFormat};
-
-use crate::ops::check::{
-    CheckAiOptions, CheckMcpOptions, CheckOptions, ExportQuintTarget, OutputFormat,
-    SharedCheckOptions, export_quint, parse_rules_csv, run_check, run_check_ai, run_check_mcp,
-    write_quint_output, write_report_and_repro,
+use clap::{Args, Subcommand, ValueEnum, ValueHint};
+use ferrimock_verify::{
+    AiStreamProtocol, CheckOutcome, CheckReport, ConformanceOptions, DiffMode, ReproFormat,
 };
 
-/// Report output format for `ferrimock check`.
+use crate::cli::{duration, millis, mocks_path};
+use crate::ops::check::{
+    CheckAiOptions, CheckConformanceOptions, CheckMcpOptions, CheckOptions, FILE_NOT_READ,
+    OutputFormat, SharedCheckOptions, file_findings, parse_rules_csv, run_check, run_check_ai,
+    run_check_conformance, run_check_mcp, run_check_spec, run_learn, write_report_and_repro,
+};
+
+/// How to print a report.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, ValueEnum)]
-pub enum CheckFormatArg {
+pub enum ReportFormat {
     #[default]
     Text,
     Json,
+    /// SARIF 2.1.0, for GitHub code scanning
     Sarif,
+    /// JUnit XML
     Junit,
 }
 
-impl From<CheckFormatArg> for OutputFormat {
-    fn from(value: CheckFormatArg) -> Self {
+impl From<ReportFormat> for OutputFormat {
+    fn from(value: ReportFormat) -> Self {
         match value {
-            CheckFormatArg::Text => Self::Text,
-            CheckFormatArg::Json => Self::Json,
-            CheckFormatArg::Sarif => Self::Sarif,
-            CheckFormatArg::Junit => Self::Junit,
+            ReportFormat::Text => Self::Text,
+            ReportFormat::Json => Self::Json,
+            ReportFormat::Sarif => Self::Sarif,
+            ReportFormat::Junit => Self::Junit,
         }
     }
 }
 
-/// Reproducible counterexample export format.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
-pub enum ReproFormatArg {
-    Curl,
-    Vitest,
-    Rust,
-    Har,
-}
-
-impl From<ReproFormatArg> for ReproFormat {
-    fn from(value: ReproFormatArg) -> Self {
-        match value {
-            ReproFormatArg::Curl => Self::Curl,
-            ReproFormatArg::Vitest => Self::Vitest,
-            ReproFormatArg::Rust => Self::Rust,
-            ReproFormatArg::Har => Self::Har,
-        }
-    }
-}
-
-/// Operational safety mode for `--against <URL>`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
-pub enum DiffModeArg {
-    Safe,
-    Sandbox,
-}
-
-impl From<DiffModeArg> for DiffMode {
-    fn from(value: DiffModeArg) -> Self {
-        match value {
-            DiffModeArg::Safe => Self::Safe,
-            DiffModeArg::Sandbox => Self::Sandbox,
-        }
-    }
-}
-
-/// LLM streaming SSE wire protocol for `ferrimock check ai`.
+/// Protocol an LLM endpoint speaks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum AiProtocolArg {
-    #[value(name = "openai_chat", alias = "openai-chat")]
+    #[value(name = "openai_chat")]
     OpenAiChat,
-    #[value(name = "openai_responses", alias = "openai-responses")]
+    #[value(name = "openai_responses")]
     OpenAiResponses,
     #[value(name = "anthropic")]
     Anthropic,
@@ -94,402 +63,602 @@ impl From<AiProtocolArg> for AiStreamProtocol {
     }
 }
 
-/// Shared output, filtering, and CI flags available on `check` and its subcommands.
-#[derive(Args, Debug, Clone)]
-pub struct CheckSharedArgs {
-    /// Output format: text, json, sarif (SARIF 2.1.0), or junit (JUnit XML)
-    #[arg(
-        long,
-        global = true,
-        value_enum,
-        value_name = "FORMAT",
-        default_value_t = CheckFormatArg::Text
-    )]
-    pub format: CheckFormatArg,
+/// What to do with the findings. The same for every check.
+#[derive(Args, Debug, Clone, Default)]
+#[command(next_help_heading = "Report")]
+pub struct ReportArgs {
+    /// How to print the report
+    #[arg(short = 'f', long, value_enum, default_value_t)]
+    pub format: ReportFormat,
 
-    /// Write the rendered verification report to FILE instead of stdout
-    #[arg(
-        short = 'o',
-        long,
-        global = true,
-        value_name = "FILE",
-        value_hint = ValueHint::FilePath
-    )]
+    /// Write the report to this file
+    #[arg(short = 'o', long, value_name = "FILE", value_hint = ValueHint::FilePath)]
     pub output: Option<PathBuf>,
 
-    /// Export counterexamples as runnable reproducers: curl, vitest, rust, or har
-    #[arg(
-        long = "export-repro",
-        global = true,
-        value_enum,
-        value_name = "FORMAT"
-    )]
-    pub export_repro: Option<ReproFormatArg>,
+    /// Write something that reproduces the findings: `.sh`, `.test.ts`, `.rs` or `.har`
+    #[arg(long, value_name = "FILE", value_parser = repro_file, value_hint = ValueHint::FilePath)]
+    pub repro: Option<Repro>,
 
-    /// Write exported reproducers to FILE (prints to stdout when omitted)
-    #[arg(
-        long = "repro-out",
-        global = true,
-        value_name = "FILE",
-        value_hint = ValueHint::FilePath
-    )]
-    pub repro_out: Option<PathBuf>,
-
-    /// Accept (suppress failure for) a rule name or diagnostic code (repeatable)
-    #[arg(
-        long = "accept",
-        global = true,
-        value_name = "RULE",
-        action = ArgAction::Append
-    )]
+    /// Do not fail because of this code or rule (repeatable)
+    #[arg(long, value_name = "RULE")]
     pub accept: Vec<String>,
 
-    /// Downgrade non-fatal warnings so CI can adopt verification gradually
-    #[arg(long, global = true)]
+    /// Do not fail because of warnings
+    #[arg(long, conflicts_with = "strict")]
     pub lenient: bool,
 
-    /// Comma-separated rule categories to run (routing,contract,world,machine,invariant,mcp,ai,trace,differential,linearizability,all)
-    #[arg(
-        long = "rules",
-        global = true,
-        value_name = "CSV",
-        value_delimiter = ','
-    )]
-    pub rules: Vec<String>,
-
-    /// Maximum exploration depth for bounded state-machine verification
-    #[arg(
-        long = "max-depth",
-        global = true,
-        value_name = "N",
-        default_value_t = 12
-    )]
-    pub max_depth: usize,
-
-    /// Maximum automaton / state-space state budget
-    #[arg(
-        long = "max-states",
-        global = true,
-        value_name = "N",
-        default_value_t = 16_384
-    )]
-    pub max_states: usize,
+    /// Also fail when something could not be decided
+    #[arg(long)]
+    pub strict: bool,
 }
 
-impl CheckSharedArgs {
-    fn to_ops(&self) -> Result<SharedCheckOptions> {
-        let rules = parse_rules_csv(&self.rules)?;
-        Ok(SharedCheckOptions {
+/// A file to write a reproduction to. The name says in which form.
+#[derive(Debug, Clone)]
+pub struct Repro {
+    pub file: PathBuf,
+    pub format: ReproFormat,
+}
+
+fn repro_file(raw: &str) -> Result<Repro, String> {
+    let file = PathBuf::from(raw);
+    let format = match file.extension().and_then(|e| e.to_str()) {
+        Some("sh") => ReproFormat::Curl,
+        Some("ts" | "js" | "mts" | "mjs") => ReproFormat::Vitest,
+        Some("rs") => ReproFormat::Rust,
+        Some("har") => ReproFormat::Har,
+        _ => return Err("name it `.sh` for curl, `.test.ts`, `.rs` or `.har`".to_string()),
+    };
+    Ok(Repro { file, format })
+}
+
+impl ReportArgs {
+    fn to_ops(&self) -> SharedCheckOptions {
+        SharedCheckOptions {
             format: self.format.into(),
             output: self.output.clone(),
-            export_repro: self.export_repro.map(Into::into),
-            repro_out: self.repro_out.clone(),
+            export_repro: self.repro.as_ref().map(|r| r.format),
+            repro_out: self.repro.as_ref().map(|r| r.file.clone()),
             accept: self.accept.clone(),
             lenient: self.lenient,
-            rules,
-            max_depth: self.max_depth,
-            max_states: self.max_states,
-        })
+            deny_unchecked: self.strict,
+            ..SharedCheckOptions::default()
+        }
     }
 }
 
-/// Formally verify mock collections, state machines, invariants, traces, live APIs, MCP servers, and AI streams
+/// API documents to compare with.
+#[derive(Args, Debug, Clone, Default)]
+pub struct SpecArgs {
+    /// OpenAPI document (repeatable)
+    #[arg(long, value_name = "FILE", value_hint = ValueHint::FilePath)]
+    pub openapi: Vec<PathBuf>,
+
+    /// GraphQL schema (repeatable)
+    #[arg(long, value_name = "FILE", value_hint = ValueHint::FilePath)]
+    pub graphql: Vec<PathBuf>,
+
+    /// MCP manifest (repeatable)
+    #[arg(long, value_name = "FILE", value_hint = ValueHint::FilePath)]
+    pub mcp: Vec<PathBuf>,
+}
+
+/// Prove things about mocks and workflows, and test real servers
+///
+/// On its own it reads your mocks: whether each one can be reached, sends valid
+/// JSON and fits the spec, and whether every state machine keeps its
+/// invariants. Nothing is started and no request is sent.
+///
+/// The subcommands look at something that runs, or ran. What they find is real;
+/// finding nothing is a proof only where the report says `proved`.
 ///
 /// Examples:
-///   ferrimock check ./mocks
-///   ferrimock check mocks/orders.yaml --openapi api.openapi.yaml --format sarif -o report.sarif
-///   ferrimock check mocks/orders.yaml --export-quint order.qnt
-///   ferrimock check ./mocks --trace session.har
-///   ferrimock check ./mocks --against http://127.0.0.1:8080 --safe
-///   ferrimock check mcp http://127.0.0.1:3006/mcp --strict
-///   ferrimock check ai http://127.0.0.1:3006/v1/chat/completions --protocol openai_chat
+///   ferrimock check
+///   ferrimock check ./mocks --openapi api.yaml
+///   ferrimock check conform http://localhost:8080 mocks/orders.yaml
 #[derive(Args, Debug, Clone)]
-#[command(verbatim_doc_comment)]
+#[command(
+    verbatim_doc_comment,
+    args_conflicts_with_subcommands = true,
+    subcommand_value_name = "CHECK",
+    subcommand_help_heading = "Checks of something that runs"
+)]
 pub struct CheckCommand {
-    /// Specialized live protocol verification subcommands (`mcp`, `ai`)
     #[command(subcommand)]
-    pub action: Option<CheckSubcommand>,
+    pub check: Option<Check>,
 
-    /// Mock YAML/JSON file or directory to verify (defaults to configured mocks dir, ./mocks, or .)
+    #[command(flatten)]
+    pub mocks: MocksArgs,
+}
+
+#[derive(Args, Debug, Clone)]
+pub struct MocksArgs {
+    /// Mock file or directory [default: ./mocks]
     #[arg(value_name = "PATH", value_hint = ValueHint::AnyPath)]
     pub path: Option<PathBuf>,
 
-    /// Attach an OpenAPI 3.0 / 3.1 spec file for contract & completeness checks (repeatable)
+    #[command(flatten)]
+    pub specs: SpecArgs,
+
+    /// Only these kinds of check: routing, contract, world, machine, invariant, mcp
+    #[arg(long, value_name = "KIND", value_delimiter = ',')]
+    pub only: Vec<String>,
+
+    /// Steps to follow a state machine before giving up
+    #[arg(long, value_name = "N", default_value_t = 12, hide_short_help = true)]
+    pub max_depth: usize,
+
+    /// States to look at before giving up
     #[arg(
-        long = "openapi",
-        value_name = "FILE",
-        action = ArgAction::Append,
-        value_hint = ValueHint::FilePath
+        long,
+        value_name = "N",
+        default_value_t = 16_384,
+        hide_short_help = true
     )]
-    pub openapi: Vec<PathBuf>,
-
-    /// Attach an MCP manifest JSON/YAML file for completeness & security checks (repeatable)
-    #[arg(
-        long = "mcp-manifest",
-        value_name = "FILE",
-        action = ArgAction::Append,
-        value_hint = ValueHint::FilePath
-    )]
-    pub mcp_manifests: Vec<PathBuf>,
-
-    /// Attach a GraphQL SDL schema file for surface completeness checks (repeatable)
-    #[arg(
-        long = "graphql",
-        value_name = "FILE",
-        action = ArgAction::Append,
-        value_hint = ValueHint::FilePath
-    )]
-    pub graphql: Vec<PathBuf>,
-
-    /// Run offline runtime verification over a recorded HAR 1.2/1.3 trace file
-    #[arg(
-        long = "trace",
-        value_name = "HAR_FILE",
-        conflicts_with = "against",
-        value_hint = ValueHint::FilePath
-    )]
-    pub trace: Option<PathBuf>,
-
-    /// Run live differential verification against this base URL
-    #[arg(
-        long = "against",
-        value_name = "URL",
-        conflicts_with = "trace",
-        value_hint = ValueHint::Url
-    )]
-    pub against: Option<String>,
-
-    /// Run read-only safe checks against `--against` (default)
-    #[arg(long, conflicts_with = "mode")]
-    pub safe: bool,
-
-    /// Safety mode for `--against`: safe (read-only) or sandbox (stateful CRUD + LIFO cleanup)
-    #[arg(long, value_enum, value_name = "MODE")]
-    pub mode: Option<DiffModeArg>,
-
-    /// Concurrency level for active linearizability checks in `--against` mode
-    #[arg(long, value_name = "N")]
-    pub concurrency: Option<usize>,
-
-    /// Shrink failing differential counterexamples via ddmin (default: enabled)
-    #[arg(long, conflicts_with = "no_shrink")]
-    pub shrink: bool,
-
-    /// Disable counterexample shrinking in `--against` mode
-    #[arg(long = "no-shrink", conflicts_with = "shrink")]
-    pub no_shrink: bool,
-
-    /// Primary Authorization header value for `--against` (e.g. `Bearer token-a`)
-    #[arg(long = "auth-a", value_name = "HEADER_VALUE")]
-    pub auth_a: Option<String>,
-
-    /// Secondary Authorization header value for cross-tenant BOLA checks in `--against`
-    #[arg(long = "auth-b", value_name = "HEADER_VALUE")]
-    pub auth_b: Option<String>,
-
-    /// Maximum stateful fuzz sequences to execute in `--against --mode sandbox`
-    #[arg(long = "max-sequences", value_name = "N", default_value_t = 16)]
-    pub max_sequences: usize,
-
-    /// Per-request timeout in milliseconds for live `--against` verification
-    #[arg(long = "timeout-ms", value_name = "MS", default_value_t = 5_000)]
-    pub timeout_ms: u64,
-
-    /// Export declared state machines & invariants as a Quint specification (writes to FILE, or stdout when omitted)
-    #[arg(
-        long = "export-quint",
-        value_name = "FILE",
-        num_args = 0..=1,
-        default_missing_value = "-",
-        conflicts_with_all = ["trace", "against"],
-        value_hint = ValueHint::FilePath
-    )]
-    pub export_quint: Option<String>,
+    pub max_states: usize,
 
     #[command(flatten)]
-    pub shared: CheckSharedArgs,
+    pub report: ReportArgs,
 }
 
 #[derive(Subcommand, Debug, Clone)]
-pub enum CheckSubcommand {
-    /// Audit a live Streamable HTTP or stdio MCP server against MCP 2025-11-25 (`MCP-01..09`)
-    ///
-    /// Examples:
-    ///   ferrimock check mcp http://127.0.0.1:3006/mcp
-    ///   ferrimock check mcp http://127.0.0.1:3006/mcp --manifest ops.mcp.json --strict
-    ///   ferrimock check mcp --stdio "ferrimock mcp serve --stdio -f mocks/ops.yaml"
-    #[command(verbatim_doc_comment)]
-    Mcp(CheckMcpArgs),
-
-    /// Verify a live LLM streaming SSE endpoint (`openai_chat`, `openai_responses`, `anthropic`, `gemini`)
-    ///
-    /// Examples:
-    ///   ferrimock check ai http://127.0.0.1:3006/v1/chat/completions --protocol openai_chat
-    ///   ferrimock check ai https://api.anthropic.com/v1/messages --protocol anthropic -H "x-api-key: $KEY"
-    #[allow(rustdoc::bare_urls)]
-    #[command(verbatim_doc_comment)]
-    Ai(CheckAiArgs),
+pub enum Check {
+    Conform(Box<ConformArgs>),
+    Learn(Box<LearnArgs>),
+    Live(Box<LiveArgs>),
+    Trace(Box<TraceArgs>),
+    Spec(Box<SpecChangeArgs>),
+    Mcp(Box<McpArgs>),
+    Ai(Box<AiArgs>),
 }
 
+/// How to reach an API that has a workflow. For `conform` and `learn`.
 #[derive(Args, Debug, Clone)]
-pub struct CheckMcpArgs {
-    /// Streamable HTTP MCP endpoint URL (omit when using `--stdio`)
-    #[arg(value_name = "URL", conflicts_with = "stdio", value_hint = ValueHint::Url)]
-    pub url: Option<String>,
-
-    /// Stdio MCP server command to spawn and audit (e.g. `node server.js`)
-    #[arg(long, value_name = "COMMAND", conflicts_with = "url")]
-    pub stdio: Option<String>,
-
-    /// Expected MCP manifest JSON/YAML file for differential contract checks (`MCP-09`)
-    #[arg(long, value_name = "FILE", value_hint = ValueHint::FilePath)]
-    pub manifest: Option<PathBuf>,
-
-    /// Skip invoking tools marked `annotations.destructiveHint: true` (default)
-    #[arg(long, conflicts_with = "allow_destructive")]
-    pub safe: bool,
-
-    /// Allow invoking tools marked `annotations.destructiveHint: true`
-    #[arg(long = "allow-destructive", conflicts_with = "safe")]
-    pub allow_destructive: bool,
-
-    /// Promote advisory/optional MCP conformance checks to strict errors
-    #[arg(long)]
-    pub strict: bool,
-
-    /// Extra HTTP request header in `Name: Value` format (repeatable)
-    #[arg(
-        short = 'H',
-        long = "header",
-        value_name = "K:V",
-        action = ArgAction::Append
-    )]
-    pub headers: Vec<String>,
-
-    /// Per-request / per-probe timeout in milliseconds
-    #[arg(long = "timeout-ms", value_name = "MS", default_value_t = 5_000)]
-    pub timeout_ms: u64,
-}
-
-#[derive(Args, Debug, Clone)]
-pub struct CheckAiArgs {
-    /// Target streaming LLM HTTP endpoint URL
+pub struct WorkflowArgs {
+    /// Address of the API
     #[arg(value_name = "URL", value_hint = ValueHint::Url)]
     pub url: String,
 
-    /// Streaming wire protocol to verify
+    /// Mock file or directory with `machines:` and `conformance:`
+    #[arg(value_name = "PATH", value_hint = ValueHint::AnyPath)]
+    pub path: Option<PathBuf>,
+
+    /// OpenAPI document to take requests from (repeatable)
+    #[arg(long, value_name = "FILE", value_hint = ValueHint::FilePath)]
+    pub openapi: Vec<PathBuf>,
+
+    /// Only this state machine
+    #[arg(long, value_name = "NAME")]
+    pub machine: Option<String>,
+
+    /// `Authorization` header to send. Left out of reports
+    #[arg(long, value_name = "VALUE")]
+    pub auth: Option<String>,
+
+    /// Hidden states of the server to rule out, beyond those of the machine
+    #[arg(long, value_name = "N", default_value_t = 1)]
+    pub extra_states: usize,
+
+    /// Most tests to run; `--extra-states` is lowered to fit
+    #[arg(long, value_name = "N", default_value_t = 5_000)]
+    pub max_tests: usize,
+
+    /// Tests to run at once
+    #[arg(long, value_name = "N", default_value_t = 8)]
+    pub workers: usize,
+
+    /// Time to wait for an answer
+    #[arg(long, value_name = "TIME", default_value = "5s", value_parser = duration)]
+    pub timeout: Duration,
+}
+
+/// Test that a server follows the state machines of your mocks
+///
+/// Creates, changes and deletes its own data. Use a test environment.
+///
+/// Examples:
+///   ferrimock check conform http://localhost:8080 mocks/orders.yaml
+///   ferrimock check conform http://localhost:8080 mocks/orders.yaml --openapi api.yaml --extra-states 2
+#[derive(Args, Debug, Clone)]
+#[command(verbatim_doc_comment)]
+pub struct ConformArgs {
+    #[command(flatten)]
+    pub workflow: WorkflowArgs,
+
+    /// Times to send each pair of events at once, in each state; 0 for never
+    #[arg(long, value_name = "N", default_value_t = 5)]
+    pub races: usize,
+
+    /// Random walks to take
+    #[arg(long, value_name = "N", default_value_t = 50)]
+    pub walks: usize,
+
+    /// Steps of each walk
+    #[arg(long, value_name = "N", default_value_t = 25)]
+    pub walk_length: usize,
+
+    #[command(flatten)]
+    pub report: ReportArgs,
+}
+
+/// Work out the state machine of a server, and write it as YAML
+///
+/// Creates, changes and deletes its own data. Use a test environment.
+///
+/// Examples:
+///   ferrimock check learn http://localhost:8080 --machine order --openapi api.yaml
+///   ferrimock check learn http://localhost:8080 bindings.yaml -o learned.yaml
+#[derive(Args, Debug, Clone)]
+#[command(verbatim_doc_comment)]
+pub struct LearnArgs {
+    #[command(flatten)]
+    pub workflow: WorkflowArgs,
+
+    /// File to write [default: stdout]
+    #[arg(short = 'o', long, value_name = "FILE", value_hint = ValueHint::FilePath)]
+    pub output: Option<PathBuf>,
+}
+
+/// Compare a server with your mocks and its spec
+///
+/// Only sends `GET` unless you add `--sandbox`.
+///
+/// Examples:
+///   ferrimock check live http://localhost:8080 --openapi api.yaml
+///   ferrimock check live http://localhost:8080 ./mocks --sandbox --concurrency 8
+#[derive(Args, Debug, Clone)]
+#[command(verbatim_doc_comment)]
+pub struct LiveArgs {
+    /// Address of the API
+    #[arg(value_name = "URL", value_hint = ValueHint::Url)]
+    pub url: String,
+
+    /// Mock file or directory [default: ./mocks]
+    #[arg(value_name = "PATH", value_hint = ValueHint::AnyPath)]
+    pub path: Option<PathBuf>,
+
+    #[command(flatten)]
+    pub specs: SpecArgs,
+
+    /// Also create, change and delete data. Use a test environment
+    #[arg(long)]
+    pub sandbox: bool,
+
+    /// Requests to send at once, to look for lost updates and duplicates
+    #[arg(long, value_name = "N", requires = "sandbox")]
+    pub concurrency: Option<usize>,
+
+    /// Sequences of requests to try
+    #[arg(long, value_name = "N", default_value_t = 16, requires = "sandbox")]
+    pub max_sequences: usize,
+
+    /// Report the first sequence that failed, without looking for a shorter one
+    #[arg(long)]
+    pub no_shrink: bool,
+
+    /// `Authorization` header to send
+    #[arg(long, value_name = "VALUE")]
+    pub auth: Option<String>,
+
+    /// `Authorization` header of somebody who must not see the data of `--auth`
+    #[arg(long, value_name = "VALUE", requires = "auth")]
+    pub other_auth: Option<String>,
+
+    /// Time to wait for an answer
+    #[arg(long, value_name = "TIME", default_value = "5s", value_parser = duration)]
+    pub timeout: Duration,
+
+    #[command(flatten)]
+    pub report: ReportArgs,
+}
+
+/// Check recorded traffic
+///
+/// Contracts, state machines and invariants, and secrets sent to other hosts.
+///
+/// Examples:
+///   ferrimock check trace session.har ./mocks --openapi api.yaml
+#[derive(Args, Debug, Clone)]
+#[command(verbatim_doc_comment)]
+pub struct TraceArgs {
+    /// HAR recording
+    #[arg(value_name = "HAR", value_hint = ValueHint::FilePath)]
+    pub har: PathBuf,
+
+    /// Mock file or directory [default: ./mocks]
+    #[arg(value_name = "PATH", value_hint = ValueHint::AnyPath)]
+    pub path: Option<PathBuf>,
+
+    #[command(flatten)]
+    pub specs: SpecArgs,
+
+    #[command(flatten)]
+    pub report: ReportArgs,
+}
+
+/// Find changes between two OpenAPI documents that break clients
+///
+/// Examples:
+///   ferrimock check spec api.v1.yaml api.v2.yaml
+#[derive(Args, Debug, Clone)]
+#[command(verbatim_doc_comment)]
+pub struct SpecChangeArgs {
+    /// Document clients were written for
+    #[arg(value_name = "OLD", value_hint = ValueHint::FilePath)]
+    pub old: PathBuf,
+
+    /// Document that replaces it
+    #[arg(value_name = "NEW", value_hint = ValueHint::FilePath)]
+    pub new: PathBuf,
+
+    #[command(flatten)]
+    pub report: ReportArgs,
+}
+
+/// Test an MCP server against the protocol
+///
+/// Only calls tools that say they are harmless, unless you add `--sandbox`.
+///
+/// Examples:
+///   ferrimock check mcp http://localhost:3006/mcp
+///   ferrimock check mcp http://localhost:3006/mcp --manifest ops.mcp.json
+///   ferrimock check mcp --stdio "node server.js"
+#[derive(Args, Debug, Clone)]
+#[command(verbatim_doc_comment)]
+pub struct McpArgs {
+    /// Address of the MCP endpoint
+    #[arg(value_name = "URL", required_unless_present = "stdio", value_hint = ValueHint::Url)]
+    pub url: Option<String>,
+
+    /// Start this command and talk to it over stdin and stdout
+    #[arg(long, value_name = "COMMAND", conflicts_with_all = ["url", "headers"])]
+    pub stdio: Option<String>,
+
+    /// Manifest the server has to agree with
+    #[arg(long, value_name = "FILE", value_hint = ValueHint::FilePath)]
+    pub manifest: Option<PathBuf>,
+
+    /// Also call tools that may change something. Use a test environment
+    #[arg(long)]
+    pub sandbox: bool,
+
+    /// Treat broken recommendations of the protocol as errors
+    #[arg(long)]
+    pub pedantic: bool,
+
+    /// Header to send, as `Name: Value` (repeatable)
+    #[arg(short = 'H', long = "header", value_name = "HEADER")]
+    pub headers: Vec<String>,
+
+    /// Time to wait for an answer
+    #[arg(long, value_name = "TIME", default_value = "5s", value_parser = duration)]
+    pub timeout: Duration,
+
+    #[command(flatten)]
+    pub report: ReportArgs,
+}
+
+/// Test the event stream of an LLM endpoint against its protocol
+///
+/// Examples:
+///   ferrimock check ai http://localhost:3006/v1/chat/completions --protocol openai_chat
+///   ferrimock check ai https://api.anthropic.com/v1/messages --protocol anthropic -H "x-api-key: $KEY"
+#[derive(Args, Debug, Clone)]
+#[command(verbatim_doc_comment)]
+pub struct AiArgs {
+    /// Address of the endpoint
+    #[arg(value_name = "URL", value_hint = ValueHint::Url)]
+    pub url: String,
+
+    /// Protocol it speaks
     #[arg(long, value_enum, value_name = "PROTOCOL")]
     pub protocol: AiProtocolArg,
 
-    /// Extra HTTP request header in `Name: Value` format (repeatable)
-    #[arg(
-        short = 'H',
-        long = "header",
-        value_name = "K:V",
-        action = ArgAction::Append
-    )]
+    /// Body to send, or `@FILE` [default: a short prompt]
+    #[arg(short = 'd', long, value_name = "BODY")]
+    pub data: Option<String>,
+
+    /// JSON file with a schema for each tool [default: taken from the body]
+    #[arg(long, value_name = "FILE", value_hint = ValueHint::FilePath)]
+    pub tools: Option<PathBuf>,
+
+    /// Header to send, as `Name: Value` (repeatable)
+    #[arg(short = 'H', long = "header", value_name = "HEADER")]
     pub headers: Vec<String>,
 
-    /// Streaming request JSON body string, or `@path` to load from a file
-    #[arg(long, value_name = "JSON_OR_@FILE")]
-    pub body: Option<String>,
+    /// Time to wait for the answer
+    #[arg(long, value_name = "TIME", default_value = "30s", value_parser = duration)]
+    pub timeout: Duration,
 
-    /// Optional JSON file mapping tool names to JSON Schema objects for tool-call validation
-    #[arg(long = "tool-schema", value_name = "FILE", value_hint = ValueHint::FilePath)]
-    pub tool_schema: Option<PathBuf>,
-
-    /// Per-request timeout in milliseconds for live streaming verification
-    #[arg(long = "timeout-ms", value_name = "MS", default_value_t = 30_000)]
-    pub timeout_ms: u64,
+    #[command(flatten)]
+    pub report: ReportArgs,
 }
 
-/// Execute `ferrimock check` (or its `mcp` / `ai` subcommands).
-#[allow(clippy::large_futures)]
-pub async fn execute(cmd: CheckCommand, seed: Option<u64>) -> Result<()> {
-    let shared = cmd.shared.to_ops()?;
-
-    match cmd.action {
-        Some(CheckSubcommand::Mcp(mcp_args)) => {
-            let base_url = mcp_args.url.clone();
-            let opts = CheckMcpOptions {
-                url: mcp_args.url,
-                stdio: mcp_args.stdio,
-                manifest: mcp_args.manifest,
-                safe: !mcp_args.allow_destructive,
-                strict: mcp_args.strict,
-                headers: mcp_args.headers,
-                timeout_ms: mcp_args.timeout_ms,
-                shared: shared.clone(),
-            };
-            let report = run_check_mcp(&opts).await?;
-            write_report_and_repro(&report, &shared, base_url.as_deref()).await?;
-            enforce_report_verdict(&report)
-        }
-        Some(CheckSubcommand::Ai(ai_args)) => {
-            let base_url = ai_args.url.clone();
-            let opts = CheckAiOptions {
-                url: ai_args.url,
-                protocol: ai_args.protocol.into(),
-                headers: ai_args.headers,
-                body: ai_args.body,
-                tool_schema: ai_args.tool_schema,
-                timeout_ms: ai_args.timeout_ms,
-                shared: shared.clone(),
-            };
-            let report = run_check_ai(&opts).await?;
-            write_report_and_repro(&report, &shared, Some(base_url.as_str())).await?;
-            enforce_report_verdict(&report)
-        }
-        None => {
-            if let Some(ref quint_arg) = cmd.export_quint {
-                let quint = export_quint(cmd.path.as_deref()).await?;
-                let target = if quint_arg == "-" {
-                    ExportQuintTarget::Stdout
-                } else {
-                    ExportQuintTarget::File(PathBuf::from(quint_arg))
-                };
-                return write_quint_output(&quint, &target).await;
-            }
-
-            let diff_mode = if cmd.safe {
-                DiffMode::Safe
-            } else {
-                cmd.mode.map_or(DiffMode::Safe, Into::into)
-            };
-            let base_url = cmd.against.clone();
-            let opts = CheckOptions {
-                path: cmd.path,
-                openapi: cmd.openapi,
-                mcp_manifests: cmd.mcp_manifests,
-                graphql: cmd.graphql,
-                trace: cmd.trace,
-                against: cmd.against,
-                mode: diff_mode,
-                concurrency: cmd.concurrency,
-                shrink: !cmd.no_shrink,
-                auth_a: cmd.auth_a,
-                auth_b: cmd.auth_b,
-                seed,
-                max_sequences: cmd.max_sequences,
-                timeout_ms: cmd.timeout_ms,
-                shared: shared.clone(),
-            };
-            let report = run_check(&opts).await?;
-            write_report_and_repro(&report, &shared, base_url.as_deref()).await?;
-            enforce_report_verdict(&report)
+impl WorkflowArgs {
+    fn to_ops(&self, seed: Option<u64>, shared: SharedCheckOptions) -> CheckConformanceOptions {
+        let defaults = ConformanceOptions::default();
+        CheckConformanceOptions {
+            path: self.path.clone(),
+            openapi: self.openapi.clone(),
+            run: ConformanceOptions {
+                target_url: self.url.clone(),
+                auth: self.auth.clone(),
+                machine: self.machine.clone(),
+                extra_states: self.extra_states,
+                max_tests: self.max_tests,
+                workers: self.workers,
+                timeout_ms: millis(self.timeout),
+                seed: seed.unwrap_or(defaults.seed),
+                ..defaults
+            },
+            shared,
         }
     }
 }
 
-fn enforce_report_verdict(report: &ferrimock_verify::CheckReport) -> Result<()> {
+pub async fn execute(command: CheckCommand, seed: Option<u64>) -> Result<()> {
+    match command.check {
+        None => Box::pin(mocks(command.mocks)).await,
+        Some(Check::Conform(args)) => {
+            let shared = args.report.to_ops();
+            let mut options = args.workflow.to_ops(seed, shared.clone());
+            options.path = Some(mocks_path(args.workflow.path.as_deref())?);
+            options.run.race_rounds = args.races;
+            options.run.walks = args.walks;
+            options.run.walk_length = args.walk_length;
+            let report = Box::pin(run_check_conformance(&options)).await?;
+            finish(&report, &shared, Some(&args.workflow.url)).await
+        }
+        Some(Check::Learn(args)) => {
+            let options = args.workflow.to_ops(seed, SharedCheckOptions::default());
+            learn(&options, args.output).await
+        }
+        Some(Check::Live(args)) => {
+            let shared = args.report.to_ops();
+            let report = Box::pin(run_check(&CheckOptions {
+                path: args.path,
+                openapi: args.specs.openapi,
+                mcp_manifests: args.specs.mcp,
+                graphql: args.specs.graphql,
+                against: Some(args.url.clone()),
+                mode: if args.sandbox {
+                    DiffMode::Sandbox
+                } else {
+                    DiffMode::Safe
+                },
+                concurrency: args.concurrency,
+                shrink: !args.no_shrink,
+                auth_a: args.auth,
+                auth_b: args.other_auth,
+                seed,
+                max_sequences: args.max_sequences,
+                timeout_ms: millis(args.timeout),
+                shared: shared.clone(),
+                ..CheckOptions::default()
+            }))
+            .await?;
+            finish(&report, &shared, Some(&args.url)).await
+        }
+        Some(Check::Trace(args)) => {
+            let shared = args.report.to_ops();
+            let report = Box::pin(run_check(&CheckOptions {
+                path: args.path,
+                openapi: args.specs.openapi,
+                mcp_manifests: args.specs.mcp,
+                graphql: args.specs.graphql,
+                trace: Some(args.har),
+                shared: shared.clone(),
+                ..CheckOptions::default()
+            }))
+            .await?;
+            finish(&report, &shared, None).await
+        }
+        Some(Check::Spec(args)) => {
+            let shared = args.report.to_ops();
+            let report = run_check_spec(&args.old, &args.new, &shared).await?;
+            finish(&report, &shared, None).await
+        }
+        Some(Check::Mcp(args)) => {
+            let shared = args.report.to_ops();
+            let report = Box::pin(run_check_mcp(&CheckMcpOptions {
+                url: args.url.clone(),
+                stdio: args.stdio,
+                manifest: args.manifest,
+                safe: !args.sandbox,
+                strict: args.pedantic,
+                headers: args.headers,
+                timeout_ms: millis(args.timeout),
+                shared: shared.clone(),
+            }))
+            .await?;
+            finish(&report, &shared, args.url.as_deref()).await
+        }
+        Some(Check::Ai(args)) => {
+            let shared = args.report.to_ops();
+            let report = Box::pin(run_check_ai(&CheckAiOptions {
+                url: args.url.clone(),
+                protocol: args.protocol.into(),
+                headers: args.headers,
+                body: args.data,
+                tool_schema: args.tools,
+                timeout_ms: millis(args.timeout),
+                shared: shared.clone(),
+            }))
+            .await?;
+            finish(&report, &shared, Some(&args.url)).await
+        }
+    }
+}
+
+async fn mocks(args: MocksArgs) -> Result<()> {
+    let path = mocks_path(args.path.as_deref())?;
+    let shared = SharedCheckOptions {
+        rules: parse_rules_csv(&args.only)?,
+        max_depth: args.max_depth,
+        max_states: args.max_states,
+        ..args.report.to_ops()
+    };
+    let config = shared.to_check_config();
+    let mut in_files = file_findings(&path).await;
+    if in_files.iter().any(|f| f.code == FILE_NOT_READ) {
+        in_files.retain(|f| f.code == FILE_NOT_READ);
+        let report = CheckReport::from_outcome(
+            CheckOutcome {
+                findings: in_files,
+                ..CheckOutcome::default()
+            },
+            &config,
+        );
+        return finish(&report, &shared, None).await;
+    }
+    let report = Box::pin(run_check(&CheckOptions {
+        path: Some(path),
+        openapi: args.specs.openapi,
+        mcp_manifests: args.specs.mcp,
+        graphql: args.specs.graphql,
+        shared: shared.clone(),
+        ..CheckOptions::default()
+    }))
+    .await?
+    .with_findings(in_files, &config);
+    finish(&report, &shared, None).await
+}
+
+async fn learn(options: &CheckConformanceOptions, output: Option<PathBuf>) -> Result<()> {
+    let learned = Box::pin(run_learn(options)).await?;
+    eprintln!(
+        "learned `{}`: {} states, {} transitions, from {} tests ({} requests)",
+        learned.name, learned.states, learned.transitions, learned.tests, learned.requests
+    );
+    match learned.extra_states {
+        Some(extra) => eprintln!(
+            "exact, if the server is deterministic and has at most {} states",
+            learned.states + extra
+        ),
+        None => eprintln!("a guess: confirming it needs more than --max-tests allows"),
+    }
+    for note in &learned.notes {
+        eprintln!("note: {note}");
+    }
+    match output {
+        Some(path) => tokio::fs::write(path, &learned.yaml).await?,
+        None => print!("{}", learned.yaml),
+    }
+    Ok(())
+}
+
+async fn finish(
+    report: &CheckReport,
+    shared: &SharedCheckOptions,
+    base_url: Option<&str>,
+) -> Result<()> {
+    write_report_and_repro(report, shared, base_url).await?;
     if report.is_ok() {
         return Ok(());
     }
+    let count = |n: usize, what: &str| format!("{n} {what}{}", if n == 1 { "" } else { "s" });
     bail!(
-        "Verification failed: {} error(s), {} warning(s) ({} violated, {} accepted)",
-        report.summary_counts.errors,
-        report.summary_counts.warnings,
-        report.violated_count,
-        report.summary_counts.accepted,
+        "check failed: {}, {}",
+        count(report.summary_counts.errors, "error"),
+        count(report.summary_counts.warnings, "warning"),
     );
 }

@@ -1,0 +1,11 @@
+{
+  "name": "ops",
+  "version": "1.0.0",
+  "tools": [
+    {
+      "name": "deploy_service",
+      "description": "Deploy a service",
+      "inputSchema": { "type": "object", "properties": { "service": { "type": "string" } } }
+    }
+  ]
+}

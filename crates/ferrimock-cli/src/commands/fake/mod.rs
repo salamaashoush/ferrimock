@@ -6,9 +6,13 @@ pub(crate) mod pdf;
 pub(crate) mod preview;
 pub(crate) mod server;
 
-use clap::{Args, Subcommand};
+use clap::{Args, Subcommand, ValueEnum, ValueHint};
 
-/// Generate fake data, images, and PDFs, and preview templates
+use super::mocks::TextOrJson;
+
+/// Fake values, images, PDFs and templates
+///
+/// The same generators templates use. `--seed` makes them repeatable.
 #[derive(Args, Debug, Clone)]
 pub struct FakeCommand {
     #[command(subcommand)]
@@ -17,479 +21,505 @@ pub struct FakeCommand {
 
 #[derive(Subcommand, Debug, Clone)]
 pub enum FakeAction {
-    /// Print fake values of one type: names, emails, UUIDs, and a hundred more
-    #[command(visible_alias = "d")]
     Data(Box<FakeDataArgs>),
-
-    /// Write a placeholder, avatar, gradient, or noise image
-    #[command(visible_alias = "img")]
     Image(Box<FakeImageArgs>),
-
-    /// Write a PDF: one of twenty stock documents, or your own blocks
-    #[command(visible_alias = "doc")]
     Pdf(Box<FakePdfArgs>),
 
-    /// List the generators, by category
-    #[command(visible_alias = "ls")]
-    List {
-        /// Filter by category
-        #[arg(short = 'c', long)]
-        category: Option<String>,
-        /// Search for generators by name
-        #[arg(short = 's', long)]
-        search: Option<String>,
-        /// Show detailed descriptions and examples
-        #[arg(short = 'v', long)]
-        verbose: bool,
-        /// Output format: text, json
-        #[arg(short = 'f', long, default_value = "text")]
-        format: String,
-    },
-
-    /// Render a template the way a mock response would
-    #[command(visible_alias = "tpl")]
-    Preview {
-        /// Template string to render
+    /// Render a template as a mock would
+    ///
+    /// Examples:
+    ///   ferrimock fake render '{"name": "{{ fake_name() }}"}' -n 3
+    ///   ferrimock fake render @user.json.tera --context '{"captures": {"id": "42"}}'
+    #[command(verbatim_doc_comment)]
+    Render {
+        /// Template, or `@FILE`
         #[arg(value_name = "TEMPLATE")]
-        template: Option<String>,
-        /// Template file to render
-        #[arg(short = 'f', long)]
-        file: Option<String>,
-        /// Context data as JSON
-        #[arg(short = 'c', long)]
+        template: String,
+
+        /// What the template can use, as JSON
+        #[arg(long, value_name = "JSON")]
         context: Option<String>,
-        /// Number of times to render
-        #[arg(short = 'n', long, default_value = "1")]
+
+        /// Times to render it
+        #[arg(short = 'n', long, value_name = "N", default_value_t = 1)]
         count: usize,
-        /// Output format: text, json
-        #[arg(short = 'F', long, default_value = "text")]
-        format: String,
+
+        /// How to print the result
+        #[arg(short = 'f', long, value_enum, default_value_t)]
+        format: TextOrJson,
     },
 
-    /// Serve the generators and template rendering over HTTP
-    #[command(visible_alias = "s")]
+    /// List the generators
+    List {
+        /// Only generators with this in their name
+        #[arg(value_name = "SEARCH")]
+        search: Option<String>,
+
+        /// Only this category
+        #[arg(long, value_name = "NAME")]
+        category: Option<String>,
+
+        /// Add descriptions and examples
+        #[arg(short = 'l', long)]
+        long: bool,
+
+        /// How to print the result
+        #[arg(short = 'f', long, value_enum, default_value_t)]
+        format: TextOrJson,
+    },
+
+    /// Answer requests for fake data over HTTP
     Serve {
         /// Port to listen on
-        #[arg(short = 'p', long, default_value = "3005")]
+        #[arg(short = 'p', long, value_name = "PORT", default_value_t = 3005)]
         port: u16,
-        /// Host to bind to
-        #[arg(long, default_value = "127.0.0.1")]
+
+        /// Address to listen on
+        #[arg(long, value_name = "HOST", default_value = "127.0.0.1")]
         host: String,
-        /// Enable CORS headers
+
+        /// Let web pages of other origins call it
         #[arg(long)]
         cors: bool,
-        /// Open browser
-        #[arg(short = 'o', long)]
+
+        /// Print a line for every request
+        #[arg(long)]
+        log: bool,
+
+        /// Open it in the browser
+        #[arg(long)]
         open: bool,
-        /// Enable verbose request logging
-        #[arg(short = 'v', long)]
-        verbose: bool,
     },
 }
 
-#[derive(Args, Debug, Clone)]
-pub struct FakeDataArgs {
-    /// Type of fake data to generate
-    #[arg(value_name = "TYPE")]
-    pub generator: String,
-    /// Number of values to generate
-    #[arg(short = 'n', long, default_value = "1")]
-    pub count: usize,
-    /// Minimum value (for numeric generators like price, number)
-    #[arg(long)]
-    pub min: Option<f64>,
-    /// Maximum value (for numeric generators like price, number)
-    #[arg(long)]
-    pub max: Option<f64>,
-    /// Word count (for sentence, paragraph generators)
-    #[arg(short = 'w', long)]
-    pub words: Option<usize>,
-    /// Length (for alphanumeric, token generators)
-    #[arg(short = 'l', long)]
-    pub length: Option<usize>,
-    /// Output format: text, json, csv
-    #[arg(short = 'f', long, default_value = "text")]
-    pub format: String,
-    /// Copy result to clipboard
-    #[arg(short = 'c', long)]
-    pub copy: bool,
-    /// List available generators in a category
-    #[arg(long)]
-    #[allow(clippy::option_option)]
-    pub list: Option<Option<String>>,
+/// How to print fake values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, ValueEnum)]
+pub enum DataFormat {
+    #[default]
+    Text,
+    Json,
+    Csv,
 }
 
+/// Print fake values
+///
+/// Examples:
+///   ferrimock fake data email -n 5
+///   ferrimock fake data price --min 10 --max 500 -f json
+///   ferrimock fake list
 #[derive(Args, Debug, Clone)]
-pub struct FakeImageArgs {
-    /// Type of image; `fake image --help` lists all 21
-    #[arg(value_name = "TYPE", default_value = "placeholder")]
-    pub image_type: String,
-    /// Image width in pixels
-    #[arg(short = 'W', long, default_value = "200")]
-    pub width: u32,
-    /// Image height in pixels
-    #[arg(short = 'H', long, default_value = "200")]
-    pub height: u32,
-    /// Background color (hex, e.g., "#FF0000")
-    #[arg(short = 'b', long)]
-    pub bg_color: Option<String>,
-    /// Text color (hex, for placeholder/avatar)
-    #[arg(short = 't', long)]
-    pub text_color: Option<String>,
-    /// Text to display on image
+#[command(verbatim_doc_comment)]
+pub struct FakeDataArgs {
+    /// Generator, such as `email`; `ferrimock fake list` has them all
+    #[arg(value_name = "GENERATOR")]
+    pub generator: String,
+
+    /// Values to print
+    #[arg(short = 'n', long, value_name = "N", default_value_t = 1)]
+    pub count: usize,
+
+    /// Smallest number
+    #[arg(long, value_name = "N")]
+    pub min: Option<f64>,
+
+    /// Largest number
+    #[arg(long, value_name = "N")]
+    pub max: Option<f64>,
+
+    /// Words in a text
+    #[arg(long, value_name = "N")]
+    pub words: Option<usize>,
+
+    /// Characters in a token
+    #[arg(long, value_name = "N")]
+    pub length: Option<usize>,
+
+    /// Copy it to the clipboard as well
     #[arg(long)]
-    pub text: Option<String>,
-    /// Initials for avatar (e.g., "JS")
-    #[arg(short = 'i', long)]
-    pub initials: Option<String>,
-    /// Avatar/placeholder size (shorthand for equal width/height)
-    #[arg(short = 's', long)]
-    pub size: Option<u32>,
-    /// Start color for gradient
-    #[arg(long)]
-    pub start: Option<String>,
-    /// End color for gradient
-    #[arg(long)]
-    pub end: Option<String>,
-    /// Direction: horizontal, vertical, diagonal
-    #[arg(short = 'd', long, default_value = "horizontal")]
-    pub direction: String,
-    /// Image format: png, jpeg
-    #[arg(short = 'F', long, default_value = "png")]
-    pub image_format: String,
-    /// JPEG quality (1-100)
-    #[arg(short = 'q', long, default_value = "85")]
-    pub quality: u8,
-    /// Output file path
-    #[arg(short = 'o', long)]
+    pub copy: bool,
+
+    /// How to print the result
+    #[arg(short = 'f', long, value_enum, default_value_t)]
+    pub format: DataFormat,
+}
+
+/// Where a generated file goes. The same for images and PDFs.
+#[derive(Args, Debug, Clone)]
+#[command(next_help_heading = "Output")]
+pub struct FileArgs {
+    /// File to write; with `-n`, put `%n` where the number goes
+    #[arg(short = 'o', long, value_name = "FILE", value_hint = ValueHint::FilePath)]
     pub output: Option<String>,
-    /// Output as base64 string
-    #[arg(long)]
+
+    /// Files to write
+    #[arg(short = 'n', long, value_name = "N", default_value_t = 1)]
+    pub count: usize,
+
+    /// Print it as base64 instead
+    #[arg(long, conflicts_with = "data_uri")]
     pub base64: bool,
-    /// Output as data URI
+
+    /// Print it as a `data:` URI instead
     #[arg(long)]
     pub data_uri: bool,
-    /// Generate colored noise (vs grayscale)
-    #[arg(long)]
-    pub colored: bool,
-    /// Detail octaves for `plasma`
-    #[arg(long)]
-    pub octaves: Option<u32>,
-    /// Grid or module count: `qr`, `heatmap`, `identicon`, `scan`
-    #[arg(long)]
-    pub cells: Option<u32>,
-    /// Row count for `heatmap`
-    #[arg(long)]
-    pub rows: Option<u32>,
-    /// Chart shape for `chart`: bar, line, area
-    #[arg(long)]
-    pub kind: Option<String>,
-    /// Data points for `chart`, digits for `barcode`
-    #[arg(long)]
-    pub points: Option<u32>,
-    /// Seed string an `identicon` is derived from
-    #[arg(long = "id-seed")]
-    pub id_seed: Option<String>,
-    /// Dark chrome for `screenshot`
-    #[arg(long)]
-    pub dark: bool,
-    /// How many images to write; needs --output with a %n or an extension
-    #[arg(short = 'n', long, default_value = "1")]
-    pub count: usize,
-    /// Open generated image in default viewer
+
+    /// Open it when done
     #[arg(long)]
     pub open: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, ValueEnum)]
+pub enum ImageFormat {
+    #[default]
+    Png,
+    Jpeg,
+}
+
+/// Write an image
+///
+/// Examples:
+///   ferrimock fake image photo --size 1200x800 -o hero.png
+///   ferrimock fake image avatar --initials AL --size 128 -o ada.png
+///   ferrimock fake image screenshot --dark --size 1440x900 -o app.jpg
 #[derive(Args, Debug, Clone)]
-pub struct FakePdfArgs {
-    /// Least number of pages; longer content flows past it
-    #[arg(short = 'p', long, default_value = "1")]
-    pub pages: u32,
-    /// Custom text content, one source line per line
-    #[arg(short = 't', long)]
+#[command(verbatim_doc_comment)]
+pub struct FakeImageArgs {
+    /// placeholder, avatar, identicon, photo, screenshot, chart, qr and more; `ferrimock fake list --category image`
+    #[arg(value_name = "KIND", default_value = "placeholder")]
+    pub image_type: String,
+
+    /// Size in pixels, as `800x600` or `256`
+    #[arg(long, value_name = "WxH", default_value = "200", value_parser = size)]
+    pub size: (u32, u32),
+
+    /// Format [default: from the file name, then png]
+    #[arg(short = 'f', long, value_enum)]
+    pub format: Option<ImageFormat>,
+
+    /// JPEG quality, 1 to 100
+    #[arg(long, value_name = "N", default_value_t = 85)]
+    pub quality: u8,
+
+    /// Text on it: placeholder, text
+    #[arg(long, value_name = "TEXT", help_heading = "Content")]
     pub text: Option<String>,
-    /// Heading at the top of the document
-    #[arg(long)]
-    pub title: Option<String>,
-    /// Stock document; `fake list --category pdf` lists all twenty
-    #[arg(long, default_value = "plain")]
+
+    /// Letters: avatar
+    #[arg(long, value_name = "LETTERS", help_heading = "Content")]
+    pub initials: Option<String>,
+
+    /// Background, as `#1e293b`
+    #[arg(long, value_name = "COLOR", help_heading = "Content")]
+    pub background: Option<String>,
+
+    /// Text color
+    #[arg(long, value_name = "COLOR", help_heading = "Content")]
+    pub text_color: Option<String>,
+
+    /// First color: gradient
+    #[arg(long, value_name = "COLOR", help_heading = "Content")]
+    pub from: Option<String>,
+
+    /// Last color: gradient
+    #[arg(long, value_name = "COLOR", help_heading = "Content")]
+    pub to: Option<String>,
+
+    /// Direction: gradient, stripes
+    #[arg(long, value_name = "WAY", default_value = "horizontal", value_parser = ["horizontal", "vertical", "diagonal"], help_heading = "Content")]
+    pub direction: String,
+
+    /// Shape: chart
+    #[arg(long, value_name = "SHAPE", value_parser = ["bar", "line", "area"], help_heading = "Content")]
+    pub shape: Option<String>,
+
+    /// Points of a chart, digits of a barcode
+    #[arg(long, value_name = "N", help_heading = "Content")]
+    pub points: Option<u32>,
+
+    /// Cells: qr, heatmap, identicon, scan
+    #[arg(long, value_name = "N", help_heading = "Content")]
+    pub cells: Option<u32>,
+
+    /// Rows: heatmap
+    #[arg(long, value_name = "N", help_heading = "Content")]
+    pub rows: Option<u32>,
+
+    /// Detail: plasma
+    #[arg(long, value_name = "N", help_heading = "Content")]
+    pub octaves: Option<u32>,
+
+    /// What it stands for, so that the same name gives the same picture: identicon
+    #[arg(long = "for", value_name = "NAME", help_heading = "Content")]
+    pub subject: Option<String>,
+
+    /// Dark: screenshot
+    #[arg(long, help_heading = "Content")]
+    pub dark: bool,
+
+    /// In color: noise
+    #[arg(long, help_heading = "Content")]
+    pub colored: bool,
+
+    #[command(flatten)]
+    pub file: FileArgs,
+}
+
+/// `800x600`, or `256` for a square.
+fn size(raw: &str) -> Result<(u32, u32), String> {
+    let (width, height) = raw.split_once('x').unwrap_or((raw, raw));
+    match (width.parse(), height.parse()) {
+        (Ok(width), Ok(height)) if width > 0 && height > 0 => Ok((width, height)),
+        _ => Err("expected a size such as `800x600` or `256`".to_string()),
+    }
+}
+
+/// Write a PDF
+///
+/// Examples:
+///   ferrimock fake pdf invoice -o invoice.pdf
+///   ferrimock fake pdf report --pages 4 --chart bar:8 --watermark DRAFT -o report.pdf
+#[derive(Args, Debug, Clone)]
+#[command(verbatim_doc_comment)]
+pub struct FakePdfArgs {
+    /// invoice, contract, report, resume and more; `ferrimock fake list --category pdf`
+    #[arg(value_name = "KIND", default_value = "plain")]
     pub preset: String,
-    /// Repeat the preset body to fill --pages rather than padding blanks
+
+    /// Pages it has at least
+    #[arg(long, value_name = "N", default_value_t = 1)]
+    pub pages: u32,
+
+    /// Repeat the content to fill them, instead of adding empty ones
     #[arg(long)]
     pub repeat: bool,
-    /// Generated prose paragraphs to add
-    #[arg(long, default_value = "0")]
+
+    /// Heading
+    #[arg(long, value_name = "TEXT", help_heading = "Content")]
+    pub title: Option<String>,
+
+    /// Text of your own
+    #[arg(long, value_name = "TEXT", help_heading = "Content")]
+    pub text: Option<String>,
+
+    /// Paragraphs to add
+    #[arg(long, value_name = "N", default_value_t = 0, help_heading = "Content")]
     pub paragraphs: usize,
-    /// Table to add, as ROWSxCOLS (repeatable)
-    #[arg(long, value_name = "ROWSxCOLS")]
+
+    /// Table to add (repeatable)
+    #[arg(long, value_name = "ROWSxCOLS", help_heading = "Content")]
     pub table: Vec<String>,
-    /// Image to embed, as WIDTHxHEIGHT in pixels (repeatable)
-    #[arg(long, value_name = "WxH")]
-    pub image: Vec<String>,
-    /// Chart to draw, as KIND:POINTS such as bar:8 (repeatable)
-    #[arg(long, value_name = "KIND:POINTS")]
+
+    /// Chart to add, such as `bar:8` (repeatable)
+    #[arg(long, value_name = "SHAPE:POINTS", help_heading = "Content")]
     pub chart: Vec<String>,
-    /// Bulleted list to add, by item count (repeatable)
-    #[arg(long, value_name = "ITEMS")]
+
+    /// Image to add (repeatable)
+    #[arg(long, value_name = "WxH", help_heading = "Content")]
+    pub image: Vec<String>,
+
+    /// List to add, by number of items (repeatable)
+    #[arg(long, value_name = "N", help_heading = "Content")]
     pub list: Vec<usize>,
-    /// Label and value block to add, by pair count (repeatable)
-    #[arg(long = "kv", value_name = "PAIRS")]
-    pub key_values: Vec<usize>,
-    /// Tinted callouts to add
-    #[arg(long, default_value = "0")]
+
+    /// Labels with values to add, by number (repeatable)
+    #[arg(long, value_name = "N", help_heading = "Content")]
+    pub fields: Vec<usize>,
+
+    /// Callouts to add
+    #[arg(long, value_name = "N", default_value_t = 0, help_heading = "Content")]
     pub callouts: usize,
-    /// Newspaper-column prose, as COLUMNSxPARAGRAPHS
-    #[arg(long, value_name = "COLSxPARAS")]
+
+    /// Text in columns to add
+    #[arg(long, value_name = "COLSxPARAGRAPHS", help_heading = "Content")]
     pub columns: Option<String>,
-    /// Paper: a4, a3, a5, letter, legal, tabloid
-    #[arg(long, default_value = "a4")]
-    pub page_size: String,
-    /// portrait or landscape; unset takes the preset's choice
-    #[arg(long)]
+
+    /// Paper
+    #[arg(long, value_name = "SIZE", default_value = "a4", value_parser = ["a3", "a4", "a5", "letter", "legal", "tabloid"], help_heading = "Layout")]
+    pub paper: String,
+
+    /// Which way the paper lies [default: what suits the kind]
+    #[arg(long, value_name = "WAY", value_parser = ["portrait", "landscape"], help_heading = "Layout")]
     pub orientation: Option<String>,
-    /// Body font: helvetica, times, courier
-    #[arg(long)]
+
+    /// Font
+    #[arg(long, value_name = "NAME", value_parser = ["helvetica", "times", "courier"], help_heading = "Layout")]
     pub font: Option<String>,
-    /// Accent colour as hex; unset draws one from the seed
-    #[arg(long)]
+
+    /// Color of headings and lines
+    #[arg(long, value_name = "COLOR", help_heading = "Layout")]
     pub accent: Option<String>,
-    /// Page margin in points
-    #[arg(long)]
+
+    /// Margin in points
+    #[arg(long, value_name = "N", help_heading = "Layout")]
     pub margin: Option<f64>,
-    /// Diagonal stamp on every page
-    #[arg(long)]
+
+    /// Text across every page
+    #[arg(long, value_name = "TEXT", help_heading = "Layout")]
     pub watermark: Option<String>,
-    /// Running head; pass an empty string to drop the preset's
-    #[arg(long)]
+
+    /// Line at the top of every page; empty for none
+    #[arg(long, value_name = "TEXT", help_heading = "Layout")]
     pub header: Option<String>,
-    /// Running foot; pass an empty string to drop the preset's
-    #[arg(long)]
+
+    /// Line at the bottom of every page; empty for none
+    #[arg(long, value_name = "TEXT", help_heading = "Layout")]
     pub footer: Option<String>,
-    /// Leave `Page n of m` off the footer
-    #[arg(long)]
+
+    /// Leave page numbers out
+    #[arg(long, help_heading = "Layout")]
     pub no_page_numbers: bool,
-    /// PDF Info author
-    #[arg(long)]
+
+    /// Author in the document information
+    #[arg(long, value_name = "NAME", help_heading = "Document information")]
     pub author: Option<String>,
-    /// PDF Info subject
-    #[arg(long)]
+
+    /// Subject in the document information
+    #[arg(long, value_name = "TEXT", help_heading = "Document information")]
     pub subject: Option<String>,
-    /// PDF Info keywords
-    #[arg(long)]
+
+    /// Keywords in the document information
+    #[arg(long, value_name = "WORDS", help_heading = "Document information")]
     pub keywords: Option<String>,
-    /// How many documents to write; needs --output with a %n or an extension
-    #[arg(short = 'n', long, default_value = "1")]
-    pub count: usize,
-    /// Output file path
-    #[arg(short = 'o', long)]
-    pub output: Option<String>,
-    /// Output as base64 string
-    #[arg(long)]
-    pub base64: bool,
-    /// Output as data URI
-    #[arg(long)]
-    pub data_uri: bool,
-    /// Open generated PDF in default viewer
-    #[arg(long)]
-    pub open: bool,
+
+    #[command(flatten)]
+    pub file: FileArgs,
 }
 
 /// Execute fake command
 pub async fn execute(cmd: FakeCommand) -> anyhow::Result<()> {
     use crate::ops::fake as ops;
     match cmd.action {
-        FakeAction::Data(args) => {
-            let FakeDataArgs {
-                generator,
-                count,
-                min,
-                max,
-                words,
-                length,
-                format,
-                copy,
-                list,
-            } = *args;
-            if let Some(category) = list {
-                ops::list_category(category.as_deref(), &format)
-            } else {
-                ops::data(&ops::Data {
-                    generator,
-                    count,
-                    min,
-                    max,
-                    words,
-                    length,
-                    format,
-                    copy,
-                })
+        FakeAction::Data(args) => ops::data(&ops::Data {
+            generator: args.generator,
+            count: args.count,
+            min: args.min,
+            max: args.max,
+            words: args.words,
+            length: args.length,
+            format: match args.format {
+                DataFormat::Text => "text",
+                DataFormat::Json => "json",
+                DataFormat::Csv => "csv",
             }
-        }
+            .to_string(),
+            copy: args.copy,
+        }),
         FakeAction::Image(args) => {
-            let FakeImageArgs {
-                image_type,
-                width,
-                height,
-                bg_color,
-                text_color,
-                text,
-                initials,
-                size,
-                start,
-                end,
-                direction,
-                image_format,
-                quality,
-                output,
-                base64,
-                data_uri,
-                colored,
-                octaves,
-                cells,
-                rows,
-                kind,
-                points,
-                id_seed,
-                dark,
-                count,
-                open,
-            } = *args;
-            let (width, height) = size.map_or((width, height), |s| (s, s));
+            let is_jpeg = match args.format {
+                Some(format) => format == ImageFormat::Jpeg,
+                None => args.file.output.as_deref().is_some_and(|file| {
+                    let file = file.to_ascii_lowercase();
+                    std::path::Path::new(&file).extension().is_some_and(|e| {
+                        e.eq_ignore_ascii_case("jpg") || e.eq_ignore_ascii_case("jpeg")
+                    })
+                }),
+            };
             ops::image(&ops::Image {
-                image_type,
-                width,
-                height,
-                bg_color,
-                text_color,
-                text,
-                initials,
-                start,
-                end,
-                direction,
-                format: image_format,
-                quality,
-                output,
-                base64,
-                data_uri,
-                colored,
-                octaves,
-                cells,
-                rows,
-                kind,
-                points,
-                seed: id_seed,
-                dark,
-                count,
-                open,
+                image_type: args.image_type,
+                width: args.size.0,
+                height: args.size.1,
+                bg_color: args.background,
+                text_color: args.text_color,
+                text: args.text,
+                initials: args.initials,
+                start: args.from,
+                end: args.to,
+                direction: args.direction,
+                format: if is_jpeg { "jpeg" } else { "png" }.to_string(),
+                quality: args.quality,
+                colored: args.colored,
+                octaves: args.octaves,
+                cells: args.cells,
+                rows: args.rows,
+                kind: args.shape,
+                points: args.points,
+                seed: args.subject,
+                dark: args.dark,
+                output: args.file.output,
+                base64: args.file.base64,
+                data_uri: args.file.data_uri,
+                count: args.file.count,
+                open: args.file.open,
             })
         }
         FakeAction::Pdf(args) => {
-            let FakePdfArgs {
-                pages,
-                text,
-                title,
-                preset,
-                repeat,
-                paragraphs,
-                table,
-                image,
-                chart,
-                list,
-                key_values,
-                callouts,
-                columns,
-                page_size,
-                orientation,
-                font,
-                accent,
-                margin,
-                watermark,
-                header,
-                footer,
-                no_page_numbers,
-                author,
-                subject,
-                keywords,
-                count,
-                output,
-                base64,
-                data_uri,
-                open,
-            } = *args;
+            let args = *args;
             ops::pdf(&ops::Pdf {
-                pages,
-                text,
-                title,
-                preset,
-                repeat,
-                paragraphs,
-                tables: table,
-                images: image,
-                charts: chart,
-                lists: list,
-                key_values,
-                callouts,
-                columns,
-                page_size,
-                orientation,
-                font,
-                accent,
-                margin,
-                watermark,
-                header,
-                footer,
-                no_page_numbers,
-                author,
-                subject,
-                keywords,
-                count,
-                output,
-                base64,
-                data_uri,
-                open,
+                preset: args.preset,
+                pages: args.pages,
+                repeat: args.repeat,
+                title: args.title,
+                text: args.text,
+                paragraphs: args.paragraphs,
+                tables: args.table,
+                charts: args.chart,
+                images: args.image,
+                lists: args.list,
+                key_values: args.fields,
+                callouts: args.callouts,
+                columns: args.columns,
+                page_size: args.paper,
+                orientation: args.orientation,
+                font: args.font,
+                accent: args.accent,
+                margin: args.margin,
+                watermark: args.watermark,
+                header: args.header,
+                footer: args.footer,
+                no_page_numbers: args.no_page_numbers,
+                author: args.author,
+                subject: args.subject,
+                keywords: args.keywords,
+                output: args.file.output,
+                base64: args.file.base64,
+                data_uri: args.file.data_uri,
+                count: args.file.count,
+                open: args.file.open,
             })
         }
-        FakeAction::List {
-            category,
-            search,
-            verbose,
-            format,
-        } => ops::list(&ops::ListGenerators {
-            category,
-            search,
-            verbose,
-            format,
-        }),
-        FakeAction::Preview {
+        FakeAction::Render {
             template,
-            file,
             context,
             count,
             format,
         } => {
+            let (template, file) = match template.strip_prefix('@') {
+                Some(file) => (None, Some(file.to_string())),
+                None => (Some(template), None),
+            };
             ops::preview(ops::Preview {
                 template,
                 file,
                 context,
                 count,
-                format,
+                format: format.as_str().to_string(),
             })
             .await
         }
+        FakeAction::List {
+            search,
+            category,
+            long,
+            format,
+        } => ops::list(&ops::ListGenerators {
+            category,
+            search,
+            verbose: long,
+            format: format.as_str().to_string(),
+        }),
         FakeAction::Serve {
             port,
             host,
             cors,
+            log,
             open,
-            verbose,
         } => {
             ops::serve(ops::Server {
                 port,
                 host,
                 cors,
                 open,
-                verbose,
+                verbose: log,
             })
             .await
         }

@@ -5,10 +5,7 @@
 // nightly-2026-08-24, and the limit is per crate rather than inherited.
 #![recursion_limit = "256"]
 
+pub mod cli;
 pub mod commands;
 pub mod config;
 pub mod ops;
-
-// Re-export the command entry points and types for convenience
-pub use commands::fake;
-pub use commands::{CheckCommand, FakeCommand, MockCommand, execute};

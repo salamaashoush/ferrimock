@@ -11,18 +11,18 @@ pub mod check;
 
 pub use crate::commands::consolidate::{ConsolidateArgs, consolidate_mocks};
 pub use crate::commands::convert::{ConvertHarOptions, convert_har, format_for};
-pub use crate::commands::export::export_to_har;
+pub use crate::commands::export::{export_to_har, export_to_har_from};
 pub use crate::commands::format::format_mocks;
-pub use crate::commands::list::list_mocks;
+pub use crate::commands::list::{list_mocks, list_mocks_in};
 pub use crate::commands::recordings::list_recordings;
 pub use crate::commands::reload::reload_mocks;
 pub use crate::commands::serve::{MockServerConfig, serve_mock_server};
-pub use crate::commands::show::show_mock;
+pub use crate::commands::show::{show_mock, show_mock_in};
 pub use crate::commands::test::{TestMockParams, test_mock_match};
 pub use crate::commands::validate::validate_mocks;
 pub use ferrimock::profile::{DeclarativeProfile, PlaceholderRule};
 
-/// What `mock create` needs to write one mock.
+/// What `new` needs to write one mock.
 ///
 /// Without a `url`, or with `interactive`, the wizard runs and the other
 /// fields become its starting answers.
@@ -569,7 +569,7 @@ redact_fields: ["secret_key"]
         )
         .expect("profile");
 
-        super::consolidate_mocks(super::ConsolidateArgs {
+        Box::pin(super::consolidate_mocks(super::ConsolidateArgs {
             input: input.to_string_lossy().into_owned(),
             output: output.to_string_lossy().into_owned(),
             format: "json".to_string(),
@@ -577,7 +577,7 @@ redact_fields: ["secret_key"]
             enable_templates: true,
             profile: Some(profile),
             ..super::ConsolidateArgs::default()
-        })
+        }))
         .await
         .expect("consolidate_mocks");
 

@@ -25,34 +25,6 @@ pub async fn serve_fake_data(
     };
     use std::collections::HashMap;
 
-    crate::say!("{}", ui::header("Fake Data Server"));
-    crate::say!();
-    crate::say!("{}", ui::kv("Address", &format!("http://{host}:{port}")));
-    crate::say!();
-
-    crate::say!("{}", ui::emphasis("Endpoints:"));
-    println!(
-        "{}",
-        ui::list_item("GET  /                     - API documentation")
-    );
-    println!(
-        "{}",
-        ui::list_item("GET  /fake/:type           - Generate fake data")
-    );
-    println!(
-        "{}",
-        ui::list_item("GET  /fake/image/:type     - Generate image")
-    );
-    println!(
-        "{}",
-        ui::list_item("GET  /fake/pdf             - Generate PDF")
-    );
-    println!(
-        "{}",
-        ui::list_item("POST /render               - Render template")
-    );
-    crate::say!();
-
     // Index page handler
     async fn index_handler() -> Html<String> {
         Html(INDEX_HTML.to_string())
@@ -281,31 +253,37 @@ pub async fn serve_fake_data(
                 .allow_methods(Any)
                 .allow_headers(Any),
         );
-        crate::say!("{}", ui::info("CORS enabled"));
     }
 
     // Add logging if verbose
     if verbose {
-        use tower_http::trace::TraceLayer;
-        app = app.layer(TraceLayer::new_for_http());
-        crate::say!("{}", ui::info("Verbose logging enabled"));
+        app = app.layer(axum::middleware::from_fn(
+            |request: axum::extract::Request, next: axum::middleware::Next| async move {
+                let (method, uri) = (request.method().clone(), request.uri().clone());
+                let response = next.run(request).await;
+                tracing::info!(
+                    target: ferrimock::REQUEST_LOG,
+                "{method} {uri} {}", response.status().as_u16()
+                );
+                response
+            },
+        ));
     }
 
-    crate::say!();
-    crate::say!("{}", ui::success("Server starting..."));
-
-    // Open browser if requested
+    let listener = crate::commands::listen(host, port).await?;
+    let address = format!("http://{}", listener.local_addr()?);
+    crate::say!("{}", ui::success(&address));
+    for (route, does) in [
+        ("GET  /fake/:generator", "values"),
+        ("GET  /fake/image/:kind", "images"),
+        ("GET  /fake/pdf", "PDFs"),
+        ("POST /render", "templates"),
+    ] {
+        crate::say!("  {route:<24}{}", ui::dim(does));
+    }
     if open_browser {
-        let url = format!("http://{host}:{port}");
-        let _ = open::that(&url);
+        let _ = open::that(&address);
     }
-
-    // Start server
-    let addr: std::net::SocketAddr = format!("{host}:{port}")
-        .parse()
-        .map_err(|e| anyhow::anyhow!("Invalid address: {e}"))?;
-
-    let listener = tokio::net::TcpListener::bind(addr).await?;
     axum::serve(listener, app)
         .await
         .map_err(|e| anyhow::anyhow!("Server error: {e}"))?;

@@ -25,7 +25,7 @@ function resolveBinary() {
     console.error(
       `ferrimock: unsupported platform ${key}. ` +
         `Prebuilt binaries exist for: ${Object.keys(PLATFORM_PACKAGES).join(", ")}. ` +
-        "Install from source with: cargo install @ferrimock/cli --locked"
+        "Install from source with: cargo install ferrimock-cli --locked"
     );
     process.exit(1);
   }
@@ -38,7 +38,7 @@ function resolveBinary() {
       `ferrimock: platform package ${pkg} is not installed. ` +
         "It ships as an optionalDependency of @ferrimock/cli - reinstall without " +
         "--omit=optional / --no-optional, or install from source with: " +
-        "cargo install @ferrimock/cli --locked"
+        "cargo install ferrimock-cli --locked"
     );
     process.exit(1);
   }

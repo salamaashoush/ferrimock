@@ -8,13 +8,17 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use clap::{Args, Subcommand};
+use clap::{Args, Subcommand, ValueHint};
 use ferrimock::core::World;
 use ferrimock::core::world::model::{Cardinality, ValueSpec};
 use ferrimock::engine::MockRegistry;
 
 use super::ui;
 
+/// The data behind `serve:` mocks
+///
+/// A spec describes types and how they relate. ferrimock fills them with
+/// records that fit together, the same for every protocol that serves them.
 #[derive(Args)]
 pub struct WorldCommand {
     #[command(subcommand)]
@@ -23,121 +27,101 @@ pub struct WorldCommand {
 
 #[derive(Subcommand)]
 pub enum WorldAction {
-    /// Print the entity world a mocks directory builds, and what it cost
+    /// Print the entities, how they relate, and which part of a spec said so
     Explain {
-        /// Directory of mocks and schemas (defaults to the configured one)
-        #[arg(short, long)]
-        dir: Option<PathBuf>,
+        /// Mock file or directory [default: ./mocks]
+        #[arg(value_name = "PATH", value_hint = ValueHint::AnyPath)]
+        path: Option<PathBuf>,
 
-        /// Show every entity's value fields, not just its relations
-        #[arg(short, long)]
-        verbose: bool,
+        /// Add the fields of every entity
+        #[arg(short = 'l', long)]
+        long: bool,
     },
 
-    /// Measure a recording and write the world it implies
-    Fit {
-        /// Recordings to read — a session file or a HAR
-        #[arg(required = true)]
-        recordings: Vec<PathBuf>,
-
-        /// Directory holding the schema the recording is of
-        #[arg(short, long)]
-        dir: Option<PathBuf>,
-
-        /// Where to write the fitted `world:` block (stdout when absent)
-        #[arg(short, long)]
-        out: Option<PathBuf>,
-    },
-
-    /// Lint the generated world for the things that give a mock away
+    /// Find what gives the data away as generated
     Doctor {
-        /// Directory of mocks and schemas (defaults to the configured one)
-        #[arg(short, long)]
-        dir: Option<PathBuf>,
+        /// Mock file or directory [default: ./mocks]
+        #[arg(value_name = "PATH", value_hint = ValueHint::AnyPath)]
+        path: Option<PathBuf>,
 
-        /// Exit zero even when a tell is reported. Defects still fail.
-        ///
-        /// A tell is a thing a client can distinguish, which is the whole
-        /// reason to run this — so it fails the build by default and this is
-        /// the way to say "not yet".
+        /// Do not fail because of this check (repeatable)
+        #[arg(long, value_name = "CHECK")]
+        accept: Vec<String>,
+
+        /// Only fail for data no real service would return
         #[arg(long)]
         lenient: bool,
-
-        /// A check whose findings are known and accepted, by name. Repeatable.
-        ///
-        /// Strict by default is only adoptable if a world that already has a
-        /// tell can start failing on *new* ones. The findings are still
-        /// printed and still counted — accepting one says "seen, decided,
-        /// not yet", not "hide it" — and anything unaccepted still fails.
-        #[arg(long = "accept", value_name = "CHECK")]
-        accepted: Vec<String>,
     },
+
+    /// Measure recordings, and write settings that make the data look like them
+    ///
+    /// Examples:
+    ///   ferrimock world fit session.har -o mocks/world.yaml
+    #[command(verbatim_doc_comment)]
+    Fit {
+        /// Recordings to measure, sessions or HAR files
+        #[arg(required = true, value_name = "RECORDING", value_hint = ValueHint::FilePath)]
+        recordings: Vec<PathBuf>,
+
+        /// Mock file or directory with the spec [default: ./mocks]
+        #[arg(short = 'm', long, value_name = "PATH", value_hint = ValueHint::AnyPath)]
+        mocks: Option<PathBuf>,
+
+        /// File to write [default: stdout]
+        #[arg(short = 'o', long, value_name = "FILE", value_hint = ValueHint::FilePath)]
+        output: Option<PathBuf>,
+    },
+}
+
+/// The registry of the mocks at `path`, and where that is.
+async fn load(path: Option<PathBuf>) -> anyhow::Result<(MockRegistry, PathBuf, usize)> {
+    let path = crate::cli::mocks_path(path.as_deref())?;
+    let registry = MockRegistry::new();
+    let mocks = super::load_path(&registry, &path).await?;
+    Ok((registry, path, mocks))
 }
 
 pub async fn execute(command: WorldCommand) -> anyhow::Result<()> {
     match command.action {
-        WorldAction::Explain { dir, verbose } => {
-            let registry = MockRegistry::new();
-            let dir = dir.unwrap_or_else(|| PathBuf::from(crate::config::mocks_dir()));
-
-            let mocks = registry
-                .load_from_directory(&dir)
-                .await
-                .map_err(|e| anyhow::anyhow!("{e}"))?;
-
+        WorldAction::Explain { path, long } => {
+            let (registry, path, mocks) = load(path).await?;
             let world = registry.world();
-            report(world, &dir, mocks);
-            explain(world, verbose);
+            report(world, &path, mocks);
+            explain(world, long);
             Ok(())
         }
         WorldAction::Fit {
             recordings,
-            dir,
-            out,
+            mocks,
+            output,
         } => {
-            let registry = MockRegistry::new();
-            let dir = dir.unwrap_or_else(|| PathBuf::from(crate::config::mocks_dir()));
-            registry
-                .load_from_directory(&dir)
-                .await
-                .map_err(|e| anyhow::anyhow!("{e}"))?;
-
+            let (registry, path, _) = load(mocks).await?;
             let world = registry.world();
-            if world.is_empty() {
-                anyhow::bail!(
-                    "no schemas in {} — a fit measures a recording against a world, and there \
-                     is no world here",
-                    dir.display()
-                );
-            }
-            fit(world, &recordings, out.as_deref()).await
+            anyhow::ensure!(
+                !world.is_empty(),
+                "no schemas in {}: a fit measures a recording against a world, and there is no world here",
+                path.display()
+            );
+            fit(world, &recordings, output.as_deref()).await
         }
-
         WorldAction::Doctor {
-            dir,
+            path,
+            accept,
             lenient,
-            accepted,
         } => {
-            let registry = MockRegistry::new();
-            let dir = dir.unwrap_or_else(|| PathBuf::from(crate::config::mocks_dir()));
-
-            registry
-                .load_from_directory(&dir)
-                .await
-                .map_err(|e| anyhow::anyhow!("{e}"))?;
-
+            let (registry, path, _) = load(path).await?;
             let world = registry.world();
             if world.is_empty() {
                 crate::say!(
                     "{}",
                     ui::warning(&format!(
-                        "no schemas in {} — nothing to lint",
-                        dir.display()
+                        "no schemas in {}: nothing to look at",
+                        path.display()
                     ))
                 );
                 return Ok(());
             }
-            diagnose(&world.store(), lenient, &accepted)
+            diagnose(&world.store(), lenient, &accept)
         }
     }
 }

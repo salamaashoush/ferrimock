@@ -12,7 +12,7 @@ pub fn format_mocks(
 ) -> anyhow::Result<()> {
     // stdin mode: read from stdin, format, write to stdout
     if stdin {
-        return format_stdin(file_format);
+        return format_stdin_as(file_format);
     }
 
     let input_path = path.unwrap_or_else(crate::config::mocks_dir);
@@ -21,13 +21,6 @@ pub fn format_mocks(
     if !path.exists() {
         anyhow::bail!("Path does not exist: {input_path}");
     }
-
-    let action = if check { "Checking" } else { "Formatting" };
-    println!(
-        "{}",
-        ui::action(&format!("{} mocks in {}", action, ui::path(&input_path)))
-    );
-    crate::say!();
 
     let files = collect_mock_files(&path)?;
     if files.is_empty() {
@@ -38,6 +31,7 @@ pub fn format_mocks(
     let mut unformatted_count = 0;
     let mut formatted_count = 0;
     let mut error_count = 0;
+    let mut changed = 0;
 
     for file_path in &files {
         let filename = file_path
@@ -50,66 +44,57 @@ pub fn format_mocks(
                 formatted_count += 1;
             }
             Ok(FormatResult::Formatted) => {
-                println!("{} {}", ui::success("formatted"), ui::path(filename));
+                println!("{}", ui::success(filename));
+                changed += 1;
                 formatted_count += 1;
             }
             Ok(FormatResult::WouldChange) => {
-                println!("{} {}", ui::warning("would change"), ui::path(filename));
+                println!("{}", ui::warning(filename));
                 unformatted_count += 1;
             }
             Err(e) => {
-                println!("{} {} - {}", ui::error("error"), ui::path(filename), e);
+                println!("{} {e}", ui::error(filename));
                 error_count += 1;
             }
         }
     }
 
-    crate::say!();
-    if check {
-        if unformatted_count > 0 {
-            println!(
-                "{}",
-                ui::error(&format!(
-                    "{} file(s) would be reformatted, {} already formatted, {} error(s)",
-                    ui::number(unformatted_count),
-                    ui::number(formatted_count),
-                    ui::number(error_count)
-                ))
-            );
-            #[allow(clippy::exit)]
-            std::process::exit(1);
-        }
-        println!(
-            "{}",
-            ui::success(&format!(
-                "All {} file(s) are properly formatted",
-                ui::number(formatted_count)
-            ))
-        );
-    } else {
-        println!(
-            "{}",
-            ui::success(&format!(
-                "{} file(s) formatted, {} error(s)",
-                ui::number(formatted_count),
-                ui::number(error_count)
-            ))
-        );
-    }
-
+    anyhow::ensure!(
+        unformatted_count == 0,
+        "{} not in the canonical layout: run `ferrimock format`",
+        ui::count(unformatted_count, "file")
+    );
+    anyhow::ensure!(
+        error_count == 0,
+        "{} could not be read",
+        ui::count(error_count, "file")
+    );
+    let already = formatted_count - changed;
+    crate::say!(
+        "{}",
+        ui::dim(&format!("{changed} changed, {already} in order already"))
+    );
     Ok(())
 }
 
-/// Read from stdin, format, write to stdout.
-fn format_stdin(file_format: Option<&str>) -> anyhow::Result<()> {
-    use std::io::Read;
+/// Format stdin to stdout, or fail when `check` is on and it would change.
+pub fn format_stdin(check: bool) -> anyhow::Result<()> {
+    let content = std::io::read_to_string(std::io::stdin())?;
+    let is_json = content.trim_start().starts_with(['{', '[']);
+    let formatted = format_str(&content, if is_json { "json" } else { "yaml" })?;
+    if check {
+        anyhow::ensure!(formatted == content, "stdin is not in the canonical layout");
+        return Ok(());
+    }
+    print!("{formatted}");
+    Ok(())
+}
 
-    let mut content = String::new();
-    std::io::stdin().read_to_string(&mut content)?;
-
+fn format_stdin_as(file_format: Option<&str>) -> anyhow::Result<()> {
     let Some(fmt @ ("json" | "yaml" | "yml")) = file_format else {
         anyhow::bail!("Cannot determine format: use --file-format with json, yaml, or yml");
     };
+    let content = std::io::read_to_string(std::io::stdin())?;
     print!("{}", format_str(&content, fmt)?);
     Ok(())
 }
@@ -191,7 +176,7 @@ fn format_external_references(
         Some("json") => {
             serde_json::from_str(content).map_err(|e| anyhow::anyhow!("JSON parse error: {e}"))?
         }
-        Some("yaml" | "yml") => serde_yaml_ng::from_str(content)
+        Some("yaml" | "yml") => ferrimock::yaml::from_str(content)
             .map_err(|e| anyhow::anyhow!("YAML parse error: {e}"))?,
         _ => return Ok(()),
     };

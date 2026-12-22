@@ -1,0 +1,36 @@
+openapi: 3.1.0
+info: { title: Files, version: "1" }
+paths:
+  /folders:
+    get:
+      operationId: listFolders
+      responses:
+        "200":
+          description: Folders
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: "#/components/schemas/Folder" } }
+    post:
+      operationId: createFolder
+      requestBody:
+        content: { application/json: { schema: { $ref: "#/components/schemas/Folder" } } }
+      responses:
+        "201":
+          description: Created
+          content: { application/json: { schema: { $ref: "#/components/schemas/Folder" } } }
+  /folders/{id}:
+    parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+    get:
+      operationId: getFolder
+      responses:
+        "200":
+          description: The folder
+          content: { application/json: { schema: { $ref: "#/components/schemas/Folder" } } }
+components:
+  schemas:
+    Folder:
+      type: object
+      required: [id, name]
+      properties:
+        id: { type: string }
+        name: { type: string }

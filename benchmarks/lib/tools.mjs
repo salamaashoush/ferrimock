@@ -36,7 +36,7 @@ export const TOOLS = [
     hint: "cargo build --release -p ferrimock-cli",
     command: (port) => [
       ferrimockBin,
-      ["mock", "serve", "--port", String(port), "-f", path.join(FIXTURES, "ferrimock", "mocks.yaml"), "--no-explain"],
+      ["serve", path.join(FIXTURES, "ferrimock", "mocks.yaml"), "--port", String(port), "--no-explain"],
     ],
   },
   {

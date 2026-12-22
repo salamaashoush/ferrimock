@@ -15,7 +15,7 @@ use axum::routing::{any, delete, get, post};
 use ferrimock::engine::{MockMatcher, MockRegistry, RequestContext};
 use tower_http::cors::{Any, CorsLayer};
 use tower_http::trace::TraceLayer;
-use tracing::{debug, info, warn};
+use tracing::{debug, info};
 
 use anyhow::Context;
 
@@ -60,92 +60,15 @@ pub async fn serve_mock_server(config: MockServerConfig) -> anyhow::Result<()> {
         explain_unmatched,
     } = config;
 
-    crate::say!("{}", ui::header("Mock Server"));
-    crate::say!();
-
     let registry = Arc::new(MockRegistry::new());
-    let mut total_count = 0usize;
-
-    // Load mocks from directory if provided
-    if let Some(ref dir) = mocks_dir {
-        let spinner = ui::spinner(&format!("Loading mocks from {}...", ui::path(dir)));
-        let count = registry
-            .load_from_directory(dir)
-            .await
-            .map_err(|e| anyhow::anyhow!(e))
-            .context("Failed to load mocks from directory")?;
-        spinner.finish_and_clear();
-        total_count += count;
-        crate::say!(
-            "{}",
-            ui::success(&format!(
-                "Loaded {} mock(s) from {}",
-                ui::number(count),
-                ui::path(dir)
-            ))
-        );
-    } else if mock_file.is_none() && total_count == 0 {
-        // Default directory if neither --mocks nor --mock-file given
-        let default_dir = crate::config::mocks_dir();
-        let spinner = ui::spinner(&format!("Loading mocks from {}...", ui::path(&default_dir)));
-        let count = registry
-            .load_from_directory(&default_dir)
-            .await
-            .map_err(|e| anyhow::anyhow!(e))
-            .context("Failed to load mocks")?;
-        spinner.finish_and_clear();
-        total_count += count;
-        crate::say!(
-            "{}",
-            ui::success(&format!(
-                "Loaded {} mock(s) from {}",
-                ui::number(count),
-                ui::path(&default_dir)
-            ))
-        );
-    }
-
-    // Load specific mock file if provided
-    if let Some(ref file) = mock_file {
-        let path = std::path::Path::new(file);
-        let spinner = ui::spinner(&format!("Loading mocks from {}...", ui::path(file)));
-        let count = registry
-            .load_collection_file(path)
-            .await
-            .map_err(|e| anyhow::anyhow!(e))
-            .context("Failed to load mock file")?;
-        spinner.finish_and_clear();
-        total_count += count;
-        crate::say!(
-            "{}",
-            ui::success(&format!(
-                "Loaded {} mock(s) from {}",
-                ui::number(count),
-                ui::path(file)
-            ))
-        );
-    }
-
-    crate::say!(
-        "{}",
-        ui::success(&format!(
-            "Total: {} mock definition(s)",
-            ui::number(total_count)
-        ))
-    );
-
-    let collections_dir = mocks_dir.unwrap_or_else(crate::config::mocks_dir);
-
-    // Set up hot reload if enabled
+    let collections_dir = mocks_dir
+        .or(mock_file)
+        .unwrap_or_else(crate::config::mocks_dir);
+    let count = super::load_path(&registry, std::path::Path::new(&collections_dir))
+        .await
+        .context("Failed to load mocks")?;
     if watch {
         init_hot_reload(&collections_dir, Arc::clone(&registry))?;
-        crate::say!(
-            "{}",
-            ui::info(&format!(
-                "Watching {} for changes",
-                ui::path(&collections_dir)
-            ))
-        );
     }
 
     // Create matcher
@@ -161,36 +84,6 @@ pub async fn serve_mock_server(config: MockServerConfig) -> anyhow::Result<()> {
         log_matches,
         enable_render_endpoint,
     });
-
-    crate::say!();
-    crate::say!("{}", ui::kv("Address", &format!("http://{host}:{port}")));
-    crate::say!("{}", ui::kv("Mocks Directory", &collections_dir));
-    crate::say!();
-
-    crate::say!("{}", ui::emphasis("Endpoints:"));
-    crate::say!(
-        "{}",
-        ui::list_item("ANY  /*path                 - Mock matching (all methods/paths)")
-    );
-    crate::say!(
-        "{}",
-        ui::list_item("GET  /__mock/status         - Server status and info")
-    );
-    crate::say!(
-        "{}",
-        ui::list_item("GET  /__mock/world          - Entities the mocks serve")
-    );
-    if enable_render_endpoint {
-        crate::say!(
-            "{}",
-            ui::list_item("POST /__mock/render         - Render template with context")
-        );
-        crate::say!(
-            "{}",
-            ui::list_item("GET  /__mock/list           - List all loaded mocks")
-        );
-    }
-    crate::say!();
 
     // Build router - use /__mock/ prefix for management endpoints to avoid conflicts
     let mut app = Router::new()
@@ -235,42 +128,33 @@ pub async fn serve_mock_server(config: MockServerConfig) -> anyhow::Result<()> {
                 .allow_methods(Any)
                 .allow_headers(Any),
         );
-        crate::say!("{}", ui::info("CORS enabled"));
     }
 
     // Add logging if verbose (before state)
     if verbose {
         app = app.layer(TraceLayer::new_for_http());
-        crate::say!("{}", ui::info("Verbose logging enabled"));
-    }
-
-    if log_matches {
-        crate::say!("{}", ui::info("Match logging enabled"));
     }
 
     // Add state LAST to convert Router<S> to Router<()>
     let app = app.with_state(state);
 
-    crate::say!();
-    crate::say!("{}", ui::success("Server starting..."));
-    crate::say!("{}", ui::dim("Press Ctrl+C to stop"));
-
-    // Open browser if requested
+    let listener = super::listen(&host, port).await?;
+    let address = format!("http://{}", listener.local_addr()?);
+    crate::say!(
+        "{}  {} from {}",
+        ui::success(&address),
+        ui::count(count, "mock"),
+        ui::path(&collections_dir)
+    );
+    let also = if watch { "watching for changes, " } else { "" };
+    crate::say!("{}", ui::dim(&format!("  {also}Ctrl-C stops")));
     if open_browser {
-        let url = format!("http://{host}:{port}");
-        let _ = open::that(&url);
+        let _ = open::that(&address);
     }
-
-    // Start server using existing utilities
-    let addr: std::net::SocketAddr = format!("{host}:{port}")
-        .parse()
-        .context("Invalid address")?;
-
-    let listener = tokio::net::TcpListener::bind(addr).await?;
 
     // Use the existing serve utility which handles Router<()> properly
     let server_handle =
-        ferrimock::server::serve_with_graceful_shutdown(listener, app, shutdown_signal())?;
+        ferrimock::server::serve_with_graceful_shutdown(listener, app, super::shutdown_signal())?;
 
     // Wait for server to complete
     if let Err(e) = server_handle.await {
@@ -297,14 +181,11 @@ pub async fn serve_mock_server(config: MockServerConfig) -> anyhow::Result<()> {
         }
     }
 
-    crate::say!();
-    crate::say!("{}", ui::success("Server stopped"));
-
     Ok(())
 }
 
 /// Set up hot reload using existing infrastructure
-fn init_hot_reload(collections_dir: &str, registry: Arc<MockRegistry>) -> anyhow::Result<()> {
+pub fn init_hot_reload(collections_dir: &str, registry: Arc<MockRegistry>) -> anyhow::Result<()> {
     use ferrimock::server::hot_reload::{HotReloadConfig, HotReloadManager};
     use std::path::PathBuf;
 
@@ -324,13 +205,6 @@ fn init_hot_reload(collections_dir: &str, registry: Arc<MockRegistry>) -> anyhow
     // Spawn the hot reload loop in the background
     manager.spawn();
     Ok(())
-}
-
-/// Graceful shutdown signal
-async fn shutdown_signal() {
-    if let Err(e) = tokio::signal::ctrl_c().await {
-        eprintln!("Failed to install Ctrl+C handler: {e}");
-    }
 }
 
 /// Index page handler
@@ -413,23 +287,17 @@ async fn mock_handler(State(state): State<Arc<MockServerState>>, req: Request) -
     let response = ferrimock::services::serve::handle_request(&state.matcher, req).await;
 
     if state.verbose || state.log_matches {
-        let elapsed = request_start.elapsed().as_secs_f64() * 1000.0;
-        if let Some(mock_id) = response
+        let mock = response
             .headers()
             .get("X-Mock-Id")
             .and_then(|v| v.to_str().ok())
-        {
-            info!(
-                mock_id = %mock_id, method = %method, path = %path,
-                status = %response.status().as_u16(), elapsed_ms = elapsed,
-                "Mock matched"
-            );
-        } else {
-            warn!(
-                method = %method, path = %path, query = ?query, elapsed_ms = elapsed,
-                "No matching mock found"
-            );
-        }
+            .unwrap_or("no mock");
+        info!(
+            target: ferrimock::REQUEST_LOG,
+            "{method} {uri} {} {mock} {:.1}ms",
+            response.status().as_u16(),
+            request_start.elapsed().as_secs_f64() * 1000.0
+        );
     }
 
     response

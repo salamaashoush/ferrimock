@@ -22,8 +22,6 @@ pub fn create_mock(
     interactive: bool,
 ) -> anyhow::Result<()> {
     let kind: MockKind = kind.parse().map_err(|e| anyhow::anyhow!("{e}"))?;
-    crate::say!("{}", ui::header("Create New Mock"));
-    crate::say!();
 
     // Output format is derived from the output path extension (default yaml).
     let format = output
@@ -105,32 +103,28 @@ pub fn create_mock(
         }
     }
 
+    anyhow::ensure!(
+        !output_path.exists(),
+        "{} exists already: name another with `-o`",
+        output_path.display()
+    );
     if let Some(parent) = output_path.parent() {
         std::fs::create_dir_all(parent)
             .map_err(|e| anyhow::anyhow!("Failed to create directory: {e}"))?;
     }
-    std::fs::write(&output_path, result.content)
+    let content = ferrimock::services::format::format_content(
+        ferrimock::services::format::FormatContentInput {
+            content: result.content,
+            file_format: format,
+        },
+    )?;
+    std::fs::write(&output_path, content)
         .map_err(|e| anyhow::anyhow!("Failed to write mock file: {e}"))?;
 
-    let output_display = output_path.display().to_string();
     crate::say!(
-        "{}",
-        ui::success(&format!("Created mock: {}", ui::path(&output_display)))
+        "{}  {} {url}",
+        ui::success(&output_path.display().to_string()),
+        method.to_uppercase()
     );
-    crate::say!();
-    crate::say!("{}", ui::kv("Mock ID", &result.mock_id));
-    crate::say!("{}", ui::kv("Method", &method.to_uppercase()));
-    crate::say!("{}", ui::kv("URL Pattern", url));
-    crate::say!("{}", ui::kv("Status", &status.to_string()));
-    crate::say!("{}", ui::kv("File", &output_display));
-    crate::say!();
-    crate::say!(
-        "{}",
-        ui::dim(&format!(
-            "Tip: Edit {} to customize the mock",
-            ui::path(&output_display)
-        ))
-    );
-
     Ok(())
 }

@@ -14,16 +14,18 @@ use anyhow::{Context, Result, bail};
 use ferrimock::config::MockCollectionConfig;
 use ferrimock::config::invariants::InvariantConfig;
 use ferrimock::core::world::Binding;
-use ferrimock::engine::MockRegistry;
+use ferrimock::engine::{MockRegistry, WarningType};
 use ferrimock::graphql::introspection::ParsedSchema;
 use ferrimock::mcp::manifest::McpManifest;
 use ferrimock::spec::infer::graphql::parse_sdl;
 use ferrimock::spec::infer::openapi::{OperationTable, parse_openapi};
 use ferrimock_verify::{
-    AiStreamProtocol, CheckCategory, CheckConfig, CheckReport, DiffMode, DifferentialConfig,
-    McpCheckConfig, McpTarget, ReproFormat, TefsmModel, Verifier, check_against_live,
-    check_ai_endpoint_with_timeout, check_har_trace, check_mcp_server, export_quint_model,
-    export_repro,
+    AiStreamProtocol, CheckCategory, CheckConfig, CheckFinding, CheckOutcome, CheckReport,
+    ConformanceOptions, DiagnosticSeverity, DiffMode, DifferentialConfig, FindingVerdict,
+    LearnedMachine, McpCheckConfig, McpTarget, ReproFormat, TefsmModel, Verifier,
+    check_against_live, check_ai_endpoint_with_timeout, check_conformance, check_har_trace,
+    check_mcp_server, check_openapi_baseline_str, export_quint_model, export_repro, learn_machine,
+    load_issue_findings,
 };
 
 const OPENAPI_SUFFIXES: [&str; 3] = [".openapi.yaml", ".openapi.yml", ".openapi.json"];
@@ -65,7 +67,7 @@ impl OutputFormat {
     }
 }
 
-/// Destination for `--export-quint [FILE]`.
+/// Where a Quint module goes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ExportQuintTarget {
     /// Print Quint module text to stdout.
@@ -89,6 +91,8 @@ pub struct SharedCheckOptions {
     pub accept: Vec<String>,
     /// Downgrade non-fatal warnings so CI can adopt verification gradually.
     pub lenient: bool,
+    /// Fail on obligations that could not be decided.
+    pub deny_unchecked: bool,
     /// Enabled verification categories; empty means [`CheckCategory::DEFAULT_STATIC`].
     pub rules: Vec<CheckCategory>,
     /// Maximum state-space exploration depth (default: `12`).
@@ -106,6 +110,7 @@ impl Default for SharedCheckOptions {
             repro_out: None,
             accept: Vec::new(),
             lenient: false,
+            deny_unchecked: false,
             rules: Vec::new(),
             max_depth: 12,
             max_states: 16_384,
@@ -119,6 +124,7 @@ impl SharedCheckOptions {
     pub fn to_check_config(&self) -> CheckConfig {
         let mut cfg = CheckConfig::default()
             .with_lenient(self.lenient)
+            .with_deny_unchecked(self.deny_unchecked)
             .with_max_states(self.max_states);
         cfg.max_depth = self.max_depth;
         if !self.rules.is_empty() {
@@ -163,14 +169,16 @@ fn accept_rule_with_aliases(mut cfg: CheckConfig, raw: &str) -> CheckConfig {
     cfg
 }
 
-/// Options for default static verification, HAR trace RV (`--trace`), or live
-/// differential refinement (`--against`).
+/// Options for default static verification, HAR traces, or live
+/// differential refinement.
 #[derive(Debug, Clone)]
 pub struct CheckOptions {
     /// Single mock collection file or directory (defaults to configured mocks dir, `./mocks`, or `.`).
     pub path: Option<PathBuf>,
     /// Additional OpenAPI 3.0 / 3.1 spec files.
     pub openapi: Vec<PathBuf>,
+    /// Earlier version of the single `openapi` document, to report breaking changes against.
+    pub openapi_baseline: Option<PathBuf>,
     /// Additional MCP manifest JSON/YAML files.
     pub mcp_manifests: Vec<PathBuf>,
     /// Additional GraphQL SDL schema files.
@@ -179,21 +187,21 @@ pub struct CheckOptions {
     pub trace: Option<PathBuf>,
     /// Run live differential verification against this base URL.
     pub against: Option<String>,
-    /// Safety mode for `--against` (`Safe` read-only by default, or `Sandbox`).
+    /// Safety mode (`Safe` read-only by default, or `Sandbox`).
     pub mode: DiffMode,
-    /// Optional concurrency level for active linearizability checks in `--against` mode.
+    /// Optional concurrency level for active linearizability checks.
     pub concurrency: Option<usize>,
     /// Shrink failing counterexamples via `ddmin` (default: `true`).
     pub shrink: bool,
-    /// Primary `Authorization` header value for `--against`.
+    /// Primary `Authorization` header value.
     pub auth_a: Option<String>,
-    /// Secondary `Authorization` header value for cross-tenant BOLA checks in `--against`.
+    /// Secondary `Authorization` header value for cross-tenant BOLA checks.
     pub auth_b: Option<String>,
     /// Optional deterministic seed for differential fuzzing.
     pub seed: Option<u64>,
     /// Maximum stateful fuzz sequences in `Sandbox` mode (default: `16`).
     pub max_sequences: usize,
-    /// Per-request timeout in milliseconds for live `--against` checks (default: `5_000`).
+    /// Per-request timeout in milliseconds for live checks (default: `5_000`).
     pub timeout_ms: u64,
     /// Shared output, rule filter, and acceptance options.
     pub shared: SharedCheckOptions,
@@ -205,6 +213,7 @@ impl Default for CheckOptions {
         Self {
             path: None,
             openapi: Vec::new(),
+            openapi_baseline: None,
             mcp_manifests: Vec::new(),
             graphql: Vec::new(),
             trace: None,
@@ -231,7 +240,7 @@ pub struct CheckMcpOptions {
     pub stdio: Option<String>,
     /// Optional expected MCP manifest file for differential contract checks (`MCP-09`).
     pub manifest: Option<PathBuf>,
-    /// Skip invoking tools annotated with `destructiveHint: true` (default: `true`).
+    /// Only invoke tools that declare `readOnlyHint: true` or `destructiveHint: false` (default: `true`).
     pub safe: bool,
     /// Promote optional/advisory MCP checks to strict errors.
     pub strict: bool,
@@ -318,10 +327,11 @@ pub fn parse_rules_csv(raw: &[String]) -> Result<Vec<CheckCategory>> {
                 "trace" => push_unique(&mut out, CheckCategory::Trace),
                 "differential" | "diff" => push_unique(&mut out, CheckCategory::Differential),
                 "linearizability" | "lin" => push_unique(&mut out, CheckCategory::Linearizability),
+                "conformance" => push_unique(&mut out, CheckCategory::Conformance),
                 other => {
                     bail!(
                         "Unknown rule category '{other}'. Expected one of: \
-                         routing, contract, world, machine, invariant, mcp, ai, trace, differential, linearizability, all"
+                         routing, contract, world, machine, invariant, mcp, ai, trace, differential, linearizability, conformance, all"
                     );
                 }
             }
@@ -464,12 +474,12 @@ pub fn split_stdio_command(raw: &str) -> Result<(String, Vec<String>)> {
     Ok((cmd, iter.collect()))
 }
 
-/// Run static verification, HAR trace RV (`--trace`), or live differential
-/// refinement (`--against`).
+/// Run static verification, HAR traces, or live differential
+/// refinement.
 #[allow(clippy::large_futures)]
 pub async fn run_check(opts: &CheckOptions) -> Result<CheckReport> {
     if opts.trace.is_some() && opts.against.is_some() {
-        bail!("--trace and --against cannot be combined in a single run");
+        bail!("a recording and a live server cannot be checked in one run");
     }
 
     let allow_missing_default = opts.trace.is_some() || opts.against.is_some();
@@ -509,7 +519,8 @@ pub async fn run_check(opts: &CheckOptions) -> Result<CheckReport> {
             &openapi_tables,
             &invariants,
             &check_cfg,
-        ));
+        )
+        .with_findings(load_issue_findings(&registry), &check_cfg));
     }
 
     if let Some(ref target_url) = opts.against {
@@ -526,10 +537,19 @@ pub async fn run_check(opts: &CheckOptions) -> Result<CheckReport> {
             concurrency: opts.concurrency,
             timeout_ms: opts.timeout_ms,
         };
-        return Ok(check_against_live(&registry, &openapi_tables, &diff_cfg, &check_cfg).await);
+        return Ok(
+            check_against_live(&registry, &openapi_tables, &diff_cfg, &check_cfg)
+                .await
+                .with_findings(load_issue_findings(&registry), &check_cfg),
+        );
     }
 
-    let mut verifier = Verifier::new(&registry).with_config(check_cfg);
+    let baseline = match &opts.openapi_baseline {
+        Some(baseline) => Some(compare_with_baseline(baseline, &opts.openapi, &check_cfg).await?),
+        None => None,
+    };
+
+    let mut verifier = Verifier::new(&registry).with_config(check_cfg.clone());
     for table in openapi_tables {
         verifier = verifier.with_openapi(table);
     }
@@ -543,8 +563,119 @@ pub async fn run_check(opts: &CheckOptions) -> Result<CheckReport> {
         verifier = verifier.with_collection_config(collection);
     }
 
-    Ok(verifier.run())
+    let report = verifier.run();
+    Ok(match baseline {
+        Some(outcome) => report.merged(outcome, &check_cfg),
+        None => report,
+    })
 }
+
+async fn compare_with_baseline(
+    baseline: &Path,
+    current: &[PathBuf],
+    config: &CheckConfig,
+) -> Result<CheckOutcome> {
+    let [current] = current else {
+        bail!("a baseline compares with exactly one OpenAPI document");
+    };
+    let read = async |path: &Path| {
+        tokio::fs::read_to_string(path)
+            .await
+            .with_context(|| format!("Failed to read OpenAPI spec '{}'", path.display()))
+    };
+    let compared =
+        check_openapi_baseline_str(&read(baseline).await?, &read(current).await?, config)
+            .map_err(|e| anyhow::anyhow!("Failed to compare with '{}': {e}", baseline.display()))?;
+    Ok(CheckOutcome {
+        findings: compared.findings,
+        proofs: compared.proofs,
+        sampled_ok_count: compared.sampled_ok_count,
+        ..CheckOutcome::default()
+    })
+}
+
+/// Changes from one OpenAPI document to the next that break clients.
+pub async fn run_check_spec(
+    old: &Path,
+    new: &Path,
+    shared: &SharedCheckOptions,
+) -> Result<CheckReport> {
+    let config = shared.to_check_config();
+    let outcome = compare_with_baseline(old, &[new.to_path_buf()], &config).await?;
+    Ok(CheckReport::from_outcome(outcome, &config))
+}
+
+/// What is wrong with the mock files at `path` before their meaning is looked
+/// at. [`E002`](FILE_NOT_READ) stands for a file that cannot be read, which
+/// leaves nothing to reason about.
+///
+/// Unlike loading them, this goes through every file and says where in it the
+/// problem is.
+pub async fn file_findings(path: &Path) -> Vec<CheckFinding> {
+    let is_document =
+        |p: &Path| is_openapi_document(p) || is_mcp_document(p) || is_graphql_document(p);
+    let validator = ferrimock::engine::MockValidator::new();
+    let results = if path.is_dir() {
+        validator.validate_directory(path).await
+    } else if is_document(path) {
+        Vec::new()
+    } else {
+        vec![validator.validate_file(path).await]
+    };
+    let mut findings = Vec::new();
+    for result in &results {
+        let Some(file) = result.file_path.as_deref().filter(|f| !is_document(f)) else {
+            continue;
+        };
+        let place = |line: Option<usize>| match line {
+            Some(line) => format!("{}:{line}", file.display()),
+            None => file.display().to_string(),
+        };
+        let subject = |id: &Option<lean_string::LeanString>| {
+            id.as_ref()
+                .map_or_else(|| file.display().to_string(), ToString::to_string)
+        };
+        findings.extend(result.errors.iter().map(|error| CheckFinding {
+            code: FILE_NOT_READ.to_string(),
+            rule: "input-not-loaded".to_string(),
+            category: CheckCategory::Contract,
+            severity: DiagnosticSeverity::Error,
+            verdict: FindingVerdict::Unchecked,
+            subject: subject(&error.mock_id),
+            message: error.message.clone(),
+            location: Some(place(error.line_number)),
+            fix_hint: error.suggestion.clone(),
+            counterexample: None,
+        }));
+        findings.extend(result.warnings.iter().filter_map(|warning| {
+            let (code, rule) = match warning.warning_type {
+                WarningType::DuplicateId => ("V005", "duplicate-id"),
+                WarningType::EmptyScript | WarningType::EmptyRequestTransform => {
+                    ("V006", "empty-mock")
+                }
+                // Overlaps are decided exactly by the routing checks, and
+                // disabling a mock is a choice.
+                WarningType::OverlappingPatterns | WarningType::DisabledMock => return None,
+            };
+            Some(CheckFinding {
+                code: code.to_string(),
+                rule: rule.to_string(),
+                category: CheckCategory::Routing,
+                severity: DiagnosticSeverity::Warning,
+                verdict: FindingVerdict::Violated,
+                subject: subject(&warning.mock_id),
+                message: warning.message.clone(),
+                location: Some(place(warning.line_number)),
+                fix_hint: warning.suggestion.clone(),
+                counterexample: None,
+            })
+        }));
+    }
+    findings
+}
+
+/// Code of a file that cannot be read.
+pub const FILE_NOT_READ: &str = "E002";
 
 /// Export declared state machines and invariants from `path` as a Quint module.
 #[allow(clippy::large_futures)]
@@ -650,6 +781,40 @@ pub async fn run_check_ai(opts: &CheckAiOptions) -> Result<CheckReport> {
     Ok(apply_shared_config(raw_report, &opts.shared))
 }
 
+/// Options for `ferrimock check conform` and `check learn`.
+#[derive(Debug, Clone, Default)]
+pub struct CheckConformanceOptions {
+    /// Collection file or directory. Learning can do without one.
+    pub path: Option<PathBuf>,
+    pub openapi: Vec<PathBuf>,
+    pub run: ConformanceOptions,
+    pub shared: SharedCheckOptions,
+}
+
+/// Check a running API against the machines of a collection.
+#[allow(clippy::large_futures)]
+pub async fn run_check_conformance(opts: &CheckConformanceOptions) -> Result<CheckReport> {
+    let (registry, collections) =
+        load_registry_and_collections(opts.path.as_deref(), false).await?;
+    let tables = load_openapi_files(&opts.openapi).await?;
+    let config = opts.shared.to_check_config();
+    let report = check_conformance(&registry, &collections, &tables, &opts.run, &config).await;
+    Ok(report.with_findings(load_issue_findings(&registry), &config))
+}
+
+/// Infer a machine from a running API.
+#[allow(clippy::large_futures)]
+pub async fn run_learn(opts: &CheckConformanceOptions) -> Result<LearnedMachine> {
+    let collections = match &opts.path {
+        Some(path) => load_registry_and_collections(Some(path), false).await?.1,
+        None => Vec::new(),
+    };
+    let tables = load_openapi_files(&opts.openapi).await?;
+    learn_machine(&collections, &tables, &opts.run)
+        .await
+        .map_err(|why| anyhow::anyhow!("{why}"))
+}
+
 /// Render a [`CheckReport`] in the requested [`OutputFormat`].
 pub fn render_report(report: &CheckReport, format: OutputFormat) -> Result<String> {
     match format {
@@ -728,22 +893,7 @@ pub async fn write_quint_output(quint: &str, target: &ExportQuintTarget) -> Resu
 fn apply_shared_config(report: CheckReport, shared: &SharedCheckOptions) -> CheckReport {
     let cfg = shared.to_check_config();
     let filter_by_rules = !shared.rules.is_empty() && shared.rules != CheckCategory::DEFAULT_STATIC;
-    let findings = if filter_by_rules {
-        report
-            .findings
-            .into_iter()
-            .filter(|f| cfg.includes(f.category))
-            .collect()
-    } else {
-        report.findings
-    };
-    CheckReport::from_parts(
-        findings,
-        report.proved_count,
-        report.bounded_ok_count,
-        report.elapsed_ms,
-        &cfg,
-    )
+    report.reconfigured(&cfg, filter_by_rules)
 }
 
 fn merge_invariants(
@@ -773,23 +923,6 @@ fn push_unique(vec: &mut Vec<CheckCategory>, cat: CheckCategory) {
     }
 }
 
-fn resolve_default_path() -> PathBuf {
-    if let Ok(env_dir) = std::env::var("MOCKS_DIR")
-        && !env_dir.trim().is_empty()
-    {
-        return PathBuf::from(env_dir);
-    }
-    let configured = PathBuf::from(crate::config::mocks_dir());
-    if configured.exists() {
-        return configured;
-    }
-    let mocks_dir = PathBuf::from("./mocks");
-    if mocks_dir.exists() {
-        return mocks_dir;
-    }
-    PathBuf::from(".")
-}
-
 #[allow(clippy::large_futures)]
 async fn load_registry_and_collections(
     explicit_path: Option<&Path>,
@@ -804,7 +937,7 @@ async fn load_registry_and_collections(
         }
         p.to_path_buf()
     } else {
-        let candidate = resolve_default_path();
+        let candidate = PathBuf::from(crate::config::mocks_dir());
         if !candidate.exists() {
             if allow_missing_default {
                 return Ok((registry, collections));
