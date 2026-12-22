@@ -44,6 +44,12 @@ world:
   states:
     Order.status: order_lifecycle   # named machine from `machines:` (or inline state list)
 
+machines:
+  order_lifecycle:
+    states:
+      - { name: draft, on: { pay: paid } }
+      - { name: paid }
+
 mocks:
   - id: filestore-rest
     match:
@@ -111,14 +117,14 @@ OpenAPI documents describe payload schemas, not distributed-systems edge cases. 
 - `request`: Rejects invalid incoming requests (`400`); skips response validation.
 - `response`: Rejects invalid outgoing responses (`500`); skips request validation.
 
-Inspect or clear recorded contract violations at runtime via the management API (`api` feature):
+Inspect or clear recorded violations at runtime. These endpoints exist in a Rust server that mounts the management router (`api` feature), not in `ferrimock serve`.
 
 ```bash
 # List recorded OpenAPI contract violations ({ total, violations })
-curl http://127.0.0.1:3006/__ferrimock/contract/violations
+curl http://127.0.0.1:8080/__ferrimock/contract/violations
 
 # Clear recorded violations between test cases
-curl -X DELETE http://127.0.0.1:3006/__ferrimock/contract/violations
+curl -X DELETE http://127.0.0.1:8080/__ferrimock/contract/violations
 ```
 
 ## World CLI Tools: `explain`, `doctor`, and `fit`
@@ -127,14 +133,14 @@ Inspect, lint, and calibrate your Entity World directly from the CLI:
 
 ```bash
 # Inspect inferred entities, relations, confidence rules, and mounted operations
-ferrimock world explain --dir ./mocks --verbose
+ferrimock world explain ./mocks --long
 
 # Lint the generated world for broken invariants and synthetic "tells"
-ferrimock world doctor --dir ./mocks
-ferrimock world doctor --dir ./mocks --accept uniform-dates --lenient
+ferrimock world doctor ./mocks
+ferrimock world doctor ./mocks --accept uniform-dates --lenient
 
 # Measure real HAR or recorded sessions and generate a fitted `world:` overrides block
-ferrimock world fit recordings/prod.har --dir ./mocks --out mocks/world-fitted.yaml
+ferrimock world fit recordings/prod.har -o mocks/world-fitted.yaml -m ./mocks
 ```
 
 - **`world explain`** prints every entity, inferred foreign-key relation, cardinality, and which schema contributed each field.
@@ -145,18 +151,18 @@ ferrimock world fit recordings/prod.har --dir ./mocks --out mocks/world-fitted.y
 
 Read, mutate, or reset the live world without restarting the server:
 
-**Management API (`api` feature, `/__ferrimock/world`):**
+**`ferrimock serve` (`/__mock/world`):**
 
 ```bash
-curl http://127.0.0.1:3006/__ferrimock/world
-curl "http://127.0.0.1:3006/__ferrimock/world/User?limit=10"
-curl -X POST http://127.0.0.1:3006/__ferrimock/world/User -H 'content-type: application/json' -d '{"name":"Ada"}'
-curl -X PATCH http://127.0.0.1:3006/__ferrimock/world/User/u_1 -H 'content-type: application/json' -d '{"name":"Ada L."}'
-curl -X DELETE http://127.0.0.1:3006/__ferrimock/world/User/u_1
-curl -X POST http://127.0.0.1:3006/__ferrimock/world/reset
+curl http://127.0.0.1:3006/__mock/world
+curl "http://127.0.0.1:3006/__mock/world/User?limit=10"
+curl -X POST http://127.0.0.1:3006/__mock/world/User -H 'content-type: application/json' -d '{"name":"Ada"}'
+curl -X PATCH http://127.0.0.1:3006/__mock/world/User/u_1 -H 'content-type: application/json' -d '{"name":"Ada L."}'
+curl -X DELETE http://127.0.0.1:3006/__mock/world/User/u_1
+curl -X DELETE http://127.0.0.1:3006/__mock/world        # drop every write
 ```
 
-(In standalone `ferrimock mock serve`, the curated endpoints sit under `/__mock/world` and reset via `DELETE /__mock/world`.)
+A Rust server that mounts the management router has the same under `/__ferrimock/world`, with `POST /__ferrimock/world/reset` for the last one.
 
 **Node/Bun (`world` namespace):**
 

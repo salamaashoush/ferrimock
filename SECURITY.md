@@ -39,7 +39,7 @@ Reports are especially valuable in the following areas:
 - **HAR archive decompression & parsing** — Zip bombs, gzip decompression
   expansion attacks bypassing size limits, path traversal in `.har.zip`
   entries, or panics/DoS on malformed archives.
-- **Formal verification (`ferrimock check --against --safe`)** — Bypassing
+- **Formal verification (`ferrimock check live`)** — Bypassing
   `--safe` read-only guarantees so that mutating HTTP methods (`POST`, `PUT`,
   `PATCH`, `DELETE`) or unsafe MCP tool calls reach a live target, or SSRF /
   unexpected host redirection during live checks.

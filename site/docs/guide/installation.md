@@ -20,6 +20,16 @@ Verify installation:
 ferrimock --version
 ```
 
+### Configuration file
+
+Optional. The CLI reads `./ferrimock.toml`, then `~/.config/ferrimock/config.toml`, or the file named by `--config` or `FERRIMOCK_CONFIG`:
+
+```toml
+collections_dir = "mocks"   # where commands look for mocks; the MOCKS_DIR variable wins
+port = 3006                 # for `ferrimock serve`
+host = "127.0.0.1"
+```
+
 ## Node.js & Bun
 
 Requires Node.js `>= 20.0.0` or Bun. Platform-specific native `@ferrimock/node` binaries are installed automatically via optional dependencies.
@@ -38,7 +48,7 @@ bun add -d @ferrimock/playwright
 | Package | Key Exports | Purpose |
 |---|---|---|
 | `ferrimock` | `http`, `graphql`, `mcp`, `ai`, `ws`, `sse`, `HttpResponse`, `McpResponse`, `AiResponse`, `FerrimockInterceptor`, `FerrimockServer`, `fake`, `world`, `services`, `loadMocksDir`, `defineConfig` | Main JS/TS SDK + MSW-compatible API + offline & verification services |
-| `ferrimock/node` | `setupServer`, `ListenOptions`, `SetupServerApi`, `HarLoadOptions`, verification types | In-process Node/Bun `fetch`, `XMLHttpRequest`, and `http.ClientRequest` interceptor |
+| `ferrimock/node` | `setupServer`, `ListenOptions`, `SetupServerApi`, `HarLoadOptions`, verification types | In-process interceptor for `fetch`, `XMLHttpRequest`, `WebSocket` and, on Node, `http.ClientRequest` |
 | `@ferrimock/node` | Native NAPI bindings | Automatically installed by `ferrimock` |
 | `@ferrimock/playwright` | `routePage`, `routeContext`, `routeWebSocketPage`, `routeWebSocketContext`, `createFixtures`, `ferrimockFixtures` | Browser-level Playwright routing & test fixtures |
 
@@ -48,11 +58,11 @@ Add `ferrimock` (and optionally `ferrimock-verify` for formal verification) to y
 
 ```toml
 [dependencies]
-# Default features: engine + fake-media + mcp
-ferrimock = "0.11"
+# Default features: engine + consolidator + fake-media + mcp
+ferrimock = "0.12"
 
-# Pure-Rust formal verification engine (zero C++/Z3, workspace-wide unsafe_code = "deny")
-ferrimock-verify = "0.11"
+# Pure-Rust verification engine (zero C++/Z3, workspace-wide unsafe_code = "deny")
+ferrimock-verify = "0.12"
 ```
 
 Workspace crates published under `ferrimock`:
@@ -63,32 +73,31 @@ Workspace crates published under `ferrimock`:
 | `ferrimock-verify` | Pure-Rust formal verification, routing proofs, timed EFSM model checker, contract/HAR runtime verification, MCP & AI oracles, live differential checker |
 | `ferrimock-cli` | Standalone `ferrimock` CLI binary (`mock`, `fake`, `world`, `check`, `diff`, `mcp`, `proxy`) |
 
-### Lean Embedder Setup (176 Crates)
+### Lean Embedder Setup
 
 When embedding `ferrimock` inside a browser engine, test runner, or airgapped egress proxy without procedural image/PDF generation or the embedded 2 MB NotoSans font, disable default features and select only `engine`:
 
 ```toml
 [dependencies]
-ferrimock = { version = "0.11", default-features = false, features = ["engine"] }
+ferrimock = { version = "0.12", default-features = false, features = ["engine"] }
 ```
 
-This lean configuration compiles down to **176 total crates** in the dependency graph while keeping the wait-free `ArcSwap` 3-tier routing snapshot, 3-tier compiled template engine, scalar fake data generators, HAR loader (`.har` / `.har.gz` / `.har.zip`), RFC 6902 patcher, linear `O(N)` consolidator, and all 4 AI/LLM protocol drivers.
+That is matching, templates, scalar fake data, state machines and YAML/JSON collections, in about 100 crates. HAR files, recording, consolidation, images and PDFs, MCP and everything with a server are features you add.
 
 ### Feature Flags Reference
 
-Default feature set: `default = ["engine", "fake-media", "mcp"]`.
+Default feature set: `default = ["engine", "consolidator", "fake-media", "mcp"]`.
 
 | Feature | Default | Implies | Description |
 |---|---|---|---|
-| `engine` | Yes | `fake-data`, `type-detector`, `codegen`, `consolidator`, `har`, `patching` | Core mock engine: types, YAML/JSON config, 3-tier wait-free matcher, registry, 3-tier template engine, AI drivers, consolidator, HAR loader, RFC 6902 patching |
+| `engine` | Yes | `fake-data` | Matching, templates, state machines, YAML/JSON collections, request and response patching |
 | `mcp` | Yes | `engine` | First-class MCP `2025-11-25` protocol kernel (Streamable HTTP, `stdio`, sessions, SSE `Last-Event-ID`, async `tasks/*`, OAuth 2.1, manifests) |
 | `fake-media` | Yes | `fake-data` | Procedural PNG/JPEG image generator (21 kinds) and multi-page PDF document generator (20 presets + embedded NotoSans font) |
 | `fake-data` | Yes (via `engine`) | `type-detector` | 150+ pure-Rust scalar, text, place, and distribution fake generators (no image/PDF dependencies) |
 | `type-detector` | Yes (via `engine`) | — | Semantic field type inference from field names and observed JSON values |
-| `codegen` | Yes (via `engine`) | `type-detector` | Tera template code generation from detected field types |
-| `consolidator` | Yes (via `engine`) | `type-detector`, `codegen` | Linear `O(N)` mock & MCP consolidation with pattern detection and declarative profiles |
-| `har` | Yes (via `engine`) | — | HAR 1.2/1.3 loading (`.har`, `.har.gz`, Playwright `.har.zip`), diffing, and HAR export |
-| `patching` | Yes (via `engine`) | — | RFC 6902 JSON Patch, JSONPath, regex, and header request/response patching (`PatchUpstream`) |
+| `codegen` | Yes (via `consolidator`) | `type-detector` | Tera template code generation from detected field types |
+| `consolidator` | Yes | `har`, `codegen` | Merging recorded requests into patterns, and suggestions for unmatched ones |
+| `har` | Yes (via `consolidator`) | `engine` | HAR 1.2/1.3 (`.har`, `.har.gz`, Playwright `.har.zip`) and recordings: load, convert, compare, write |
 | `graphql` | No | `engine` | GraphQL schema introspection, `async-graphql-parser` AST matching, and mock generation |
 | `spec` | No | `engine`, `graphql`, `mcp` | Spec-driven virtual backends (`serve: rest`, `serve: graphql`, `serve: mcp`), relational `World` (`EntityStore`), OpenAPI/GraphQL/MCP inference, and `ContractValidator` |
 | `server` | No | `engine`, `mcp`, `hot-reload`, `upstream-relay` | Standalone `axum` HTTP/WebSocket/SSE server with graceful shutdown |

@@ -27,7 +27,7 @@ const RUNTIME_TARGETS: RuntimeTarget[] = [
     summary:
       'Run declarative YAML mocks from a single binary, swap MSW for wait-free Rust via setupServer, or bind directly into Playwright.',
     chips: [
-      'ferrimock mock serve',
+      'ferrimock serve',
       'ferrimock check',
       'setupServer',
       '@ferrimock/playwright',
@@ -574,8 +574,8 @@ export function EcosystemSection() {
               ))}
             </div>
             <div className="fm-bento-pills">
-              <span className="fm-bento-pill is-accent">8–12× vs MSW</span>
-              <span className="fm-bento-pill">176 lean crates</span>
+              <span className="fm-bento-pill is-accent">4–6× vs MSW</span>
+              <span className="fm-bento-pill">~145 crates</span>
               <span className="fm-bento-pill">0 locks on read</span>
             </div>
           </div>

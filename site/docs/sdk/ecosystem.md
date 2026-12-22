@@ -1,8 +1,8 @@
 # Ecosystem Integrations (`ferridriver` & `ferricheck`)
 
-Because `ferrimock` (176-crate lean `engine` build) and `ferrimock-verify` (100% pure Rust, `unsafe_code = "deny"`, zero C++/Z3) embed natively with zero Node.js runtime overhead, they serve as the first-class in-process mocking and formal verification backbone inside both **[`ferridriver`](https://salamaashoush.github.io/ferridriver/)** ([GitHub](https://github.com/salamaashoush/ferridriver)) and **[`ferricheck`](https://ferricheck.com/docs)** ([Website](https://ferricheck.com) · [GitHub](https://github.com/salamaashoush/ferricheck)).
+Because `ferrimock` (about 100 crates with only `engine`) and `ferrimock-verify` (100% pure Rust, `unsafe_code = "deny"`, zero C++/Z3) embed natively with zero Node.js runtime overhead, they serve as the first-class in-process mocking and formal verification backbone inside both **[`ferridriver`](https://salamaashoush.github.io/ferridriver/)** ([GitHub](https://github.com/salamaashoush/ferridriver)) and **[`ferricheck`](https://ferricheck.com/docs)** ([Website](https://ferricheck.com) · [GitHub](https://github.com/salamaashoush/ferricheck)).
 
-> For standalone CLI verification of mock suites, HAR traces, live APIs, MCP servers, and LLM streams, use [`ferrimock check`](/cli/reference#ferrimock-check-alias-chk). [`ferridriver`](https://salamaashoush.github.io/ferridriver/) and [`ferricheck`](https://ferricheck.com/docs) embed `ferrimock` and `ferrimock-verify` directly at their native runtime and gate boundaries.
+> For standalone CLI verification of mock suites, HAR traces, live APIs, MCP servers, and LLM streams, use [`ferrimock check`](/cli/reference#ferrimock-check). [`ferridriver`](https://salamaashoush.github.io/ferridriver/) and [`ferricheck`](https://ferricheck.com/docs) embed `ferrimock` and `ferrimock-verify` directly at their native runtime and gate boundaries.
 
 ---
 
@@ -35,8 +35,8 @@ Because `ferrimock` (176-crate lean `engine` build) and `ferrimock-verify` (100%
 
 `ferridriver-gate` integrates `ferrimock-verify` natively inside browser release gates:
 
-- **`check_mock_router` & `check_mock_router_with_specs`:** Pre-flight formal proofs of an in-process `MockRouter` (routing lattice `V001`–`V004`, OpenAPI/MCP/GraphQL contract soundness, `machines:` / `invariants:`) before executing browser tests.
-- **`check_browser_har_trace`:** Post-run formal runtime verification over recorded browser HAR traces (`V060`–`V065`, including cross-origin JWT/cookie exfiltration detection `V062`, contract violations `V060`, and `429` retry storms `V063`).
+- **`check_mock_router` & `check_mock_router_with_specs`:** Static checks of an in-process `MockRouter` before browser tests run: routing (`V001`–`V004`), OpenAPI, MCP and GraphQL contracts, `machines:` and `invariants:`.
+- **`check_browser_har_trace`:** Checks recorded browser HAR traces after a run (`V060`–`V065`, including cross-origin JWT/cookie exfiltration detection `V062`, contract violations `V060`, and `429` retry storms `V063`).
 
 ---
 
@@ -56,7 +56,7 @@ Because `ferrimock` (176-crate lean `engine` build) and `ferrimock-verify` (100%
 
 ### Mock-Pack Upload Gate & Post-Run Trace Verification (`ferricheck-server`)
 
-- **Upload Formal Verification Gate (`POST .../eval-suites/mock-packs`):** Every uploaded YAML, JSON, or HAR mock pack is parsed and formally verified through `ferrimock_verify::Verifier` before being attached to an evaluation suite or dispatched to a runner, returning a structured `MockPackVerificationReport`.
+- **Upload Formal Verification Gate (`POST .../eval-suites/mock-packs`):** Every uploaded YAML, JSON, or HAR mock pack is parsed and checked by `ferrimock_verify::Verifier` before being attached to an evaluation suite or dispatched to a runner, returning a structured `MockPackVerificationReport`.
 - **Post-Run HAR Trace Verification:** Recorded sandbox egress HAR traces are checked via `ferrimock_verify::check_har_trace` to catch contract drift (`V060`), cross-origin credential leaks (`V062`), and retry storms (`V063`).
 
 ### Native Protocol Oracles (`ferricheck-exec`)

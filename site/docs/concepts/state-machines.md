@@ -102,7 +102,7 @@ mocks:
 
 ## Runtime Inspection & Control API (`/__ferrimock/machines`)
 
-When the management API router is mounted (`api` feature), test harnesses and curl scripts can inspect, force-set, fire, and reset machines over HTTP:
+A Rust server that mounts the management router (`api` feature) lets tests inspect and drive machines over HTTP. `ferrimock serve` does not have these endpoints; there, use the mocks that `fire:` events:
 
 | Method & Path | Purpose |
 |---|---|
@@ -118,16 +118,18 @@ When the management API router is mounted (`api` feature), test harnesses and cu
 ### Rust (`ferrimock::core::machine::Machines`)
 
 ```rust
+use std::sync::Arc;
 use ferrimock::engine::MockRegistry;
+use ferrimock::types::RequestContext;
 
 let registry = MockRegistry::new();
 let machines = registry.machines();
 
 // Register a declarative Tera guard or a Rust predicate guard
 machines.register_expr_guard("order", "positive_amount", "body_json.amount > 0");
-machines.register_guard("order", "vip_only", |ctx| {
-    ctx.headers.get("x-tier").map(String::as_str) == Some("vip")
-});
+machines.register_guard("order", "vip_only", Arc::new(|_key: &str, ctx: Option<&RequestContext>| {
+    ctx.is_some_and(|c| c.headers.get("x-tier").map(String::as_str) == Some("vip"))
+}));
 
 // Drive and inspect instances
 assert_eq!(machines.state_of("order", "ord_1").as_deref(), Some("draft"));

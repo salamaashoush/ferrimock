@@ -31,7 +31,7 @@ const OG_IMAGE = `${SITE_URL}/og.svg`;
 const SITE_TITLE =
   'ferrimock — Intercept every protocol. Prove every invariant.';
 const SITE_DESCRIPTION =
-  'Rust-native declarative API mocking and pure-Rust formal verification across HTTP, OpenAPI, GraphQL, MCP 2025-11-25, and AI/LLM SSE streams — 102 ns wait-free routing, timed state machines, MSW drop-in SDK, and zero-Z3 model checking.';
+  'Rust-native declarative API mocking and pure-Rust formal verification across HTTP, OpenAPI, GraphQL, MCP 2025-11-25, and AI/LLM SSE streams — 102 ns wait-free routing, timed state machines, MSW drop-in SDK, and model checking.';
 
 export default defineConfig({
   root: path.join(__dirname, 'docs'),

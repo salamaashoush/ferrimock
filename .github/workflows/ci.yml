@@ -5,6 +5,8 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+  schedule:
+    - cron: "17 3 * * *"
 
 permissions:
   contents: read
@@ -214,6 +216,55 @@ jobs:
         run: bun run build
       - name: Run JS tests
         run: bun test ./packages/core/test/ ./packages/core/tests/ ./packages/playwright/test/ ./crates/ferrimock-napi/test/
+      # Bun's node:http cannot be patched, so its tests skip there.
+      - name: Check node:http interception on Node
+        run: node packages/core/verify-node-http.mjs
+
+  # ---------------------------------------------------------------------------
+  # Verifier soundness: the certificate checks are proved in Lean, and every
+  # verdict is compared with the real runtime over generated inputs
+  # ---------------------------------------------------------------------------
+  verifier-soundness:
+    name: Verifier soundness
+    needs: [basics]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install Lean
+        run: |
+          curl -sSfL https://raw.githubusercontent.com/leanprover/elan/v4.1.2/elan-init.sh -o elan-init.sh
+          sh elan-init.sh -y --default-toolchain "$(cat crates/ferrimock-verify/proofs/lean-toolchain)"
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+      - name: Check the certificate proofs
+        run: lean -DwarningAsError=true crates/ferrimock-verify/proofs/Certificates.lean
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Compare verdicts with the runtime
+        run: cargo test --release -p ferrimock-verify --tests
+        env:
+          PROPTEST_CASES: ${{ github.event_name == 'schedule' && '20000' || '1000' }}
+
+  kani:
+    name: Kani
+    needs: [basics]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Kani
+        run: |
+          cargo install --locked kani-verifier --version 0.68.0
+          cargo kani setup
+      - run: cargo kani -p ferrimock-verify
+      - run: cargo kani -p ferrimock
 
   # ---------------------------------------------------------------------------
   # Feature flag verification
@@ -400,6 +451,8 @@ jobs:
       - basics
       - test-rust
       - test-napi
+      - verifier-soundness
+      - kani
       - features
       - msrv
       - packaging

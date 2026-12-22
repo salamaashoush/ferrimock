@@ -1,6 +1,6 @@
 # Migrating from MSW & WireMock
 
-`ferrimock` gives you a drop-in MSW API for Node/Bun tests **and** a declarative YAML + standalone server/proxy workflow comparable to WireMock — backed by one wait-free Rust engine with native formal verification.
+`ferrimock` gives you a drop-in MSW API for Node/Bun tests **and** a declarative YAML + standalone server/proxy workflow comparable to WireMock — backed by one Rust engine.
 
 ## From MSW (Mock Service Worker)
 
@@ -19,7 +19,7 @@ Replace `msw` and `msw/node` with `ferrimock` and `ferrimock/node`:
 
 | MSW API / Concept | Ferrimock Equivalent | Notes |
 |---|---|---|
-| `setupServer(...handlers)` from `msw/node` | `setupServer(...handlers)` from `ferrimock/node` | Patches `fetch`, `XMLHttpRequest`, and `http.ClientRequest` in-process |
+| `setupServer(...handlers)` from `msw/node` | `setupServer(...handlers)` from `ferrimock/node` | Patches `fetch`, `XMLHttpRequest`, `WebSocket` and, on Node, `http.ClientRequest` |
 | `http.get/post/put/delete/patch/head/options/all` | Identical (`http.*`) | Supports `:param`, `*`, `RegExp`, and absolute URLs |
 | `graphql.query/mutation/operation` & `graphql.link` | Identical (`graphql.*`) | Parsed with `async-graphql-parser` AST |
 | `ws.link(url)` & `sse(url, resolver)` | Identical (`ws`, `sse`) | Works in Node/Bun and `@ferrimock/playwright` |
@@ -29,7 +29,7 @@ Replace `msw` and `msw/node` with `ferrimock` and `ferrimock/node`:
 | `server.use()`, `server.resetHandlers()`, `server.boundary()`, `server.events` | Identical | Exact MSW lifecycle semantics |
 | `setupWorker` (browser Service Worker) | `@ferrimock/playwright` (`routePage` / `routeContext` / `createFixtures`) or `ferrimock proxy` | Native Rust addon — no Service Worker registration script needed |
 | Manual `vi.fn()` / `jest.fn()` spies | `server.verify(id, expected)` & `server.coverage()` | Built-in call counting, coverage, and unmatched-request reporting |
-| No built-in static analysis | `server.check(options)` | Formal verification (`ferrimock-verify`) with zero naming collision with `server.verify` |
+| No built-in static analysis | `server.check(options)` | [Formal verification](/verify/overview) of the mocks. Not to be confused with `server.verify`, which counts calls |
 | Static JS-only mocks | `server.loadMocks("./mocks")` & `server.loadMockFile("./session.har.zip", options)` | Mix JS handlers with YAML, JSON, HAR/HAR.zip, and OpenAPI/GraphQL/MCP specs |
 | Hand-rolled MCP / LLM mocks | First-class `mcp.*` (`McpResponse`) & `ai.*` (`AiResponse`) | Protocol-accurate MCP `2025-11-25` and OpenAI/Anthropic/Gemini streaming |
 
@@ -75,15 +75,15 @@ server.restoreHandlers(); // Refills all once/times CAS budgets for test 2
 
 #### Runtime Assertions (`server.verify`) vs Formal Verification (`server.check`)
 
-`server.verify` asserts runtime call counts on a mock ID; `server.check` runs static formal proofs (shadowing, UNSAT, contract drift, state-machine model checking) across the active suite:
+`server.verify` asserts runtime call counts on a mock ID; `server.check` analyses the mocks themselves: ones that can never answer, responses that break the API spec, state machines that break their rules:
 
 ```ts
-// Runtime call assertions (exact count or { min, max })
+// Runtime call assertions (an exact count or a range)
 server.verify("get-user", 1);
-server.verify("create-order", { min: 1, max: 3 });
+server.verify("create-order", { atLeast: 1, atMost: 3 });
 const cov = server.coverage();
 
-// Formal verification (zero naming collision with server.verify)
+// Formal verification of the mocks themselves
 const report = server.check({
   openapi: ["./api.openapi.yaml"],
 });
@@ -108,7 +108,7 @@ await server.loadMockFile("./recordings/checkout.har.zip", {
 
 ### 4. Performance Gains
 
-In Bun benchmarks, declarative inline mocks run **8×–12× faster** (`2.5–6.2µs` vs `30–50µs` in MSW), templates with Rust `fake.*` run **9.5×–12× faster**, and JS callback handlers run **4.5×–5× faster** ([full benchmarks](/comparison/benchmarks)).
+Intercepting a request takes 3 to 4 µs on Bun, where MSW takes 17 to 26 µs. On Node it is 8 to 10 µs against 31 to 47 µs ([how this was measured](/comparison/benchmarks)).
 
 ## From WireMock
 
@@ -150,7 +150,7 @@ mocks:
       headers:
         content-type: application/json
       template: |
-        { "id": "{{ captures.id }}", "name": "{{ fake_name() }}" }
+        { "id": {{ captures.id | json_encode }}, "name": {{ fake_name() | json_encode }} }
 ```
 
 ### WireMock Feature Mapping
@@ -161,6 +161,6 @@ mocks:
 | `scenarios` (`requiredScenarioState` / `newScenarioState`) | First-class [`machines:`](/concepts/state-machines) with `when:`, `states:`, `fire:`, Tera `guards:`, `after:` timers, and model checking (`ferrimock check`) |
 | `fixedDelayMilliseconds` / `delayDistribution` | `delay:` and deterministic seeded [`chaos:`](/concepts/chaos-and-times) (`fixed`, `uniform`, `normal`, `log_normal` + 7 fault kinds) |
 | `proxyBaseUrl` + `--record-mappings` | [`ferrimock proxy`](/concepts/proxy-vcr-har) (streaming reverse & forward `CONNECT` MITM proxy + VCR modes + `O(N)` consolidator) |
-| `__admin/requests` verification | `/__ferrimock/calls`, `/__ferrimock/coverage`, `/__ferrimock/unmatched`, `/__ferrimock/suggestions`, `/__ferrimock/machines` |
+| `__admin/requests` verification | `/__mock/calls`, `/__mock/coverage`, `/__mock/unmatched`, `/__mock/suggestions` |
 | Static stubs for OpenAPI / GraphQL | Spec-driven [`serve: rest \| graphql \| mcp`](/concepts/serve-and-world) backed by a live seeded `World` |
-| Standalone JVM process | Single native Rust binary (`ferrimock mock serve ./mocks --watch`), or in-process library in Rust / Node / Bun / Playwright |
+| Standalone JVM process | Single native Rust binary (`ferrimock serve ./mocks --watch`), or in-process library in Rust / Node / Bun / Playwright |

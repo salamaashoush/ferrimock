@@ -104,6 +104,8 @@ mocks:
         protocol_version: "2025-11-25"
         instructions: "Operations control plane for staging clusters."
         page_size: 20
+        # Browser origins besides loopback; others get HTTP 403
+        allowed_origins: ["https://app.example.com"]
         sessions:
           enabled: true
           required: true
@@ -186,30 +188,30 @@ Serve the **exact same** YAML or manifest mocks over newline-delimited JSON-RPC 
 
 ```bash
 # Serve over stdio (drop straight into Claude Desktop, Cursor, or CI agent harnesses)
-ferrimock mcp serve --stdio -f mocks/ops-mcp.yaml
-ferrimock mcp serve --stdio -m ./mocks --url /mcp
+ferrimock serve mocks/ops-mcp.yaml --stdio
+ferrimock serve ./mocks --stdio
 
 # Serve over Streamable HTTP with hot reload and CORS
-ferrimock mcp serve -f mocks/ops-mcp.yaml --port 3006 --watch --cors
+ferrimock serve mocks/ops-mcp.yaml --port 3006 --watch --cors
 
 # Introspect a live MCP server into a portable .mcp.json or .mcp.yaml manifest
 ferrimock mcp introspect http://localhost:8080/mcp -o ops.mcp.json
-ferrimock mcp introspect https://mcp.example.com/mcp --bearer "$TOKEN" --format yaml -o ops.mcp.yaml
+ferrimock mcp introspect https://mcp.example.com/mcp -o ops.mcp.yaml -H "Authorization: Bearer $TOKEN"
 ferrimock mcp introspect http://localhost:8080/mcp -H "X-Tenant: acme"
 
 # List discovered MCP endpoints, tools, resources, resource templates, and prompts
-ferrimock mcp list -m ./mocks
-ferrimock mcp list -f mocks/ops-mcp.yaml --json
+ferrimock mcp list ./mocks
+ferrimock mcp list mocks/ops-mcp.yaml -f json
 ```
 
 ## MCP Recording & Automatic Consolidation
 
-When you record live MCP Streamable HTTP traffic via `ferrimock proxy --record` or import a HAR containing MCP exchanges, `ferrimock mock consolidate` automatically recognizes MCP endpoints:
+When you record live MCP Streamable HTTP traffic via `ferrimock proxy --record` or import a HAR containing MCP exchanges, `ferrimock consolidate` automatically recognizes MCP endpoints:
 - Partitions `match.mcp` mocks and ephemeral MCP `GET`/`DELETE` session calls per `(host, path)` endpoint.
 - Merges recorded `initialize`, `tools/list`, `resources/list`, `prompts/list`, and parameterized `tools/call` interactions into a single clean `serve: { protocol: mcp, mcp: { ... } }` definition.
 
 ```bash
-ferrimock mock consolidate recordings/mcp-session.json mocks/ops-mcp.yaml --format yaml
+ferrimock consolidate recordings/mcp-session.json -o mocks/ops-mcp.yaml
 ```
 
 ## Programmatic DSLs (JS/TS & Rust)

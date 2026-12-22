@@ -313,7 +313,7 @@ export function ArchitectureDiagram({
           viewBox="0 0 920 356"
           className="fm-circuit-svg"
           role="img"
-          aria-label="Dual-crate architecture: five spec and recording inputs compile into ferrimock (176 lean crates) and ferrimock-verify (pure Rust, zero C++ or Z3) and fan out across six runtime surfaces."
+          aria-label="Dual-crate architecture: five spec and recording inputs compile into ferrimock (lean crates) and ferrimock-verify (pure Rust, zero C++ or Z3) and fan out across six runtime surfaces."
         >
           <defs>
             <linearGradient
@@ -595,7 +595,7 @@ export function ArchitectureDiagram({
             </g>
           ))}
 
-          {/* Column 2 Top Crate: ferrimock (176 lean crates) */}
+          {/* Column 2 Top Crate: ferrimock (lean crates) */}
           <g className={`fm-sig-crate${runtimeActive ? '' : ' is-dim'}`}>
             <rect
               x="268"
@@ -628,7 +628,7 @@ export function ArchitectureDiagram({
               letterSpacing="0.7"
               fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
             >
-              176 LEAN CRATES
+              LEAN CRATES
             </text>
             <text
               x="608"
@@ -725,7 +725,7 @@ export function ArchitectureDiagram({
               fontWeight="600"
               fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
             >
-              SARIF · --export-repro
+              SARIF · --repro
             </text>
             <text
               x="284"

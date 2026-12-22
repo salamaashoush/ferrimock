@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-Ferrimock is a high-performance HTTP mocking engine for Node.js, powered by Rust via NAPI. It provides an MSW-compatible API that is 1.1-1.7x faster than MSW on the interception path (see Benchmarking), plus declarative YAML/JSON mocks with Tera template rendering and 150+ fake data generators.
+Ferrimock is a high-performance HTTP mocking engine for Node.js, powered by Rust via NAPI. It provides an MSW-compatible API that is 4-6x faster than MSW on Bun and 3-5x on Node (see Benchmarking), plus declarative YAML/JSON mocks with Tera template rendering and 150+ fake data generators.
 
 ## Workspace Structure
 
@@ -35,7 +35,7 @@ Monorepo with Cargo workspace (3 Rust crates) + bun workspaces (3 JS packages).
 - `fake_data::document` - The twenty stock documents (invoice, statement,
   payslip, ...) composed onto that engine, plus the `PdfSpec` the CLI, templates
   and JS all build. A new preset goes in `PdfPreset::ALL` and nowhere else:
-  `fake list`, `--preset` parsing and its error message all read the enum
+  `fake list`, `fake pdf` parsing and its error message all read the enum
 - `fake_data::rng` - Seedable random source behind every generator, template
   function and filter. Unseeded it delegates to `rand::rng()`; seeded, draws come
   from a thread-scoped stream (installed per mock id by `template::renderer`) or
@@ -100,16 +100,50 @@ Monorepo with Cargo workspace (3 Rust crates) + bun workspaces (3 JS packages).
   an Arc). The addon enables the `spec` feature; without it the loader would
   ignore every `.graphql` and the world would always be empty under Node.
 
+**ferrimock-verify** (library) -- `ferrimock check`. Rules that keep it honest:
+- `evidence` - `Proof` has no public constructor; each one re-checks the evidence
+  it is given. Never add one that records a claim without checking something.
+  An existential claim ("reachable") is replayed on the real runtime; a universal
+  one needs a closed set. A run over samples is `sampled_ok_count`, not a proof
+- A field, keyword or guard the model does not cover exactly makes its obligation
+  `Unchecked` with a reason. Never drop it, and never let "search found nothing"
+  mean "proved"
+- `sfa`/`lattice` - routing. Languages are over whole request lines, because the
+  matcher tests patterns against the path and against `path?query`. Globs are
+  lowered from `globset`'s own regex; do not hand-parse them
+- `proofs/Certificates.lean` proves the certificate checks sufficient. The
+  `*_differential` and `*_bruteforce` tests hold the rest to the runtime;
+  `PROPTEST_CASES` sets their depth
+- `conformance` - `check conform` and `check learn`. `suite` holds the complete
+  test suite, and `V105` may only be reported when all of it ran. A live run is
+  `bounded_ok` or `sampled_ok`, never a proof. Every request after the creation
+  has to name an instance the run created itself; never relax that. The servers
+  in `examples/conformance` are its end-to-end tests
+  (`packages/core/test/conformance.test.ts`)
+
 **ferrimock-cli** (binary and library) -- CLI for mock management and fake data
-generation. `ferrimock_cli::ops` is the embedding surface: every `mock` and
-`fake` operation as a function over a plain option struct (`CreateMock`,
+generation. `ferrimock_cli::ops` is the embedding surface: every
+operation on mocks and fake data as a function over a plain option struct (`CreateMock`,
 `TestMockParams`, `ops::fake::Image`, and so on), with no clap in sight. A
 host that ships these commands under its own name defines its own clap types,
-flags, and help, and converts into those structs; the clap types in `commands`
-are ferrimock's own binary and one caller among others.
+flags, and help, and converts into those structs; the clap types in `cli` and
+`commands` are ferrimock's own binary and one caller among others.
 Changing a flag there does not reach embedders; changing a field in `ops` does,
 so a field added to an `ops` struct is a minor-version change and a removed one
 is major.
+
+Rules of the command line, held by `tests/command_line.rs`: everyday commands are
+top level; the mocks are the positional `[PATH]`, and `-m, --mocks` only where a
+command is about something else; a short flag has one meaning everywhere (`-o`
+file to write, `-f` how to print, `-X`/`-H`/`-d` as in curl); durations carry a
+unit; no aliases. The option tables of `site/docs/cli/reference.md` are written by
+`UPDATE_DOCS=1 cargo test -p ferrimock-cli --test docs`.
+
+Dependencies: `engine` is what a host pays for that only answers from mocks, so
+nothing goes into it that a feature can hold (`cargo tree -p ferrimock
+--no-default-features --features engine`, about 100 crates). YAML goes through
+`ferrimock::yaml`, never through a YAML crate directly: it holds the options that
+make `on:` a key and `0755` text.
 
 ### JavaScript Packages
 
@@ -165,7 +199,7 @@ Flow:
    - Declarative mock: response already built in Rust
    - Handler mock: `FunctionRef::borrow_back()` + `Function::call()` (~1us direct napi_call_function)
    - Async handlers: detected via `napi_is_promise`, chained with `PromiseRaw::then()`
-4. Result: JS handler calls are 1.1-1.7x faster than MSW, depending on runtime and scenario
+4. Result: JS handler calls are 3-6x faster than MSW, depending on runtime and scenario
 
 Key files:
 - `handler_bridge.rs` - TSFN (server mode) + FunctionRef (interceptor mode)
@@ -177,6 +211,9 @@ Key files:
 2. URL pattern matching (Express `:id`, Glob, Regex, Exact) by priority
 3. Header/query/body/GraphQL matching evaluation
 4. Once handlers auto-disable after first match
+   `RequestContext` keeps `captures` and `query` as they were sent; whatever
+   reads them for a user (templates, guards, handlers, `serve: rest`) decodes
+   them through `decoded_captures`/`decoded_query`, and `rewrite_path` does not
 5. Response generation: inline, template (Tera), file, or handler (JS function)
 
 ### QuickJS Scripting (feature `scripting`)
@@ -663,7 +700,7 @@ hands a client the whole population in a single request, and a five-member enum
 needs about forty draws before anything can tell its distribution from uniform,
 so a world too small to sample is a world whose statistics cannot be tested.
 
-`ferrimock world fit recordings/*.har --dir mocks/ -o world.fit.yaml` measures a
+`ferrimock world fit recordings/*.har -o world.fit.yaml -m mocks/` measures a
 recording and writes the world that would have produced it. Realism is agreement
 with an empirical distribution, so the highest-fidelity world is one whose
 parameters were measured rather than guessed: every default in the value layer
@@ -766,6 +803,15 @@ Warm both arms identically, and never quote a server-mode figure (real TCP)
 against an interceptor's (in-process). The README's original "3-4x faster than
 MSW" came from breaking both rules at once.
 
+## Documentation
+
+The site is `site/docs`, its landing page `site/theme`. Two tests keep both true, and a sample that is wrong fails them:
+
+- `crates/ferrimock-cli/tests/docs.rs` loads every YAML sample, parses every `ferrimock` command and follows every link. Documents that samples refer to are in `tests/fixtures/docs`.
+- `packages/core/test/types.test.ts` compiles every TypeScript sample.
+
+Output shown in a page is copied from a real run. `proved` is only ever said of a proof: a check of traffic or a live server is `sampled_ok`, in prose as well. `{{ ... }}` works in `template` and `template_file` only.
+
 ## Code Standards
 
 - Idiomatic Rust with zero-cost abstractions
@@ -792,7 +838,7 @@ failure is attributable -- a recording the recorder cannot replay is not the
 consolidator's fault, and the delta between the two is what consolidation cost.
 
 ```bash
-ferrimock mock consolidate in.json out.json --verify traffic.har --fail-under 0.95
+ferrimock consolidate in.json -o out.json --verify traffic.har --fail-under 0.95
 ```
 
 `--verify` takes a recording session or a HAR -- the formats that keep requests

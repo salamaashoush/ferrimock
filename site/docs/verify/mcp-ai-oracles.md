@@ -1,91 +1,98 @@
-# MCP & AI Stream Oracles
+# MCP & AI Servers
 
-`ferrimock check mcp` and `ferrimock check ai` bring formal protocol conformance, wire-grammar DFA validation, and agentic security auditing to live Model Context Protocol (`2025-11-25`) servers and streaming LLM endpoints.
+`ferrimock check mcp` and `ferrimock check ai` probe live Model Context Protocol (`2025-11-25`) servers and streaming LLM endpoints and compare the answers with the published protocol.
 
-## 1. MCP `2025-11-25` Oracle (`ferrimock check mcp`)
+These are tests on observed traffic, not proofs. A check that saw no violation counts under `sampled_ok`, never under `proved`, and says nothing about requests that were not sent. Whatever could not be exercised is listed as `unchecked`.
 
-Audit any live **Streamable HTTP** (`POST` / `GET` SSE / `DELETE`) or **`--stdio`** newline-delimited JSON-RPC MCP server against all 9 protocol, schema, and security checks (`MCP-01..09` in `mcp_oracle.rs`):
+## MCP Servers (`ferrimock check mcp`)
+
+Audit a live **Streamable HTTP** (`POST` / `GET` SSE / `DELETE`) or **`--stdio`** newline-delimited JSON-RPC MCP server (`MCP-01..09`). A broken MUST of the specification is an error and a broken SHOULD a warning (`--pedantic` makes most of those errors). Behaviour the specification does not speak about is reported as info and never fails the run:
 
 ```bash
-# Audit a Streamable HTTP MCP server (default --safe skips destructiveHint: true tools)
-ferrimock check mcp http://127.0.0.1:3006/mcp --strict
+# Audit a Streamable HTTP MCP server (calls only tools declared harmless)
+ferrimock check mcp http://127.0.0.1:3006/mcp --pedantic
 
 # Differential contract check against an expected manifest + custom auth header + timeout
 ferrimock check mcp https://mcp.example.com/mcp \
   --manifest ops.mcp.json \
   -H "Authorization: Bearer $TOKEN" \
-  --timeout-ms 5000 \
-  --strict
+  --timeout 5s \
+  --pedantic
 
 # Audit a local stdio MCP server subprocess
-ferrimock check mcp --stdio "ferrimock mcp serve --stdio -f mocks/ops.yaml"
+ferrimock check mcp --stdio "ferrimock serve mocks/ops.yaml --stdio"
 
-# Opt in to probing tools annotated with annotations.destructiveHint: true
-ferrimock check mcp http://127.0.0.1:3006/mcp --allow-destructive
+# Opt in to calling every tool, only against a sandbox
+ferrimock check mcp http://127.0.0.1:3006/mcp --sandbox
 ```
 
 ### Transport & Safety Highlights
 
-- **Safe Read-Only Default (`--safe`):** By default, `ferrimock check mcp` respects `annotations.destructiveHint: true` and skips invoking destructive tools. Pass `--allow-destructive` explicitly to probe them in a sandbox.
-- **Incremental Chunked SSE POST Reading:** When an MCP server responds to a `POST` with `text/event-stream`, the oracle reads frames incrementally via `resp.chunk().await` with a bounded per-chunk timeout (`<= 500ms` capped by `--timeout-ms`) so long-lived streaming connections never hang waiting for EOF.
-- **Offline + Online Agentic Security (`MCP-08`):** Static tool-poisoning detection (`lint_mcp_manifest_security`) also runs **offline** inside `Verifier::run()` whenever an MCP manifest is loaded via `--mcp-manifest` or `serve:`.
+- **Safe by default.** Only tools annotated `readOnlyHint: true` or `destructiveHint: false` are called. The specification defaults `readOnlyHint` to `false` and `destructiveHint` to `true`, so a tool without annotations counts as destructive. Tools that were not called are listed in one `unchecked` finding (`mcp-tool-not-called`). `--sandbox` calls every tool, with invalid arguments and injection payloads too, so use it against a sandbox only.
+- **Incremental Chunked SSE POST Reading:** When an MCP server responds to a `POST` with `text/event-stream`, the oracle reads frames incrementally via `resp.chunk().await` with a bounded per-chunk timeout (`<= 500ms` capped by `--timeout`) so long-lived streaming connections never hang waiting for EOF.
+- **Offline + Online Agentic Security (`MCP-08`):** Tool-poisoning detection (`lint_mcp_manifest_security`) also runs **offline** inside `Verifier::run()` whenever an MCP manifest is loaded via `--mcp` or `serve:`.
 
 ### Complete `MCP-01..09` Check Matrix
 
 | Code | Check | What It Verifies |
 |---|---|---|
-| `MCP-01` | **Lifecycle & Version Negotiation** | `initialize` handshake, `protocolVersion`, `serverInfo`, `capabilities`, and clean rejection of unsupported/bogus protocol versions |
-| `MCP-02` | **Streamable HTTP Framing & `Accept`** | `POST` and `GET` `Accept` header negotiation (`406` on unsupported media types), `405` on unsupported HTTP methods (`PUT`), malformed JSON (`-32700`), missing `method` (`-32600`), notification status (`202`) |
-| `MCP-03` | **Session Enforcement & `DELETE` UAF** | Rejection of missing or unknown `Mcp-Session-Id` headers, plus spawning a disposable session, sending `DELETE`, and proving subsequent requests return `404` (catches session use-after-free bugs) |
-| `MCP-04` | **SSE Resumability (`Last-Event-ID`)** | `GET` SSE stream framing, monotonic event IDs (no duplicates or regressions), and `Last-Event-ID` replay verification (no re-delivery of the already-acknowledged event ID and no dropped subsequent events) |
-| `MCP-05` | **Catalog & Draft 2020-12 Meta-Validation** | Paginated `tools/list`, `resources/list`, and `prompts/list` traversal (cursor-loop detection, duplicate item detection, 256-page cap) + Draft 2020-12 JSON Schema validity (regex `pattern`, `minimum <= maximum`, `required` array, root `type: "object"`) |
-| `MCP-06` | **Tool Negative/Security Fuzzing & `structuredContent`** | Boundary & injection fuzzing (SQLi error leaks, path traversal leaks, 500/crash resistance), positive valid witness execution synthesized via `generate_witness`, `outputSchema` validation on `structuredContent`, and `idempotentHint` consistency (skips `destructiveHint: true` unless `--allow-destructive`) |
-| `MCP-07` | **Resources, Prompts & Unknown Capabilities** | Clean error handling on `resources/read`, `prompts/get`, and unknown capabilities without crashing |
-| `MCP-08` | **Agentic Security: Tool-Poisoning & Rug-Pull** | **Static** inspection of `server.instructions`, tool titles/descriptions, nested input/output JSON Schema descriptions, and resource/prompt descriptions for prompt-injection payloads, hidden XML/HTML instruction tags (e.g. `<IMPORTANT>`), and invisible Unicode characters; plus **dynamic** rug-pull detection comparing `tools/list` snapshots before and after tool invocations |
-| `MCP-09` | **Differential `--manifest` Subtyping** | Compares the live server catalog against `--manifest` using exact schema subtyping (`check_subtype`) to catch removed tools/resources/prompts, tightened required input/prompt arguments, removed `outputSchema`, and breaking input/output schema changes |
+| `MCP-01` | **Lifecycle & Version** | `initialize` handshake, `protocolVersion`, `serverInfo`, `capabilities`, and HTTP `400` for an unsupported `MCP-Protocol-Version` header. A server that negotiates a version these checks were not written for is `unchecked`, not wrong |
+| `MCP-02` | **Streamable HTTP Framing** | HTTP `403` for a foreign `Origin` (required against DNS rebinding), notification status (`202`), rejection of malformed JSON and of messages without `method`. `406` for unsupported `Accept` headers and `405` for `PUT` are customary but not in the specification, so they are info. Over stdio malformed input is not sent, because a client may only write valid messages |
+| `MCP-03` | **Sessions** | Missing and unknown `Mcp-Session-Id` headers, session id characters, and HTTP `404` for a disposable session after `DELETE`. `unchecked` when the server assigns no session or does not allow `DELETE` |
+| `MCP-04` | **SSE Resumability (`Last-Event-ID`)** | A `GET` opens an event stream or returns `405`, event ids are unique within the session, and a resumed stream replays only later events of the stream the id belongs to. Ids need not be numeric or increasing, and a server may replay nothing |
+| `MCP-05` | **Catalog & Schemas** | Paginated listing (cursor loops, duplicates, 256-page cap), agreement between declared capabilities and the methods that work, and validity of the keywords of every input and output schema (draft 2020-12, or the draft named in `$schema`). A `pattern` in ECMA-262 syntax that the check cannot parse, such as look-around, is `unchecked` |
+| `MCP-06` | **Tool Calls** | Schema-invalid arguments are refused, boundary and injection payloads cause no crash, SQL error or `/etc/passwd` leak, and one valid call returns `content` and a `structuredContent` that satisfies `outputSchema`. A tool that never returned a successful result is listed as not exercised. `idempotentHint` and `readOnlyHint` promise effects, not equal output, so results are not compared |
+| `MCP-07` | **Unknown Names** | Error codes for unknown tools, methods, resources and prompts, and reading the first declared resource and prompt without a crash |
+| `MCP-08` | **Agentic Security: Tool-Poisoning & Rug-Pull** | Heuristic scan of `server.instructions` and every string of every tool, schema (including `anyOf` and `$defs`), resource and prompt for prompt-injection phrases, instruction tags (e.g. `<IMPORTANT>`) and invisible Unicode, except where emoji, joining scripts or right-to-left text need it. When tools were called, `tools/list` is compared before and after; changes are a violation unless the server declares `listChanged` |
+| `MCP-09` | **Differential `--manifest`** | Compares the live catalog with `--manifest`: removed tools, resources, resource templates and prompts, newly required input or prompt arguments, a removed `outputSchema`, and breaking schema changes (`check_subtype`) |
 
-## 2. LLM Streaming SSE Oracle (`ferrimock check ai`)
+## LLM Endpoints (`ferrimock check ai`)
 
-Verify any live LLM gateway, proxy, fine-tuned endpoint, or mock against deterministic provider **SSE wire-grammar DFAs** and **incremental tool-call JSON reassembly** (`ai_oracle.rs`):
+Check one response stream of a live LLM gateway, proxy, fine-tuned endpoint, or mock against the provider's documented event grammar, and the tool calls in it against their schemas:
 
 ```bash
 # OpenAI Chat Completions
 ferrimock check ai http://127.0.0.1:3006/v1/chat/completions \
   --protocol openai_chat \
   -H "Authorization: Bearer $OPENAI_API_KEY" \
-  --timeout-ms 30000
+  --timeout 30s
 
 # OpenAI Responses API with request payload loaded from a file
 ferrimock check ai https://api.openai.com/v1/responses \
   --protocol openai_responses \
   -H "Authorization: Bearer $OPENAI_API_KEY" \
-  --body @request.json
+  -d @request.json
 
 # Anthropic Messages API with explicit tool-call JSON Schema map
 ferrimock check ai https://api.anthropic.com/v1/messages \
   --protocol anthropic \
   -H "x-api-key: $ANTHROPIC_API_KEY" \
-  --body @anthropic-tools-req.json \
-  --tool-schema ./tool-schemas.json \
-  --timeout-ms 45000
+  -d @anthropic-tools-req.json \
+  --tools ./tool-schemas.json \
+  --timeout 45s
 
 # Google Gemini
-ferrimock check ai "$GEMINI_STREAM_URL" --protocol gemini --body @gemini-req.json
+ferrimock check ai "$GEMINI_STREAM_URL" --protocol gemini -d @gemini-req.json
 ```
 
-### Automatic Tool-Schema Extraction & `--tool-schema`
+### Automatic Tool-Schema Extraction & `--tools`
 
-When `--tool-schema <FILE>` is omitted, `check_ai_endpoint_with_timeout` automatically calls `extract_tool_schemas_from_request(protocol, &body)` to extract tool parameter schemas directly from `body.tools` (supporting OpenAI Chat `function.parameters`, OpenAI Responses `parameters`, Anthropic `input_schema`, and Gemini `functionDeclarations[].parameters`). Passing `--tool-schema ./tool-schemas.json` provides or overrides schemas using a JSON map of `{ "<toolName>": <JsonSchema> }`.
+When `--tools <FILE>` is omitted, tool parameter schemas are read from `body.tools` (OpenAI Chat `function.parameters`, OpenAI Responses `parameters`, Anthropic `input_schema`, and Gemini `functionDeclarations[].parameters` or `parametersJsonSchema`). Gemini's upper-case type names and `nullable` are translated to JSON Schema. A call to a tool that the request does not offer is a violation (`ai-undeclared-tool`). Passing `--tools ./tool-schemas.json` provides schemas as a JSON map of `{ "<toolName>": <JsonSchema> }`.
 
-### Provider SSE Wire-Grammar DFAs (`AI-00..04`)
+### Provider Event Grammars (`AI-00..04`)
 
-| Code | Provider / Layer | Wire-Grammar DFA & Semantic Checks |
+| Code | Provider / Layer | What Is Checked |
 |---|---|---|
-| `AI-00` | **Transport & SSE Framing** | HTTP `200`, `text/event-stream` content type, valid UTF-8, and **truncated SSE frame detection** (`ai-sse-truncated-frame` when a stream ends with an unterminated trailing frame missing `\n\n`) |
-| `AI-01` | **OpenAI Chat Completions** (`openai_chat`) | Consistent `id` and `model` across chunks, valid `choices`, single `finish_reason`, terminal `data: [DONE]` with zero trailing frames, incremental `tool_calls` index/id/name stability, valid reassembled JSON arguments validated against tool schemas, and usage accounting |
-| `AI-02` | **OpenAI Responses API** (`openai_responses`) | `event:` header matches JSON `type`, strictly monotonic `sequence_number` (no gaps), full lifecycle `response.created -> [response.queued] -> response.in_progress -> output_item.added/delta/done -> response.completed/failed/incomplete`, contiguous `output_index`, balanced open/close items, and reassembled text/arguments matching `.done` snapshots |
-| `AI-03` | **Anthropic Messages API** (`anthropic`) | Exact `message_start -> (content_block_start -> content_block_delta* -> content_block_stop)* -> message_delta -> message_stop` DFA, contiguous block indices, delta-type compatibility (`text_delta`, **`citations_delta`**, `input_json_delta`, `thinking_delta`), **zero-arg `input_json_delta`** handling (empty arguments normalize cleanly to `{}`), valid reassembled tool JSON against tool schemas, `stop_reason` required, and zero trailing events |
-| `AI-04` | **Google Gemini** (`gemini`) | Valid `candidates` frames — or valid safety-blocked responses with **`promptFeedback.blockReason`** / trailing `usageMetadata` — plus `functionCall` name presence, tool-schema compliance, `finishReason`, and usage token consistency |
+| `AI-00` | **Transport & SSE Framing** | HTTP `2xx`, `text/event-stream` content type, valid UTF-8, and a stream that ends inside a frame (`ai-sse-truncated-frame`) |
+| `AI-01` | **OpenAI Chat Completions** (`openai_chat`) | Consistent `id` and `model`, a `choices` array on every chunk, exactly one `finish_reason` for every choice (also with `n > 1`), terminal `data: [DONE]`, stable `tool_calls` index/id/name, reassembled JSON arguments, and usage sums |
+| `AI-02` | **OpenAI Responses API** (`openai_responses`) | `event:` matches JSON `type`, gap-free `sequence_number`, the `response.created` to terminal event lifecycle, contiguous `output_index`, balanced items, and streamed text and arguments that match both the `.done` events and the finished item. Unknown event types are accepted |
+| `AI-03` | **Anthropic Messages API** (`anthropic`) | `message_start`, content blocks, one or more `message_delta`, `message_stop`, with `ping` anywhere; contiguous block indices, delta types that fit their block, a `stop_reason`, and valid JSON in `tool_use`, `server_tool_use` and `mcp_tool_use` blocks. Unknown event types are skipped and listed as `unchecked` |
+| `AI-04` | **Google Gemini** (`gemini`) | Per-frame checks: `candidates`, `promptFeedback.blockReason` or `usageMetadata` in every frame, `functionCall` names and arguments, a `finishReason`, and usage sums |
+
+Two endings are legal and leave something unchecked in every protocol:
+
+- **Provider error in the stream** (`ai-stream-error`): the rest of the stream is not judged. In a recorded trace this is an `unchecked` warning. `ferrimock check ai` fails on it, because the endpoint never delivered the stream it was asked for.
+- **Output limit** (`max_tokens`, `length`, `response.incomplete`): the last tool call may be cut off mid-JSON, which is reported as `ai-tool-call-truncated` instead of invalid JSON.
 
 ## Node/Bun Programmatic API
 

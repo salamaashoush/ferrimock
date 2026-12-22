@@ -2,10 +2,10 @@
 
 **Sub-microsecond declarative mocking & pure-Rust formal verification for HTTP, GraphQL, MCP (`2025-11-25`), and AI/LLM streaming.**
 
-`ferrimock` pairs a wait-free Rust matching engine (`27.6 ns` miss, `101.9 ns` Tier 1 hit) with a drop-in MSW API for Node/Bun (**4.5×–12× faster than MSW**), native `.har` / `.har.gz` / Playwright `.har.zip` replay, declarative consolidation profiles, a spec-driven relational Entity `World`, timed state machines, deterministic `SplitMix64` chaos injection, unified fake data/image/PDF generators, and **`ferrimock check`** — a 100% pure-Rust formal verification suite with zero C++/Z3 dependencies.
+`ferrimock` pairs a wait-free Rust matching engine (`27.6 ns` miss, `101.9 ns` Tier 1 hit) with a drop-in MSW API for Node/Bun (**4–6× faster than MSW** in Bun, 3–5× in Node), native `.har` / `.har.gz` / Playwright `.har.zip` replay, declarative consolidation profiles, a spec-driven relational Entity `World`, timed state machines, deterministic `SplitMix64` chaos injection, unified fake data/image/PDF generators, and **`ferrimock check`** — a 100% pure-Rust formal verification suite with zero C++/Z3 dependencies.
 
 - **Documentation:** **[https://salamaashoush.github.io/ferrimock/](https://salamaashoush.github.io/ferrimock/)**
-  - [Quick Start](https://salamaashoush.github.io/ferrimock/guide/quickstart) · [YAML Grammar](https://salamaashoush.github.io/ferrimock/guide/yaml-grammar) · [Formal Verification](https://salamaashoush.github.io/ferrimock/verify/overview) · [Node/Bun SDK](https://salamaashoush.github.io/ferrimock/sdk/node) · [Playwright Adapter](https://salamaashoush.github.io/ferrimock/sdk/playwright) · [Rust SDK](https://salamaashoush.github.io/ferrimock/sdk/rust) · [CLI Reference](https://salamaashoush.github.io/ferrimock/cli/reference) · [Benchmarks](https://salamaashoush.github.io/ferrimock/comparison/benchmarks)
+  - [Quick Start](https://salamaashoush.github.io/ferrimock/guide/quickstart) · [Writing Mocks](https://salamaashoush.github.io/ferrimock/guide/writing-mocks) · [YAML Grammar](https://salamaashoush.github.io/ferrimock/guide/yaml-grammar) · [Formal Verification](https://salamaashoush.github.io/ferrimock/verify/overview) · [Node/Bun SDK](https://salamaashoush.github.io/ferrimock/sdk/node) · [Playwright Adapter](https://salamaashoush.github.io/ferrimock/sdk/playwright) · [Rust SDK](https://salamaashoush.github.io/ferrimock/sdk/rust) · [CLI Reference](https://salamaashoush.github.io/ferrimock/cli/reference) · [Benchmarks](https://salamaashoush.github.io/ferrimock/comparison/benchmarks)
 
 ---
 
@@ -16,8 +16,8 @@
 - **Spec-Driven Live `World`** — Point `world.schemas` at OpenAPI 3.0/3.1, GraphQL SDL, or MCP manifests and serve a shared, seeded relational backend (`serve: rest | graphql | mcp`) with optional `ETag` conditionals, soft delete (`410`), RFC 9457 Problem JSON, `Idempotency-Key`, replica lag, and strict OpenAPI contract validation.
 - **Timed State Machines & Deterministic Chaos** — Top-level `machines:` (`when:`, `states:`, `fire:`, declarative Tera `guards:`, `after:` timers, `empty:` invariants), wait-free CAS `once:` / `times:` with fallthrough refund, and seeded `SplitMix64` `chaos:` (`fixed`/`uniform`/`normal`/`log_normal` latency + 7 fault kinds).
 - **Unified Fake Data & Media Catalogue** — 150+ deterministic scalar generators, **21 procedural image kinds** (PNG/JPEG), and **20 multi-page PDF document presets** with tables, charts, watermarks, and batch generation across Rust, Node/Bun (`services.fakeImage` / `services.fakePdf`), and CLI (`ferrimock fake`).
-- **Native Pure-Rust Formal Verification (`ferrimock check`)** — Zero extra YAML for 80% of proofs: minterm SFA/DFA routing lattice proofs (`V001`–`V004`), Attouche JSON Schema witnesses & OpenAPI breaking-change subtyping (`V010`–`V014`), World algebraic consistency (`V020`–`V024`), timed EFSM model checking & `--export-quint` (`V030`–`V036`), offline HAR trace RV including cross-origin secret taint leaks (`V060`–`V065`), live differential + Segura metamorphic + WGL linearizability (`V070`–`V082`), and MCP (`MCP-01..09`) / AI SSE DFA (`AI-01..04`) oracles.
-- **Lean & Embeddable** — `ferrimock` (`--no-default-features --features engine`) compiles to **176 crates**; `ferrimock-verify` is 100% pure Rust with `unsafe_code = "deny"`. Powers `@ferrimock/playwright`, [`ferridriver`](https://salamaashoush.github.io/ferridriver/) (`MockRouter`, `CanaryOverlay`, `ferridriver-gate`), and [`ferricheck`](https://ferricheck.com/docs) (airgapped `EgressMockLayer`, mock-pack upload gate, native MCP/LLM verification).
+- **Formal verification (`ferrimock check`)**: proves that every mock can be reached and that your workflows keep their rules, checks responses and spec changes against OpenAPI, GraphQL and MCP documents, and tests recordings and live servers. `check conform` runs a complete test suite against your real API, `check learn` works out its state machine. [What each part can and cannot show](https://salamaashoush.github.io/ferrimock/verify/overview).
+- **Lean & Embeddable** — `ferrimock` (`--no-default-features --features engine`) compiles about 100 crates; `ferrimock-verify` is 100% pure Rust with `unsafe_code = "deny"`. Powers `@ferrimock/playwright`, [`ferridriver`](https://salamaashoush.github.io/ferridriver/) (`MockRouter`, `CanaryOverlay`, `ferridriver-gate`), and [`ferricheck`](https://ferricheck.com/docs) (airgapped `EgressMockLayer`, mock-pack upload gate, native MCP/LLM verification).
 
 ---
 
@@ -40,10 +40,11 @@
 
 | Scenario | Ferrimock | MSW | Speedup |
 |---|---:|---:|---:|
-| Declarative inline mock | **2.5–6.2 µs** | 30–50 µs | **8×–12× faster** |
-| Template + Rust `fake.*` | **3.8–4.9 µs** | 36–60 µs | **9.5×–12× faster** |
-| JS handler | — | — | **4.5×–5× faster** |
-| JS handler + `fake.*` vs Faker.js | — | — | **4.7×–6.5× faster** |
+| Static JSON | **3.0 µs** | 18.4 µs | **6.2x faster** |
+| Handler with path parameters | **3.9 µs** | 17.0 µs | **4.4x faster** |
+| Handler with fake data | **4.0 µs** | 26.2 µs | **6.5x faster** |
+
+Apple M5 Max, December 2026. On Node the same runs are 3.3x to 4.9x faster ([details](https://salamaashoush.github.io/ferrimock/comparison/benchmarks)).
 
 ### Linear `O(N)` HAR Consolidator
 
@@ -60,19 +61,20 @@ npm install -g @ferrimock/cli              # Prebuilt native binary
 # or: cargo install ferrimock-cli --locked
 
 # Serve YAML/JSON/HAR/TS mocks with hot reload & deterministic fake data
-ferrimock mock serve ./mocks --port 3006 --watch --seed 42
+ferrimock serve ./mocks --port 3006 --watch --seed 42
 
 # Consolidate HAR archives with a declarative YAML/JSON profile
-ferrimock mock consolidate session.har.zip mocks/api.yaml -f yaml --profile profile.yaml
+ferrimock consolidate session.har.zip -o mocks/api.yaml --profile profile.yaml
 
 # Formally verify mocks, specs, state machines, HAR traces, or live APIs
 ferrimock check ./mocks --openapi api.openapi.yaml
-ferrimock check ./mocks --format sarif -o report.sarif --export-repro vitest
-ferrimock check mcp http://127.0.0.1:3006/mcp --strict
+ferrimock check ./mocks --format sarif -o report.sarif --repro repro.test.ts
+ferrimock check conform http://127.0.0.1:8080 mocks/orders.yaml
+ferrimock check mcp http://127.0.0.1:3006/mcp --pedantic
 ferrimock check ai http://127.0.0.1:3006/v1/chat/completions --protocol openai_chat
 
 # Serve MCP over stdio or introspect a live MCP server
-ferrimock mcp serve --stdio -f mocks/ops.yaml
+ferrimock serve mocks/ops.yaml --stdio
 ferrimock mcp introspect http://127.0.0.1:8080/mcp -o ops.mcp.json
 
 # Streaming reverse & forward selective MITM proxy + VCR cassettes
@@ -210,8 +212,8 @@ mocks:
 
 ```toml
 [dependencies]
-ferrimock = { version = "0.11", default-features = false, features = ["engine", "mcp", "graphql"] } # 176 crates
-ferrimock-verify = "0.11" # Pure Rust, unsafe_code = "deny", zero C++/Z3
+ferrimock = { version = "0.12", default-features = false, features = ["engine", "mcp", "graphql"] }
+ferrimock-verify = "0.12" # Pure Rust, unsafe_code = "deny", zero C++/Z3
 ```
 
 ---
@@ -222,7 +224,7 @@ ferrimock-verify = "0.11" # Pure Rust, unsafe_code = "deny", zero C++/Z3
 |---|---|
 | `crates/ferrimock` | Core wait-free mock engine, `.har`/`.har.gz`/`.har.zip` loader, declarative consolidation profiles, 3-tier templates, 150+ `fake` generators + 21 image kinds & 20 PDF presets, GraphQL, MCP `2025-11-25`, AI/LLM drivers, Entity `World`, `machines`, `chaos`, streaming proxy & VCR |
 | `crates/ferrimock-verify` | Pure-Rust formal verification: minterm SFA/DFA lattice proofs, Attouche schema witnesses, World algebra, timed EFSM model checker + Quint export, HAR trace RV, live differential + Segura metamorphic + WGL linearizability, MCP & AI SSE DFA oracles |
-| `crates/ferrimock-cli` | Standalone CLI (`ferrimock mock`, `check`, `mcp`, `proxy`, `world`, `diff`, `fake`) + clap-free `ops` library |
+| `crates/ferrimock-cli` | Standalone CLI (`ferrimock serve`, `check`, `mcp`, `proxy`, `world`, `diff`, `fake`) + clap-free `ops` library |
 | `packages/core` (`ferrimock`) | Node.js / Bun MSW-compatible SDK (`setupServer`, `http`, `graphql`, `mcp`, `ai`, `ws`, `sse`, `loadMocksDir`, `services.*`) |
 | `packages/playwright` (`@ferrimock/playwright`) | Playwright `routePage`, `routeContext`, `routeWebSocketPage`, `routeWebSocketContext`, `createFixtures` / `ferrimockFixtures` |
 

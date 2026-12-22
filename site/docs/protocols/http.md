@@ -81,7 +81,7 @@ Instead of replacing an upstream response completely, a mock can forward the req
     headers:
       add:
         x-preview: "enabled"
-        x-trace-id: "{{ uuid() }}"
+        x-trace-source: "ferrimock"
       remove:
         - x-real-ip
     query:
@@ -210,7 +210,7 @@ Every matching criterion uses the exact same predicates in diagnostics as on the
 
 | Diagnostic | CLI / HTTP API | JS / Rust | Purpose |
 |---|---|---|---|
-| **Explain** | `ferrimock mock test -m GET /api/users/42 --debug` or `POST /__ferrimock/inspect` | `server.explain(req)` / `matcher.explain(&req)` | Lists every mock evaluated, each criterion's expected vs actual value, and ranked near misses |
+| **Explain** | `ferrimock test /api/users/42 --explain` or `POST /__ferrimock/inspect` | `server.explain(req)` / `matcher.explain(&req)` | Lists every mock evaluated, each criterion's expected vs actual value, and ranked near misses |
 | **Verify** | `GET /__ferrimock/calls/{id}?times=2` (`at_least`, `at_most`, `never=true`; returns `409` on mismatch) | `server.verify(id, 2)` / `registry.verify(id, Expected::Exactly(2))` | Assert exact, min, max, or zero invocations |
 | **Coverage** | `GET /__ferrimock/coverage` (standalone: `/__mock/coverage`) | `server.coverage()` / `registry.coverage()` | Reports `served` vs `unused` mocks and `percentCovered` |
 | **Unmatched** | `GET` / `DELETE /__ferrimock/unmatched` | `server.unmatched()` / `registry.unmatched_requests()` | Records every request that matched no mock |

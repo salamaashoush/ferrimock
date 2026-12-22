@@ -46,39 +46,30 @@ interface MatrixRow {
 
 const MSW_ROWS: MswRow[] = [
   {
-    label: 'Declarative inline JSON',
-    note: 'Zero JS boundary overhead — matched & serialized inside wait-free Rust',
-    badge: '8–12× faster',
-    ferriLabel: '2.5–6.2 µs',
-    mswLabel: '30–50 µs',
-    ferriPct: 11,
+    label: 'Static JSON',
+    note: 'A fixed response, intercepted in process',
+    badge: '6.2× faster',
+    ferriLabel: '3.0 µs',
+    mswLabel: '18.4 µs',
+    ferriPct: 16,
     mswPct: 100,
   },
   {
-    label: 'Template + Rust fake.*',
-    note: 'Tier-2 fast template interpolation with native Rust faker generators',
-    badge: '9.5–12× faster',
-    ferriLabel: '3.8–4.9 µs',
-    mswLabel: '36–60 µs',
-    ferriPct: 9,
+    label: 'Handler with path parameters',
+    note: 'A JavaScript resolver that reads params',
+    badge: '4.4× faster',
+    ferriLabel: '3.9 µs',
+    mswLabel: '17.0 µs',
+    ferriPct: 23,
     mswPct: 100,
   },
   {
-    label: 'JS callback handler',
-    note: 'Custom TypeScript resolver routed by ferrimock vs MSW handler dispatch',
-    badge: '4.5–5× faster',
-    ferriLabel: '1.0× base',
-    mswLabel: '4.5–5× slower',
-    ferriPct: 21,
-    mswPct: 100,
-  },
-  {
-    label: 'JS callback + fake.*',
-    note: 'Dynamic JS callback backed by Rust-compiled fake.* data synthesis',
-    badge: '4.7–6.5× faster',
-    ferriLabel: '1.0× base',
-    mswLabel: '4.7–6.5× slower',
-    ferriPct: 17,
+    label: 'Handler with fake data',
+    note: 'A resolver that uses fake.*, against MSW with Faker',
+    badge: '6.5× faster',
+    ferriLabel: '4.0 µs',
+    mswLabel: '26.2 µs',
+    ferriPct: 15,
     mswPct: 100,
   },
 ];
@@ -822,12 +813,12 @@ export function BenchmarkComparisonSection() {
             MEASURED PERFORMANCE · REPRODUCIBLE LOCALLY
           </span>
           <h2 className="fm-lab-title">
-            102 ns wait-free Rust matching. 8–12× faster than MSW.
+            102 ns wait-free Rust matching. 4–6× faster than MSW.
           </h2>
           <p className="fm-lab-desc">
             Every mock compiles into a wait-free <code>ArcSwap</code> 3-tier
             matcher — hitting <code>9.8M req/s</code> in native Rust,{' '}
-            <code>8–12×</code> faster declarative responses in Bun, linear{' '}
+            <code>4–6×</code> faster than MSW in Bun, linear{' '}
             <code>O(N)</code> HAR consolidation, and pure-Rust formal proofs.
           </p>
         </div>
@@ -970,7 +961,7 @@ export function BenchmarkComparisonSection() {
 
                 <div className="fm-footprint-stack">
                   <div className="fm-footprint-card">
-                    <div className="fm-footprint-num">176 crates</div>
+                    <div className="fm-footprint-num">~145 crates</div>
                     <h3 className="fm-footprint-title">
                       Lean Embedder Dependency Graph
                     </h3>

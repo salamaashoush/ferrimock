@@ -46,6 +46,7 @@ mocks:
 
   # Match any GraphQL introspection query
   - id: gql-introspection
+    priority: 110
     match:
       POST: /graphql
       graphql:
@@ -152,8 +153,9 @@ export const handlers = [
 
 ```rust
 use ferrimock::handler::{graphql, HttpResponse};
+use ferrimock::types::RequestContext;
 
-let mock = graphql::query("GetUser", |ctx| async move {
+let mock = graphql::query("GetUser", |ctx: RequestContext| async move {
     let vars = ctx.body_json.as_ref().and_then(|v| v.get("variables"));
     Ok(HttpResponse::json(&serde_json::json!({
         "data": { "user": { "id": vars.and_then(|v| v.get("id")) } }

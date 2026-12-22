@@ -99,7 +99,9 @@ manifests and internal version pins agree:
   lock-free (`ArcSwap`, atomic CAS, `FxHashMap`). Avoid allocations or locks on
   the hot path.
 - **Pure-Rust verification**: `ferrimock-verify` must remain 100% pure Rust
-  with zero C++/Z3 toolchain dependencies.
+  with zero C++/Z3 toolchain dependencies. The Lean proofs and the `#[cfg(kani)]`
+  harnesses (`cargo kani -p ferrimock-verify`) check it from outside and are
+  only needed to run those checks.
 
 ## Commit & Pull Request Guidelines
 

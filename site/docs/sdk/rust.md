@@ -1,32 +1,34 @@
 # Rust SDK (`ferrimock` & `ferrimock-verify`)
 
-Embed the wait-free mock engine, declarative profile consolidator, unified fake data/media services, and pure-Rust formal verification suite directly inside Rust tests, proxies, browser engines, or custom CLIs — with zero Node.js or C++/Z3 dependencies.
+Embed the wait-free mock engine, declarative profile consolidator, unified fake data/media services, and the verifier in Rust tests, proxies, browser engines or your own CLI.
 
 ## Dependencies & Feature Flags
 
-For lean library embedding (browsers, proxies, sandboxes, services), disable default features to skip procedural image/PDF generation (`fake-media` and its embedded 2 MB font) — bringing `ferrimock` down to **176 crates**:
+For lean library embedding (browsers, proxies, sandboxes, services), disable default features to skip procedural image/PDF generation (`fake-media` and its embedded 2 MB font):
 
 ```toml
 [dependencies]
-# Lean embedder (176 crates): engine + MCP + GraphQL without image/PDF deps
-ferrimock = { version = "0.11", default-features = false, features = ["engine", "mcp", "graphql"] }
+# Lean embedder: engine + MCP + GraphQL without image/PDF deps
+ferrimock = { version = "0.12", default-features = false, features = ["engine", "mcp", "graphql"] }
 
 # Pure-Rust formal verification (`unsafe_code = "deny"`, zero C++/Z3)
-ferrimock-verify = "0.11"
+ferrimock-verify = "0.12"
 ```
 
 Enable additional features as needed:
 
 | Feature | Default | Description |
 |---|---|---|
-| `engine` | yes | Core wait-free matcher, `MockRegistry`, YAML/JSON/HAR (`.har`, `.har.gz`, `.har.zip`) loader, 3-tier templates, `consolidator`, `patching`, `fake-data` |
+| `engine` | yes | Matcher, `MockRegistry`, YAML/JSON collections, templates with scalar fake data, state machines |
+| `har` | yes | HAR files (`.har`, `.har.gz`, `.har.zip`) and recordings: load, convert, compare, write |
+| `consolidator` | yes | Merging recorded requests into patterns, suggestions for unmatched ones. Implies `har` |
 | `fake-data` | yes (via `engine`) | Scalar/text/place/distribution fake generators and unified catalogue (zero image/PDF deps) |
 | `fake-media` | yes | Procedural PNG/JPEG generation (21 kinds) and multi-page PDF composition (20 presets) |
 | `mcp` | yes | First-class MCP `2025-11-25` protocol kernel (Streamable HTTP, `stdio`, sessions, OAuth 2.1, manifests) |
 | `graphql` | no | GraphQL schema introspection and mock generation |
 | `spec` | no | Spec-driven relational Entity `World` (`OpenAPI` + `GraphQL` + `MCP` bindings) |
 | `server` | no | Standalone Axum HTTP/SSE/WebSocket mock server with hot reload (`--watch`) |
-| `api` | no | Mock management HTTP router (`/__mock/*`) |
+| `api` | no | Mock management HTTP router (`/__ferrimock/*`) |
 | `proxy` | no | Streaming reverse proxy and forward selective HTTPS `CONNECT` MITM proxy + VCR |
 | `scripting` | no | JS/TS-scripted handlers on the embedded QuickJS (`ferrijs`) runtime |
 | `full` | no | Enable every feature |
@@ -49,7 +51,7 @@ async fn run() -> ferrimock::Result<()> {
 
     // 2. Load a pre-parsed MockCollectionConfig (avoids double-parsing)
     let collection: MockCollectionConfig =
-        serde_yaml_ng::from_str(include_str!("../mocks/orders.yaml"))?;
+        ferrimock::yaml::from_str(include_str!("../mocks/orders.yaml"))?;
     registry
         .load_collection(collection, Path::new("mocks/orders.yaml"))
         .await?;
@@ -68,12 +70,12 @@ async fn run() -> ferrimock::Result<()> {
         .await?;
 
     // 4. Mix programmatic Rust handlers in the same registry
-    registry.add_mock(http::get("/api/users/:id", |ctx| async move {
+    registry.add_mock(http::get("/api/users/:id", |ctx: RequestContext| async move {
         let id = ctx.captures.get("id").cloned().unwrap_or_default();
         Ok(HttpResponse::json(&serde_json::json!({ "id": id, "name": "Ada" }))?)
     }));
 
-    registry.add_mock(graphql::query("GetRepo", |ctx| async move {
+    registry.add_mock(graphql::query("GetRepo", |ctx: RequestContext| async move {
         let name = ctx
             .body_json
             .as_ref()
@@ -211,7 +213,7 @@ redact_replacement: "[REDACTED]"
 
 ## Embedding `ferrimock-verify`
 
-Run static proofs (minterm SFA/DFA routing lattice, Attouche JSON Schema witnesses, World algebraic consistency, timed EFSM model checking, MCP static security lint), Quint export, offline HAR trace runtime verification, live MCP/AI protocol audits, live differential checking, and concurrent linearizability verification directly from Rust:
+Everything `ferrimock check` does is a function call. [Formal Verification](/verify/overview) explains what each part can and cannot show:
 
 ```rust
 use std::time::Duration;

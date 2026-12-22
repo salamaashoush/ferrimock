@@ -55,7 +55,7 @@ server.listen({ onUnhandledRequest: "error" });
 
 | Method | Description |
 |---|---|
-| `server.listen({ onUnhandledRequest })` | Patches `fetch`, `XMLHttpRequest`, `http.ClientRequest`, and `WebSocket` (`"warn"` default, `"bypass"`, `"error"`, or callback) |
+| `server.listen({ onUnhandledRequest })` | Patches `fetch`, `XMLHttpRequest`, `WebSocket` and, on Node, `http.ClientRequest` (`"warn"` default, `"bypass"`, `"error"`, or callback) |
 | `server.close()` | Restores native network primitives |
 | `server.use(...handlers)` | Prepend runtime override handlers (priority 200 vs initial 100) |
 | `server.addMock(config)` | Register a declarative mock object dynamically |
@@ -74,7 +74,7 @@ server.listen({ onUnhandledRequest: "error" });
 | Method | Kind | What it checks |
 |---|---|---|
 | `server.verify(id, expected)` | Runtime assertion | Asserts how many requests a mock actually served during the test (`exact`, `atLeast`, `atMost`, `never`). |
-| `server.check(options?)` | Formal verification | Runs pure-Rust `ferrimock-verify` proofs over active mocks, specs, and state machines (dead/shadowed mocks, unsatisfiable matchers, schema contract violations, EFSM bugs). |
+| `server.check(options?)` | Formal verification | Analyses the active mocks, specs and state machines: mocks that can never answer, responses that break the spec, workflows that break their rules. |
 
 ### Observability & Call Assertions (`server.verify`, `explain`, `calls`, `coverage`, `unmatched`, `suggestions`)
 
@@ -106,7 +106,7 @@ server.suggestions();                              // parameterizeUrl / relaxQue
 
 ### In-Test Formal Verification (`server.check`)
 
-Call `server.check(options?)` in unit or integration tests to mathematically verify your active mock suite against specs and routing invariants before a single flaky test runs:
+Call `server.check(options?)` in unit or integration tests to verify your active mock suite against specs and routing invariants before a single flaky test runs:
 
 ```ts
 const report = server.check({
@@ -130,9 +130,10 @@ Supported `CheckOptions` fields:
 
 | Option | Type | Description |
 |---|---|---|
-| `rules` | `CheckCategory[]` | Filter categories (`"routing"`, `"contract"`, `"world"`, `"machine"`, `"invariant"`, `"mcp"`, `"ai"`, `"trace"`, `"differential"`, `"linearizability"`, `"all"`). |
+| `rules` | `CheckCategory[]` | Filter categories (`"routing"`, `"contract"`, `"world"`, `"machine"`, `"invariant"`, `"mcp"`, `"ai"`, `"trace"`, `"differential"`, `"linearizability"`, `"conformance"`, `"all"`). |
 | `accept` | `string[]` | Suppress known rule names, diagnostic codes, or friendly aliases (`"dead-mock"` → `shadowed-mock`/`V002`, `"unsat-matcher"` → `unsatisfiable-matcher`/`V001`, `"priority-tie"` → `equal-priority-ambiguity`/`V004`). |
 | `lenient` | `boolean` | When `true`, warnings do not cause `report.ok` to become `false`. |
+| `denyUnchecked` | `boolean` | When `true`, anything that could not be decided makes `report.ok` `false`. |
 | `openapi` / `mcpManifest` / `graphql` | `string[]` | Inline spec strings or file paths for contract & completeness checks. |
 | `maxDepth` / `maxStates` | `number` | Exploration bounds for EFSM and automaton checks (defaults `12` / `16384`). |
 | `exportRepro` / `baseUrl` | `"curl" \| "vitest" \| "rust" \| "har"` / `string` | Populate `report.repro` with runnable counterexample code. |
@@ -141,10 +142,10 @@ Supported `CheckOptions` fields:
 
 ## Loading HAR Archives (`.har`, `.har.gz`, Playwright `.har.zip`)
 
-`server.loadMockFile(path, harOptions?)`, `server.loadMocks(dir, harOptions?)`, and the mixed directory loader `loadMocksDir(server, dir, harOptions?)` (which also imports `.ts`/`.js` handler files) natively read plain `.har`, gzipped `.har.gz`, and Playwright `.har.zip` archives:
+`server.loadMockFile(path, harOptions?)`, `server.loadMocks(dir, harOptions?)`, and `loadMocksDir(target, dir, harOptions?)`, which also imports `.ts`/`.js` handler files and whose target is a `FerrimockInterceptor` or `FerrimockServer`, natively read plain `.har`, gzipped `.har.gz`, and Playwright `.har.zip` archives:
 
 ```ts
-import { loadMocksDir } from "ferrimock";
+import { FerrimockInterceptor, loadMocksDir } from "ferrimock";
 
 await server.loadMockFile("./recordings/checkout.har.zip", {
   preserveLatency: false,        // instant deterministic replay in tests
@@ -154,7 +155,9 @@ await server.loadMockFile("./recordings/checkout.har.zip", {
 });
 
 // Load both declarative YAML/JSON/HAR files and .ts/.js handler files from one folder
-await loadMocksDir(server, "./mocks", { preserveLatency: false });
+const mocks = new FerrimockInterceptor();
+await loadMocksDir(mocks, "./mocks", { preserveLatency: false });
+mocks.apply(); // `mocks.dispose()` undoes it
 ```
 
 ### `HarLoadOptions` Reference
@@ -200,7 +203,7 @@ world.reset();
 
 Import `services` from `ferrimock` for offline/live formal verification, declarative-profile consolidation, unified fake data/image/PDF generation, validation, formatting, and HAR conversion.
 
-### Formal Verification Services (`check`, `checkMcp`, `checkAi`, `checkAgainst`)
+### Formal Verification Services
 
 ```ts
 import { services } from "ferrimock";
@@ -216,7 +219,7 @@ const checkReport = await services.check({
 
 // 2. Live MCP 2025-11-25 audit (Streamable HTTP or stdio)
 const mcpReport = await services.checkMcp({
-  url: "http://127.0.0.1:3006/mcp", // or `stdio: "ferrimock mcp serve --stdio -f mocks/ops.yaml"`
+  url: "http://127.0.0.1:3006/mcp", // or `stdio: "ferrimock serve mocks/ops.yaml --stdio"`
   manifest: "./ops.mcp.json",
   safe: true,
   strict: true,
@@ -238,6 +241,20 @@ const diffReport = await services.checkAgainst({
   mode: "safe",                   // or "sandbox" with concurrency: 8, authA, authB
   shrink: true,
 });
+
+// 5. Does a running API follow the `machines:` of a file?
+const conformance = await services.checkConformance({
+  targetUrl: "http://127.0.0.1:8080",
+  file: "./mocks/orders.yaml",
+});
+
+// 6. Which state machine does it implement?
+const learned = await services.learnMachine({
+  targetUrl: "http://127.0.0.1:8080",
+  machine: "order",
+  openapi: ["./api.openapi.yaml"],
+});
+console.log(learned.yaml);
 ```
 
 ### Consolidation with `DeclarativeProfile` (`services.consolidate`)

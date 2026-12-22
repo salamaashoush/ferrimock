@@ -35,7 +35,7 @@ Under the hood, each budgeted mock tracks remaining uses with an atomic compare-
 
 ## Deterministic Seeded Chaos (`chaos:`)
 
-Attach `chaos:` at the **collection level** (inherited by every mock in the file), on an **individual mock** (overrides collection chaos), or dynamically at runtime via `PUT /__ferrimock/chaos`.
+Attach `chaos:` at the **collection level** (inherited by every mock in the file), on an **individual mock** (overrides collection chaos), or [at runtime](#runtime-chaos-control-__ferrimockchaos).
 
 Every hit draws a fresh **`SplitMix64`** PRNG stream seeded from `(seed, mock_id, hit_seq)` via FNV-1a mixing — where `hit_seq` comes from a wait-free per-mock `AtomicU64` counter. No mutex or shared RNG state is required, and resetting counters replays the exact same sequence of latencies, status codes, truncations, and byte corruptions bit-for-bit across machines and toolchains. Injected responses are tagged with the `X-Ferrimock-Chaos` header.
 
@@ -91,19 +91,19 @@ Each fault rule has `rate: 0.0..=1.0` (defaults to `1.0`). Rules are evaluated i
 
 ## Runtime Chaos Control (`/__ferrimock/chaos`)
 
-When using the management API (`api` feature) or `setupServer`:
+These endpoints exist in a Rust server that mounts the management router (`api` feature), not in `ferrimock serve`. The examples assume it listens on port 8080:
 
 ```bash
 # Install or replace global runtime chaos profile
-curl -X PUT http://127.0.0.1:3006/__ferrimock/chaos \
+curl -X PUT http://127.0.0.1:8080/__ferrimock/chaos \
   -H 'content-type: application/json' \
   -d '{"seed":99,"faults":[{"type":"status","rate":0.5,"codes":[503]}]}'
 
 # Reset PRNG hit counters back to initial seeds (e.g. in beforeEach)
-curl -X POST http://127.0.0.1:3006/__ferrimock/chaos/reset
+curl -X POST http://127.0.0.1:8080/__ferrimock/chaos/reset
 
 # Remove runtime chaos profile
-curl -X DELETE http://127.0.0.1:3006/__ferrimock/chaos
+curl -X DELETE http://127.0.0.1:8080/__ferrimock/chaos
 ```
 
 In Node/Bun tests, call `server.resetChaos()` (or `registry.reset_chaos()` in Rust) between test cases to replay the exact same seeded chaos sequence from request 1.

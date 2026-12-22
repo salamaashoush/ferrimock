@@ -1,43 +1,49 @@
-# Static Lattice & Contract Proofs
+# Routing, Contracts & World
 
-`ferrimock-verify`'s static verification engines analyze your mocks, OpenAPI 3.0/3.1 specs, MCP manifests, GraphQL SDL, Tera templates, and Entity `World` offline in milliseconds — finding unreachable routes, contract drift, injection bugs, and schema contradictions before a single test executes.
+`ferrimock check ./mocks` reads your mocks, and any OpenAPI, GraphQL or MCP document you attach, and looks for:
 
-## 1. Minterm-Partitioned SFA Engine (`sfa.rs`)
+- mocks that can never answer, or that compete for the same request ([Routing](#routing))
+- responses that do not fit the spec, operations without a mock, and templates that request data can break ([Contracts](#contracts))
+- spec changes that break existing clients ([Breaking Changes](#breaking-changes-v014))
+- generated data that contradicts its schema ([World](#world))
 
-Every string-level pattern in `ferrimock` — `UrlPattern` (`Exact`, `:param`, `{param}`, `Glob`, `Regex`, `Prefix`, `Suffix`, `HrefRegex`), `HostMatcher`, `HeaderMatchPattern`, `QueryMatchPattern`, `McpPattern`, `AiStringPattern`, `AiTextPattern`, and JSON Schema `pattern` + length bounds — compiles into a **Minterm-Partitioned Symbolic Finite Automaton (SFA)** minimized with **Hopcroft's algorithm**.
+Nothing is started and no request is sent. This page describes each check and its limits. [Codes](/verify/codes) has the short version.
 
-- **256-bit `ByteSet` Minterms:** Transitions are grouped into equivalence classes over `0x00..=0xFF` (`[u64; 4]`) so DFA determinization and product operations stay compact even for large Unicode character classes.
-- **Exact Boolean Algebra:** `union`, `intersect`, `complement`, `difference`, `is_empty`, `is_subset_of`, and shortest printable-ASCII witness extraction (`shortest_witness` / `shortest_witness_avoiding`).
-- **RFC 3629 UTF-8 Complement Guard:** Regular complement (`RegAst::any_utf8_char()` / `RegAst::any_utf8_star()`) complements strictly over valid 1-to-4-byte UTF-8 scalar sequences per RFC 3629, guaranteeing that complement/difference operations never synthesize invalid UTF-8 byte sequences as false witnesses.
-- **Deterministic State Budgets:** Finite repetition expansion caps at `1024`, and DFA construction caps at `--max-states` (default `16384`). Exceeding the cap cleanly returns `UncheckedReason::AutomatonStateLimit` rather than hanging or OOMing.
+## Routing
 
-## 2. Request Lattice & JSON Path-Tree Solver (`lattice.rs`)
+Mocks are taken in the matcher's precedence order (`priority` descending, registration order, `id`) and lowered to a `RequestDomain`: methods, request line, host, scheme, headers, query parameters and body constraints. A URL pattern is modelled the way the matcher applies it, against the bare path and against `path?query`, over request lines that start with `/`. Glob automata are built from the regex `globset` itself generates.
 
-Mocks are partitioned by `MockScope` and ordered in exact `RoutingSnapshot` precedence order (`priority` descending, `insertion_seq` ascending, `id` ascending). Each mock lowers into a multi-dimensional `RequestDomain` covering HTTP method set, URL/path+query SFAs, host + optional scheme set, header `OptionSfa` maps, query `OptionSfa` maps, and body constraints.
+What each claim rests on:
 
-- **JSON Path-Tree Solver (`JsonTree`):** Unifies nested JSONPath expressions (`$.a.b[0].c` or `a.b[0].c`), exact JSON literals, and MCP `"~<regex>"` string-language SFAs over object keys and array indices, synthesizing minimal concrete JSON payloads for counterexamples.
-- **HTTPS Scheme & `Exact`/`ExactOrigin` Default-Port Parity:** `HostMatcher::ExactOrigin` extracts required URL schemes (`http`, `https`, `ws`, `wss`), normalizes default ports (`:80` / `:443`) identically to `ferrimock`'s runtime matcher, and passes both `host` and `scheme` into synthesized `ConcreteRequest` witnesses and live `MockMatcher` self-verification.
-- **Cedar-Style Witness Self-Verification:** Before emitting `V002` or `V004`, `lattice.rs` replays the synthesized witness against the live `MockMatcher` (built once per scope). If the runtime disagrees, it downgrades to **`U002` (`witness-verification-mismatch`)** instead of emitting a false positive.
+- **Reachable** is proved by running a synthesized request through the real `MockMatcher` with every enabled mock loaded. The model proposes the request, the matcher decides.
+- **Dead** (`V002`) needs the target's whole domain to be covered by permanent mocks whose domains are exact. Every emptiness decision behind it is backed by a closed set of automaton states that is validated again on its own, and up to 64 requests are then run on the real matcher: a single one that reaches the mock withdraws the finding (`U002`).
+- **Everything else is `U004`.** A blocker that could not be modelled, a `HrefRegex`, or constraints the solver cannot combine leave the mock undecided, with the reason in the message.
 
-### Routing Lattice Diagnostic Codes
+The subtraction that splits a domain into fragments is ordinary Rust. It is not proved, it is compared with the matcher: `tests/routing_differential.rs` generates mock suites, runs every request of a small universe, and fails if a verdict contradicts what happened.
 
-| Code | Rule | Severity / Verdict | What It Proves |
+Two consequences worth knowing:
+
+- The matcher ignores scopes, so a scoped mock can hide an unscoped one. That is reported as `V003`, because removing the scope lifts it.
+- A pattern that constrains an optional part (`body: ".*"`, an MCP tool name) does not cover requests that lack the part.
+
+### Routing codes
+
+| Code | Rule | Severity / Verdict | Meaning |
 |---|---|---|---|
-| `V001` | `unsatisfiable-matcher` | `error` / `violated` | Mock can mathematically **never** match any request (all 7 cross-protocol UNSAT classes below) |
-| `V002` | `shadowed-mock` | `error` / `violated` | Mock is **completely shadowed** — either by a single higher-precedence permanent mock or **collectively** by the union of several permanent blockers (`M_k \ U M_j = empty`), self-verified |
-| `V003` | `conditionally-shadowed-mock` | `info` / `proved` | Mock is covered only when including finite (`times`/`once`) or fallthrough predecessors, and becomes reachable once they exhaust or fall through |
-| `V004` | `equal-priority-ambiguity` | `warning` / `violated` | Two equal-priority permanent mocks have a **reachable** non-empty intersection (not already blocked by a strictly higher-priority mock), self-verified |
-| `U002` | `witness-verification-mismatch` | `info` / `unchecked` | Symbolic witness disagreed with live `MockMatcher` during Cedar self-verification |
-| `U003` | `unchecked-matcher` | `info` / `unchecked` | Matcher hit state cap, unsupported regex feature, or **cross-domain JSON + raw-byte regex** (`CrossDomainJsonByteRegex`) |
-| `U004` | `unchecked-shadowing` | `info` / `unchecked` | Domain subtraction exceeded fragment (`256`) or DFA state budget |
-| `U005` | `unchecked-ambiguity` | `info` / `unchecked` | Equal-priority overlap or reachability subtraction exceeded budget |
+| `V001` | `unsatisfiable-matcher` | `error` / `violated` | The mock's predicates contradict each other (classes below) or its URL matches no request path |
+| `V002` | `shadowed-mock` | `error` / `violated` | One or several permanent higher-precedence mocks take every request it matches |
+| `V003` | `conditionally-shadowed-mock` | `info` / `proved` | Reachable only once finite (`times`/`once`), handler or scoped predecessors step aside |
+| `V003` | `overridden-operation` | `info` / `proved` | An operation of a `serve:` mount that your own mocks answer instead, which is what their low priority is for |
+| `V004` | `equal-priority-ambiguity` | `warning` / `violated` | Two permanent equal-priority mocks both match a request that was run |
+| `U002` | `witness-verification-mismatch` | `info` / `unchecked` | The model says shadowed, the matcher disagrees or no request could be built |
+| `U003` | `unchecked-matcher` | `info` / `unchecked` | The matcher uses something the model does not cover (word boundaries, state cap, JSON plus raw-byte constraints) |
+| `U004` | `unchecked-shadowing` | `info` / `unchecked` | Neither reachable nor dead could be established |
+| `U005` | `unchecked-ambiguity` | `info` / `unchecked` | Neither overlap nor its absence could be established |
 
-### All 7 Cross-Protocol UNSAT Axioms (`V001`)
-
-During lowering into `RequestDomain`, `lattice.rs` proves emptiness across coupled constraints:
+### Contradictions reported as `V001`
 
 1. **MCP method coupling:** Non-wildcard `match.mcp` requires HTTP `POST`, contradicting a mock whose `methods:` excludes `POST` (e.g. `GET`).
-2. **AI / GraphQL protocol coupling:** Contradictory protocol method/path/body requirements (e.g., a GraphQL `mutation` restricted to `GET`, or an AI protocol matcher contradicting a pinned method or non-JSON body).
+2. **AI protocol coupling:** A URL whose path fixes one provider protocol while `ai.protocol` asks for another, or `has_tool_result: false` next to a `tool_result` pattern.
 3. **Empty host or URL language:** A `HostMatcher` or URL regex/glob whose SFA accepts the empty language.
 4. **Embedded `?query` vs `match.query` clash:** An exact URL carrying an embedded query string (e.g., `/search?status=paid`) contradicting `match.query` (e.g., `status: "draft"` or absent `status: "!"`).
 5. **Body / MCP / JSONPath conjunction conflicts:** Contradictory `BodyMatcher::All` JSON Path-Tree constraints (e.g., `$.role == "admin"` and `$.role == "guest"`), incompatible structural JSON constraints, or conflicting MCP `tool`/`prompt`/`arguments`/`params` constraints.
@@ -50,7 +56,7 @@ mocks:
   - id: users-get
     priority: 10
     match: { method: GET, url: "/api/users/:id" }
-    response: { status: 200, body: { id: "{{ captures.id }}" } }
+    response: { status: 200, json: { id: "42" } }
 
   - id: users-post
     priority: 10
@@ -63,46 +69,89 @@ mocks:
     response: { status: 200, body: { fallback: true } }
 ```
 
-## 3. Attouche-Style Schema Witnesses, Contracts & Tera Analysis (`schema_witness.rs`)
+## Contracts
 
-Inspired by Attouche et al. (PVLDB 2022), `schema_witness.rs` compiles JSON Schema 2020-12 / OpenAPI 3.0 & 3.1 schemas into an algebraic `SchemaExpr` backed by `Sfa`:
+Every check in this section has three outcomes:
 
-- **Exact Numeric Interval Arithmetic:** Intersects `minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum`, and `multipleOf` over `integer` and `number` domains, cleanly detecting empty numeric intervals (e.g., `exclusiveMinimum: 5, exclusiveMaximum: 6` on `type: integer`).
-- **Multi-Negation Backtracking & `Not(Const)` Elimination:** Handles negated subschemas (`not`), `oneOf` exclusivity, `enum` exclusions, and multiple negated property/item constraints via bounded DNF backtracking (`MAX_WITNESS_BRANCHES = 256`, `MAX_SCHEMA_DEPTH = 12`).
-- **Standard Format SFAs:** Compiles standard JSON Schema `format` keywords directly into exact regular automata for `uuid`, `date`, `date-time`, `email` / `idn-email`, `ipv4`, and `uri` / `url` / `iri`. Subtyping is sound in both directions: `format: uuid` is proved a subtype of plain `string`, while plain `string` is never falsely proved a subtype of `format: uuid` (and unknown negated formats downgrade cleanly to `Unchecked`).
+- **Proved**: a structural derivation, an empty automaton, or a finite set evaluated member by member. A proof lists what it assumes.
+- **Violated**: a JSON value or request that was evaluated and shows the problem.
+- **Unchecked**: a `U` finding saying what could not be decided. Failing to find a counterexample is never a proof.
 
-### Contract, Template & Subtyping Diagnostic Codes
+Templates have a fourth: a render for a sampled request that conforms is counted in `sampledOkCount`. It says nothing about the requests that were not rendered.
 
-| Code | Rule | What It Catches |
+### Schema Inclusion
+
+`check_subtype(sub, sup)` decides whether every value `sub` accepts is accepted by `sup`. It first looks for a derivation, then for a value accepted by one and rejected by the other, which it evaluates against both before reporting it.
+
+| Construct | Treatment |
+|---|---|
+| `type`, `enum`, `const`, `nullable`, `allOf`, `anyOf`, `oneOf`, `not` | Exact. `1` and `1.0` are the same number, and `number` is not `integer` at any depth |
+| `minimum`, `maximum`, `exclusive*`, `multipleOf` | Exact decimal arithmetic. OpenAPI bounds with more than 15 significant digits are unchecked |
+| `minLength`, `maxLength`, `pattern` | Exact as automata, up to 1000 counted characters. Lookaround is unchecked, and so are strings on which the ECMA-262 and Rust readings of a pattern differ (`\d` and non-ASCII digits, for example) |
+| `format` | `uuid`, `date`, `ipv4`: exact. `date-time`, `time`, `email`, `idn-email`, `ipv6`, `hostname`, `uri`, `url`, `iri`, `byte`: held between a language that is certainly valid and one that certainly contains every valid value. `password`, `binary`, `float`, `double`: annotations. `int32`, `int64`: values inside the range conform, whether others do is unchecked. Any other name: equal only to itself |
+| `properties`, `required`, `additionalProperties`, `minProperties`, `maxProperties`, `items`, `minItems`, `maxItems` | Compared structurally |
+| `patternProperties`, `propertyNames`, `dependentRequired`, `dependentSchemas`, `dependencies`, `unevaluated*`, `prefixItems`, array-form `items`, `contains`, `minContains`, `maxContains`, `uniqueItems`, `if`/`then`/`else`, `$dynamicRef`, nested `$id` | Unchecked, naming the keyword. Equal to themselves when everything they refer to is equal |
+| Recursive `$ref` | Equal to itself when the definitions are equal, otherwise compared one level deep. Concrete response bodies are evaluated in full |
+| External or missing `$ref` | Unchecked, even against itself: the other document may have changed |
+| `readOnly` in requests, `writeOnly` in responses | Not required there; whether sending one is rejected is unchecked |
+| `discriminator` | Ignored by inclusion, as OpenAPI says it cannot change what validates |
+
+The search is bounded, so two schemas made only of exact constructs can still end up unchecked. The rules are not complete for objects constrained by several negations or for numeric unions that only cover a range together.
+
+`generate_witness` evaluates its result before returning it and reports a schema as unsatisfiable only with a derivation. It treats a `format` nobody defines as an annotation.
+
+### Diagnostic Codes
+
+| Code | Rule | What It Means |
 |---|---|---|
-| `V010` | `api-surface-incomplete` | Operations declared in OpenAPI 3.0/3.1, tools/resources/prompts in MCP manifests, or root Query/Mutation fields in GraphQL SDL that no enabled mock covers |
-| `V011` | `response-contract-drift` | Mock response status code, `Content-Type`, JSON body, or MCP `outputSchema` violates the attached specification |
-| `V012` | `template-json-injection` | Unescaped quoted (`"{{ captures.id }}"`) or unquoted Tera capture interpolation inside a JSON body where the route capture regex permits a JSON-breaking character — self-verified by rendering and parsing JSON |
-| `V013` | `envelope-hijack` | Tera template branch renders a JSON object whose top-level keys are a non-empty subset of `{"status", "headers", "body"}`, which `looks_like_response_envelope` interprets as a response envelope instead of a response body |
-| `V014` | `openapi-breaking-change` | Sound OpenAPI subtyping (`diff_openapi_breaking`) between two spec versions: removed operations/statuses, tightened request constraints, or widened/incompatible response schemas (invariant to benign path parameter renames like `{id}` → `{userId}`) |
-| `U001` | `opaque-handler` | Mock uses a Rust or JS closure handler whose response cannot be statically proved |
-| `U006` | `unchecked-openapi-operation` | Operation schema uses an unsupported dynamic keyword or exceeded witness budget |
-| `U007` | `unchecked-file-body` | Mock serves an external file body not statically verified against the contract |
+| `V010` | `api-surface-incomplete` | A valid request of an OpenAPI operation, MCP item or GraphQL root field that no permanent mock matches, replayed against the live matcher |
+| `V011` | `response-contract-drift` | A response whose status, `Content-Type`, required headers, header values or JSON body violate the specification, or a template that fails to render for a valid request |
+| `V012` | `template-json-injection` | Request data that breaks the JSON a template writes it into, confirmed by rendering |
+| `V013` | `envelope-hijack` | A template whose output is taken for a response envelope because its keys are a subset of `{"status", "headers", "body"}` |
+| `V014` | `openapi-breaking-change` | A change that breaks existing clients of a baseline document |
+| `U001` | `opaque-handler` | The response comes from a Rust or JS closure |
+| `U006` | `unchecked-openapi-operation` | Coverage of an operation, or the paths it answers on, could not be decided |
+| `U007` | `unchecked-file-body` | The body is an external file that was not loaded |
+| `U008` | `unchecked-openapi-change` | Part of an operation whose compatibility could not be decided |
+| `U009` | `unchecked-template` | A template that could not be rendered or whose data flow could not be followed |
+| `U010` | `unchecked-coverage` | Coverage of an MCP or GraphQL item could not be decided |
+| `U011` | `unchecked-response-contract` | A response that could not be compared with its schema, such as `patch:`, `sse:`, `ws:` and non-JSON bodies |
 
-### Tera `{%- if -%}` Branch Analysis, Injection (`V012`) & Envelope Hijack (`V013`)
+### Surface Coverage (`V010`)
 
-`schema_witness.rs` extracts every branch of Tera conditionals — including whitespace-trimming tags (`{%- if ... -%}`, `{%- elif ... -%}`, `{%- else -%}`, `{%- endif -%}`) — and validates each branch independently:
+A proof means that the language of paths of the operation is contained in the union of the paths of mocks that answer every request on them. A mock limited by `times` or `once` never counts. A mock with a query or header condition counts only when the operation requires that parameter and its schema implies the condition; one with a body condition never does.
+
+- Requests are taken to go to the host a mock is pinned to, and to any path prefix named by `servers` or by a `serve: rest` mount. The proof states which.
+- Path parameters are taken to be non-empty, and numbers and booleans to be sent in canonical decimal form. An `integer` parameter without a `minimum` includes negative numbers.
+- When only conditional mocks match, the check tries a request per `oneOf`/`anyOf` branch and per top-level property of the body. One that no mock matches is a `V010`; if all of them match, the operation is `U006`.
+- MCP items and GraphQL fields are proved when a mock constrains only the endpoint and the name, or when every value of a required `enum` argument has its own mock. GraphQL assumes clients name the operation after the field.
+
+### Response Contracts (`V011`)
+
+A response is compared with the most specific operation its mock can answer, so a `/users/me` mock is not held to `/users/{id}`. Bodies that are the same for every request are proved; `states:` and `on_conflict:` responses are rendered first. The runtime contract validator and an exact evaluator both have to accept a body, and a schema with a keyword neither evaluates is `U011`.
+
+Templates are rendered for one request with only the required parameters and one with every parameter the template mentions, plus once per `{% if %}` branch.
+
+### Template Data Flow (`V012`)
+
+The template is followed through `{% if %}`, `{% for %}` and `{% set %}` with the JSON position of every interpolation. Data from `captures`, `query`, `headers`, `body`, `body_json`, `path` and `uri` is safe when it is `json_encode`d outside quotes, numeric, or a capture whose pattern excludes the characters that matter. Everything else is tried on hostile values.
 
 ```yaml
-# V012 (template-json-injection) — capture regex `[^/]+` allows `"` or `\`
+# V012: the capture regex `[^/]+` allows `"` and `\`
 response:
-  body: '{"name": "{{ captures.name }}"}'
+  template: '{"greeting": "hello {{ captures.name }}"}'
 
-# Fix: pipe through `json_encode` (or tighten the capture regex)
+# Fix: encode the whole value and drop the quotes
 response:
-  body: '{"name": {{ captures.name | json_encode }}}'
+  template: '{"greeting": {{ ("hello " ~ captures.name) | json_encode }}}'
 ```
 
+`"{{ captures.name | json_encode }}"` is reported as well: `json_encode` writes its own quotes. Included templates, macros and `{% filter %}` blocks are not followed and give `U009`.
+
 ```yaml
-# V013 (envelope-hijack) — `looks_like_response_envelope` treats `{"status": "ok"}`
-# as a response envelope because its keys are a subset of {"status", "headers", "body"}!
+# V013: `{"status": "ok"}` is read as a response envelope
 response:
-  body: |
+  template: |
     {%- if query.health -%}
     {"status": "ok"}
     {%- else -%}
@@ -110,14 +159,28 @@ response:
     {%- endif -%}
 ```
 
-## 4. World Algebraic Consistency (`world_check.rs`)
+### Breaking Changes (`V014`)
 
-When you combine multiple specs, `machines:`, `world.fields`, and `serve.behaviour` into a unified `World`, `world_check.rs` verifies five algebraic soundness properties:
+`check_openapi_baseline(baseline, current, config)` compares two documents. Requests valid under the baseline have to stay valid, and responses of the new version have to be ones the baseline allowed.
 
-| Code | Rule | Severity | What It Catches |
+It covers removed operations, parameters (path parameters by position, headers without regard to case), request bodies, media types, statuses including ranges and `default`, response headers, and the schemas of all of these, including a schema that appears or disappears. A new response status is reported as breaking. An operation it cannot decide is `U008` and does not stop the others. Security, servers, callbacks, links and parameter serialization styles are not compared.
+
+## World
+
+| Code | Rule | Severity | What It Means |
 |---|---|---|---|
-| `V020` | `world-schema-conflict` | `error` | Conflicting field types or nullability when merging multiple OpenAPI / GraphQL schemas into one `World` |
-| `V021` | `world-state-empty-conflict` | `error` | A machine state's `empty: [field]` clears a field declared `required: true, nullable: false` in the schema |
-| `V022` | `world-field-constraint-conflict` | `error` | Contradictory `world.fields` overrides (`min > max`, `one_of` values outside schema `enum`, invalid regex `pattern`, or type mismatch) |
-| `V023` | `world-behaviour-conflict` | `error` | `serve.behaviour` contradictions against `validate: strict` OpenAPI specs (e.g., `soft_delete: true` emitting `410`, `problem_json: true` emitting `application/problem+json`, or `conditional` emitting `412` when undocumented) |
-| `V024` | `world-relation-cycle` | `error` / `info` | **`error`** for non-nullable self-relations or non-nullable to-one cycles that cannot be seeded finitely; **`info`** for nullable `cascade_delete: true` cycles (`EntityStore` terminates safely via a fixpoint `seen` set, so nullable cascade cycles are informational rather than fatal) |
+| `V020` | `world-schema-conflict` | `error` | Two loaded schemas disagree on the type, enum values, lifecycle states, requiredness or nullability of a field, including inside embedded objects. Differing bounds and patterns are not compared |
+| `V021` | `world-state-empty-conflict` | `error` | A state's `empty: [field]` clears a field that is required and not nullable |
+| `V022` | `world-field-constraint-conflict` | `error` | Field constraints that admit no value, or a `world.fields` rule that can produce a value the schema rejects |
+| `V023` | `world-behaviour-conflict` | `error` / `warning` | A `serve.behaviour` that answers something a strictly validated document does not declare: `410` on `GET`, `PUT`, `PATCH` or `DELETE` of a removed record, `application/problem+json` where the error response (or `default`) declares other content, `304` or `412` |
+| `V024` | `world-relation-cycle` | `error` / `info` | `error` for a cycle of required, non-nullable to-one relations, which no finite world satisfies; `info` for a nullable cycle under `cascade_delete: true`, which the store handles |
+| `U012` | `unchecked-world` | `info` | A rule that does not state its values (`semantic`, `shape`, a template), a templated field, or a `V023` conflict while several OpenAPI documents are loaded and it is not known which one the mount serves |
+
+## How Patterns Are Compared
+
+Every string-level pattern in `ferrimock` — `UrlPattern` (`Exact`, `:param`, `{param}`, `Glob`, `Regex`, `Prefix`, `Suffix`, `HrefRegex`), `HostMatcher`, `HeaderMatchPattern`, `QueryMatchPattern`, `McpPattern`, `AiStringPattern`, `AiTextPattern`, and JSON Schema `pattern` + length bounds — compiles into a **Minterm-Partitioned Symbolic Finite Automaton (SFA)** minimized with **Hopcroft's algorithm**.
+
+- **256-bit `ByteSet` Minterms:** Transitions are grouped into equivalence classes over `0x00..=0xFF` (`[u64; 4]`) so DFA determinization and product operations stay compact even for large Unicode character classes.
+- **Exact Boolean Algebra:** `union`, `intersect`, `complement`, `difference`, `is_empty`, `is_subset_of`, and shortest printable-ASCII witness extraction (`shortest_witness` / `shortest_witness_avoiding`).
+- **RFC 3629 UTF-8 Complement Guard:** Regular complement (`RegAst::any_utf8_char()` / `RegAst::any_utf8_star()`) complements strictly over valid 1-to-4-byte UTF-8 scalar sequences per RFC 3629, guaranteeing that complement/difference operations never synthesize invalid UTF-8 byte sequences as false witnesses.
+- **Deterministic State Budgets:** Finite repetition expansion caps at `1024`, and DFA construction caps at `--max-states` (default `16384`). Exceeding the cap cleanly returns `UncheckedReason::AutomatonStateLimit` rather than hanging or OOMing.

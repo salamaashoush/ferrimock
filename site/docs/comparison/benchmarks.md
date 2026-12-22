@@ -1,6 +1,6 @@
 # Comparison & Benchmarks
 
-`ferrimock` combines a wait-free Rust matching engine, multi-protocol spec serving, and pure-Rust formal verification into one fast tool — replacing fragmented stacks of mock servers, HAR recorders, schema linters, and stateful API fuzzers.
+`ferrimock` combines a wait-free Rust matching engine, spec-driven backends and a verifier in one tool.
 
 ## Feature Matrix: Ferrimock vs Alternatives
 
@@ -15,8 +15,8 @@
 | **First-class AI/LLM streaming (4 providers)** | Yes | No | No | No | No | No | No |
 | **Timed State Machines (`machines:`)** | Yes | No | Basic scenarios | No | No | No | No |
 | **Seeded Chaos (`SplitMix64`, 7 fault kinds)** | Yes | No | Basic faults | No | No | No | No |
-| **Static SFA/DFA Routing Proofs (`V001..V004`)** | Yes (Pure Rust) | No | No | No | No | No | No |
-| **Timed EFSM Model Checking & Quint Export** | Yes | No | No | No | No | No | No |
+| **Proofs about mocks and workflows** | Yes (Pure Rust) | No | No | No | No | No | No |
+| **Complete conformance tests and model learning** | Yes | No | No | No | No | No | No |
 | **Offline HAR Trace RV (Secret Taint `V062`)** | Yes | No | No | No | No | No | No |
 | **Live Differential + Segura Metamorphic** | Yes | No | No | No | Stateful fuzz | Stateful fuzz | Contract |
 | **Concurrent Linearizability (WGL + *P*-Comp.)** | Yes | No | No | No | No | No | No |
@@ -47,12 +47,16 @@ Wait-free `ArcSwap` 3-tier routing snapshot + 3-tier compiled template engine (z
 
 Loading two `fetch()` interceptors into the same Node/Bun process introduces an **8× order-dependent penalty** on whichever library loads second (for example, MSW measures `28.9 µs` alone vs `232.5 µs` when stacked after another interceptor). To eliminate stacking bias completely, `benchmarks/fair.mjs` spawns each library in its **own isolated process** (`isolated.mjs`) and alternates execution order across passes:
 
-| Scenario | Ferrimock | MSW | Speedup |
-|---|---:|---:|---:|
-| Declarative inline mock | **2.5–6.2 µs** | 30–50 µs | **8×–12× faster** |
-| Template + Rust `fake.*` | **3.8–4.9 µs** | 36–60 µs | **9.5×–12× faster** |
-| JS callback handler | — | — | **4.5×–5× faster** |
-| JS handler + `fake.*` vs Faker.js | — | — | **4.7×–6.5× faster** |
+| Scenario | Runtime | Ferrimock | MSW | Speedup |
+|---|---|---:|---:|---:|
+| Static JSON | Bun | **3.0 µs** | 18.4 µs | **6.2x** |
+| Handler with path parameters | Bun | **3.9 µs** | 17.0 µs | **4.4x** |
+| Handler with fake data | Bun | **4.0 µs** | 26.2 µs | **6.5x** |
+| Static JSON | Node | **9.4 µs** | 30.7 µs | **3.3x** |
+| Handler with path parameters | Node | **7.6 µs** | 34.5 µs | **4.5x** |
+| Handler with fake data | Node | **9.6 µs** | 46.5 µs | **4.9x** |
+
+Median of three passes on an Apple M5 Max, December 2026. MSW uses Faker for the fake data. Run it yourself; the ratio depends on the machine and runtime.
 
 ### 3. Linear `O(N)` HAR Consolidator (`consolidator_scale`)
 
@@ -72,7 +76,7 @@ For standalone server comparisons (`ferrimock`, Mockoon CLI, Prism, `json-server
 
 ### 5. Footprint & Safety
 
-- **Lean Rust embedder (`ferrimock` with `--no-default-features --features engine`):** **176 crates** total in the dependency graph (including the zero-dep `config/invariants.rs` AST).
+- **Lean Rust embedder (`ferrimock` with `--no-default-features --features engine`):** about 100 crates.
 - **`ferrimock-verify`:** **100% pure Rust**, `#![deny(unsafe_code)]`, zero C++ / Z3 / SMT FFI dependencies.
 
 ---
@@ -119,9 +123,9 @@ node servers.mjs                 # Add BENCH_WIREMOCK=1 if Docker is running
 node ergonomics.mjs              # Config weight + probed capability matrix
 ```
 
-### Verify the 176-Crate Lean Embedder Footprint
+### Count the Lean Embedder's Crates
 
 ```bash
-cargo tree -p ferrimock --no-default-features --features engine --prefix none \
+cargo tree -p ferrimock --no-default-features --features engine -e normal --prefix none \
   | awk '{print $1 " " $2}' | sort -u | wc -l
 ```

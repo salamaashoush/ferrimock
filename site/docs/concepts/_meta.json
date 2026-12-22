@@ -23,5 +23,15 @@
     "type": "file",
     "name": "templates-and-fake-data",
     "label": "Templates & Fake Media"
+  },
+  {
+    "type": "file",
+    "name": "generators",
+    "label": "Fake Data Generators"
+  },
+  {
+    "type": "file",
+    "name": "http-api",
+    "label": "HTTP Control API"
   }
 ]

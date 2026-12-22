@@ -1159,7 +1159,7 @@ export function HeroSection() {
         <div className="fm-hero-editorial">
           <Link href="/verify/overview" className="fm-live-pill">
             <span className="fm-live-dot" aria-hidden="true" />
-            <span>Pure-Rust Engine + Zero-Z3 Verifier</span>
+            <span>Rust Engine + Built-in Verifier</span>
             <span aria-hidden="true">→</span>
           </Link>
 
@@ -1174,8 +1174,8 @@ export function HeroSection() {
             One unified 3-verb grammar — <code>match.*</code>,{' '}
             <code>response.*</code>, and <code>serve:</code> — across HTTP,
             GraphQL, MCP 2025-11-25, and AI/LLM SSE: 102 ns wait-free Rust
-            routing, 8–12× faster than MSW, and mathematically verified routes
-            &amp; state machines.
+            routing, 4–6× faster than MSW in Bun, and proofs
+            about your routes &amp; state machines.
           </p>
 
           <div className="fm-hero-cta-row">

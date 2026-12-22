@@ -1,323 +1,632 @@
 # CLI Reference
 
-Every `ferrimock` subcommand accepts global flags:
+`ferrimock` is one binary. [Install it](/guide/installation), then:
 
-| Global Flag | Env Var | Default | Description |
-|---|---|---|---|
-| `--seed <N>` | `FERRIMOCK_SEED` | — | Reproducible seed for fake data, Entity World, differential fuzzing, and media generators |
-| `--config <PATH>` | `FERRIMOCK_CONFIG` | — | Path to configuration file |
-| `--log-level <LEVEL>` | `FERRIMOCK_LOG` | `warn` | `error`, `warn`, `info`, `debug`, `trace` |
-| `-v`, `--verbose` | — | `false` | Shorthand for `--log-level=debug` |
-| `--quiet` | — | `false` | Suppress all output except errors |
-| `--color <MODE>` | `FERRIMOCK_COLOR` | `auto` | `auto`, `always`, `never` (respects `NO_COLOR`) |
+```bash
+ferrimock new "/api/users/:id" --template   # write a mock
+ferrimock serve --watch                     # answer requests, reload on save
+ferrimock check                             # prove things about your mocks
+```
 
-### Exit Codes
+The same things look the same in every command:
 
-| Exit Code | Meaning |
+- **Mocks are the positional argument**, a file or a directory. Without it, commands use `collections_dir` of the [configuration](/guide/installation), then `mocks/collections`, then `mocks`. The `MOCKS_DIR` variable goes before all of them.
+- **`-m, --mocks`** is that path where the command is about something else, such as `ferrimock test URL`.
+- **`-o`** is a file to write, **`-f`** how to print.
+- **`-X`, `-H` and `-d`** are what they are in curl. `-d @FILE` reads the body from a file.
+- **Times have a unit**: `500ms`, `5s`, `2m`.
+
+`ferrimock help <command>` prints this page for one command.
+
+## Options of every command
+
+| | |
 |---|---|
-| `0` | Command succeeded (`ferrimock check` passed, `format --check` had no diffs, `diff --fail-on-breaking` found 0 breaking changes) |
-| Non-zero (`1`) | Execution error, verification violation (`ferrimock check`), formatting drift (`format --check`), breaking API diff (`diff --fail-on-breaking`), or fidelity failure (`consolidate --fail-under`) |
+| `--seed <N>` | Make fake data repeatable |
+| `--config <FILE>` | Configuration file (default: ./ferrimock.toml) |
+| `-q, --quiet` | Only print results and errors |
+| `-v, --verbose` | Print debug logs; `--log-level` has more steps |
+| `--log-level <LEVEL>` | How much to log: `error`, `warn`, `info`, `debug`, `trace` (default: `warn`) |
+| `--color <WHEN>` | Color the output: `auto`, `always`, `never` (default: `auto`) |
 
----
+Exit codes: `0` when all is well, `1` when a check failed or something went wrong, `2` when the command line is not understood.
 
-## `ferrimock mock` (alias: `m`)
+## Mocks
 
-Manage, create, dry-run, validate, format, convert, consolidate, and serve declarative mocks (YAML, JSON, `.har`, `.har.gz`, Playwright `.har.zip`, and JS/TS handlers).
+### `ferrimock new`
 
-### `ferrimock mock serve` (alias: `sv`)
-
-Serve mocks over HTTP (REST, GraphQL, MCP Streamable HTTP, AI/LLM JSON & SSE, SSE, WebSockets) with optional hot reload and `/__mock/*` management endpoints:
+Writes a mock. Without a URL it asks for everything.
 
 ```bash
-ferrimock mock serve ./mocks --port 3006 --watch --cors --log-matches
-ferrimock mock serve -f mocks/api.yaml --enable-render-endpoint
+ferrimock new "/api/users/:id" --id get-user -d '{"name": "Ada"}'
+ferrimock new /api/orders -X POST --status 201 --template
+ferrimock new
 ```
 
-| Flag | Default | Description |
-|---|---|---|
-| `[DIR]` / `-m, --mocks <DIR>` | configured dir | Mock collections directory |
-| `-f, --mock-file <FILE>` | — | Load an additional specific mock file (can be combined with `--mocks`) |
-| `-p, --port <PORT>` | `3006` | TCP port to listen on |
-| `--host <HOST>` | `127.0.0.1` | Host interface to bind |
-| `-w, --watch` | `false` | Hot-reload YAML/JSON/HAR/JS/TS mock files on save |
-| `--cors` | `false` | Enable permissive CORS headers |
-| `--enable-render-endpoint` | `false` | Expose `POST /__mock/render` and `GET /__mock/list` |
-| `--log-matches` | `false` | Log matched mock ID, captures, and elapsed time per request |
-| `-v, --verbose` | `false` | Verbose request logging |
-| `-o, --open` | `false` | Open browser to the server URL |
-| `--no-explain` | `false` | Omit near-miss explanation payloads from `404` responses |
+| | |
+|---|---|
+| `[URL]` | URL to match, such as `/api/users/:id` |
+| `-X, --method <METHOD>` | Method to match (default: `GET`) |
+| `--status <CODE>` | Status to answer with (default: `200`) |
+| `-d, --data <BODY>` | Body to answer with, or `@FILE` |
+| `--template` | Answer with a template full of fake data |
+| `--id <ID>` | Name of the mock (default: made from the URL) |
+| `--priority <N>` | Higher wins when several mocks match (default: `100`) |
+| `--collection <NAME>` | Collection it belongs to |
+| `--kind <KIND>` | What kind of connection it answers: `http`, `sse`, `ws` (default: `http`) |
+| `-i, --interactive` | Ask, starting from the flags given |
+| `-o, --output <FILE>` | File to write (default: &lt;ID>.yaml among your mocks) |
 
-### `ferrimock mock consolidate` (alias: `opt`)
+### `ferrimock serve`
 
-Linear `O(N)` pattern consolidation turning large recordings or HAR files into parameterized, templated mocks — optionally guided by a declarative JSON/YAML consolidation profile:
+Answers requests from mocks: HTTP, GraphQL, SSE, WebSocket, LLM and MCP on one port. A request nothing matches gets a 404 that says which mocks were close.
 
 ```bash
-ferrimock mock consolidate recordings/session.har mocks/api.yaml -f yaml --profile profile.yaml
-ferrimock mock consolidate recordings/session.json mocks/api.yaml --generalize --verify recordings/session.json --fail-under 0.95
+ferrimock serve --watch --log
+ferrimock serve mocks/orders.yaml --port 8080 --cors
+ferrimock serve mocks/ops-mcp.yaml --stdio
 ```
 
-| Flag | Default | Description |
-|---|---|---|
-| `<INPUT>` `<OUTPUT>` | required | Input mock collection or HAR file and output path |
-| `-f, --format <json\|yaml>` | `json` | Output serialization format |
-| `--min-pattern <N>` | `3` | Minimum similar requests required to form a pattern |
-| `--no-templates` | `false` | Skip dynamic template extraction |
-| `--generalize` | `false` | Parameterize and template endpoints recorded only once |
-| `--profile <FILE>` | — | Declarative consolidation profile file (JSON or YAML: `literal_segments`, `placeholder_rules`, `field_type_overrides`, `download_hosts`, `pagination_fields`, `redact_fields`) |
-| `--verify <RECORDING>` | — | Replay a recording (JSON/YAML/HAR) through the consolidated mocks and measure fidelity |
-| `--fail-under <RATIO>` | — | Exit non-zero if behavioural fidelity falls below `RATIO` (requires `--verify`) |
-| `-v, --verbose` | `false` | Print detailed consolidation statistics |
+| | |
+|---|---|
+| `[PATH]` | Mock file or directory (default: ./mocks) |
+| `-p, --port <PORT>` | Port to listen on (default: 3006) |
+| `--host <HOST>` | Address to listen on (default: 127.0.0.1) |
+| `-w, --watch` | Reload mocks when their files change |
+| `--cors` | Let web pages of other origins call it |
+| `--log` | Print a line for every request, with the mock that answered |
+| `--open` | Open it in the browser |
+| `--no-explain` | Leave the reason out of 404 answers |
+| `--render-endpoint` | Also render templates sent to `POST /__mock/render` |
+| `--stdio` | Speak MCP over stdin and stdout instead of listening |
+| `--endpoint <PATH>` | Path of the MCP endpoint to serve with --stdio (default: `/mcp`) |
 
-### `ferrimock mock convert` (alias: `conv`)
+### `ferrimock test`
 
-Convert `.har`, `.har.gz`, or Playwright `.har.zip` archives into clean, replay-ready mock collections:
+Shows which mock would answer a request, without a server.
 
 ```bash
-ferrimock mock convert checkout.har.zip mocks/checkout.yaml --domains api.example.com --no-delays
+ferrimock test /api/users/42 --render
+ferrimock test /api/orders -X POST -H "Content-Type: application/json" -d @order.json --explain
 ```
 
-| Flag | Default | Description |
-|---|---|---|
-| `<INPUT>` `<OUTPUT>` | required | Input HAR / `.har.gz` / `.har.zip` file and output mock file |
-| `-f, --format <json\|yaml>` | from extension (fallback `yaml`) | Output serialization format |
-| `--domains <DOMAINS>` | all | Comma-separated allowed hostnames (subdomains included automatically) |
-| `--static-assets` | `false` | Include static assets (`.js`, `.css`, images, fonts, etc.) |
-| `--absolute-urls` | `false` | Keep absolute URLs instead of normalizing to relative paths |
-| `--preflight` | `false` | Include `OPTIONS` preflight requests |
-| `--redirects` | `false` | Include `3xx` redirect responses |
-| `--browser-headers` | `false` | Keep browser headers (`sec-ch-*`, `sec-fetch-*`, etc.) |
-| `--keep-sensitive-headers` | `false` | Keep `Authorization`, `Cookie`, and `Set-Cookie` headers |
-| `--keep-infra-headers` | `false` | Keep infrastructure headers (`date`, `server`, `x-envoy-*`, `alt-svc`) |
-| `--extract-bodies` | `false` | Extract large/binary response bodies to separate files |
-| `--body-threshold-kb <KB>` | `100` | Threshold in KB for `--extract-bodies` |
-| `--flatten-repeats` | `false` | Answer repeated identical requests with the first recording instead of sequencing with `once: true` |
-| `--no-delays` | `false` | Drop recorded HAR timings instead of preserving them as `delay` |
-| `-I, --interactive` | `false` | Interactive pattern editing |
+| | |
+|---|---|
+| `<URL>` | Path to request, with its query |
+| `-X, --method <METHOD>` | Method to request with (default: `GET`) |
+| `-H, --header <HEADER>` | Header to send, as `Name: Value` (repeatable) |
+| `-d, --data <BODY>` | Body to send, or `@FILE` |
+| `-m, --mocks <PATH>` | Mock file or directory (default: ./mocks) |
+| `--explain` | Go through every mock and what it failed on |
+| `--render` | Print the response it would send |
+| `-f, --format <FORMAT>` | How to print the result: `text`, `json` (default: `text`) |
 
-### Other `ferrimock mock` Subcommands
-
-| Command | Alias | Flags & Purpose |
-|---|---|---|
-| `ferrimock mock create [URL]` | `new` | Create a mock from flags (`-o/--output`, `-m/--method`, `-s/--status`, `-b/--body <JSON_OR_@FILE>`, `-t/--template`, `-i/--id`, `-p/--priority`, `-c/--collection`, `-k/--kind http\|ws\|sse`) or launch interactive wizard (`-I/--interactive` or omit `URL`) |
-| `ferrimock mock list` | `ls` | List loaded mocks (`-c/--collection <NAME>`, `-v/--verbose`) |
-| `ferrimock mock show <MOCK_ID>` | `s` | Print one mock's full definition |
-| `ferrimock mock test <PATH>` | `t` | Dry-run matcher without a server (`-m/--method`, `-q/--query`, `-H/--header "K: V"`, `-b/--body <JSON_OR_@FILE>`, `-r/--render`, `-d/--debug`, `-f/--mock-file`, `-j/--json`) |
-| `ferrimock mock validate [PATH]` | `v` | Validate syntax, templates & references (`-f/--format text\|json`, `--stdin --file-format json\|yaml\|yml`) |
-| `ferrimock mock format [PATH]` | `fmt` | Canonical formatting (`--check` exits 1 on diff, `--stdin --file-format json\|yaml\|yml`) |
-| `ferrimock mock export -o <FILE>` | `exp` | Export a mock collection to HAR (`-d/--dir <DIR>`, `-c/--collection <NAME>`) |
-| `ferrimock mock reload` | `r` | Load collections directory and report mock count (`-d/--dir <DIR>`) |
-| `ferrimock mock recordings` | `rec` | List recorded sessions (`-d/--dir <DIR>`) |
-
----
-
-## `ferrimock check` (alias: `chk`)
-
-Pure-Rust formal verification (`ferrimock-verify`) over mock suites, API specs, timed state machines, HAR traces, live APIs, MCP servers, and streaming LLM endpoints.
-
-### Shared Flags (Available on `check`, `check mcp`, and `check ai`)
-
-| Flag | Default | Description |
-|---|---|---|
-| `--format <text\|json\|sarif\|junit>` | `text` | Output format (`sarif` emits SARIF 2.1.0; `junit` emits JUnit XML) |
-| `-o, --output <FILE>` | stdout | Write rendered report to `FILE` |
-| `--export-repro <curl\|vitest\|rust\|har>` | — | Export runnable counterexample reproducers |
-| `--repro-out <FILE>` | stdout | Write exported reproducer to `FILE` (when omitted, report moves to stderr so stdout stays clean) |
-| `--accept <RULE>` | — | Repeatable. Suppress failure for a rule code, name, or alias (`V002`, `shadowed-mock`, `dead-mock`, `unsat-matcher`, `priority-tie`) |
-| `--lenient` | `false` | Downgrade non-fatal warnings so CI can adopt checks incrementally |
-| `--rules <CSV>` | static set | Comma-separated categories: `routing`, `contract`, `world`, `machine`, `invariant`, `mcp`, `ai`, `trace`, `differential`, `linearizability`, `all` |
-| `--max-depth <N>` | `12` | Maximum exploration depth for bounded EFSM verification |
-| `--max-states <N>` | `16384` | Maximum automaton / state-space budget before reporting `Unchecked` |
-
-### Static Proofs, Quint Export, HAR Trace RV & Live Differential (`ferrimock check [PATH]`)
+### `ferrimock list`
 
 ```bash
-# Static formal proofs against OpenAPI / MCP / GraphQL specs
-ferrimock check ./mocks --openapi api.openapi.yaml --mcp-manifest ops.mcp.json --graphql schema.graphql
-
-# Export declared machines & invariants as a Quint (.qnt) module (omit FILE for stdout)
-ferrimock check mocks/orders.yaml --export-quint orders.qnt
-
-# Offline HAR trace runtime verification (V060..V065, cross-origin JWT/cookie leak V062)
-ferrimock check ./mocks --trace session.har --openapi api.openapi.yaml
-
-# Live differential verification (--safe read-only default, or --mode sandbox + concurrency)
-ferrimock check ./mocks --against http://127.0.0.1:8080 --safe
-ferrimock check ./mocks --against http://127.0.0.1:8080 --mode sandbox --concurrency 8 --auth-a "Bearer A" --auth-b "Bearer B" --max-sequences 16
+ferrimock list --long
 ```
 
-| Flag | Default | Description |
-|---|---|---|
-| `[PATH]` | configured dir / `./mocks` / `.` | Mock file or directory to verify |
-| `--openapi <FILE>` | — | Attach OpenAPI 3.0/3.1 spec (repeatable) |
-| `--mcp-manifest <FILE>` | — | Attach MCP manifest JSON/YAML (repeatable) |
-| `--graphql <FILE>` | — | Attach GraphQL SDL schema (repeatable) |
-| `--trace <HAR_FILE>` | — | Run offline HAR 1.2/1.3 runtime verification (`V060`–`V065`). Conflicts with `--against` |
-| `--against <URL>` | — | Run live differential verification against base URL. Conflicts with `--trace` |
-| `--safe` | `true` (default) | Read-only safe mode for `--against`. Conflicts with `--mode` |
-| `--mode <safe\|sandbox>` | `safe` | `safe` (read-only) or `sandbox` (stateful CRUD + LIFO cleanup) |
-| `--concurrency <N>` | — | Enable active concurrent WGL linearizability checks in `--against` mode |
-| `--shrink` / `--no-shrink` | shrink enabled | Enable or disable `ddmin` counterexample shrinking in `--against` mode |
-| `--auth-a <HEADER_VALUE>` | — | Primary `Authorization` header value for `--against` |
-| `--auth-b <HEADER_VALUE>` | — | Secondary `Authorization` header value for cross-tenant BOLA checks |
-| `--max-sequences <N>` | `16` | Maximum stateful fuzz sequences in `sandbox` mode |
-| `--timeout-ms <MS>` | `5000` | Per-request timeout in ms for `--against` |
-| `--export-quint [FILE]` | — | Export declared state machines & invariants as Quint (`.qnt`); writes to stdout when `FILE` is omitted |
+| | |
+|---|---|
+| `[PATH]` | Mock file or directory (default: ./mocks) |
+| `--id <TEXT>` | Only mocks with this in their name |
+| `-l, --long` | Add what each one matches and answers |
 
-### `ferrimock check mcp [URL | --stdio <COMMAND>]`
-
-Audit a live Streamable HTTP or `stdio` MCP server against MCP `2025-11-25` (`MCP-01..09`):
+### `ferrimock show`
 
 ```bash
-ferrimock check mcp http://127.0.0.1:3006/mcp --manifest ops.mcp.json --strict
-ferrimock check mcp --stdio "ferrimock mcp serve --stdio -f mocks/ops.yaml"
+ferrimock show get-user
 ```
 
-| Flag | Default | Description |
-|---|---|---|
-| `[URL]` | — | Streamable HTTP MCP endpoint URL (mutually exclusive with `--stdio`) |
-| `--stdio <COMMAND>` | — | Stdio MCP command line to spawn and audit (mutually exclusive with `URL`) |
-| `--manifest <FILE>` | — | Expected MCP manifest JSON/YAML for differential contract checks (`MCP-09`) |
-| `--safe` / `--allow-destructive` | `--safe` | Skip tools annotated `destructiveHint: true` (default) or explicitly allow invoking them |
-| `--strict` | `false` | Promote optional/advisory MCP conformance checks to errors |
-| `-H, --header <K:V>` | — | Extra HTTP request header (repeatable) |
-| `--timeout-ms <MS>` | `5000` | Per-request / per-probe timeout in milliseconds |
+| | |
+|---|---|
+| `<ID>` | Name of the mock |
+| `[PATH]` | Mock file or directory (default: ./mocks) |
 
-### `ferrimock check ai <URL>`
-
-Verify a live LLM streaming SSE endpoint against exact provider wire-grammar DFAs (`AI-01..04`):
+### `ferrimock format`
 
 ```bash
-ferrimock check ai http://127.0.0.1:3006/v1/chat/completions --protocol openai_chat
-ferrimock check ai https://api.anthropic.com/v1/messages --protocol anthropic -H "x-api-key: $KEY" --body @req.json --tool-schema tools.json
+ferrimock format                  # every file of the directory
+ferrimock format --check          # for CI
+ferrimock format - < users.yaml   # to stdout, for editors
 ```
 
-| Flag | Default | Description |
-|---|---|---|
-| `<URL>` | required | Target streaming LLM HTTP endpoint URL |
-| `--protocol <PROTOCOL>` | required | `openai_chat` (alias `openai-chat`), `openai_responses` (alias `openai-responses`), `anthropic`, or `gemini` |
-| `-H, --header <K:V>` | — | Extra HTTP request header (repeatable) |
-| `--body <JSON_OR_@FILE>` | minimal streaming request | Custom JSON request body string or `@path` file |
-| `--tool-schema <FILE>` | — | JSON file mapping tool names to JSON Schema objects for tool-call validation |
-| `--timeout-ms <MS>` | `30000` | Request timeout in milliseconds |
+| | |
+|---|---|
+| `[PATH]` | Mock file or directory, or `-` for stdin (default: ./mocks) |
+| `--check` | Change nothing, and fail if a file would change |
 
----
+## Verification
 
-## `ferrimock mcp`
+[Verification](/verify/overview) explains what is proved and what is only tested. [Codes](/verify/codes) lists every finding.
 
-First-class Model Context Protocol (`2025-11-25`) server tooling:
+### Report options
+
+All `check` commands but `check learn` take these.
+
+| | |
+|---|---|
+| `-f, --format <FORMAT>` | How to print the report: `text`, `json`, `sarif`, `junit` (default: `text`) |
+| `-o, --output <FILE>` | Write the report to this file |
+| `--repro <FILE>` | Write something that reproduces the findings: `.sh`, `.test.ts`, `.rs` or `.har` |
+| `--accept <RULE>` | Do not fail because of this code or rule (repeatable) |
+| `--lenient` | Do not fail because of warnings |
+| `--strict` | Also fail when something could not be decided |
+
+### `ferrimock check`
+
+Checks files, without a network. Files that do not load are reported first, with the line.
 
 ```bash
-# Introspect live Streamable HTTP MCP server into .mcp.json or .mcp.yaml
-ferrimock mcp introspect http://localhost:8080/mcp -o ops.mcp.json --bearer "$TOKEN" --format json
-
-# Serve MCP mocks over newline-delimited JSON stdio (zero stdout logs) or Streamable HTTP
-ferrimock mcp serve --stdio -f mocks/ops-mcp.yaml --url /mcp
-ferrimock mcp serve -m ./mocks --port 3006 --watch --cors
-
-# List MCP endpoints, tools, resources, templates, and prompts
-ferrimock mcp list -m ./mocks --json
+ferrimock check
+ferrimock check ./mocks --openapi api.yaml --strict
+ferrimock check mocks/orders.yaml --repro repro.test.ts
 ```
 
-- **`introspect` (alias `inspect`):** `<URL>`, `-o/--output <FILE>`, `--format <json|yaml>` (default `json`), `--bearer <TOKEN>`, `-H/--header <K:V>`, `--protocol-version <VER>`, `--timeout <SECS>` (default `30`).
-- **`serve` (alias `sv`):** `--stdio`, `-m/--mocks <DIR>`, `-f/--mock-file <FILE>`, `--url <PATH>` (default `/mcp`), `--host <HOST>`, `-p/--port <PORT>` (default `3006`), `-w/--watch`, `--cors`.
-- **`list` (alias `ls`):** `-m/--mocks <DIR>`, `-f/--mock-file <FILE>`, `--url <PATH>`, `-j/--json`.
+| | |
+|---|---|
+| `[PATH]` | Mock file or directory (default: ./mocks) |
+| `--openapi <FILE>` | OpenAPI document (repeatable) |
+| `--graphql <FILE>` | GraphQL schema (repeatable) |
+| `--mcp <FILE>` | MCP manifest (repeatable) |
+| `--only <KIND>` | Only these kinds of check: routing, contract, world, machine, invariant, mcp |
+| `--max-depth <N>` | Steps to follow a state machine before giving up (default: `12`) |
+| `--max-states <N>` | States to look at before giving up (default: `16384`) |
 
----
+### `ferrimock check conform`
 
-## `ferrimock proxy` (alias: `px`)
-
-Streaming reverse proxy and forward `HTTP_PROXY`/`HTTPS_PROXY` selective HTTPS `CONNECT` MITM proxy with VCR cassette modes and zero-buffering SSE/WebSocket passthrough and SSE recording:
+Tests a server against the `machines:` of your mocks. See [Conformance](/verify/conformance).
 
 ```bash
-# Reverse proxy (longest prefix wins; mocks answered locally first)
-ferrimock proxy -r /api=http://localhost:8080 -r /=http://localhost:5173 --mocks ./mocks --watch
-
-# Forward selective MITM proxy + VCR cassette recording/replay
-ferrimock proxy --forward --mitm selective --ca-dir ~/.ferrimock-ca --vcr record-new --cassette ./cassettes/api.yaml
-ferrimock proxy --forward --mitm all --vcr replay-strict --cassette ./cassettes/api.yaml
-ferrimock proxy --ca-dir ~/.ferrimock-ca --ca-cert > ca.pem
+ferrimock check conform http://localhost:8080 mocks/orders.yaml --openapi api.yaml
 ```
 
-| Flag | Default | Description |
-|---|---|---|
-| `[UPSTREAM]` / `-r, --route <PREFIX=UPSTREAM>` | — | Catch-all upstream or repeatable prefix routes (longest prefix wins) |
-| `-p, --port <PORT>` / `--host <HOST>` | `3010` / `127.0.0.1` | Listen address |
-| `-m, --mocks <DIR>` / `-f, --mock-file <FILE>` / `-w, --watch` | — | Load and hot-reload mocks (`--no-mocks` forwards everything) |
-| `--strip-prefix` / `--preserve-host` | `false` | Strip matched route prefix or preserve browser `Host` header |
-| `--tls` / `--tls-cert <FILE>` / `--tls-key <FILE>` / `--tls-name <NAME>` | — | Terminate TLS with self-signed or PEM certs |
-| `--forward` | `false` | Run as forward HTTP/HTTPS (`CONNECT`) proxy |
-| `--mitm <selective\|all\|off>` | `selective` | Selective MITM only decrypts mocked hosts |
-| `--ca-dir <DIR>` / `--ca-cert` / `--bypass-host <HOST>` | — | Persistent MITM Root CA directory, print Root CA PEM and exit, or blind-tunnel specific hosts |
-| `--vcr <passthrough\|replay-strict\|record-new\|record-all>` / `--cassette <PATH>` | `passthrough` | VCR cassette replay and recording modes (supports SSE stream recording) |
-| `--record <DIR>` / `--record-format <FORMAT>` | — / `json` | Record forwarded traffic to directory |
-| `--insecure` / `--no-http2` / `--timeout <SECS>` / `-v, --verbose` | `false` / `false` / `60` / `false` | Upstream TLS, HTTP/1.1, header timeout (`0` disables), and per-request logging |
+| | |
+|---|---|
+| `<URL>` | Address of the API |
+| `[PATH]` | Mock file or directory with `machines:` and `conformance:` |
+| `--openapi <FILE>` | OpenAPI document to take requests from (repeatable) |
+| `--machine <NAME>` | Only this state machine |
+| `--auth <VALUE>` | `Authorization` header to send. Left out of reports |
+| `--extra-states <N>` | Hidden states of the server to rule out, beyond those of the machine (default: `1`) |
+| `--max-tests <N>` | Most tests to run; `--extra-states` is lowered to fit (default: `5000`) |
+| `--workers <N>` | Tests to run at once (default: `8`) |
+| `--timeout <TIME>` | Time to wait for an answer (default: `5s`) |
+| `--races <N>` | Times to send each pair of events at once, in each state; 0 for never (default: `5`) |
+| `--walks <N>` | Random walks to take (default: `50`) |
+| `--walk-length <N>` | Steps of each walk (default: `25`) |
 
----
-
-## `ferrimock world` (alias: `w`)
-
-Inspect, lint, and calibrate spec-derived Entity Worlds:
+### `ferrimock check learn`
 
 ```bash
-ferrimock world explain -d ./mocks --verbose
-ferrimock world doctor -d ./mocks --lenient --accept <CHECK>
-ferrimock world fit recording.har -d ./mocks -o mocks/world.yaml
+ferrimock check learn http://localhost:8080 --machine order --openapi api.yaml -o learned.yaml
 ```
 
-- **`explain`:** `-d/--dir <DIR>`, `-v/--verbose` (show every entity's scalar fields in addition to relations).
-- **`doctor`:** `-d/--dir <DIR>`, `--lenient` (exit 0 on tells; defects still fail), `--accept <CHECK>` (repeatable).
-- **`fit`:** `<RECORDINGS>...` (session files or HARs), `-d/--dir <DIR>`, `-o/--out <FILE>`.
+| | |
+|---|---|
+| `<URL>` | Address of the API |
+| `[PATH]` | Mock file or directory with `machines:` and `conformance:` |
+| `--openapi <FILE>` | OpenAPI document to take requests from (repeatable) |
+| `--machine <NAME>` | Only this state machine |
+| `--auth <VALUE>` | `Authorization` header to send. Left out of reports |
+| `--extra-states <N>` | Hidden states of the server to rule out, beyond those of the machine (default: `1`) |
+| `--max-tests <N>` | Most tests to run; `--extra-states` is lowered to fit (default: `5000`) |
+| `--workers <N>` | Tests to run at once (default: `8`) |
+| `--timeout <TIME>` | Time to wait for an answer (default: `5s`) |
+| `-o, --output <FILE>` | File to write (default: stdout) |
 
----
+### `ferrimock check live`
 
-## `ferrimock diff`
-
-Semantic breaking-change diff between two HAR recordings, mock collection files, or mocks directories:
+Sends only `GET` unless you add `--sandbox`. See [Recordings and live servers](/verify/trace-and-live).
 
 ```bash
-ferrimock diff baseline.har candidate.har \
-  --ignore-volatile \
-  --ignore-header x-request-id \
-  --latency-threshold 50.0 \
-  --fail-on-breaking \
-  --json
+ferrimock check live http://localhost:8080 --openapi api.yaml
+ferrimock check live http://localhost:8080 --openapi api.yaml --sandbox --concurrency 8
 ```
 
-| Flag | Default | Description |
-|---|---|---|
-| `<LEFT>` `<RIGHT>` | required | Baseline and candidate HAR file, mock collection file, or directory |
-| `--json` | `false` | Output machine-readable JSON diff report |
-| `--fail-on-breaking` | `false` | Exit non-zero if breaking changes are detected |
-| `--ignore-volatile` | `false` | Ignore volatile churn (UUIDs, timestamps, JWTs, request IDs, numeric IDs) |
-| `--ignore-header <HEADER>` | — | Additional response header to ignore (repeatable) |
-| `--latency-threshold <PCT>` | `50.0` | Latency regression percentage threshold |
+| | |
+|---|---|
+| `<URL>` | Address of the API |
+| `[PATH]` | Mock file or directory (default: ./mocks) |
+| `--openapi <FILE>` | OpenAPI document (repeatable) |
+| `--graphql <FILE>` | GraphQL schema (repeatable) |
+| `--mcp <FILE>` | MCP manifest (repeatable) |
+| `--sandbox` | Also create, change and delete data. Use a test environment |
+| `--concurrency <N>` | Requests to send at once, to look for lost updates and duplicates |
+| `--max-sequences <N>` | Sequences of requests to try (default: `16`) |
+| `--no-shrink` | Report the first sequence that failed, without looking for a shorter one |
+| `--auth <VALUE>` | `Authorization` header to send |
+| `--other-auth <VALUE>` | `Authorization` header of somebody who must not see the data of `--auth` |
+| `--timeout <TIME>` | Time to wait for an answer (default: `5s`) |
 
----
-
-## `ferrimock fake` (alias: `f`)
-
-Generate deterministic fake values, procedural images (**21 kinds**), multi-page PDFs (**20 presets**), preview templates, or run an HTTP fake-data server:
+### `ferrimock check trace`
 
 ```bash
-ferrimock fake data email -n 10 -f json
-ferrimock fake image screenshot --dark -W 1440 -H 900 -o app.png
-ferrimock fake pdf --preset invoice --pages 2 --table 6x4 --chart bar:8 --watermark DRAFT -o invoice.pdf
-ferrimock fake list --category pdf --verbose
-ferrimock fake preview '{"name":"{{ fake_name() }}"}' -n 3
+ferrimock check trace session.har ./mocks --openapi api.yaml
+```
+
+| | |
+|---|---|
+| `<HAR>` | HAR recording |
+| `[PATH]` | Mock file or directory (default: ./mocks) |
+| `--openapi <FILE>` | OpenAPI document (repeatable) |
+| `--graphql <FILE>` | GraphQL schema (repeatable) |
+| `--mcp <FILE>` | MCP manifest (repeatable) |
+
+### `ferrimock check spec`
+
+```bash
+ferrimock check spec api.v1.yaml api.v2.yaml
+```
+
+| | |
+|---|---|
+| `<OLD>` | Document clients were written for |
+| `<NEW>` | Document that replaces it |
+
+### `ferrimock check mcp`
+
+See [MCP servers and LLM streams](/verify/mcp-ai-oracles) for this and the next.
+
+```bash
+ferrimock check mcp http://localhost:3006/mcp --manifest ops.mcp.json
+ferrimock check mcp --stdio "ferrimock serve mocks/ops.yaml --stdio"
+```
+
+| | |
+|---|---|
+| `[URL]` | Address of the MCP endpoint |
+| `--stdio <COMMAND>` | Start this command and talk to it over stdin and stdout |
+| `--manifest <FILE>` | Manifest the server has to agree with |
+| `--sandbox` | Also call tools that may change something. Use a test environment |
+| `--pedantic` | Treat broken recommendations of the protocol as errors |
+| `-H, --header <HEADER>` | Header to send, as `Name: Value` (repeatable) |
+| `--timeout <TIME>` | Time to wait for an answer (default: `5s`) |
+
+### `ferrimock check ai`
+
+```bash
+ferrimock check ai http://localhost:3006/v1/chat/completions --protocol openai_chat
+```
+
+| | |
+|---|---|
+| `<URL>` | Address of the endpoint |
+| `--protocol <PROTOCOL>` | Protocol it speaks: `openai_chat`, `openai_responses`, `anthropic`, `gemini` |
+| `-d, --data <BODY>` | Body to send, or `@FILE` (default: a short prompt) |
+| `--tools <FILE>` | JSON file with a schema for each tool (default: taken from the body) |
+| `-H, --header <HEADER>` | Header to send, as `Name: Value` (repeatable) |
+| `--timeout <TIME>` | Time to wait for the answer (default: `30s`) |
+
+## Traffic
+
+[Proxy, VCR and HAR](/concepts/proxy-vcr-har) has the details of these.
+
+### `ferrimock proxy`
+
+```bash
+ferrimock proxy http://localhost:8080
+ferrimock proxy -r /api=http://localhost:8080 -r /=http://localhost:5173 --watch
+ferrimock proxy http://localhost:8080 --record ./recordings --record-format har
+ferrimock proxy --forward --mitm all --vcr replay-strict --cassette cassettes/checkout.yaml
+```
+
+| | |
+|---|---|
+| `[URL]` | Server to forward to |
+| `-r, --route <PATH=URL>` | Forward a path to its own server, as `/api=http://localhost:8080` (repeatable) |
+| `-p, --port <PORT>` | Port to listen on (default: `3010`) |
+| `--host <HOST>` | Address to listen on (default: `127.0.0.1`) |
+| `--log` | Print a line for every request |
+| `-m, --mocks <PATH>` | Mock file or directory (default: ./mocks) |
+| `-w, --watch` | Reload mocks when their files change |
+| `--no-mocks` | Use no mocks, only forward |
+| `--record <DIR>` | Write forwarded traffic into this directory |
+| `--record-format <FORMAT>` | Format of what is recorded: `json`, `yaml`, `har` (default: `json`) |
+| `--cassette <PATH>` | Recording to answer from, and to add to |
+| `--vcr <MODE>` | How to use the cassette: `passthrough`, `replay-strict`, `record-new`, `record-all` (default: `passthrough`) |
+| `--strip-prefix` | Take the matched path of a route off before forwarding |
+| `--preserve-host` | Forward the `Host` the browser sent |
+| `--insecure` | Accept certificates that do not validate |
+| `--no-http2` | Only speak HTTP/1.1 to servers |
+| `--timeout <TIME>` | Time to wait for response headers; `0s` for no limit (default: `60s`) |
+| `--tls` | Serve HTTPS, with a certificate made for it |
+| `--tls-name <NAME>` | Name in that certificate (repeatable) |
+| `--tls-cert <FILE>` | Certificate of your own to serve HTTPS with |
+| `--tls-key <FILE>` | Private key of `--tls-cert` |
+| `--forward` | Be the `HTTP_PROXY` and `HTTPS_PROXY` of other programs |
+| `--mitm <WHICH>` | Which HTTPS connections to open: those with mocks, all, or none: `selective`, `all`, `off` (default: `selective`) |
+| `--bypass <HOST>` | Never open connections to this host (repeatable) |
+| `--ca-dir <DIR>` | Directory of the certificate authority that opens them |
+| `--print-ca` | Print that authority's certificate and exit |
+
+### `ferrimock import`
+
+```bash
+ferrimock import session.har -o mocks/session.yaml --domain api.example.com --no-delays
+```
+
+| | |
+|---|---|
+| `<HAR>` | Recording to read |
+| `-o, --output <FILE>` | File to write, `.yaml` or `.json` |
+| `--domain <HOST>` | Only requests to this host and its subdomains (repeatable) |
+| `--keep <WHAT>` | What to keep that is usually left out (repeatable): `assets`, `preflight`, `redirects`, `absolute-urls`, `browser-headers`, `infra-headers`, `secret-headers` |
+| `--no-delays` | Answer at once instead of after the recorded time |
+| `--flatten-repeats` | Always give a repeated request its first answer, instead of the recorded ones in order |
+| `--extract-bodies <KB>` | Put response bodies larger than this many KB into files of their own |
+| `-i, --interactive` | Go through the URL patterns before writing |
+
+### `ferrimock export`
+
+```bash
+ferrimock export -o mocks.har
+ferrimock export mocks/orders.yaml -o orders.qnt
+```
+
+| | |
+|---|---|
+| `[PATH]` | Mock file or directory (default: ./mocks) |
+| `-o, --output <FILE>` | File to write: `.har`, or `.qnt` for the state machines and invariants |
+| `--id <TEXT>` | Only mocks with this in their name |
+
+### `ferrimock consolidate`
+
+```bash
+ferrimock consolidate session.har -o mocks/api.yaml --verify session.har --fail-under 0.95
+```
+
+| | |
+|---|---|
+| `<FILE>` | Recording or mock collection to read |
+| `-o, --output <FILE>` | File to write, `.yaml` or `.json` |
+| `--profile <FILE>` | What to know about this API: version segments, ids, cursors, secrets |
+| `--min-pattern <N>` | Similar requests it takes to make a pattern (default: `3`) |
+| `--generalize` | Make patterns of requests recorded only once, too |
+| `--no-templates` | Keep recorded values instead of writing templates |
+| `--verify <RECORDING>` | Replay this recording through the result |
+| `--fail-under <RATIO>` | Fail when less than this share of the replay is right, such as 0.95 |
+| `--stats` | Print how the patterns came about |
+
+### `ferrimock diff`
+
+```bash
+ferrimock diff before.har after.har --ignore-volatile --fail-on-breaking
+```
+
+| | |
+|---|---|
+| `<OLD>` | Recording, mock file or directory to compare with |
+| `<NEW>` | Recording, mock file or directory that replaces it |
+| `--fail-on-breaking` | Fail when a change would break clients |
+| `--ignore-volatile` | Ignore values that differ every time: ids, times, tokens |
+| `--ignore-header <NAME>` | Ignore this response header (repeatable) |
+| `--latency-threshold <PERCENT>` | Report answers that got slower by this many percent (default: `50`) |
+| `-f, --format <FORMAT>` | How to print the result: `text`, `json` (default: `text`) |
+
+## Data and Protocols
+
+### `ferrimock fake data`
+
+[Templates and fake data](/concepts/templates-and-fake-data) lists what there is.
+
+```bash
+ferrimock fake data email -n 5
+ferrimock --seed 42 fake data name -n 3 -f csv   # the same every time
+```
+
+| | |
+|---|---|
+| `<GENERATOR>` | Generator, such as `email`; `ferrimock fake list` has them all |
+| `-n, --count <N>` | Values to print (default: `1`) |
+| `--min <N>` | Smallest number |
+| `--max <N>` | Largest number |
+| `--words <N>` | Words in a text |
+| `--length <N>` | Characters in a token |
+| `--copy` | Copy it to the clipboard as well |
+| `-f, --format <FORMAT>` | How to print the result: `text`, `json`, `csv` (default: `text`) |
+
+### `ferrimock fake image`
+
+```bash
+ferrimock fake image placeholder --size 800x600 -o hero.png
+ferrimock fake image avatar --initials AL --size 128 -o ada.png
+ferrimock fake image identicon --for ada -o ada.png
+```
+
+| | |
+|---|---|
+| `[KIND]` | placeholder, avatar, identicon, photo, screenshot, chart, qr and more; `ferrimock fake list --category image` (default: `placeholder`) |
+| `--size <WxH>` | Size in pixels, as `800x600` or `256` (default: `200`) |
+| `-f, --format <FORMAT>` | Format (default: from the file name, then png): `png`, `jpeg` |
+| `--quality <N>` | JPEG quality, 1 to 100 (default: `85`) |
+| `--text <TEXT>` | Text on it: placeholder, text |
+| `--initials <LETTERS>` | Letters: avatar |
+| `--background <COLOR>` | Background, as `#1e293b` |
+| `--text-color <COLOR>` | Text color |
+| `--from <COLOR>` | First color: gradient |
+| `--to <COLOR>` | Last color: gradient |
+| `--direction <WAY>` | Direction: gradient, stripes: `horizontal`, `vertical`, `diagonal` (default: `horizontal`) |
+| `--shape <SHAPE>` | Shape: chart: `bar`, `line`, `area` |
+| `--points <N>` | Points of a chart, digits of a barcode |
+| `--cells <N>` | Cells: qr, heatmap, identicon, scan |
+| `--rows <N>` | Rows: heatmap |
+| `--octaves <N>` | Detail: plasma |
+| `--for <NAME>` | What it stands for, so that the same name gives the same picture: identicon |
+| `--dark` | Dark: screenshot |
+| `--colored` | In color: noise |
+| `-o, --output <FILE>` | File to write; with `-n`, put `%n` where the number goes |
+| `-n, --count <N>` | Files to write (default: `1`) |
+| `--base64` | Print it as base64 instead |
+| `--data-uri` | Print it as a `data:` URI instead |
+| `--open` | Open it when done |
+
+### `ferrimock fake pdf`
+
+```bash
+ferrimock fake pdf invoice -o invoice.pdf
+ferrimock fake pdf report --pages 4 --chart bar:8 --watermark DRAFT -o report.pdf
+```
+
+| | |
+|---|---|
+| `[KIND]` | invoice, contract, report, resume and more; `ferrimock fake list --category pdf` (default: `plain`) |
+| `--pages <N>` | Pages it has at least (default: `1`) |
+| `--repeat` | Repeat the content to fill them, instead of adding empty ones |
+| `--title <TEXT>` | Heading |
+| `--text <TEXT>` | Text of your own |
+| `--paragraphs <N>` | Paragraphs to add (default: `0`) |
+| `--table <ROWSxCOLS>` | Table to add (repeatable) |
+| `--chart <SHAPE:POINTS>` | Chart to add, such as `bar:8` (repeatable) |
+| `--image <WxH>` | Image to add (repeatable) |
+| `--list <N>` | List to add, by number of items (repeatable) |
+| `--fields <N>` | Labels with values to add, by number (repeatable) |
+| `--callouts <N>` | Callouts to add (default: `0`) |
+| `--columns <COLSxPARAGRAPHS>` | Text in columns to add |
+| `--paper <SIZE>` | Paper: `a3`, `a4`, `a5`, `letter`, `legal`, `tabloid` (default: `a4`) |
+| `--orientation <WAY>` | Which way the paper lies (default: what suits the kind): `portrait`, `landscape` |
+| `--font <NAME>` | Font: `helvetica`, `times`, `courier` |
+| `--accent <COLOR>` | Color of headings and lines |
+| `--margin <N>` | Margin in points |
+| `--watermark <TEXT>` | Text across every page |
+| `--header <TEXT>` | Line at the top of every page; empty for none |
+| `--footer <TEXT>` | Line at the bottom of every page; empty for none |
+| `--no-page-numbers` | Leave page numbers out |
+| `--author <NAME>` | Author in the document information |
+| `--subject <TEXT>` | Subject in the document information |
+| `--keywords <WORDS>` | Keywords in the document information |
+| `-o, --output <FILE>` | File to write; with `-n`, put `%n` where the number goes |
+| `-n, --count <N>` | Files to write (default: `1`) |
+| `--base64` | Print it as base64 instead |
+| `--data-uri` | Print it as a `data:` URI instead |
+| `--open` | Open it when done |
+
+### `ferrimock fake render`
+
+```bash
+ferrimock fake render '{"id": "{{ fake_uuid() }}"}' -n 5
+ferrimock fake render @user.json.tera --context '{"name": "Ada"}'
+```
+
+| | |
+|---|---|
+| `<TEMPLATE>` | Template, or `@FILE` |
+| `--context <JSON>` | What the template can use, as JSON |
+| `-n, --count <N>` | Times to render it (default: `1`) |
+| `-f, --format <FORMAT>` | How to print the result: `text`, `json` (default: `text`) |
+
+### `ferrimock fake list`
+
+```bash
+ferrimock fake list email
+ferrimock fake list --category image --long
+```
+
+| | |
+|---|---|
+| `[SEARCH]` | Only generators with this in their name |
+| `--category <NAME>` | Only this category |
+| `-l, --long` | Add descriptions and examples |
+| `-f, --format <FORMAT>` | How to print the result: `text`, `json` (default: `text`) |
+
+### `ferrimock fake serve`
+
+```bash
 ferrimock fake serve --port 3005 --cors
 ```
 
-- **`data` (alias `d`):** `<TYPE>`, `-n/--count`, `--min`, `--max`, `-w/--words`, `-l/--length`, `-f/--format <text|json|csv>`, `-c/--copy`, `--list [CATEGORY]`.
-- **`image` (alias `img`):** `[TYPE]` (default `placeholder`; 21 kinds: `placeholder`, `avatar`, `gradient`, `mesh`, `checkerboard`, `noise`, `stripes`, `text`, `solid`, `plasma`, `photo`, `scan`, `chart`, `qr`, `barcode`, `identicon`, `screenshot`, `heatmap`, `waveform`, `map`, `blueprint`), `-W/--width`, `-H/--height`, `-s/--size`, `-b/--bg-color`, `-t/--text-color`, `--text`, `-i/--initials`, `--start`, `--end`, `-d/--direction`, `-F/--image-format <png|jpeg>`, `-q/--quality`, `--colored`, `--octaves`, `--cells`, `--rows`, `--kind <bar|line|area>`, `--points`, `--id-seed`, `--dark`, `-n/--count`, `-o/--output`, `--base64`, `--data-uri`, `--open`.
-- **`pdf` (alias `doc`):** `--preset` (20 presets: `plain`, `invoice`, `contract`, `report`, `letter`, `resume`, `payslip`, `statement`, `receipt`, `purchase-order`, `form`, `memo`, `newsletter`, `manual`, `certificate`, `timesheet`, `packing-slip`, `lab-report`, `nda`, `slides`), `-p/--pages`, `-t/--text`, `--title`, `--repeat`, `--paragraphs`, `--table <ROWSxCOLS>`, `--image <WxH>`, `--chart <KIND:POINTS>`, `--list <ITEMS>`, `--kv <PAIRS>`, `--callouts`, `--columns <COLSxPARAS>`, `--page-size <a4|a3|a5|letter|legal|tabloid>`, `--orientation <portrait|landscape>`, `--font <helvetica|times|courier>`, `--accent <HEX>`, `--margin <PT>`, `--watermark`, `--header`, `--footer`, `--no-page-numbers`, `--author`, `--subject`, `--keywords`, `-n/--count`, `-o/--output`, `--base64`, `--data-uri`, `--open`.
-- **`list` (alias `ls`):** `-c/--category`, `-s/--search`, `-v/--verbose`, `-f/--format <text|json>`.
-- **`preview` (alias `tpl`):** `[TEMPLATE]`, `-f/--file`, `-c/--context <JSON>`, `-n/--count`, `-F/--format <text|json>`.
-- **`serve` (alias `s`):** `-p/--port` (default `3005`), `--host` (default `127.0.0.1`), `--cors`, `-o/--open`, `-v/--verbose`.
+| | |
+|---|---|
+| `-p, --port <PORT>` | Port to listen on (default: `3005`) |
+| `--host <HOST>` | Address to listen on (default: `127.0.0.1`) |
+| `--cors` | Let web pages of other origins call it |
+| `--log` | Print a line for every request |
+| `--open` | Open it in the browser |
 
----
+### `ferrimock world explain`
 
-## Utilities
+The data behind [`serve:` mocks](/concepts/serve-and-world).
 
-- `ferrimock completions <bash|zsh|fish|elvish|powershell>` (alias: `comp`) — Emit shell completion scripts
-- `ferrimock manpage` — Render man page to stdout
-- `ferrimock self-update [--check]` (alias: `up`) — Check for updates or self-update the binary
+```bash
+ferrimock world explain --long
+```
+
+| | |
+|---|---|
+| `[PATH]` | Mock file or directory (default: ./mocks) |
+| `-l, --long` | Add the fields of every entity |
+
+### `ferrimock world doctor`
+
+```bash
+ferrimock world doctor --lenient
+```
+
+| | |
+|---|---|
+| `[PATH]` | Mock file or directory (default: ./mocks) |
+| `--accept <CHECK>` | Do not fail because of this check (repeatable) |
+| `--lenient` | Only fail for data no real service would return |
+
+### `ferrimock world fit`
+
+```bash
+ferrimock world fit session.har -o mocks/world.yaml
+```
+
+| | |
+|---|---|
+| `<RECORDING>` | Recordings to measure, sessions or HAR files |
+| `-m, --mocks <PATH>` | Mock file or directory with the spec (default: ./mocks) |
+| `-o, --output <FILE>` | File to write (default: stdout) |
+
+### `ferrimock mcp introspect`
+
+Writes a manifest that [`serve: mcp`](/protocols/mcp) and `check mcp --manifest` read.
+
+```bash
+ferrimock mcp introspect https://mcp.example.com/mcp -H "Authorization: Bearer $TOKEN" -o ops.mcp.json
+```
+
+| | |
+|---|---|
+| `<URL>` | Address of the MCP endpoint |
+| `-o, --output <FILE>` | File to write, `.json` or `.yaml` (default: JSON on stdout) |
+| `-H, --header <HEADER>` | Header to send, as `Name: Value` (repeatable) |
+| `--protocol-version <VERSION>` | Protocol version to ask for (default: `2025-11-25`) |
+| `--timeout <TIME>` | Time to wait for an answer (default: `30s`) |
+
+### `ferrimock mcp list`
+
+```bash
+ferrimock mcp list mocks/ops-mcp.yaml
+```
+
+| | |
+|---|---|
+| `[PATH]` | Mock file or directory (default: ./mocks) |
+| `--endpoint <PATH>` | Only the endpoint at this path |
+| `-f, --format <FORMAT>` | How to print the result: `text`, `json` (default: `text`) |
+
+## Tool
+
+### `ferrimock completions`
+
+```bash
+ferrimock completions zsh > ~/.zfunc/_ferrimock
+```
+
+| | |
+|---|---|
+| `<SHELL>` | Shell to write it for: `bash`, `elvish`, `fish`, `powershell`, `zsh` |
+
+### `ferrimock man`
+
+Prints the manual page: `ferrimock man > ferrimock.1`.
+
+### `ferrimock update`
+
+| | |
+|---|---|
+| `--check` | Only say whether there is a newer one |

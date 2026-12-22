@@ -1,5 +1,7 @@
 # Unified YAML Grammar
 
+This page lists every key. For an introduction, read [Writing Mocks](/guide/writing-mocks) first.
+
 Every `ferrimock` collection file (`.yaml`, `.yml`, or `.json`) shares one predictable schema built around **three verbs** inside each mock entry:
 
 1. **`match`** — What incoming request triggers this mock (`GET /path`, `host`, `headers`, `query`, `body`, `graphql`, `mcp`, `ai`).
@@ -17,7 +19,8 @@ Every `ferrimock` collection file (`.yaml`, `.yml`, or `.json`) shares one predi
 | `world` | `object` | Schema-backed relational Entity World (`schemas`, `seed`, `count`, `scale`, `counts`, `persistence`, `lenient`, `cascade_delete`, `fields`, `scalars`, `viewer`, `states`) |
 | `machines` | `map<name, Machine>` | Named Extended Finite State Machines shared by routes, `world.states`, templates, scripts, and `ferrimock check` |
 | `chaos` | `object` | Collection-wide deterministic seeded latency & fault-injection profile (inherited by every mock unless overridden) |
-| `invariants` | `array<Invariant>` | Declarative formal properties (`never`, `always`, `precedes`, `eventually`, `terminal`, `after`/`forbid_until`) verified by `ferrimock check` |
+| `invariants` | `array<Invariant>` | Declarative formal properties (`never`, `always`, `precedes`, `eventually`, `terminal`, `after`/`forbid_until`) proved or refuted by `ferrimock check` |
+| `conformance` | `map<machine, Binding>` | How a machine appears on a real API, for [`check conform` and `check learn`](/verify/conformance) |
 | `mocks` | `array<Mock>` | List of mock entries |
 
 Complete example combining all top-level blocks:
@@ -119,7 +122,7 @@ mocks:
   match:
     method: GET                # or methods: [GET, HEAD]
     host: "*.example.com"      # exact, *.wildcard, or ~regex
-    url: "/api/orders/:id"     # or urls: [...] (exact, :param, {param}, glob, ~regex, exact:...)
+    url: "/api/orders/:id"     # or urls: [...] (exact, :param, {param}, glob, ~regex)
     headers:
       authorization: "~^Bearer .+"   # ~regex
       x-tenant: "?"                  # ? = must be present
@@ -134,8 +137,9 @@ mocks:
       "$.items[0].sku": "WIDGET-1"   # $ prefix = JSONPath
       "~priority": true              # ~ prefix = regex on raw body
       "@express": true               # @ prefix = substring contains
-      # Multiple body keys combine as logical AND (BodyMatcher::All)
-      # Explicit keys `json_path`, `regex`, and `contains` are also supported
+      # All of them have to hold. `json_path`, `regex` and `contains` work as keys too
+  response:
+    json: { orders: [] }
 ```
 
 ### Protocol Matchers (`graphql`, `mcp`, `ai`)
@@ -151,6 +155,8 @@ HTTP fields stay flat at the top level of `match:`, while protocol-specific pred
       query: GetOrder
       variables:
         id: "ord_1"
+  response:
+    json: { data: { order: { id: "ord_1" } } }
 
 # MCP JSON-RPC matching
 - id: mcp-deploy
@@ -160,6 +166,8 @@ HTTP fields stay flat at the top level of `match:`, while protocol-specific pred
       tool: deploy_service
       arguments:
         env: production
+  response:
+    mcp: { text: "Deployed" }
 
 # AI / LLM request matching
 - id: llm-refund-tool
@@ -170,6 +178,8 @@ HTTP fields stay flat at the top level of `match:`, while protocol-specific pred
       model: "claude-*"
       prompt: "refund"
       has_tool_result: false
+  response:
+    ai: { content: "Refund started." }
 ```
 
 ## Verb 2: `response` (and Streaming, Patching & Faults)
@@ -197,38 +207,42 @@ Each mock chooses **one** response mode (`return` is accepted as an alias for `r
 Mount an entire schema-backed backend in one entry at default priority `50` (so any hand-written mock at default priority `100` overrides a single operation cleanly without touching priorities):
 
 ```yaml
-# Shorthand (when the world holds a single schema of that protocol)
-- id: graphql-api
-  match:
-    POST: https://api.example.com/graphql
-  serve: graphql
+world:
+  schemas: [orders.openapi.yaml, orders.graphql]
 
-# Explicit object form with schema selector, behaviour flags, or inline MCP config
-- id: rest-api
-  match:
-    url: https://api.example.com/v1    # Do not pin method — serve: rest mounts all methods
-  serve:
-    protocol: rest                     # rest (alias: openapi) | graphql | mcp
-    schema: orders.openapi.yaml        # required when multiple schemas of the same protocol exist
-    behaviour:
-      conditional: true
-      soft_delete: true
-      problem_json: true
-      idempotency: true
-      replica_lag: 2
-      validate: strict
+mocks:
+  # Shorthand (when the world holds a single schema of that protocol)
+  - id: graphql-api
+    match:
+      POST: https://api.example.com/graphql
+    serve: graphql
 
-- id: ops-mcp
-  match:
-    url: /mcp                          # Do not pin method — serve: mcp mounts POST, GET, DELETE
-  serve:
-    protocol: mcp
-    mcp:
-      server_name: ops-mcp
-      tools:
-        - name: check_health
-          description: Check cluster health
-          result: "Cluster healthy"
+  # Explicit object form with schema selector, behaviour flags, or inline MCP config
+  - id: rest-api
+    match:
+      url: https://api.example.com/v1    # Do not pin method — serve: rest mounts all methods
+    serve:
+      protocol: rest                     # rest (alias: openapi) | graphql | mcp
+      schema: orders.openapi.yaml        # required when multiple schemas of the same protocol exist
+      behaviour:
+        conditional: true
+        soft_delete: true
+        problem_json: true
+        idempotency: true
+        replica_lag: 2
+        validate: strict
+
+  - id: ops-mcp
+    match:
+      url: /mcp                          # Do not pin method — serve: mcp mounts POST, GET, DELETE
+    serve:
+      protocol: mcp
+      mcp:
+        server_name: ops-mcp
+        tools:
+          - name: check_health
+            description: Check cluster health
+            result: "Cluster healthy"
 ```
 
 ## Per-Mock Modifiers
@@ -238,7 +252,7 @@ Every mock entry accepts the following control fields:
 | Field | Default | Description |
 |---|---|---|
 | `id` | Required | Unique identifier (used by `verify()`, coverage reports, and `ferrimock check`) |
-| `description` | None | Human-readable note for `ferrimock mock show` and UIs |
+| `description` | None | Human-readable note for `ferrimock show` and UIs |
 | `priority` | `100` (`50` for `serve:`) | Higher wins; ties break by insertion order, then `id` |
 | `enabled` | `true` | Disable a mock without deleting it |
 | `scope` | None | Isolate mocks to a named test scope for bulk cleanup |

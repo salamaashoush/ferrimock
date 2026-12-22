@@ -72,7 +72,7 @@ const PROTOCOL_ITEMS: ProtocolItem[] = [
         filename: 'mocks/orders-api.yaml',
         language: 'yaml',
         cliCommand:
-          'ferrimock serve -f mocks/orders-api.yaml --port 3006 --watch',
+          'ferrimock serve mocks/orders-api.yaml --port 3006 --watch',
         code: `world:
   schemas:
     - ./orders.openapi.yaml
@@ -82,7 +82,7 @@ const PROTOCOL_ITEMS: ProtocolItem[] = [
 mocks:
   # Auto-serve full OpenAPI CRUD + ETags against the live World (prio 50)
   - id: orders-rest-world
-    match: { url: "/api/*" }
+    match: { url: "/api" }
     serve: rest
 
   # Override a single high-priority route with header & JSONPath matching
@@ -94,10 +94,12 @@ mocks:
       body: { "$.shipping.tier": "express" }
     response:
       status: 201
-      json:
-        id: "ord_{{ fake_uuid() }}"
-        priority: "express"
-        accepted: true`,
+      template: |
+        {
+          "id": {{ ("ord_" ~ fake_uuid()) | json_encode }},
+          "priority": "express",
+          "accepted": true
+        }`,
       },
       {
         id: 'ts',
@@ -188,7 +190,7 @@ pub async fn build_registry() -> ferrimock::Result<MockRegistry> {
         filename: 'mocks/filestore-graphql.yaml',
         language: 'yaml',
         cliCommand:
-          'ferrimock serve -f mocks/filestore-graphql.yaml --port 3006',
+          'ferrimock serve mocks/filestore-graphql.yaml --port 3006',
         code: `world:
   schemas:
     - ./filestore.graphql
@@ -298,7 +300,7 @@ pub fn register_graphql_mocks(registry: &MockRegistry) {
         label: 'YAML',
         filename: 'mocks/ops-mcp.yaml',
         language: 'yaml',
-        cliCommand: 'ferrimock mcp serve --stdio -f mocks/ops-mcp.yaml',
+        cliCommand: 'ferrimock serve mocks/ops-mcp.yaml --stdio',
         code: `world:
   schemas:
     - ./orders.openapi.yaml    # Projected into MCP tools sharing World
@@ -413,7 +415,7 @@ pub fn register_mcp_mocks(registry: &MockRegistry) {
         label: 'YAML',
         filename: 'mocks/agent-llm.yaml',
         language: 'yaml',
-        cliCommand: 'ferrimock serve -f mocks/agent-llm.yaml --port 3006',
+        cliCommand: 'ferrimock serve mocks/agent-llm.yaml --port 3006',
         code: `mocks:
   # Turn 1: Emit thinking + streamed tool_call with deterministic cadence
   - id: anthropic-turn-1-tool

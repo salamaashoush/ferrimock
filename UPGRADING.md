@@ -4,6 +4,64 @@ Behaviour that changed between releases, and what to do about it. The
 [CHANGELOG](CHANGELOG.md) lists every commit; this lists only the ones that can
 break a working setup.
 
+## 0.12.0 to 0.13.0
+
+`ferrimock check` no longer passes when it did not check. Runs that were green can turn red:
+
+- **Nothing decided is a failure (`E001`).** An empty directory, or a filter that leaves nothing to do, used to report `[PASS]`.
+- **Input that does not load is a failure (`E002`).** A collection, schema or machine that failed to parse was logged and skipped. Fix it, or pass `--accept input-not-loaded`.
+- **Unknown names in `invariants:` are errors.** A misspelled state used to make the invariant pass.
+- **More dead mocks are found.** Requests now have to have a path that starts with `/`, so a mock behind `prefix:/` or `glob:/*` is reported.
+- **`check --strict`** (`denyUnchecked` in JS) fails the run on anything that could not be decided. The default still only reports it.
+- **Sampled results moved out of `provedCount`.** Traces, live servers, MCP, AI streams and sampled templates count in `sampledOkCount`. `provedCount` is the length of the new `proofs` list.
+- **`serve: mcp` refuses unknown browser origins with 403.** Loopback origins, requests without `Origin`, and endpoints whose `match` names a host are unaffected. List other origins under `serve.mcp.allowed_origins`.
+- **Overlapping parameter routes follow priority.** With `/a/:x/c` and `/a/b/:y` both loaded, `/a/b/c` always went to the second one, whatever the priorities said.
+- **`:param` routes only match the path.** `/users/:id/profile` could match `/users/a?next=/profile`, depending on which other mocks were loaded.
+- **`check mcp` calls fewer tools.** Following the MCP defaults, a tool is only called when it declares `readOnlyHint: true` or `destructiveHint: false`.
+- **The command line is reorganized**, without the old names. Everyday commands are at the top level, a mock path is always the positional argument, and a flag means the same everywhere:
+
+  | Before | Now |
+  |---|---|
+  | `mock serve -f FILE`, `mock serve --mocks DIR` | `serve [PATH]` |
+  | `mcp serve --stdio -f FILE` | `serve FILE --stdio` |
+  | `mock test -m POST --body BODY --debug` | `test URL -X POST -d BODY --explain` |
+  | `mock validate` | `check` |
+  | `mock create` | `new` |
+  | `mock list`, `show`, `format`, `consolidate`, `export` | the same without `mock` |
+  | `mock list --collection TEXT`, `mock export --collection TEXT` | `list --id TEXT`, `export --id TEXT` |
+  | `mock convert IN OUT --static-assets` | `import IN -o OUT --keep assets` |
+  | `check --against URL --mode sandbox` | `check live URL --sandbox` |
+  | `check --trace HAR` | `check trace HAR` |
+  | `check --openapi NEW --openapi-baseline OLD` | `check spec OLD NEW` |
+  | `check conform PATH --against URL` | `check conform URL PATH` |
+  | `check --export-quint FILE` | `export -o FILE.qnt` |
+  | `check --export-repro curl --repro-out FILE` | `check --repro FILE.sh` |
+  | `check --deny-unchecked`, `--rules` | `check --strict`, `--only` |
+  | `check mcp --strict`, `--allow-destructive` | `check mcp --pedantic`, `--sandbox` |
+  | `--timeout-ms 5000` | `--timeout 5s` |
+  | `--json` | `-f json` |
+  | `fake preview`, `fake pdf --preset KIND`, `fake image -W 800 -H 600` | `fake render`, `fake pdf KIND`, `fake image --size 800x600` |
+  | `self-update`, `manpage` | `update`, `man` |
+
+  `mock reload` and `mock recordings` are gone. The `ferrimock_cli::ops` functions are unchanged; the clap types moved to `ferrimock_cli::cli` and `commands`.
+- **The CLI prints results and nothing else.** `test` exits with `1` when no mock answers, `new` does not overwrite a file, and `format` fails on a file it cannot read. Scripts that read the text of a report should use `-f json`: its first line is now `PASS  3 proved  (9ms)`. Routes are printed as written, `/users/:id`, also in the `404` explanation.
+- **Mocks are looked for in `mocks/collections` and then `mocks`**, by every command.
+- **Templates and guards read `captures` and `query` decoded.** `/users/a%20b` gives `captures.id == "a b"`, as JavaScript handlers always had it, and `+` in a query is a space. Remove `| urldecode` where you added it. `rewrite_path` still gets them as they were sent.
+- **`serve: rest` finds keys that need encoding**, such as `/files/a%20b`.
+- **`rewrite_path` is rendered by `ferrimock proxy`.** It was sent as written, braces included. `proxy --watch` now watches, and `port` and `host` of `ferrimock.toml` are used. A recording is also finished when the proxy is stopped with `SIGTERM`.
+- **`delay:` waits once.** The standalone server waited twice for mocks with a fixed body, so `delay: 2s` took four seconds.
+- **`match.url` takes `~regex`**, like every other field. A URL that started with `~` used to match nothing.
+- **`query`, `headers` and `captures` always exist in templates.** `{{ query.page | default(value=1) }}` failed on a request without a query.
+- **Overriding an operation of a `serve:` mount is no longer a `V002`.** It is reported as `V003` `overridden-operation`, for information.
+- **TypeScript:** `import "ferrimock"` no longer brings syntax errors from the native module's types. `http` and `graphql` resolvers have their own types and take MSW's type parameters, so `http.get<{ id: string }>()` works.
+- **`response:mocked` is emitted for `node:http` requests** that were mocked. They were reported as `response:bypass`.
+- **`@ferrimock/playwright` handles WebSockets again.** Every connection threw.
+- **Rust: `engine` is smaller.** HAR files, recording and consolidation moved to the features `har` and `consolidator`, and `url` with them: about 100 crates instead of 145. Both are in the default features. With `default-features = false`, add the ones you use. The `patching` feature is gone, patches are always there.
+- **YAML is read by `serde-saphyr`**, as YAML 1.2. A key given twice is an error with its line, and quoted text does not fill a number: write `status: 200`, not `status: "200"`. `0755` and `1_000` stay text. In Rust, `ferrimock::yaml` replaces `serde_yaml_ng`, also in `FerrimockError::Yaml`.
+- **`proxy --record` keeps the first requests.** What arrived in the moment before the recording started was forwarded and not written. `proxy::start_recording_into` does the same in Rust.
+- **`ferrimock import` fails when there is nothing to import.** It succeeded without writing the file.
+- **Rust:** `CheckReport::from_parts` is replaced by `CheckReport::from_outcome(CheckOutcome { .. }, &config)`, the `proved_count` fields of the per-module outputs by `proofs: Vec<Proof>`, `CheckConfig` gained `deny_unchecked`, `MockCollectionConfig` gained `conformance`, `Counterexample` gained `script`, and `CheckCategory` gained `Conformance`.
+
 ## 0.11.0 to 0.12.0
 
 - **`chrono` replaced by `jiff`:** Public timestamp fields and helpers now use `jiff::Timestamp` / `jiff::Zoned` rather than `chrono::DateTime`.

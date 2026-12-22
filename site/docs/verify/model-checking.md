@@ -1,162 +1,204 @@
-# Timed EFSM Model Checking & Invariants
+# State Machines & Invariants
 
-`ferrimock-verify` compiles every declared `machines:` block — along with the routes that `when:`/`states:`/`fire:`/`on_conflict:` it, `after:` timers, declarative `guards:`, and top-level `invariants:` — into a **Timed Extended Finite State Machine (TEFSM)** model (`tefsm.rs`) and exhaustively explores it for unreachable states, deadlocks, timer anomalies, guard bugs, safety counterexamples, and liveness lassos.
-
-## State-Space Explosion Mitigation
-
-To keep verification sub-second even on multi-machine collections, `tefsm.rs` applies three classic model-checking reductions in pure Rust:
-
-- **Scalarset Canonical Symmetry Reduction:** Hashes canonicalized state vectors into `FxHashSet<u128>`.
-- **Static Partial-Order Reduction (POR):** Prunes redundant interleavings of independent transitions.
-- **Next-Event Clock-Jump Abstraction:** Jumps virtual time directly to the next enabled `after:` timer threshold instead of stepping millisecond-by-millisecond.
-
-## Automatic Checks (Zero `invariants:` Required)
-
-Even if you never write an `invariants:` block, `ferrimock check` automatically verifies every declared machine and its bound routes:
-
-| Code | Rule(s) | Severity | What It Proves / Finds |
-|---|---|---|---|
-| `V030` | `unreachable-state` | `warning` | A declared state cannot be reached from the initial state via any sequence of events or `after:` timers |
-| `V031` | `non-terminal-deadlock`, `unknown-terminal-state` | `error` | A reachable non-terminal state has zero enabled outgoing transitions, or an invariant declares an unknown `terminal:` state |
-| `V032` | `shadowed-timer`, `timer-cycle`, `timer-zeno-loop` | `warning` / `error` | A longer `after:` timer is shadowed by an earlier timer on the same state (`warning`); an autonomous timer-only cycle hits the runtime `CHAIN = 32` cap (`error`); or a `0ms` Zeno timer loop spins infinitely (`error`) |
-| `V033` | `missing-state-handler` | `warning` | A route using `when:` / `states:` omits one or more reachable states of that machine |
-| `V034` | `invariant-never`, `invariant-always`, `invariant-precedes`, `invariant-forbid-until`, `invariant-eventually`, `invariant-bounded-response`, `invariant-bounded-ok` | per invariant (`error`/`warning`) or `info` | A declarative `invariants:` property was violated (or held up to the finite depth/state budget as `bounded_ok`) |
-| `V035` | `unsatisfiable-guard` | `error` | A declarative Tera `guard:` expression can never evaluate to `true` |
-| `V036` | `tautological-guard` | `warning` | A declarative Tera `guard:` expression always evaluates to `true` (dead branch / logic typo) |
-| `U030` | `opaque-handler-machine-reachability`, `opaque-handler-machine-deadlock`, `trace-only-invariant`, `scoped-invariant-unchecked`, `ambiguous-invariant-machine`, `unchecked-invariant` | `info` | Machine reachability/deadlock impacted by opaque handlers, or invariant requires `--trace` / unambiguous machine binding |
-| `U034` | `unchecked-invariant`, `unknown-invariant-machine` | `info` | Invariant references an unknown machine or an uncompilable predicate |
-| `U035` | `opaque-guard` | `info` | Tera `guard:` expression uses constructs outside the decidable AST fragment |
-
-## Timed Semantics, Guard Synthesis & Counterexamples
-
-### Timer-Reset Semantics in Weak Fairness & Bounded `within:` Response
-
-At runtime (`ferrimock/src/core/machine.rs`), **every event transition resets the state's timer clock (`since = now_millis()`)**. `tefsm.rs` models this exact semantics:
-
-- **Unbounded Liveness (`eventually:`):** Iterative **Tarjan Strongly Connected Components (SCC)** search enforces weak fairness of urgent `after:` timers while recognizing that clock-resetting event cycles (such as `A --retry--> A` or `A --e1--> B --e2--> A`) can reset the timer forever and prevent a timer-only escape from ever firing.
-- **Bounded Response (`eventually:` with `within:`):** Computes worst-case elapsed time across both timer chains and clock-resetting event cycles; if a clock-resetting cycle adds positive delay per iteration, repeating it pushes elapsed time past any finite `within:` bound and emits a concrete counterexample with `advanceClockMs`.
-
-### Float & Multi-Variable Chain Guard Witness Synthesis
-
-For declarative Tera guards (such as `body_json.amount > 0` or `body_json.discount < body_json.subtotal and body_json.subtotal < body_json.limit`), `tefsm.rs` parses the guard AST, extracts integer and floating-point (`OrderedFloat`) boundary thresholds, propagates thresholds across coupled variables to solve multi-variable chains (`a < b < c < d`), and synthesizes concrete JSON bodies, headers, and query parameters for every step in a counterexample trace.
-
-### Minimal BFS Safety Traces & Tarjan SCC Lassos
-
-- **Safety invariants (`never`, `always`, `precedes`, `forbid_until`):** Breadth-first search guarantees the **shortest possible** counterexample trace.
-- **Liveness invariants (`eventually:`):** Iterative Tarjan SCC detection outputs a stem + repeating cycle (`counterexample.loopStart`) and an inline `timeline_ascii` diagram rendered directly by `render_text()` and exportable via `--export-repro curl|vitest|rust|har`.
-
-## Complete `invariants:` YAML Reference
-
-Declare invariants at the top level of your mock collection file under `invariants:`:
+A `machines:` block describes a workflow. `invariants:` are rules it must never break. `ferrimock check` follows every path through the machine, including its timers and guards, and either proves each rule or shows a path that breaks it:
 
 ```yaml
 machines:
   order:
-    initial: draft
     states:
-      draft:
-        on: { pay: paid, cancel: cancelled }
-      paid:
-        on: { ship: shipped, cancel: cancelled }
-        after: { 60s: expired }
-      shipped: {}
-      cancelled: {}
-      expired: {}
+      - { name: draft, on: { pay: paid } }
+      - { name: paid, on: { ship: shipped, refund: refunded } }
+      - { name: shipped }
+      - { name: refunded }
 
 invariants:
-  # 1. Safety: forbidden state or Past-LTL `A after B` ordering
+  - id: pay-before-ship
+    machine: order
+    precedes: { before: paid, target: shipped }
+```
+
+This is about the design. Whether your API follows it is a question for [`check conform`](/verify/conformance).
+
+## What a Verdict Means
+
+The checker follows **one instance of one machine**, for one property at a time. Its model contains every transition the engine might take: a transition whose guard it cannot decide is kept, not dropped.
+
+| Verdict | Meaning |
+|---|---|
+| `proved` | The search closed: a finite set of states contains the start, is closed under every transition of the model, and has no step that breaks the property. The set is checked again, step by step, before the proof is issued. |
+| `violated` | The engine did it. The trace was replayed on a private copy of your mocks and machines, on a clock the replay moves, and the property broke there. |
+| `bounded_ok` | Nothing broke within `max_depth` steps or `max_states` states, and there was more to explore. |
+| `unchecked` | Neither of the above, with the reason. |
+
+A proof is about the machine as declared and the mocks that are loaded. It carries its assumption in the report: instances are moved only by those mocks, not by the admin API, a forced state or a reset. World records that use a machine as their lifecycle are not covered either.
+
+These are reported as `unchecked` rather than guessed at:
+
+- **Handlers.** A JavaScript or Rust handler, or a handler-driven SSE or WebSocket mock, can put any instance in any state. While one is loaded, no invariant is proved; violations that need no handler are still found.
+- **Events computed at request time**, such as `machine_fire(machine="order", event=body_json.event)`. Every event of that machine is then assumed possible, so proofs still hold for all of them, and a violation that needs such an event is not confirmed.
+- **Guards that cannot be decided**, see below.
+- **Violations the engine does not reproduce**, for example because another mock answers the request, or because two mocks address different instances.
+
+## Automatic Checks
+
+These run without any `invariants:`:
+
+| Code | Rule(s) | Severity | What It Finds |
+|---|---|---|---|
+| `V030` | `unreachable-state`, `undeclared-target` | `error` | No sequence of events and timers leads to a declared state, or a transition names a state that does not exist |
+| `V031` | `non-terminal-deadlock` | `error` | Nothing leaves a reachable state that is not terminal. Without a `terminal:` invariant, a state that declares no transition counts as terminal |
+| `V032` | `shadowed-timer` | `warning` | An `after:` timer another timer of the same state always beats, including one of equal length declared earlier |
+| `V032` | `timer-cycle`, `timer-zeno-loop` | `error` | Timers that lead back to where they started; one read follows at most 32 of them |
+| `V033` | `missing-state-handler` | `error` | A mock with `states:` answers 501 in a reachable state |
+| `V034` | `invariant-*` | the invariant's own | An invariant was violated (`info` for `invariant-bounded-ok`) |
+| `V034` | `invalid-invariant` | `error` | An invariant that checks nothing as written: an unknown state, event, field or machine, a predicate or duration that cannot be read, no property at all |
+| `V035` | `unsatisfiable-guard` | `error` | No request can open a guard |
+| `V036` | `tautological-guard` | `info` | A guard that holds for every request whose body has the objects it reads from |
+| `U030` | `opaque-handler-*`, `reachability-unconfirmed`, `deadlock-unconfirmed`, `state-handler-unconfirmed`, `missing-state-handler`, `trace-only-invariant`, `scoped-invariant-unchecked`, `ambiguous-invariant-machine` | `info` | Something above that was not decided |
+| `U034` | `undecided-invariant`, `client-dependent-liveness`, `vacuous-invariant`, `ambiguous-name` | `warning` | An invariant that was not decided, or that nothing on the machine ever puts to the test |
+| `U035` | `opaque-guard` | `info` | A guard that was not decided |
+
+## Time
+
+Time is exact and in milliseconds. An event restarts the timer of the state it leads to, so an instance can stay in a state for up to one millisecond less than its earliest timer and then move on with a fresh one. Deadlines (`within:`) are checked against the longest such waits and cool-downs (`forbid_until:`) against the shortest. A `0ms` timer leaves before any event can arrive.
+
+- **`eventually:` with `within:`** also has to hold for a client that does nothing. A state without a timer therefore breaks it.
+- **`eventually:` without `within:`** is violated by a loop that never reaches the target, or by a dead end. It is proved only when timers alone get there. If it depends on the client sending another event, it is reported as `client-dependent-liveness`.
+
+Counterexamples are shortest traces for the safety properties, and a stem plus a repeating loop (`counterexample.loopStart`) for liveness. `selfVerified` is `true` when every step was an HTTP request one of your mocks answered; it is `false` when no mock drives the machine and the trace was replayed on the machine directly.
+
+## Guards and Predicates
+
+Guards, and the predicates in invariants, are read as a subset of Tera: comparisons, `in` with a literal list, `is defined`, `is undefined`, `and`, `or`, `not`. They follow the engine's rules, for example that a query parameter is a string and comparing it with a number refuses the event.
+
+A guard is decided by trying one value from every class its literals distinguish, with enough different values for the fields it compares with each other. It counts as unsatisfiable only when that covers every case. Arithmetic, filters, function calls, orderings across three or more body fields, and guards that outgrow the search budget are `opaque-guard`, and so is a guard a callback decides.
+
+## `invariants:` Reference
+
+A predicate is the name of a state, the name of an event, or an expression over `state` and the request that moved the machine (`body_json`, `body`, `headers`, `query`, `captures`, `method`, `path`, `uri`, `vars`, `key`). An expression that reads the request is evaluated on every request that moves the machine, and has no value when a timer does. An event comes before the state it leads to.
+
+```yaml
+machines:
+  order:
+    states:
+      - name: draft
+        on: { pay: paid, cancel: cancelled }
+      - name: paid
+        on: { ship: shipped, cancel: cancelled }
+        after: { 60s: expired }
+      - name: shipped
+      - name: cancelled
+      - name: expired
+
+invariants:
+  # 1. A forbidden state, or a forbidden order: `A after B`
   - id: no-cancel-after-ship
     description: "Orders cannot be cancelled after shipping"
     severity: error          # error (default) | warning
     machine: order
     never: "state == 'cancelled' after state == 'shipped'"
 
-  # 2. Always: Tera-style boolean invariant that must hold in every reachable state
-  - id: valid-status
+  # 2. Something that holds in every reachable state
+  - id: known-status
     machine: order
-    always: "state != 'corrupt'"
+    always: "state in ['draft', 'paid', 'shipped', 'cancelled', 'expired']"
 
-  # 3. Precedence: `before` must occur before `target` (optional `within` window)
+  # 3. `before` has to happen before `target` (optionally at most `within` earlier)
   - id: pay-before-ship
     machine: order
     precedes:
       before: pay
       target: ship
 
-  # 4. Liveness: once `trigger` holds, `target` must eventually occur (optional `within` bound)
-  - id: paid-eventually-resolves
+  # 4. Once `trigger` holds, `target` follows (optionally at most `within` later)
+  - id: paid-resolves-in-a-minute
     machine: order
     eventually:
-      trigger: "state == 'paid'"
+      trigger: paid
       target: "state == 'shipped' or state == 'expired' or state == 'cancelled'"
-      within: "60s"
+      within: 60s
 
-  # 5. Terminal states for deadlock-freedom checks (V031)
+  # 5. The states an order may end in (V031)
   - id: order-terminals
     machine: order
     terminal: [shipped, cancelled, expired]
+```
 
-  # 6. Temporal cool-down: forbid `event` until `elapsed` passes after `after`
+A cool-down needs both `after:` and `forbid_until:`:
+
+```yaml
+machines:
+  job:
+    states:
+      - name: running
+        on: { fail: backing_off }
+      - name: backing_off
+        after: { 5s: failed }
+      - name: failed
+        on: { retry: running }
+
+invariants:
   - id: retry-cooldown
-    machine: order
-    on: "POST /api/orders/:id/retry"
-    scope: order_id          # default, single key, or composite ["origin", "path"]
+    machine: job
     after: fail
     forbid_until:
-      elapsed: "5s"
+      elapsed: 5s
       event: retry
 ```
 
-### All `InvariantConfig` Fields
-
 | Field | Type | Description |
 |---|---|---|
-| `id` | `string` (required) | Unique identifier reported in diagnostics, SARIF `ruleId`, and JUnit XML |
+| `id` | `string` (required) | Identifier used in diagnostics, SARIF `ruleId`, and JUnit XML |
 | `description` | `string?` | Human-readable explanation |
-| `severity` | `error` \| `warning` | Violation severity (defaults to `error`) |
-| `machine` | `string?` | Target machine name |
-| `on` | `string?` | Optional route filter (e.g. `"POST /api/orders/:id/retry"`) |
-| `mcp` | `bool` | Restricts trace invariant evaluation to MCP traffic (defaults to `false`) |
-| `scope` | `string` \| `string[]` | Parametric tracking scope key (e.g. `"session"` or `["origin", "path"]`) |
-| `never` | `string?` | Forbidden state predicate or Past-LTL `"A after B"` ordering predicate |
-| `always` | `string?` | Boolean invariant that must hold in every reachable state |
-| `precedes` | `{ before, target, within? }` | Ordering constraint with optional Metric Temporal Logic `within` window |
-| `eventually` | `{ trigger, target, within? }` | Liveness constraint (verified via Tarjan SCC / bounded worst-case response) |
-| `terminal` | `string[]` | Declared valid terminal states (non-terminal sinks trigger `V031`) |
-| `after` + `forbid_until` | `after: string`, `forbid_until: { elapsed, event }` | Temporal cool-down constraint forbidding `event` until `elapsed` passes after `after` |
+| `severity` | `error` \| `warning` | Severity of a violation (defaults to `error`) |
+| `machine` | `string?` | Target machine; may be left out when only one is declared |
+| `never` | `string?` | Forbidden predicate, or `"A after B"` |
+| `always` | `string?` | Predicate that never fails |
+| `precedes` | `{ before, target, within? }` | Ordering constraint |
+| `eventually` | `{ trigger, target, within? }` | Response constraint |
+| `terminal` | `string[]` | States an instance may end in |
+| `after` + `forbid_until` | `after: string`, `forbid_until: { elapsed, event }` | Forbids `event` until `elapsed` has passed since `after` |
+| `on` | `string?` | Route the invariant is about (e.g. `"POST /api/orders/:id/retry"`); checked by `check trace` only |
+| `mcp` | `bool` | About MCP traffic; checked by `check trace` only |
+| `scope` | `string` \| `string[]` | Tracks the invariant per key; checked by `check trace` only |
 
-## Exporting to Quint (`--export-quint`)
+Durations here are whole numbers with `us`, `ms`, `s`, `m`, `h` or `d`. A machine's own `after:` only takes `us`, `ms` and `s`.
 
-Need unbounded symbolic proofs in Apalache or randomized simulation in Quint? Export your declared `machines:` and `invariants:` as a valid **Quint (`.qnt`) module** with PascalCase Algebraic Data Type (ADT) state sum types, explicit clocks, and Past-LTL history monitors:
+## Exporting to Quint
+
+The same transition system can be printed as a [Quint](https://quint-lang.org) module, to simulate it or to check it with Apalache:
 
 ```bash
-# Write directly to a .qnt file
-ferrimock check mocks/orders.yaml --export-quint orders.qnt
+# Write to a .qnt file
+ferrimock export mocks/orders.yaml -o orders.qnt
 
-# Or emit to stdout
-ferrimock check mocks/orders.yaml --export-quint
+# Or to stdout
+ferrimock export mocks/orders.yaml -o orders.qnt
 ```
 
-Example generated Quint module:
+There is one action per transition and one set of monitor variables per invariant. `never`, `always`, `precedes`, `forbid_until` and bounded `eventually` become `val inv_...`, and unbounded `eventually` becomes `temporal prop_...`, which needs a fairness assumption of your choosing. What a request makes of a predicate over its fields is a nondeterministic choice among the combinations the guard allows. An invariant that cannot be exported is left out with a comment saying why.
 
-```ts title="order.qnt"
-// Auto-generated by ferrimock-verify TEFSM model checker
+```text title="order.qnt"
 module FerrimockMachines {
   type OrderState = Draft | Paid | Shipped | Cancelled | Expired
 
   var order_state: OrderState
-  var order_clock_ms: int
-  var order_seen_shipped: bool
+  var order_no_cancel_after_ship_open: bool
+  var order_no_cancel_after_ship_ok: bool
 
   action init = all {
     order_state' = Draft,
-    order_clock_ms' = 0,
-    order_seen_shipped' = false,
+    order_no_cancel_after_ship_open' = false,
+    order_no_cancel_after_ship_ok' = true,
   }
 
-  // Per-edge and per-timer transition actions + `action step = any { ... }`
-  // Compiled `val inv_no_cancel_after_ship = ...` temporal invariants
+  // One action per transition, then `action step = any { ... }`
+
+  // never `state == 'cancelled' after state == 'shipped'`
+  val inv_no_cancel_after_ship = order_no_cancel_after_ship_ok
 }
 ```
 
-In Node/Bun, pass `exportQuint: true` to `server.check()` or `services.check()` to retrieve the generated Quint specification on `report.quint`.
+When two machines share a state name, their constructors carry the machine's name (`OrderPending`, `RefundPending`).
+
+In Node/Bun, pass `exportQuint: true` to `server.check()` or `services.check()` to get the module on `report.quint`.

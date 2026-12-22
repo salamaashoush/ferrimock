@@ -7,7 +7,8 @@
         "items": [
           { "text": "Quickstart", "link": "/guide/quickstart" },
           { "text": "Installation", "link": "/guide/installation" },
-          { "text": "The 3-Verb Grammar", "link": "/guide/yaml-grammar" },
+          { "text": "Writing Mocks", "link": "/guide/writing-mocks" },
+          { "text": "YAML Grammar", "link": "/guide/yaml-grammar" },
           { "text": "From MSW & WireMock", "link": "/guide/from-msw" }
         ]
       },
@@ -15,15 +16,15 @@
         "text": "Core Concepts",
         "items": [
           {
-            "text": "Spec-Driven serve: & World",
+            "text": "Serve & World",
             "link": "/concepts/serve-and-world"
           },
           {
-            "text": "Timed State Machines",
+            "text": "State Machines",
             "link": "/concepts/state-machines"
           },
           {
-            "text": "Deterministic Chaos & times:",
+            "text": "Chaos & times:",
             "link": "/concepts/chaos-and-times"
           },
           {
@@ -33,6 +34,14 @@
           {
             "text": "Templates & Fake Data",
             "link": "/concepts/templates-and-fake-data"
+          },
+          {
+            "text": "Fake Data Generators",
+            "link": "/concepts/generators"
+          },
+          {
+            "text": "HTTP Control API",
+            "link": "/concepts/http-api"
           }
         ]
       }
@@ -42,9 +51,9 @@
   {
     "text": "Protocols",
     "items": [
-      { "text": "HTTP & Wait-Free Routing", "link": "/protocols/http" },
-      { "text": "GraphQL AST, Batch & APQ", "link": "/protocols/graphql" },
-      { "text": "MCP 2025-11-25 & Introspect", "link": "/protocols/mcp" },
+      { "text": "HTTP, SSE & WebSockets", "link": "/protocols/http" },
+      { "text": "GraphQL", "link": "/protocols/graphql" },
+      { "text": "MCP", "link": "/protocols/mcp" },
       { "text": "AI / LLM Streaming", "link": "/protocols/ai-llm" }
     ],
     "activeMatch": "/protocols/"
@@ -52,17 +61,13 @@
   {
     "text": "Verification",
     "items": [
-      { "text": "Overview (ferrimock check)", "link": "/verify/overview" },
-      {
-        "text": "SFA Routing Lattice & UNSAT",
-        "link": "/verify/static-proofs"
-      },
-      { "text": "TEFSM Model Checking", "link": "/verify/model-checking" },
-      {
-        "text": "Trace RV & Linearizability",
-        "link": "/verify/trace-and-live"
-      },
-      { "text": "MCP-01..09 & AI Oracles", "link": "/verify/mcp-ai-oracles" }
+      { "text": "Overview", "link": "/verify/overview" },
+      { "text": "Routing, Contracts & World", "link": "/verify/static-proofs" },
+      { "text": "State Machines & Invariants", "link": "/verify/model-checking" },
+      { "text": "Checking an Implementation", "link": "/verify/conformance" },
+      { "text": "Recordings & Live Servers", "link": "/verify/trace-and-live" },
+      { "text": "MCP & AI Servers", "link": "/verify/mcp-ai-oracles" },
+      { "text": "Codes", "link": "/verify/codes" }
     ],
     "activeMatch": "/verify/"
   },

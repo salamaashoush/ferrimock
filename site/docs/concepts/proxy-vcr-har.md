@@ -8,19 +8,19 @@ Run `ferrimock proxy` in front of a local dev server, staging API, or as a syste
 
 ```bash
 # Reverse proxy in front of Vite + backend API (longest prefix wins; mocks answered first)
-ferrimock proxy -r /api=http://localhost:8080 -r /=http://localhost:5173 --mocks ./mocks --watch
+ferrimock proxy -r /api=http://localhost:8080 -r /=http://localhost:5173 -m ./mocks --watch
 
 # Forward HTTP/HTTPS proxy with selective CONNECT MITM (only decrypts hosts matching loaded mocks!)
-ferrimock proxy --forward --mitm selective --ca-dir ~/.ferrimock-ca --mocks ./mocks --port 3010
+ferrimock proxy --forward --mitm selective --ca-dir ~/.ferrimock-ca -m ./mocks --port 3010
 
 # Print the generated Root CA PEM certificate to trust in curl / NODE_EXTRA_CA_CERTS / browsers
-ferrimock proxy --ca-dir ~/.ferrimock-ca --ca-cert > ferrimock-ca.pem
+ferrimock proxy --ca-dir ~/.ferrimock-ca --print-ca > ferrimock-ca.pem
 ```
 
 ### Key Properties
 
 - **Zero-buffering streaming:** Forwarding never buffers full request/response bodies unless a mock matches on request bodies or applies a `patch:`. Large uploads, bundles, SSE streams, and WebSockets pass frame-by-frame.
-- **Selective `CONNECT` MITM (`--mitm selective | all | off`):** In `selective` mode (default), `ferrimock` consults `MockRegistry::should_intercept_host` and only performs TLS termination for hosts that loaded mocks can match — everything else is blind-tunneled untouched. Use `--bypass-host <HOST>` (repeatable) to pin hosts to blind-tunnel always.
+- **Selective `CONNECT` MITM (`--mitm selective | all | off`):** In `selective` mode (default), `ferrimock` consults `MockRegistry::should_intercept_host` and only performs TLS termination for hosts that loaded mocks can match — everything else is blind-tunneled untouched. Use `--bypass <HOST>` (repeatable) to pin hosts to blind-tunnel always.
 - **Live SSE Recording (`SseTeeBody`):** When recording `text/event-stream` upstream responses, `SseTeeBody` tees SSE frames incrementally as they flow downstream without blocking the client, preserving event boundaries, `id:`, `event:`, and inter-event timings.
 
 ## VCR Cassette Modes (`--vcr` & `--cassette`)
@@ -51,7 +51,7 @@ ferrimock proxy --forward --mitm all --vcr replay-strict --cassette ./cassettes/
 
 ### Full `HarLoadOptions` Reference
 
-Pass options via `HarLoadOptions` in Rust (`snake_case`), JS/TS (`camelCase` in `server.loadMocks` / `server.loadMockFile`), or CLI flags on `ferrimock mock convert`:
+Pass options via `HarLoadOptions` in Rust (`snake_case`), JS/TS (`camelCase` in `server.loadMocks` / `server.loadMockFile`), or CLI flags on `ferrimock import`:
 
 | JS/TS Option (Aliases) | Rust Field | Default | Purpose |
 |---|---|---|---|
@@ -84,7 +84,7 @@ await server.loadMockFile("./recordings/checkout.har.zip", {
 
 ## Linear `O(N)` Consolidation & Declarative `ConsolidationProfile`
 
-Large HAR recordings often contain hundreds of repetitive requests to `/api/users/1`, `/api/users/2`, `/api/users/3`. `ferrimock mock consolidate` collapses them into concise parameterized mocks with Tera templates and semantic fake generators in **linear `O(N)` time**:
+Large HAR recordings often contain hundreds of repetitive requests to `/api/users/1`, `/api/users/2`, `/api/users/3`. `ferrimock consolidate` collapses them into concise parameterized mocks with Tera templates and semantic fake generators in **linear `O(N)` time**:
 
 | Input Size | Measured Consolidation Time | Throughput |
 |---:|---:|---:|
@@ -123,8 +123,7 @@ redactReplacement: "[REDACTED]"   # default: "[REDACTED]"
 Run consolidation with `--profile` and verify behavioural fidelity against the original recording:
 
 ```bash
-ferrimock mock consolidate recordings/session.har mocks/api.yaml \
-  --format yaml \
+ferrimock consolidate recordings/session.har -o mocks/api.yaml \
   --profile consolidate-profile.yaml \
   --verify recordings/session.har \
   --fail-under 0.95
@@ -132,14 +131,14 @@ ferrimock mock consolidate recordings/session.har mocks/api.yaml \
 
 Pass the same profile object or file path in Node/Bun via `services.consolidate({ input, format: "yaml", profile })`, or implement the `ConsolidationProfile` trait (and stack profiles with `CompositeProfile`) when embedding in Rust.
 
-## High-Fidelity HAR Export (`ferrimock mock export`)
+## High-Fidelity HAR Export (`ferrimock export`)
 
 Export any mock collection or `RecordedInteraction` slice back to standard HAR 1.2:
 - Reconstructs full URLs from `HostMatcher` + path + exact `QueryMatcher` parameters (falling back to configurable `base_url`, default `https://example.com`).
 - Preserves exact request headers, real `mimeType` detection (from `Content-Type` or byte-level sniffing), base64 encoding for binary payloads, and optional Tera template rendering (`ExportHarOptions { base_url, render_templates, include_disabled }`).
 
 ```bash
-ferrimock mock export --dir ./mocks -o snapshot.har
+ferrimock export ./mocks -o snapshot.har
 ```
 
 ## Semantic API & HAR Diff (`ferrimock diff`)
@@ -154,4 +153,4 @@ ferrimock diff baseline.har candidate.har \
   --fail-on-breaking
 ```
 
-Add `--json` for structured machine-readable CI output.
+Add `-f json` for machine-readable output.

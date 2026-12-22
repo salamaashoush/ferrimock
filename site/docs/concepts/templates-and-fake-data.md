@@ -28,14 +28,18 @@ On first use, every `response.template` is analyzed and cached per thread by tem
       }
 ```
 
+:::tip
+The quotes around `{{ captures.id }}` are fast and fragile: an id with a `"` in it breaks the JSON, which `ferrimock check` reports as `V012`. Where that can happen, write `{{ captures.id | json_encode }}` without quotes, or restrict the route: `~^/api/users/(?P<id>[0-9]+)$`.
+:::
+
 ## Template Variables, Built-ins & Filters
 
 ### Request & Context Variables
 
 | Variable | Available In | Description |
 |---|---|---|
-| `captures` | All templates | Named path captures (`:id`, `{id}`, regex named groups) |
-| `query` | All templates | Decoded query parameters (`{{ query.page }}`) |
+| `captures` | All templates | Named path captures (`:id`, `{id}`, regex named groups), decoded |
+| `query` | All templates | Query parameters (`{{ query.page }}`), decoded, with `+` as a space |
 | `headers` | All templates | Lowercased request headers (`{{ headers["x-tenant"] }}`) |
 | `method`, `path`, `uri` | All templates | HTTP method, request path, and full request URI |
 | `body`, `body_json` | Tier 3 Tera & guards | Raw UTF-8 request body string and parsed JSON tree |
@@ -58,7 +62,7 @@ On first use, every `response.template` is analyzed and cached per thread by tem
 
 All scalar, text, network, finance, auth, place, and media generators share a single reproducible seed:
 
-- **CLI:** `ferrimock --seed 42 mock serve ./mocks` (or `FERRIMOCK_SEED=42`)
+- **CLI:** `ferrimock --seed 42 serve ./mocks` (or `FERRIMOCK_SEED=42`)
 - **Node/Bun:** `fake.setSeed(42)` and `fake.resetSeedStreams()` in `beforeEach`
 - **Per-mock isolation:** Each mock template receives its own deterministic RNG stream keyed by mock `id`, so interleaving requests across different endpoints never perturbs another mock's generated values.
 
@@ -78,7 +82,7 @@ Run `ferrimock fake list` (or `services.listGenerators()` in JS) to browse every
 
 ## Procedural Images & Multi-Page PDFs (`fake-media`)
 
-Enabled by default via the `fake-media` Cargo feature (omit with `--no-default-features --features engine` for a lean 176-crate embedder). Generates realistic PNG/JPEG images and multi-page PDF documents completely in-process with zero disk fixtures and zero network access.
+Enabled by default via the `fake-media` Cargo feature (omit with `--no-default-features --features engine` for a lean build). Generates realistic PNG/JPEG images and multi-page PDF documents completely in-process with zero disk fixtures and zero network access.
 
 ### All 21 Procedural Image Kinds
 
@@ -99,7 +103,7 @@ Enabled by default via the `fake-media` Cargo feature (omit with `--no-default-f
 | `chart` | `fake_image_chart(width, height, kind, points, color)` | Bar, line, or area chart (`--kind`, `--points`) |
 | `qr` | `fake_image_qr(size, modules)` | QR-shaped module matrix with finder patterns |
 | `barcode` | `fake_image_barcode(width, height, digits)` | Code 128-shaped bars and digits |
-| `identicon` | `fake_image_identicon(seed, size, cells)` | Symmetric block avatar derived from `--id-seed` |
+| `identicon` | `fake_image_identicon(seed, size, cells)` | Symmetric block avatar derived from `--for` |
 | `screenshot` | `fake_image_screenshot(width, height, dark)` | App window chrome, sidebar, and dashboard cards (`--dark`) |
 | `heatmap` | `fake_image_heatmap(width, height, columns, rows)` | Cell grid over a blue-to-red ramp (`--cells`, `--rows`) |
 | `waveform` | `fake_image_waveform(width, height, color)` | Mirrored audio waveform envelope |
@@ -118,9 +122,9 @@ Text is measured against page dimensions with Adobe base-14 font metrics, flowin
 
 | Category | CLI Flags | JS / Rust Fields | Description |
 |---|---|---|---|
-| **Preset & Length** | `--preset`, `-p`/`--pages`, `--repeat`, `--title`, `-t`/`--text` | `preset`, `pages`, `repeat`, `title`, `text` | Choose preset, minimum page count, repeat body to fill pages, custom heading/text |
-| **Page Layout** | `--page-size`, `--orientation`, `--font`, `--accent`, `--margin` | `pageSize` (`a4`\|`a3`\|`a5`\|`letter`\|`legal`\|`tabloid`), `orientation` (`portrait`\|`landscape`), `font` (`helvetica`\|`times`\|`courier`), `accent` (hex), `margin` (pt) | Full paper geometry and typography control |
-| **Rich Content Blocks** | `--paragraphs`, `--table ROWSxCOLS`, `--chart KIND:POINTS`, `--image WxH`, `--list ITEMS`, `--kv PAIRS`, `--callouts`, `--columns COLSxPARAS` | `paragraphs`, `tables`, `charts`, `images`, `lists`, `keyValues`, `callouts`, `columns` | Mix prose, repeating-header tables, vector charts (`bar`/`line`/`area`), embedded images, bulleted lists, key-value blocks, tinted callouts, and multi-column layouts |
+| **Preset & Length** | `[KIND]`, `--pages`, `--repeat`, `--title`, `--text` | `preset`, `pages`, `repeat`, `title`, `text` | Choose preset, minimum page count, repeat body to fill pages, custom heading/text |
+| **Page Layout** | `--paper`, `--orientation`, `--font`, `--accent`, `--margin` | `pageSize` (`a4`\|`a3`\|`a5`\|`letter`\|`legal`\|`tabloid`), `orientation` (`portrait`\|`landscape`), `font` (`helvetica`\|`times`\|`courier`), `accent` (hex), `margin` (pt) | Full paper geometry and typography control |
+| **Rich Content Blocks** | `--paragraphs`, `--table ROWSxCOLS`, `--chart KIND:POINTS`, `--image WxH`, `--list ITEMS`, `--fields N`, `--callouts`, `--columns COLSxPARAS` | `paragraphs`, `tables`, `charts`, `images`, `lists`, `keyValues`, `callouts`, `columns` | Mix prose, repeating-header tables, vector charts (`bar`/`line`/`area`), embedded images, bulleted lists, key-value blocks, tinted callouts, and multi-column layouts |
 | **Chrome & Metadata** | `--watermark`, `--header`, `--footer`, `--no-page-numbers`, `--author`, `--subject`, `--keywords`, `-n`/`--count` | `watermark`, `header`, `footer`, `noPageNumbers`, `author`, `subject`, `keywords`, `count` | Diagonal page watermarks, running headers/footers, PDF Info dictionary, and batch synthesis |
 
 ### Usage Across CLI, Templates, JS & Rust
@@ -128,9 +132,9 @@ Text is measured against page dimensions with Adobe base-14 font metrics, flowin
 **CLI:**
 
 ```bash
-ferrimock --seed 42 fake pdf --preset invoice --pages 2 --table 6x3 --chart bar:8 --watermark COPY -o invoice.pdf
-ferrimock fake image screenshot --dark -W 1440 -H 900 -F jpeg -q 90 -o app.jpg
-ferrimock fake image identicon --id-seed ada -s 256 -o avatar.png
+ferrimock --seed 42 fake pdf invoice --pages 2 --table 6x3 --chart bar:8 --watermark COPY -o invoice.pdf
+ferrimock fake image screenshot --size 1440x900 --dark --quality 90 -o app.jpg
+ferrimock fake image identicon --size 256 --for ada -o avatar.png
 ```
 
 **Tera Templates (`response.template`):**

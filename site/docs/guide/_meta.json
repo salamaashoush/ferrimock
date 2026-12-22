@@ -11,6 +11,11 @@
   },
   {
     "type": "file",
+    "name": "writing-mocks",
+    "label": "Writing Mocks"
+  },
+  {
+    "type": "file",
     "name": "yaml-grammar",
     "label": "YAML Grammar"
   },

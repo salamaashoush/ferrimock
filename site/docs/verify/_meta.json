@@ -7,21 +7,31 @@
   {
     "type": "file",
     "name": "static-proofs",
-    "label": "Static Lattice & Contract Proofs"
+    "label": "Routing, Contracts & World"
   },
   {
     "type": "file",
     "name": "model-checking",
-    "label": "Timed EFSM & Invariants"
+    "label": "State Machines & Invariants"
+  },
+  {
+    "type": "file",
+    "name": "conformance",
+    "label": "Checking an Implementation"
   },
   {
     "type": "file",
     "name": "trace-and-live",
-    "label": "HAR Traces, Live Diff & Linearizability"
+    "label": "Recordings & Live Servers"
   },
   {
     "type": "file",
     "name": "mcp-ai-oracles",
-    "label": "MCP & AI Stream Oracles"
+    "label": "MCP & AI Servers"
+  },
+  {
+    "type": "file",
+    "name": "codes",
+    "label": "Codes"
   }
 ]
