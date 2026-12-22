@@ -25,6 +25,10 @@ interceptor.useHandlers([
 ]);
 interceptor.apply();
 
+const outcomes = [];
+interceptor.events.on("response:mocked", () => outcomes.push("mocked"));
+interceptor.events.on("response:bypass", () => outcomes.push("bypass"));
+
 let failures = 0;
 const assert = (cond, msg) => {
   if (!cond) { console.error("FAIL:", msg); failures++; }
@@ -35,6 +39,7 @@ try {
   const get = await nodeRequest("http://example.test/api/http");
   assert(get.status === 200, `GET status 200 (got ${get.status})`);
   assert(JSON.parse(get.body).via === "node-http", "GET body mocked");
+  assert(outcomes.join() === "mocked", `reported as mocked (got ${outcomes.join()})`);
 
   const post = await nodeRequest(
     "http://example.test/echo",

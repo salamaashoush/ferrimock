@@ -25,6 +25,8 @@ export const {
   checkMcpServer,
   checkAiEndpoint,
   checkAgainstLive,
+  checkConformance,
+  learnMachine,
   parseConfigFile,
   parseConfigString,
   discoverConfigFile,

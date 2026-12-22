@@ -15,6 +15,7 @@ export type CheckCategory =
   | "trace"
   | "differential"
   | "linearizability"
+  | "conformance"
   | "all";
 
 export type AiStreamProtocol =
@@ -57,6 +58,8 @@ export interface Counterexample {
   loopStart?: number;
   selfVerified: boolean;
   timelineAscii?: string;
+  /** Bash that replays the finding on an instance of its own. */
+  script?: string;
 }
 
 export interface CheckFinding {
@@ -90,6 +93,8 @@ export interface CheckOptions {
   accept?: string[];
   /** When `true`, warnings do not cause `ok` to be `false`. */
   lenient?: boolean;
+  /** When `true`, any obligation that could not be decided makes `ok` `false`. */
+  denyUnchecked?: boolean;
   /** OpenAPI 3.0/3.1 specifications (inline YAML/JSON strings or file paths). */
   openapi?: string[];
   /** MCP manifests (inline YAML/JSON strings or file paths). */
@@ -126,7 +131,7 @@ export interface CheckMcpOptions {
   stdio?: string;
   /** Optional expected MCP manifest (file path or inline JSON/YAML string). */
   manifest?: string;
-  /** Skip invoking tools marked `destructiveHint: true` (default: `true`). */
+  /** Only invoke tools that declare `readOnlyHint: true` or `destructiveHint: false` (default: `true`). */
   safe?: boolean;
   /** Promote optional/advisory MCP checks to strict errors. */
   strict?: boolean;
@@ -140,6 +145,8 @@ export interface CheckMcpOptions {
   accept?: string[];
   /** When `true`, warnings do not fail `report.ok`. */
   lenient?: boolean;
+  /** When `true`, any obligation that could not be decided fails `report.ok`. */
+  denyUnchecked?: boolean;
   /** Include a human-readable text summary on `report.text`. */
   includeText?: boolean;
   /** Include a valid SARIF 2.1.0 document on `report.sarif`. */
@@ -171,6 +178,8 @@ export interface CheckAiOptions {
   accept?: string[];
   /** When `true`, warnings do not fail `report.ok`. */
   lenient?: boolean;
+  /** When `true`, any obligation that could not be decided fails `report.ok`. */
+  denyUnchecked?: boolean;
   /** Include a human-readable text summary on `report.text`. */
   includeText?: boolean;
   /** Include a valid SARIF 2.1.0 document on `report.sarif`. */
@@ -218,6 +227,8 @@ export interface CheckAgainstOptions {
   accept?: string[];
   /** When `true`, warnings do not fail `report.ok`. */
   lenient?: boolean;
+  /** When `true`, any obligation that could not be decided fails `report.ok`. */
+  denyUnchecked?: boolean;
   /** Include a human-readable text summary on `report.text`. */
   includeText?: boolean;
   /** Include a valid SARIF 2.1.0 document on `report.sarif`. */
@@ -230,9 +241,91 @@ export interface CheckAgainstOptions {
   baseUrl?: string;
 }
 
+interface LiveMachineOptions {
+  /** Base URL of the API. Use a test environment: this creates data. */
+  targetUrl: string;
+  /** Directory of mock files with `machines:` and `conformance:`. */
+  dir?: string;
+  /** Single mock file with `machines:` and `conformance:`. */
+  file?: string;
+  /** OpenAPI documents to find requests and bodies in (inline or file paths). */
+  openapi?: string[];
+  /** Only this machine. */
+  machine?: string;
+  /** `Authorization` header value to send. */
+  auth?: string;
+  /** Hidden server states, beyond the model's, that the suite rules out (default: `1`). */
+  extraStates?: number;
+  /** Most tests in the complete suite (default: `5000`). */
+  maxTests?: number;
+  /** Tests in flight at once (default: `8`). */
+  workers?: number;
+  /** Per-request timeout in milliseconds (default: `5000`). */
+  timeoutMs?: number;
+}
+
+export interface CheckConformanceOptions extends LiveMachineOptions {
+  /** Times each pair of simultaneous events is tried in each state (default: `5`, `0` for none). */
+  races?: number;
+  /** Random walks to take (default: `50`). */
+  walks?: number;
+  /** Steps per random walk (default: `25`). */
+  walkLength?: number;
+  /** Seed of the random walks. */
+  seed?: number;
+  /** Rule names or diagnostic codes to accept. */
+  accept?: string[];
+  /** When `true`, warnings do not fail `report.ok`. */
+  lenient?: boolean;
+  /** When `true`, anything that could not be decided fails `report.ok`. */
+  denyUnchecked?: boolean;
+  includeText?: boolean;
+  includeSarif?: boolean;
+  includeJunit?: boolean;
+  /** Export runnable reproducers of what went wrong. */
+  exportRepro?: ReproFormat;
+}
+
+export type LearnMachineOptions = LiveMachineOptions;
+
+export interface LearnedMachine {
+  name: string;
+  /** `machines:` and `conformance:`, ready to be saved and checked again. */
+  yaml: string;
+  states: number;
+  transitions: number;
+  /** Hidden states that were ruled out; `null` when confirming took too many tests. */
+  extraStates: number | null;
+  requests: number;
+  tests: number;
+  /** Things worth knowing before trusting the result. */
+  notes: string[];
+}
+
+export type CheckEvidence =
+  | { kind: "replayed"; request: Record<string, unknown> }
+  | { kind: "closedStateSet"; automata: number; states: number }
+  | { kind: "exhaustive"; cases: number }
+  | { kind: "inductiveInvariant"; states: number; transitions: number }
+  | { kind: "derivation"; rules: string[] };
+
+export interface CheckProof {
+  category: CheckCategory;
+  subject: string;
+  claim: string;
+  evidence: CheckEvidence;
+  /** What the claim depends on that was not itself verified. */
+  assumptions?: string[];
+}
+
 export interface CheckReport {
   ok: boolean;
+  /** Always `proofs.length`. */
   provedCount: number;
+  /** Obligations discharged with evidence the verifier re-checked. */
+  proofs: CheckProof[];
+  /** Checks over sampled traffic or inputs that observed no violation. Not a proof. */
+  sampledOkCount: number;
   violatedCount: number;
   boundedOkCount: number;
   uncheckedCount: number;

@@ -187,7 +187,7 @@ pub fn replace(
 }
 
 /// Remove an instance.
-#[napi(namespace = "world", js_name = "delete")]
+#[napi(namespace = "world", js_name = "delete", skip_typescript)]
 pub fn delete_entity(entity: String, key: String) -> Result<()> {
     global_world().delete(&entity, &key).map_err(failure)
 }

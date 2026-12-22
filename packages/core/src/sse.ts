@@ -16,6 +16,7 @@
  * `data:` per line, objects JSON-stringified, bare `retry:N`).
  */
 
+import type { PathParams } from "./msw-compat.js";
 import type {
   RequestHandler,
   RequestInfo,
@@ -189,7 +190,7 @@ export class ServerSentEventServer {
 
 export type ServerSentEventResolverInfo = {
   request: Request;
-  params: Record<string, string>;
+  params: PathParams;
   cookies: Record<string, string>;
   requestId: string;
   client: ServerSentEventClient;

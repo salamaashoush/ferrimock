@@ -3038,7 +3038,7 @@ fn build_patch_upstream_action(
 
     let rewrite_path = match raw_rewrite_path {
         Some(ref tpl) if tpl.contains("{{") || tpl.contains("{%") => {
-            let rendered = ferrimock::template::render_template(tpl, &request_context)
+            let rendered = ferrimock::template::render_url_template(tpl, &request_context)
                 .map_err(|e| Error::from_reason(format!("Failed to render rewrite_path: {e}")))?;
             Some(rendered)
         }

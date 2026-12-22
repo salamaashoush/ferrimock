@@ -94,6 +94,11 @@ export type McpResolver = (
   | Generator<McpResolverReturn, McpResolverReturn, unknown>
   | AsyncGenerator<McpResolverReturn, McpResolverReturn, unknown>;
 
+/** Resolver of `mcp.resource`, where a URI is always present. */
+export type McpResourceResolver = (
+  info: McpRequestInfo & { readonly uri: string }
+) => ReturnType<McpResolver>;
+
 export interface McpHandlerOptions {
   /** Deactivate after first successful match. */
   once?: boolean;
@@ -494,7 +499,7 @@ export interface McpLink {
   ): RequestHandler;
   resource(
     uri: string,
-    resolver: McpResolver,
+    resolver: McpResourceResolver,
     options?: McpHandlerOptions
   ): RequestHandler;
   prompt(
@@ -586,9 +591,9 @@ export const mcp = {
 
   resource: (
     uri: string,
-    resolver: McpResolver,
+    resolver: McpResourceResolver,
     options?: McpHandlerOptions
-  ): RequestHandler => registerResource(uri, resolver, options),
+  ): RequestHandler => registerResource(uri, resolver as McpResolver, options),
 
   prompt: (
     name: string | RegExp,
@@ -607,7 +612,7 @@ export const mcp = {
       tool: (name, resolver, options) =>
         registerTool(name, resolver, options, url),
       resource: (uri, resolver, options) =>
-        registerResource(uri, resolver, options, url),
+        registerResource(uri, resolver as McpResolver, options, url),
       prompt: (name, resolver, options) =>
         registerPrompt(name, resolver, options, url),
       method: (rpcMethod, resolver, options) =>

@@ -22,12 +22,15 @@ import {
   type WebSocketServerHandle,
 } from "@ferrimock/node";
 import type {
-  WebSocketConnectionData,
+  WebSocketClientConnection,
+  WebSocketConnectionEventData,
   WebSocketData,
-  WebSocketClientConnectionProtocol,
 } from "@mswjs/interceptors/WebSocket";
 import type { PathParams } from "./msw-compat.js";
 import { registerCollected } from "./registration.js";
+
+export type WebSocketConnectionData = WebSocketConnectionEventData;
+export type WebSocketClientConnectionProtocol = WebSocketClientConnection;
 
 export type WebSocketConnection = WebSocketConnectionData & {
   params: PathParams;

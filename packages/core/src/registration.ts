@@ -16,13 +16,17 @@
 import {
   http as nativeHttp,
   graphql as nativeGraphql,
+  type GraphQLRequestInfo,
   type RequestHandler,
+  type RequestHandlerOptions,
   type HandlerResponse,
 } from "@ferrimock/node";
+import type { StrictResponse } from "./http-response.js";
 import {
   isPassthrough,
   NETWORK_ERROR_HEADER,
   PASSTHROUGH_HEADER,
+  type PathParams,
   STREAM_ID_HEADER,
 } from "./msw-compat.js";
 import { isInterceptorActive, stashResponse } from "./stream-stash.js";
@@ -215,11 +219,56 @@ function wrapNamespace<T extends object>(ns: T): T {
   return wrapped as T;
 }
 
-/** `http.*` factories that also record into an open collection window. */
-export const http: typeof nativeHttp = wrapNamespace(nativeHttp);
+/** What a resolver may return. Nothing falls through to the next handler. */
+export type ResolverReturn<ResponseBody = any> =
+  | StrictResponse<ResponseBody>
+  | Response
+  | HandlerResponse
+  | null
+  | undefined
+  | void;
 
-type GraphQLResolver = Parameters<typeof nativeGraphql.query>[1];
-type GraphQLOptions = Parameters<typeof nativeGraphql.query>[2];
+type Resolved<ResponseBody> =
+  | ResolverReturn<ResponseBody>
+  | Promise<ResolverReturn<ResponseBody>>
+  | Generator<ResolverReturn<ResponseBody>, ResolverReturn<ResponseBody>, unknown>
+  | AsyncGenerator<ResolverReturn<ResponseBody>, ResolverReturn<ResponseBody>, unknown>;
+
+/** A `Request` whose JSON body has a known type. */
+export interface StrictRequest<RequestBody> extends Request {
+  json(): Promise<RequestBody>;
+}
+
+/** What an `http.*` resolver receives. */
+export interface HttpRequestInfo<Params = PathParams, RequestBody = any> {
+  readonly request: StrictRequest<RequestBody>;
+  readonly params: Params;
+  readonly cookies: Record<string, string>;
+  readonly requestId: string;
+}
+
+export type HttpResolver<Params = PathParams, RequestBody = any, ResponseBody = any> = (
+  info: HttpRequestInfo<Params, RequestBody>
+) => Resolved<ResponseBody>;
+
+/** Type parameters are in MSW's order: path parameters, request, response. */
+export type HttpHandlerFactory = <
+  Params extends { [Name in keyof Params]: string | string[] } = PathParams,
+  RequestBody = any,
+  ResponseBody = any,
+>(
+  path: string | RegExp,
+  resolver: HttpResolver<Params, RequestBody, ResponseBody>,
+  options?: RequestHandlerOptions
+) => RequestHandler;
+
+type HttpMethod = "get" | "post" | "put" | "delete" | "patch" | "head" | "options" | "all";
+
+/** `http.*` factories that also record into an open collection window. */
+export const http = wrapNamespace(nativeHttp) as unknown as Record<HttpMethod, HttpHandlerFactory>;
+
+export type GraphQLResolver = (info: GraphQLRequestInfo) => Resolved<any>;
+type GraphQLOptions = RequestHandlerOptions;
 
 interface GraphQLLink {
   query(
@@ -235,14 +284,30 @@ interface GraphQLLink {
   operation(resolver: GraphQLResolver, options?: GraphQLOptions): RequestHandler;
 }
 
-const wrappedGraphql = wrapNamespace(nativeGraphql);
+interface GraphQLFactories {
+  query(
+    operationName: string | RegExp,
+    resolver: GraphQLResolver,
+    options?: GraphQLOptions,
+    endpoint?: string
+  ): RequestHandler;
+  mutation(
+    operationName: string | RegExp,
+    resolver: GraphQLResolver,
+    options?: GraphQLOptions,
+    endpoint?: string
+  ): RequestHandler;
+  operation(resolver: GraphQLResolver, options?: GraphQLOptions, endpoint?: string): RequestHandler;
+}
+
+const wrappedGraphql = wrapNamespace(nativeGraphql) as unknown as GraphQLFactories;
 
 /**
  * `graphql.*` factories that also record into an open collection window,
  * plus `graphql.link(url)` for endpoint-scoped handlers (the endpoint
  * becomes a native matcher on the mock, not a resolver-side check).
  */
-export const graphql: typeof nativeGraphql & {
+export const graphql: GraphQLFactories & {
   link(url: string): GraphQLLink;
 } = {
   ...wrappedGraphql,

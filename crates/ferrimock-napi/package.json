@@ -36,6 +36,7 @@
   ],
   "napi": {
     "binaryName": "ferrimock-napi",
+    "dtsHeaderFile": "./dts-header.d.ts",
     "targets": [
       "x86_64-unknown-linux-gnu",
       "aarch64-unknown-linux-gnu",

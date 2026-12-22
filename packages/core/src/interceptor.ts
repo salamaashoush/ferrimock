@@ -11,15 +11,19 @@
 import { FerrimockServer } from "@ferrimock/node";
 import type { RequestHandler } from "@ferrimock/node";
 import { ClientRequestInterceptor } from "@mswjs/interceptors/ClientRequest";
+import { WebSocketInterceptor } from "@mswjs/interceptors/WebSocket";
 import {
-  WebSocketInterceptor,
+  WebSocketHandler,
   type WebSocketConnectionData,
-} from "@mswjs/interceptors/WebSocket";
-import { WebSocketHandler, getWsHandler, isWsHandler, pruneWsHandlers } from "./ws.js";
+  getWsHandler,
+  isWsHandler,
+  pruneWsHandlers,
+} from "./ws.js";
 import {
   BYPASS_HEADER,
   NETWORK_ERROR_HEADER,
   PASSTHROUGH_HEADER,
+  type PathParams,
   STREAM_ID_HEADER,
 } from "./msw-compat.js";
 import { setInterceptorActive, takeResponse } from "./stream-stash.js";
@@ -369,7 +373,7 @@ export function toResponse(
   }
   const nullBodyStatus =
     match.status === 204 || match.status === 205 || match.status === 304;
-  return new Response(nullBodyStatus ? null : match.body, {
+  return new Response(nullBodyStatus ? null : (match.body as BodyInit), {
     status: match.status,
     statusText: match.statusText ?? "",
     headers,
@@ -1187,9 +1191,9 @@ export class FerrimockInterceptor {
     // cover every ClientRequest outcome.
     clientRequest.on(
       "response",
-      ({ response, isMockedResponse, request, requestId }) => {
+      ({ response, responseType, request, requestId }) => {
         self.events.emit(
-          isMockedResponse ? "response:mocked" : "response:bypass",
+          responseType === "mock" ? "response:mocked" : "response:bypass",
           { request, requestId, response }
         );
         self.events.emit("request:end", { request, requestId });
@@ -1211,25 +1215,32 @@ export class FerrimockInterceptor {
     setInterceptorActive(true);
   }
 
+  /**
+   * The `ws.link` handlers for a connection to `url`, for adapters that bring
+   * their own sockets.
+   * @internal
+   */
+  matchWebSocket(url: URL): Array<{ handler: WebSocketHandler; params: PathParams }> {
+    // MSW's socket.io compatibility rewrite.
+    const target = new URL(url.href);
+    target.pathname = target.pathname.replace(/^\/socket\.io\//, "/");
+    return this.server.matchWsConnections(target.href).flatMap((match) => {
+      const handler = getWsHandler(match.mockId);
+      return handler ? [{ handler, params: match.params }] : [];
+    });
+  }
+
   private handleWsConnection(connection: WebSocketConnectionData): void {
     const clientUrl =
       connection.client.url instanceof URL
         ? new URL(connection.client.url.href)
         : new URL(String(connection.client.url));
-    // MSW's socket.io compatibility rewrite.
-    clientUrl.pathname = clientUrl.pathname.replace(/^\/socket\.io\//, "/");
-
-    // The engine resolves which ws mocks match; every match's listeners
-    // run against the same connection (MSW semantics).
-    let matched = false;
-    for (const match of this.server.matchWsConnections(clientUrl.href)) {
-      const handler = getWsHandler(match.mockId);
-      if (handler) {
-        handler.run(connection, match.params);
-        matched = true;
-      }
+    // Every match's listeners run against the same connection (MSW semantics).
+    const matches = this.matchWebSocket(clientUrl);
+    for (const { handler, params } of matches) {
+      handler.run(connection, params);
     }
-    if (matched) {
+    if (matches.length > 0) {
       return;
     }
 
@@ -1345,7 +1356,7 @@ export class FerrimockInterceptor {
       if (
         result !== null &&
         typeof result === "object" &&
-        typeof (result as PromiseLike<unknown>).then === "function"
+        typeof (result as { then?: unknown }).then === "function"
       ) {
         return (result as unknown as Promise<unknown>).finally(
           cleanup
@@ -1603,7 +1614,8 @@ function patchXHR(interceptor: FerrimockInterceptor): void {
       _method = method;
       _url = url;
       _headers = {};
-      return origOpen(method, url, async_, ...rest);
+      // An explicit `undefined` would mean a synchronous request.
+      return origOpen(method, url, async_ ?? true, ...rest);
     };
 
     const origSetHeader = xhr.setRequestHeader.bind(xhr);
@@ -1645,7 +1657,7 @@ function patchXHR(interceptor: FerrimockInterceptor): void {
         headers: _headers,
         body:
           _body !== undefined && _method !== "GET" && _method !== "HEAD"
-            ? _body
+            ? (_body as BodyInit)
             : undefined,
       });
       interceptor.events.emit("request:start", {
@@ -1749,7 +1761,7 @@ function patchXHR(interceptor: FerrimockInterceptor): void {
               );
               break;
             case "blob":
-              responseValue = new Blob([match.body], {
+              responseValue = new Blob([match.body as BlobPart], {
                 type: match.headers["content-type"] ?? "",
               });
               break;

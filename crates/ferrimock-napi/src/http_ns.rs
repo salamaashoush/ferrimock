@@ -197,7 +197,7 @@ http_method!(
 /// @param handler - Function receiving the resolver info, returning a response,
 ///   or null/undefined to fall through to the next matching mock.
 /// @param options - Optional `{ once: true }` for one-time handlers.
-#[napi(namespace = "http", js_name = "delete")]
+#[napi(namespace = "http", js_name = "delete", skip_typescript)]
 pub fn delete_handler(
     env: &Env,
     path: Unknown,

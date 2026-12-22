@@ -62,6 +62,14 @@ export { loadMocksDir } from "./loader.js";
 // calls) register under loadMocksDir, with MSW resolver semantics
 // (Response returns, generators, fall-through); see registration.ts
 export { http, graphql, collectHandlers } from "./registration.js";
+export type {
+  GraphQLResolver,
+  HttpHandlerFactory,
+  HttpRequestInfo,
+  HttpResolver,
+  ResolverReturn,
+  StrictRequest,
+} from "./registration.js";
 
 // First-class MCP (Model Context Protocol) handlers & McpResponse builders
 export { mcp, McpResponse } from "./mcp.js";
@@ -71,6 +79,7 @@ export type {
   McpLink,
   McpPromptMessage,
   McpResolver,
+  McpResourceResolver,
   McpResolverReturn,
   McpResponseValue,
   McpStreamCallback,
@@ -99,11 +108,12 @@ export type {
 
 // WebSocket interception (MSW's `ws` namespace)
 export { ws, WebSocketHandler } from "./ws.js";
-export type { WebSocketLink, WebSocketConnection } from "./ws.js";
 export type {
-  WebSocketData,
   WebSocketClientConnectionProtocol,
-} from "@mswjs/interceptors/WebSocket";
+  WebSocketConnection,
+  WebSocketLink,
+} from "./ws.js";
+export type { WebSocketData } from "@mswjs/interceptors/WebSocket";
 
 // Server-Sent Events (MSW's `sse` namespace)
 export { sse, ServerSentEventClient, ServerSentEventServer } from "./sse.js";
@@ -119,10 +129,13 @@ export type {
   CheckAgainstOptions,
   CheckAiOptions,
   CheckCategory,
+  CheckConformanceOptions,
   CheckFinding,
   CheckHeadersInput,
   CheckMcpOptions,
   CheckOptions,
+  CheckEvidence,
+  CheckProof,
   CheckReport,
   CheckSeverity,
   CheckSummaryCounts,
@@ -131,6 +144,8 @@ export type {
   Counterexample,
   DiffMode,
   ReproFormat,
+  LearnedMachine,
+  LearnMachineOptions,
   ServiceCheckOptions,
   TraceStep,
 } from "./check.js";

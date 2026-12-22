@@ -6,6 +6,7 @@
 //! - [`check_mcp_server`] (live Streamable HTTP / stdio MCP audit for `services.checkMcp`)
 //! - [`check_ai_endpoint`] (live LLM streaming SSE audit for `services.checkAi`)
 //! - [`check_against_live`] (live differential & concurrency audit for `services.checkAgainst`)
+//! - [`check_conformance`] and [`learn_machine`] (state machines against a running API)
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -20,10 +21,13 @@ use ferrimock::mcp::manifest::McpManifest;
 use ferrimock::spec::infer::openapi::{OperationTable, parse_openapi};
 use ferrimock::types::BodySource;
 use ferrimock_verify::{
-    AiStreamProtocol, CheckCategory, CheckConfig, CheckFinding, CheckReport, DiffMode,
-    DifferentialConfig, McpCheckConfig, McpTarget, ReproFormat, SummaryCounts, TefsmModel,
-    Verifier, check_against_live as verify_check_against_live, check_ai_endpoint_with_timeout,
-    check_har_trace, check_mcp_server as verify_check_mcp_server, export_quint_model, export_repro,
+    AiStreamProtocol, CheckCategory, CheckConfig, CheckFinding, CheckReport, ConformanceOptions,
+    DiagnosticSeverity, DiffMode, DifferentialConfig, FindingVerdict, McpCheckConfig, McpTarget,
+    Proof, ReproFormat, SummaryCounts, TefsmModel, Verifier,
+    check_against_live as verify_check_against_live, check_ai_endpoint_with_timeout,
+    check_conformance as verify_check_conformance, check_har_trace,
+    check_mcp_server as verify_check_mcp_server, export_quint_model, export_repro,
+    learn_machine as verify_learn_machine, load_issue_findings,
 };
 use napi::bindgen_prelude::*;
 use napi_derive::napi;
@@ -86,6 +90,7 @@ struct CheckOptionsDto {
     accept: Option<Vec<String>>,
     #[serde(default)]
     lenient: Option<bool>,
+    deny_unchecked: Option<bool>,
     #[serde(default)]
     openapi: Option<Vec<String>>,
     #[serde(default)]
@@ -189,12 +194,54 @@ struct AgainstCheckOptionsDto {
     common: CheckOptionsDto,
 }
 
+/// Options for `services.checkConformance` and `services.learnMachine`.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ConformanceOptionsDto {
+    target_url: String,
+    dir: Option<String>,
+    file: Option<String>,
+    machine: Option<String>,
+    auth: Option<String>,
+    extra_states: Option<usize>,
+    max_tests: Option<usize>,
+    races: Option<usize>,
+    walks: Option<usize>,
+    walk_length: Option<usize>,
+    workers: Option<usize>,
+    timeout_ms: Option<u64>,
+    seed: Option<u64>,
+    #[serde(flatten)]
+    common: CheckOptionsDto,
+}
+
+impl ConformanceOptionsDto {
+    fn to_options(&self) -> ConformanceOptions {
+        let defaults = ConformanceOptions::default();
+        ConformanceOptions {
+            target_url: self.target_url.clone(),
+            auth: self.auth.clone(),
+            machine: self.machine.clone(),
+            extra_states: self.extra_states.unwrap_or(defaults.extra_states),
+            max_tests: self.max_tests.unwrap_or(defaults.max_tests),
+            race_rounds: self.races.unwrap_or(defaults.race_rounds),
+            walks: self.walks.unwrap_or(defaults.walks),
+            walk_length: self.walk_length.unwrap_or(defaults.walk_length),
+            workers: self.workers.unwrap_or(defaults.workers),
+            timeout_ms: self.timeout_ms.unwrap_or(defaults.timeout_ms),
+            seed: self.seed.unwrap_or(defaults.seed),
+        }
+    }
+}
+
 /// JSON response payload returned to TypeScript callers.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct CheckReportPayload {
     ok: bool,
     proved_count: usize,
+    proofs: Vec<Proof>,
+    sampled_ok_count: usize,
     violated_count: usize,
     bounded_ok_count: usize,
     unchecked_count: usize,
@@ -225,6 +272,7 @@ fn parse_rule_category(raw: &str) -> Result<CheckCategory> {
         "trace" => Ok(CheckCategory::Trace),
         "differential" | "diff" => Ok(CheckCategory::Differential),
         "linearizability" | "lin" => Ok(CheckCategory::Linearizability),
+        "conformance" => Ok(CheckCategory::Conformance),
         other => Err(Error::from_reason(format!(
             "Unknown verification rule category: `{other}`"
         ))),
@@ -443,6 +491,9 @@ fn build_check_config(opts: &CheckOptionsDto) -> Result<CheckConfig> {
     if let Some(lenient) = opts.lenient {
         config = config.with_lenient(lenient);
     }
+    if let Some(deny_unchecked) = opts.deny_unchecked {
+        config = config.with_deny_unchecked(deny_unchecked);
+    }
     if let Some(ref accept) = opts.accept {
         for entry in accept {
             let trimmed = entry.trim();
@@ -462,22 +513,7 @@ fn apply_config_to_report(
 ) -> CheckReport {
     let explicit_rules = opts.rules.as_ref().is_some_and(|r| !r.is_empty());
     let filter_by_rules = explicit_rules && config.rules != CheckCategory::DEFAULT_STATIC;
-    let findings = if filter_by_rules {
-        report
-            .findings
-            .into_iter()
-            .filter(|f| config.includes(f.category))
-            .collect()
-    } else {
-        report.findings
-    };
-    CheckReport::from_parts(
-        findings,
-        report.proved_count,
-        report.bounded_ok_count,
-        report.elapsed_ms,
-        config,
-    )
+    report.reconfigured(config, filter_by_rules)
 }
 
 fn looks_like_file_path(trimmed: &str) -> bool {
@@ -663,12 +699,14 @@ fn build_report_payload(
     let payload = CheckReportPayload {
         ok,
         proved_count: report.proved_count,
+        sampled_ok_count: report.sampled_ok_count,
         violated_count: report.violated_count,
         bounded_ok_count: report.bounded_ok_count,
         unchecked_count: report.unchecked_count,
         elapsed_ms: report.elapsed_ms,
         summary_counts: report.summary_counts,
         findings: report.findings,
+        proofs: report.proofs,
         text,
         sarif,
         junit,
@@ -773,8 +811,10 @@ pub(crate) fn check_registry(
         }
     }
 
-    let verifier = attach_specs_sync(Verifier::new(&isolated).with_config(config), &opts)?;
-    let report = verifier.run();
+    let verifier = attach_specs_sync(Verifier::new(&isolated).with_config(config.clone()), &opts)?;
+    let report = verifier
+        .run()
+        .with_findings(load_issue_findings(registry), &config);
     build_report_payload(report, Some(&isolated), &[], &opts, None)
 }
 
@@ -814,6 +854,48 @@ async fn load_directory_collections(dir: &Path) -> Result<Vec<MockCollectionConf
         }
     }
     Ok(collections)
+}
+
+/// Script mocks belong to Node's own loader, so an offline check never sees
+/// them. Say which, rather than letting the directory look fully checked.
+async fn script_findings(dir: Option<&str>) -> Vec<CheckFinding> {
+    let mut findings = Vec::new();
+    let Some(dir) = dir else {
+        return findings;
+    };
+    let Ok(mut entries) = tokio::fs::read_dir(dir).await else {
+        return findings;
+    };
+    let mut scripts = Vec::new();
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        let path = entry.path();
+        if matches!(
+            path.extension().and_then(|e| e.to_str()),
+            Some("js" | "mjs" | "ts" | "mts")
+        ) {
+            scripts.push(path.display().to_string());
+        }
+    }
+    scripts.sort();
+    findings.extend(scripts.into_iter().map(|file| CheckFinding {
+        code: "U015".to_string(),
+        rule: "script-not-checked".to_string(),
+        category: CheckCategory::Routing,
+        severity: DiagnosticSeverity::Info,
+        verdict: FindingVerdict::Unchecked,
+        subject: file.clone(),
+        message: format!("`{file}` holds script mocks, which an offline check does not load"),
+        location: Some(file),
+        fix_hint: Some("Register them on a server and call `server.check()`.".to_string()),
+        counterexample: None,
+    }));
+    findings
+}
+
+async fn unloaded_findings(registry: &MockRegistry, dir: Option<&str>) -> Vec<CheckFinding> {
+    let mut findings = load_issue_findings(registry);
+    findings.extend(script_findings(dir).await);
+    findings
 }
 
 async fn load_single_file(
@@ -964,6 +1046,7 @@ pub async fn check_mocks(options_json: String) -> Result<String> {
         load_dir_and_file(&registry, opts.dir.as_deref(), opts.file.as_deref()).await?;
 
     let config = build_check_config(&opts.common)?;
+    let report_config = config.clone();
 
     if let Some(ref trace_spec) = opts.trace {
         let har_json = read_inline_or_file_async(trace_spec, "HAR trace").await?;
@@ -975,6 +1058,10 @@ pub async fn check_mocks(options_json: String) -> Result<String> {
             &registry,
             &openapi_tables,
             &extra_invariants,
+            &config,
+        )
+        .with_findings(
+            unloaded_findings(&registry, opts.dir.as_deref()).await,
             &config,
         );
         return build_report_payload(
@@ -993,6 +1080,7 @@ pub async fn check_mocks(options_json: String) -> Result<String> {
     }
 
     let report = verifier.run();
+    let report = report.with_findings(script_findings(opts.dir.as_deref()).await, &report_config);
     build_report_payload(
         report,
         Some(&registry),
@@ -1118,7 +1206,12 @@ pub async fn check_against_live(options_json: String) -> Result<String> {
         timeout_ms: opts.timeout_ms.unwrap_or(defaults.timeout_ms),
     };
 
-    let report = verify_check_against_live(&registry, &openapi_tables, &diff_cfg, &check_cfg).await;
+    let report = verify_check_against_live(&registry, &openapi_tables, &diff_cfg, &check_cfg)
+        .await
+        .with_findings(
+            unloaded_findings(&registry, opts.dir.as_deref()).await,
+            &check_cfg,
+        );
     build_report_payload(
         report,
         Some(&registry),
@@ -1126,4 +1219,51 @@ pub async fn check_against_live(options_json: String) -> Result<String> {
         &opts.common,
         Some(opts.target_url.as_str()),
     )
+}
+
+/// Check a running API against the state machines of a collection.
+#[napi]
+pub async fn check_conformance(options_json: String) -> Result<String> {
+    let opts: ConformanceOptionsDto = serde_json::from_str(&options_json)
+        .map_err(|e| Error::from_reason(format!("Invalid conformance options JSON: {e}")))?;
+    let registry = MockRegistry::isolated();
+    let collections =
+        load_dir_and_file(&registry, opts.dir.as_deref(), opts.file.as_deref()).await?;
+    let tables = load_openapi_tables_async(opts.common.openapi.as_deref()).await?;
+    let config = build_check_config(&opts.common)?;
+    let report = verify_check_conformance(
+        &registry,
+        &collections,
+        &tables,
+        &opts.to_options(),
+        &config,
+    )
+    .await
+    .with_findings(
+        unloaded_findings(&registry, opts.dir.as_deref()).await,
+        &config,
+    );
+    build_report_payload(
+        report,
+        Some(&registry),
+        &collections,
+        &opts.common,
+        Some(opts.target_url.as_str()),
+    )
+}
+
+/// Infer the state machine a running API implements.
+#[napi]
+pub async fn learn_machine(options_json: String) -> Result<String> {
+    let opts: ConformanceOptionsDto = serde_json::from_str(&options_json)
+        .map_err(|e| Error::from_reason(format!("Invalid learning options JSON: {e}")))?;
+    let registry = MockRegistry::isolated();
+    let collections =
+        load_dir_and_file(&registry, opts.dir.as_deref(), opts.file.as_deref()).await?;
+    let tables = load_openapi_tables_async(opts.common.openapi.as_deref()).await?;
+    let learned = verify_learn_machine(&collections, &tables, &opts.to_options())
+        .await
+        .map_err(Error::from_reason)?;
+    serde_json::to_string(&learned)
+        .map_err(|e| Error::from_reason(format!("Failed to serialize the machine: {e}")))
 }

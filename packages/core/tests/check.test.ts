@@ -472,7 +472,8 @@ invariants:
 
       expect(report.ok).toBe(true);
       expect(report.violatedCount).toBe(0);
-      expect(report.provedCount).toBeGreaterThanOrEqual(1);
+      expect(report.sampledOkCount).toBeGreaterThanOrEqual(1);
+      expect(report.provedCount).toBe(0);
       expect(report.text).toContain("PASS");
       expect(report.junit).toContain("<testsuites ");
     } finally {
@@ -557,5 +558,29 @@ mocks:
     } finally {
       liveServer.stop(true);
     }
+  });
+
+  it("10. never reports ok for input that was not checked", async () => {
+    const empty = makeTempDir("fm-check-empty-");
+    const nothing = await services.check({ dir: empty });
+    expect(nothing.ok).toBe(false);
+    expect(nothing.findings.map((f) => f.code)).toEqual(["E001"]);
+
+    const mixed = makeTempDir("fm-check-mixed-");
+    writeFileSync(
+      join(mixed, "good.yaml"),
+      "mocks:\n  - id: ok\n    match: { GET: /ok }\n    response: { json: {} }\n"
+    );
+    writeFileSync(join(mixed, "script.ts"), "export {}\n");
+    const partial = await services.check({ dir: mixed });
+    expect(partial.ok).toBe(true);
+    expect(partial.findings.map((f) => f.code)).toEqual(["U015"]);
+    expect(partial.proofs[0]?.evidence.kind).toBe("replayed");
+    expect((await services.check({ dir: mixed, denyUnchecked: true })).ok).toBe(false);
+
+    writeFileSync(join(mixed, "bad.yaml"), "mocks: 3\n");
+    const broken = await services.check({ dir: mixed });
+    expect(broken.ok).toBe(false);
+    expect(broken.findings.map((f) => f.code)).toContain("E002");
   });
 });

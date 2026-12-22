@@ -2,21 +2,27 @@
  * Typed wrapper over `@ferrimock/node`'s `services` namespace, adding
  * typed declarative consolidation profiles, unified fake data/image/PDF
  * generation, and formal verification via `services.check`, `services.checkMcp`,
- * `services.checkAi`, and `services.checkAgainst`.
+ * `services.checkAi`, `services.checkAgainst`, `services.checkConformance`, and
+ * `services.learnMachine`.
  */
 
 import {
   checkAgainstLive,
   checkAiEndpoint,
+  checkConformance,
   checkMcpServer,
   checkMocks,
+  learnMachine,
   services as nativeServices,
 } from "@ferrimock/node";
 import type {
   CheckAgainstOptions,
   CheckAiOptions,
+  CheckConformanceOptions,
   CheckMcpOptions,
   CheckReport,
+  LearnedMachine,
+  LearnMachineOptions,
   ServiceCheckOptions,
 } from "./check.js";
 
@@ -345,5 +351,20 @@ export const services = {
   async checkAgainst(options: CheckAgainstOptions): Promise<CheckReport> {
     const json = await checkAgainstLive(JSON.stringify(options));
     return JSON.parse(json) as CheckReport;
+  },
+
+  /**
+   * Check that a running API behaves like the `machines:` of a mock file. Creates
+   * its own test data, so point it at a test environment.
+   */
+  async checkConformance(options: CheckConformanceOptions): Promise<CheckReport> {
+    const json = await checkConformance(JSON.stringify(options));
+    return JSON.parse(json) as CheckReport;
+  },
+
+  /** Infer the state machine a running API implements, as YAML. */
+  async learnMachine(options: LearnMachineOptions): Promise<LearnedMachine> {
+    const json = await learnMachine(JSON.stringify(options));
+    return JSON.parse(json) as LearnedMachine;
   },
 };

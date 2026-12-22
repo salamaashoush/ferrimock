@@ -19,6 +19,13 @@
  * ```
  */
 
+import type {
+  Fixtures,
+  PlaywrightTestArgs,
+  PlaywrightTestOptions,
+  PlaywrightWorkerArgs,
+  PlaywrightWorkerOptions,
+} from "@playwright/test";
 import { existsSync } from "node:fs";
 import { FerrimockInterceptor, type MatchedAction } from "ferrimock";
 
@@ -470,11 +477,9 @@ export async function routeWebSocketPage(
 ): Promise<void> {
   await page.routeWebSocket("**/*", (wsRoute: any) => {
     const url = new URL(wsRoute.url());
-    const handlers = interceptor.wsRegistry
-      .all()
-      .filter((handler) => handler.parse(url).matches);
+    const matches = interceptor.matchWebSocket(url);
 
-    if (handlers.length === 0) {
+    if (matches.length === 0) {
       wsRoute.connectToServer();
       return;
     }
@@ -586,8 +591,8 @@ export async function routeWebSocketPage(
       },
     };
 
-    for (const handler of handlers) {
-      handler.run({ client, server, info: { protocols: undefined } } as any);
+    for (const { handler, params } of matches) {
+      handler.run({ client, server, info: { protocols: undefined } } as any, params);
     }
   });
 }
@@ -642,7 +647,12 @@ function formatUnhandledErrors(errors: Error[]): Error {
  * }))
  * ```
  */
-export function ferrimockFixtures(options: FerrimockFixtureOptions = {}) {
+export function ferrimockFixtures(options: FerrimockFixtureOptions = {}): Fixtures<
+  FerrimockFixtures,
+  {},
+  PlaywrightTestArgs & PlaywrightTestOptions,
+  PlaywrightWorkerArgs & PlaywrightWorkerOptions
+> {
   const {
     mocksDir,
     mockFiles = [],
