@@ -624,7 +624,7 @@ pub fn build_mcp_stream_handler_fn(
     use crate::types::{DynamicResponse, DynamicStreamOutcome};
     use serde_json::{Value as JsonValue, json};
 
-    Arc::new(move |request: RequestContext| {
+    let handler: crate::types::DynamicStreamFn = Arc::new(move |request: RequestContext| {
         let engine = Weak::clone(&engine);
         let bundle = Arc::clone(&bundle);
         Box::pin(async move {
@@ -737,7 +737,10 @@ pub fn build_mcp_stream_handler_fn(
                 }),
             }
         })
-    })
+    });
+    #[cfg(feature = "mcp")]
+    let handler = crate::mcp::modern::speaking_both(handler);
+    handler
 }
 
 enum AiJsOutcome {

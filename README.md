@@ -1,6 +1,6 @@
 # Ferrimock
 
-**Sub-microsecond declarative mocking & pure-Rust formal verification for HTTP, GraphQL, MCP (`2025-11-25`), and AI/LLM streaming.**
+**Sub-microsecond declarative mocking & pure-Rust formal verification for HTTP, GraphQL, MCP (`2026-07-28`), and AI/LLM streaming.**
 
 `ferrimock` pairs a wait-free Rust matching engine (`27.6 ns` miss, `101.9 ns` Tier 1 hit) with a drop-in MSW API for Node/Bun (**4–6× faster than MSW** in Bun, 3–5× in Node), native `.har` / `.har.gz` / Playwright `.har.zip` replay, declarative consolidation profiles, a spec-driven relational Entity `World`, timed state machines, deterministic `SplitMix64` chaos injection, unified fake data/image/PDF generators, and **`ferrimock check`** — a 100% pure-Rust formal verification suite with zero C++/Z3 dependencies.
 
@@ -11,7 +11,7 @@
 
 ## Highlights
 
-- **Unified 3-Verb Grammar (`match`, `response`, `serve`) across 4 Protocols** — Mock HTTP/SSE/WebSockets, GraphQL (AST-parsed + GET/batching/APQ/subscriptions), first-class **MCP `2025-11-25`** (Streamable HTTP & `stdio`), and **AI/LLM streaming** (OpenAI Chat, OpenAI Responses, Anthropic Messages, Google Gemini).
+- **Unified 3-Verb Grammar (`match`, `response`, `serve`) across 4 Protocols** — Mock HTTP/SSE/WebSockets, GraphQL (AST-parsed + GET/batching/APQ/subscriptions), first-class **MCP `2026-07-28` and earlier** (Streamable HTTP & `stdio`), and **AI/LLM streaming** (OpenAI Chat, OpenAI Responses, Anthropic Messages, Google Gemini).
 - **HAR Archive Replay & Declarative Consolidation Profiles** — Load plain `.har`, gzipped `.har.gz`, and Playwright `.har.zip` archives directly into Rust, Node/Bun, or Playwright (`preserveLatency: false`, `urlMatching: "hostScoped"`). Consolidate large recordings in linear `O(N)` time using YAML/JSON declarative profiles (`literal_segments`, `placeholder_rules`, `field_type_overrides`, `redact_fields`).
 - **Spec-Driven Live `World`** — Point `world.schemas` at OpenAPI 3.0/3.1, GraphQL SDL, or MCP manifests and serve a shared, seeded relational backend (`serve: rest | graphql | mcp`) with optional `ETag` conditionals, soft delete (`410`), RFC 9457 Problem JSON, `Idempotency-Key`, replica lag, and strict OpenAPI contract validation.
 - **Timed State Machines & Deterministic Chaos** — Top-level `machines:` (`when:`, `states:`, `fire:`, declarative Tera `guards:`, `after:` timers, `empty:` invariants), wait-free CAS `once:` / `times:` with fallthrough refund, and seeded `SplitMix64` `chaos:` (`fixed`/`uniform`/`normal`/`log_normal` latency + 7 fault kinds).
@@ -222,7 +222,7 @@ ferrimock-verify = "0.12" # Pure Rust, unsafe_code = "deny", zero C++/Z3
 
 | Artifact | Purpose |
 |---|---|
-| `crates/ferrimock` | Core wait-free mock engine, `.har`/`.har.gz`/`.har.zip` loader, declarative consolidation profiles, 3-tier templates, 150+ `fake` generators + 21 image kinds & 20 PDF presets, GraphQL, MCP `2025-11-25`, AI/LLM drivers, Entity `World`, `machines`, `chaos`, streaming proxy & VCR |
+| `crates/ferrimock` | Core wait-free mock engine, `.har`/`.har.gz`/`.har.zip` loader, declarative consolidation profiles, 3-tier templates, 150+ `fake` generators + 21 image kinds & 20 PDF presets, GraphQL, MCP `2026-07-28` and earlier, AI/LLM drivers, Entity `World`, `machines`, `chaos`, streaming proxy & VCR |
 | `crates/ferrimock-verify` | Pure-Rust formal verification: minterm SFA/DFA lattice proofs, Attouche schema witnesses, World algebra, timed EFSM model checker + Quint export, HAR trace RV, live differential + Segura metamorphic + WGL linearizability, MCP & AI SSE DFA oracles |
 | `crates/ferrimock-cli` | Standalone CLI (`ferrimock serve`, `check`, `mcp`, `proxy`, `world`, `diff`, `fake`) + clap-free `ops` library |
 | `packages/core` (`ferrimock`) | Node.js / Bun MSW-compatible SDK (`setupServer`, `http`, `graphql`, `mcp`, `ai`, `ws`, `sse`, `loadMocksDir`, `services.*`) |

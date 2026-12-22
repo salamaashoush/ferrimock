@@ -16,23 +16,28 @@ use tokio::sync::{broadcast, mpsc, oneshot};
 use crate::ai::cadence::{render_json_templates, render_template_str, sleep_if_nonzero};
 use crate::ai::{build_json_response, header_get_ci};
 use crate::config::ai::DurationSpec;
-use crate::config::mcp::{McpResponseConfig, McpServeOptions};
+use crate::config::mcp::{
+    McpElicitationConfig, McpResponseConfig, McpSamplingConfig, McpServeOptions,
+};
 use crate::config::serve::Behaviour;
 use crate::engine::ResponseGeneratorExt;
-use crate::mcp::SUPPORTED_PROTOCOL_VERSIONS;
 use crate::mcp::auth::{build_oauth_mock_definition, check_bearer_auth};
 use crate::mcp::dispatcher::{McpDispatcher, render_mcp_rpc_response};
+use crate::mcp::modern::{
+    self, Eras, META_SUBSCRIPTION_ID, StatelessCall, WaitingCall, new_state, target_of,
+};
 #[cfg(not(feature = "spec"))]
 use crate::mcp::protocol::validate_against_input_schema;
 use crate::mcp::protocol::{
-    ERR_INVALID_PARAMS, ERR_INVALID_REQUEST, ERR_PARSE, ERR_SERVER, ERR_SESSION_NOT_FOUND,
-    JsonRpcEnvelope, McpPromptDef, McpResourceDef, McpResourceTemplateDef, McpToolDef, id_to_key,
-    json_rpc_error, json_rpc_result,
+    ERR_INVALID_PARAMS, ERR_INVALID_REQUEST, ERR_METHOD_NOT_FOUND, ERR_PARSE, ERR_SERVER,
+    ERR_SESSION_NOT_FOUND, JsonRpcEnvelope, McpPromptDef, McpResourceDef, McpResourceTemplateDef,
+    McpToolDef, id_to_key, json_rpc_error, json_rpc_result,
 };
 use crate::mcp::session::{
     McpCatalogContribution, McpCatalogContributor, McpEndpointGuard, McpEndpointKey,
     McpEndpointPolicy, McpSession, McpSessionStore,
 };
+use crate::mcp::{MODERN_PROTOCOL_VERSION, SUPPORTED_PROTOCOL_VERSIONS};
 use crate::template::{ScopedTemplateRuntime, TemplateRuntime};
 use crate::types::{
     DynamicResponse, DynamicStreamFn, DynamicStreamOutcome, McpMatcher, McpPattern, MockDefinition,
@@ -102,7 +107,7 @@ fn is_loopback_origin(origin: &str) -> bool {
             .is_ok_and(|ip| ip.is_loopback())
 }
 
-fn validate_protocol_version(ctx: &RequestContext) -> Option<DynamicStreamOutcome> {
+pub(crate) fn validate_protocol_version(ctx: &RequestContext) -> Option<DynamicStreamOutcome> {
     let version = header_get_ci(&ctx.headers, "mcp-protocol-version")?;
     let trimmed = version.trim();
     if SUPPORTED_PROTOCOL_VERSIONS.contains(&trimmed) {
@@ -138,7 +143,7 @@ fn accept_explicitly_includes(accept: Option<&str>, media_type: &str) -> bool {
     header.to_ascii_lowercase().contains(media_type)
 }
 
-fn resolve_session(
+pub(crate) fn resolve_session(
     sessions: &McpSessionStore,
     policy: &McpEndpointPolicy,
     host: Option<&str>,
@@ -263,6 +268,23 @@ fn handle_lifecycle_request(
         return unauth;
     }
 
+    let tool_schema = |name: &str| {
+        dispatcher
+            .sessions()
+            .tool_input_schema(host, mcp_path, name)
+    };
+    match modern::admit(&policy, ctx, tool_schema) {
+        Ok(None) => {}
+        Ok(Some(call)) => return handle_stateless(dispatcher, &policy, host, ctx, &call),
+        Err(refused) => return refused,
+    }
+    if ctx.method != "POST" && Eras::of(&policy) == Eras::Stateless {
+        let mut headers = FxHashMap::default();
+        headers.insert("allow".to_string(), "POST".to_string());
+        let body = json!({ "error": "MCP 2026-07-28 has no sessions; use POST" });
+        return build_json_response(StatusCode::METHOD_NOT_ALLOWED, headers, &body);
+    }
+
     if let Some(bad_ver) = validate_protocol_version(ctx) {
         return bad_ver;
     }
@@ -279,6 +301,407 @@ fn handle_lifecycle_request(
             });
             build_json_response(StatusCode::METHOD_NOT_ALLOWED, headers, &body)
         }
+    }
+}
+
+/// Everything of a `2026-07-28` endpoint that is not a mock of its own.
+fn handle_stateless(
+    dispatcher: &McpDispatcher,
+    policy: &McpEndpointPolicy,
+    host: Option<&str>,
+    ctx: &RequestContext,
+    call: &StatelessCall,
+) -> DynamicStreamOutcome {
+    let payload = ctx.body_json.as_ref().unwrap_or(&Value::Null);
+    let (id, method, params) = match JsonRpcEnvelope::parse(payload) {
+        Ok(JsonRpcEnvelope::Request { id, method, params }) => (id, method, params),
+        Ok(JsonRpcEnvelope::Notification { .. }) => return accepted(),
+        Ok(JsonRpcEnvelope::Response { id, .. }) => {
+            let err = json_rpc_error(
+                &id,
+                ERR_INVALID_REQUEST,
+                "This revision takes no JSON-RPC responses from a client; answer in `inputResponses`",
+                None,
+            );
+            return build_json_response(StatusCode::BAD_REQUEST, FxHashMap::default(), &err);
+        }
+        Err((id, code, message)) => {
+            let err = json_rpc_error(&id, code, message, None);
+            return build_json_response(StatusCode::BAD_REQUEST, FxHashMap::default(), &err);
+        }
+    };
+
+    if let Some(state) = &call.state {
+        let accept = header_get_ci(&ctx.headers, "accept");
+        return resume(
+            dispatcher.sessions(),
+            call.clone(),
+            state,
+            id,
+            &method,
+            &params,
+            accept_explicitly_includes(accept, "text/event-stream"),
+        );
+    }
+
+    let rpc = match method.as_str() {
+        "server/discover" => call.discover(policy, &id),
+        "subscriptions/listen" => return listen(dispatcher, host, &id, &params),
+        // What earlier revisions had, and this one took out.
+        "initialize"
+        | "ping"
+        | "logging/setLevel"
+        | "resources/subscribe"
+        | "resources/unsubscribe"
+        | "tasks/list"
+        | "tasks/result"
+        | "tasks/get"
+        | "tasks/cancel" => json_rpc_error(
+            &id,
+            ERR_METHOD_NOT_FOUND,
+            format!("Method not found: {method}"),
+            None,
+        ),
+        _ => dispatcher.handle_method(host, None, &id, &method, &params),
+    };
+    stateless_reply(call, &method, rpc, FxHashMap::default())
+}
+
+fn accepted() -> DynamicStreamOutcome {
+    DynamicStreamOutcome::Buffered(DynamicResponse {
+        status: Some(StatusCode::ACCEPTED),
+        headers: None,
+        body: Bytes::new(),
+        ..DynamicResponse::default()
+    })
+}
+
+fn stateless_reply(
+    call: &StatelessCall,
+    method: &str,
+    rpc: Value,
+    headers: FxHashMap<String, String>,
+) -> DynamicStreamOutcome {
+    let (status, rpc) = call.finish(method, rpc);
+    build_json_response(status, headers, &rpc)
+}
+
+/// `subscriptions/listen`: a stream that stays open and says when a catalogue
+/// changed, as it does when a mock file is saved.
+fn listen(
+    dispatcher: &McpDispatcher,
+    host: Option<&str>,
+    id: &Value,
+    params: &Value,
+) -> DynamicStreamOutcome {
+    const KINDS: [(&str, &str); 3] = [
+        ("toolsListChanged", "notifications/tools/list_changed"),
+        (
+            "resourcesListChanged",
+            "notifications/resources/list_changed",
+        ),
+        ("promptsListChanged", "notifications/prompts/list_changed"),
+    ];
+    // An editor writes a file in more than one step.
+    const SETTLE: Duration = Duration::from_millis(50);
+
+    let wanted: Vec<_> = KINDS
+        .into_iter()
+        .filter(|(field, _)| {
+            params
+                .get("notifications")
+                .and_then(|n| n.get(field))
+                .and_then(Value::as_bool)
+                == Some(true)
+        })
+        .collect();
+    let agreed: serde_json::Map<String, Value> = wanted
+        .iter()
+        .map(|(field, _)| ((*field).to_string(), json!(true)))
+        .collect();
+    let meta = json!({ META_SUBSCRIPTION_ID: id });
+    let message = |payload: &Value| {
+        SseSinkMsg::Message(SseMessage {
+            id: None,
+            event: Some("message".to_string()),
+            data: payload.to_string(),
+            retry: None,
+        })
+    };
+
+    let (tx, rx) = mpsc::unbounded_channel();
+    let _ = tx.send(message(&json!({
+        "jsonrpc": "2.0",
+        "method": "notifications/subscriptions/acknowledged",
+        "params": { "_meta": meta, "notifications": agreed },
+    })));
+
+    let host = host.map(str::to_string);
+    let path = dispatcher.mcp_path().to_string();
+    let mut changes = dispatcher.sessions().catalog_changes();
+    let sessions = Arc::downgrade(dispatcher.sessions());
+    let ended = json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "result": { "resultType": "complete", "_meta": meta },
+    });
+    let catalog = move |sessions: &McpSessionStore, field: &str| {
+        let host = host.as_deref();
+        match field {
+            "toolsListChanged" => json!(sessions.merged_tools(host, &path)),
+            "promptsListChanged" => json!(sessions.merged_prompts(host, &path)),
+            _ => json!([
+                sessions.merged_resources(host, &path),
+                sessions.merged_resource_templates(host, &path)
+            ]),
+        }
+    };
+    let mut known: Vec<Value> = wanted
+        .iter()
+        .map(|(field, _)| catalog(dispatcher.sessions(), field))
+        .collect();
+
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                () = tx.closed() => return,
+                changed = changes.changed() => if changed.is_err() { break },
+            }
+            tokio::time::sleep(SETTLE).await;
+            changes.mark_unchanged();
+            let Some(sessions) = sessions.upgrade() else {
+                break;
+            };
+            for ((field, method), before) in wanted.iter().zip(&mut known) {
+                let now = catalog(&sessions, field);
+                if now != *before {
+                    *before = now;
+                    let _ = tx.send(message(&json!({
+                        "jsonrpc": "2.0",
+                        "method": method,
+                        "params": { "_meta": meta },
+                    })));
+                }
+            }
+        }
+        let _ = tx.send(message(&ended));
+        let _ = tx.send(SseSinkMsg::Close);
+    });
+
+    DynamicStreamOutcome::Sse {
+        status: StatusCode::OK,
+        headers: unbuffered(FxHashMap::default()),
+        rx,
+    }
+}
+
+/// Keeps a reverse proxy from holding events back.
+fn unbuffered(mut headers: FxHashMap<String, String>) -> FxHashMap<String, String> {
+    headers.insert("x-accel-buffering".to_string(), "no".to_string());
+    headers
+}
+
+/// Take up a call where it asked its client for input.
+fn resume(
+    sessions: &Arc<McpSessionStore>,
+    call: StatelessCall,
+    state: &str,
+    id: Value,
+    method: &str,
+    params: &Value,
+    wants_sse: bool,
+) -> DynamicStreamOutcome {
+    let waiting = sessions
+        .take_waiting(state)
+        .filter(|w| w.method == method && w.target == target_of(params));
+    let Some(mut waiting) = waiting else {
+        let err = json_rpc_error(
+            &id,
+            ERR_INVALID_PARAMS,
+            "`requestState` is unknown, was used before, or belongs to another request",
+            None,
+        );
+        return stateless_reply(&call, method, err, FxHashMap::default());
+    };
+    let vars = waiting.ctx.vars.get_or_insert_with(serde_json::Map::new);
+    for asked in ["elicitation", "sampling"] {
+        if let Some(answer) = call.answers.get(asked) {
+            vars.insert(asked.to_string(), answer.clone());
+        }
+    }
+    inject_mcp_vars(&mut waiting.ctx, &id, method, params, None, Some(&call));
+    answer_call(
+        sessions,
+        waiting,
+        id,
+        params.clone(),
+        None,
+        Some(call),
+        FxHashMap::default(),
+        wants_sse,
+    )
+}
+
+/// The next thing a mock wants to know from the client, as an `input_required`
+/// result, or `None` when it has all its answers.
+fn ask_client(
+    sessions: &McpSessionStore,
+    stateless: &StatelessCall,
+    call: &WaitingCall,
+    id: &Value,
+) -> Option<Value> {
+    let answered = |key: &str| call.ctx.vars.as_ref().is_some_and(|v| v.contains_key(key));
+    let runtime = call.runtime.as_ref();
+    let (key, method, params) = if let Some(elicit) = &call.response.elicitation
+        && !answered("elicitation")
+    {
+        let mut params = elicitation_params(elicit, &call.ctx, runtime);
+        if let Some(object) = params.as_object_mut() {
+            object.insert("mode".to_string(), json!("form"));
+        }
+        ("elicitation", "elicitation/create", params)
+    } else if let Some(sampling) = &call.response.sampling
+        && !answered("sampling")
+    {
+        (
+            "sampling",
+            "sampling/createMessage",
+            sampling_params(sampling, &call.ctx, runtime),
+        )
+    } else {
+        return None;
+    };
+    if let Some(err) = stateless.lacks(id, key) {
+        return Some(err);
+    }
+    let host = header_get_ci(&call.ctx.headers, "host");
+    let state = new_state(sessions.is_mounted(host, &call.ctx.path));
+    sessions.wait_for_input(state.clone(), call.clone());
+    Some(json_rpc_result(
+        id,
+        &json!({
+            "resultType": "input_required",
+            "inputRequests": { key: { "method": method, "params": params } },
+            "requestState": state,
+        }),
+    ))
+}
+
+fn elicitation_params(
+    elicit: &McpElicitationConfig,
+    ctx: &RequestContext,
+    runtime: Option<&TemplateRuntime>,
+) -> Value {
+    with_optional_runtime(runtime, || {
+        json!({
+            "message": render_template_str(&elicit.message, ctx),
+            "requestedSchema": render_json_templates(&elicit.requested_schema, ctx),
+        })
+    })
+}
+
+fn sampling_params(
+    sampling: &McpSamplingConfig,
+    ctx: &RequestContext,
+    runtime: Option<&TemplateRuntime>,
+) -> Value {
+    with_optional_runtime(runtime, || {
+        let messages: Vec<Value> = sampling
+            .messages
+            .iter()
+            .map(|m| render_json_templates(m, ctx))
+            .collect();
+        let mut params = serde_json::Map::new();
+        params.insert("messages".to_string(), Value::Array(messages));
+        params.insert("maxTokens".to_string(), json!(sampling.max_tokens));
+        if let Some(system) = &sampling.system_prompt {
+            params.insert(
+                "systemPrompt".to_string(),
+                json!(render_template_str(system, ctx)),
+            );
+        }
+        Value::Object(params)
+    })
+}
+
+/// Answer a call whose response is settled: at once, or as a stream when there
+/// is something to say on the way.
+#[allow(clippy::too_many_arguments)]
+fn answer_call(
+    sessions: &McpSessionStore,
+    call: WaitingCall,
+    req_id: Value,
+    params: Value,
+    session: Option<Arc<McpSession>>,
+    stateless: Option<StatelessCall>,
+    headers: FxHashMap<String, String>,
+    wants_sse: bool,
+) -> DynamicStreamOutcome {
+    if let Some(stateless) = &stateless
+        && let Some(rpc) = ask_client(sessions, stateless, &call, &req_id)
+    {
+        return stateless_reply(stateless, &call.method, rpc, headers);
+    }
+    let WaitingCall {
+        method,
+        mut response,
+        ctx,
+        runtime,
+        ..
+    } = call;
+    if let Some(stateless) = &stateless {
+        response.logs.retain(|log| stateless.wants_log(&log.level));
+        response.elicitation = None;
+        response.sampling = None;
+    }
+
+    let progress_token = params
+        .get("_meta")
+        .and_then(|m| m.get("progressToken"))
+        .cloned();
+    if !wants_sse || !response.has_streaming_work(progress_token.is_some()) {
+        let rpc = with_optional_runtime(runtime.as_ref(), || {
+            render_mcp_rpc_response(&req_id, &method, &params, &response, &ctx)
+        });
+        if let Some(stateless) = &stateless {
+            return stateless_reply(stateless, &method, rpc, headers);
+        }
+        if let Some(ref sess) = session {
+            let _ = sess.record_and_broadcast(SseMessage {
+                id: None,
+                event: Some("message".to_string()),
+                data: rpc.to_string(),
+                retry: None,
+            });
+        }
+        return build_json_response(StatusCode::OK, headers, &rpc);
+    }
+
+    let headers = if stateless.is_some() {
+        unbuffered(headers)
+    } else {
+        headers
+    };
+    let (tx, rx) = mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        stream_mcp_invocation(
+            tx,
+            session,
+            stateless,
+            response,
+            ctx,
+            req_id,
+            method,
+            params,
+            progress_token,
+            runtime,
+        )
+        .await;
+    });
+    DynamicStreamOutcome::Sse {
+        status: StatusCode::OK,
+        headers,
+        rx,
     }
 }
 
@@ -613,8 +1036,20 @@ impl McpInvocationDriver {
             return Ok(unauth);
         }
 
-        // 2. MCP-Protocol-Version header validation
-        if let Some(bad_ver) = validate_protocol_version(&ctx) {
+        // 2. Which revision the request speaks
+        let tool_schema = |name: &str| {
+            self.input_schema.clone().or_else(|| {
+                self.sessions
+                    .tool_input_schema(host.as_deref(), &self.mcp_path, name)
+            })
+        };
+        let stateless = match modern::admit(&policy, &ctx, tool_schema) {
+            Ok(call) => call,
+            Err(refused) => return Ok(refused),
+        };
+        if stateless.is_none()
+            && let Some(bad_ver) = validate_protocol_version(&ctx)
+        {
             return Ok(bad_ver);
         }
 
@@ -634,15 +1069,19 @@ impl McpInvocationDriver {
         }
 
         // 4. Shared session resolution
-        let session = match resolve_session(
-            &self.sessions,
-            &policy,
-            host.as_deref(),
-            &self.mcp_path,
-            &ctx,
-        ) {
-            Ok(s) => s,
-            Err(err_outcome) => return Ok(err_outcome),
+        let session = if stateless.is_some() {
+            None
+        } else {
+            match resolve_session(
+                &self.sessions,
+                &policy,
+                host.as_deref(),
+                &self.mcp_path,
+                &ctx,
+            ) {
+                Ok(s) => s,
+                Err(err_outcome) => return Ok(err_outcome),
+            }
         };
 
         // 5. Parse JSON-RPC envelope
@@ -700,6 +1139,20 @@ impl McpInvocationDriver {
         };
 
         let headers = session_headers(session.as_ref());
+        let wants_sse = accept_explicitly_includes(accept.as_deref(), "text/event-stream");
+        if let Some(call) = &stateless
+            && let Some(state) = &call.state
+        {
+            return Ok(resume(
+                &self.sessions,
+                call.clone(),
+                state,
+                req_id,
+                &method,
+                &params,
+                wants_sse,
+            ));
+        }
 
         // 6. Strict `inputSchema` validation on `tools/call` when enabled on policy
         if method == "tools/call" && policy.validate_strict {
@@ -721,13 +1174,23 @@ impl McpInvocationDriver {
                         format!("Invalid arguments for tool '{tool_name}'"),
                         Some(json!({ "violations": violations })),
                     );
-                    return Ok(build_json_response(StatusCode::OK, headers, &err));
+                    return Ok(match &stateless {
+                        Some(call) => stateless_reply(call, &method, err, headers),
+                        None => build_json_response(StatusCode::OK, headers, &err),
+                    });
                 }
             }
         }
 
         // 7. Inject `vars.args` (also surfaced as top-level `args` in Tera) & `vars.mcp`
-        inject_mcp_vars(&mut ctx, &req_id, &method, &params, session.as_ref());
+        inject_mcp_vars(
+            &mut ctx,
+            &req_id,
+            &method,
+            &params,
+            session.as_ref(),
+            stateless.as_ref(),
+        );
 
         // 8. Resolve McpResponseConfig (either directly or by running the inner generator)
         let resolved_mcp: McpResponseConfig = match &self.mode {
@@ -757,55 +1220,28 @@ impl McpInvocationDriver {
                         dyn_resp,
                         headers,
                         session.as_ref(),
+                        stateless.as_ref(),
                     ));
                 }
             }
         };
 
-        // 9. Decide buffered vs streaming SSE
-        let progress_token = params
-            .get("_meta")
-            .and_then(|m| m.get("progressToken"))
-            .cloned();
-        let wants_sse = accept_explicitly_includes(accept.as_deref(), "text/event-stream");
-
-        if !wants_sse || !resolved_mcp.has_streaming_work(progress_token.is_some()) {
-            let rpc = with_optional_runtime(self.template_runtime.as_ref(), || {
-                render_mcp_rpc_response(&req_id, &method, &params, &resolved_mcp, &ctx)
-            });
-            if let Some(ref sess) = session {
-                let _ = sess.record_and_broadcast(SseMessage {
-                    id: None,
-                    event: Some("message".to_string()),
-                    data: rpc.to_string(),
-                    retry: None,
-                });
-            }
-            return Ok(build_json_response(StatusCode::OK, headers, &rpc));
-        }
-
-        let (tx, rx) = mpsc::unbounded_channel();
-        let runtime = self.template_runtime.clone();
-        tokio::spawn(async move {
-            stream_mcp_invocation(
-                tx,
-                session,
-                resolved_mcp,
-                ctx,
-                req_id,
+        Ok(answer_call(
+            &self.sessions,
+            WaitingCall {
+                target: target_of(&params),
                 method,
-                params,
-                progress_token,
-                runtime,
-            )
-            .await;
-        });
-
-        Ok(DynamicStreamOutcome::Sse {
-            status: StatusCode::OK,
+                response: resolved_mcp,
+                ctx,
+                runtime: self.template_runtime.clone(),
+            },
+            req_id,
+            params,
+            session,
+            stateless,
             headers,
-            rx,
-        })
+            wants_sse,
+        ))
     }
 }
 
@@ -838,6 +1274,7 @@ fn inject_mcp_vars(
     method: &str,
     params: &Value,
     session: Option<&Arc<McpSession>>,
+    stateless: Option<&StatelessCall>,
 ) {
     let vars = ctx.vars.get_or_insert_with(serde_json::Map::new);
     if let Some(args) = params.get("arguments") {
@@ -859,8 +1296,11 @@ fn inject_mcp_vars(
         Value::Null
     };
     let session_id = session.map_or(Value::Null, |s| json!(s.id));
-    let protocol_version =
-        session.map_or(Value::Null, |s| json!(s.protocol_version.read().clone()));
+    let protocol_version = match (session, stateless) {
+        (Some(s), _) => json!(s.protocol_version.read().clone()),
+        (None, Some(_)) => json!(MODERN_PROTOCOL_VERSION),
+        (None, None) => Value::Null,
+    };
 
     vars.insert(
         "mcp".to_string(),
@@ -870,6 +1310,8 @@ fn inject_mcp_vars(
             "tool": tool,
             "uri": uri,
             "prompt": prompt,
+            "arguments": params.get("arguments").cloned().unwrap_or_else(|| json!({})),
+            "uri_params": ctx.captures,
             "params": params,
             "session_id": session_id,
             "protocol_version": protocol_version,
@@ -913,6 +1355,7 @@ fn envelope_plain_response(
     dyn_resp: DynamicResponse,
     mut headers: FxHashMap<String, String>,
     session: Option<&Arc<McpSession>>,
+    stateless: Option<&StatelessCall>,
 ) -> DynamicStreamOutcome {
     if let Some(extra) = dyn_resp.headers {
         for (k, v) in extra {
@@ -974,7 +1417,11 @@ fn envelope_plain_response(
                 Value::Object(out)
             }
         };
-        json_rpc_result(req_id, &result)
+        let rpc = json_rpc_result(req_id, &result);
+        if let Some(call) = stateless {
+            return stateless_reply(call, method, rpc, headers);
+        }
+        rpc
     };
 
     if let Some(sess) = session {
@@ -992,6 +1439,7 @@ fn envelope_plain_response(
 async fn stream_mcp_invocation(
     tx: mpsc::UnboundedSender<SseSinkMsg>,
     session: Option<Arc<McpSession>>,
+    stateless: Option<StatelessCall>,
     resp: McpResponseConfig,
     mut ctx: RequestContext,
     req_id: Value,
@@ -1073,20 +1521,11 @@ async fn stream_mcp_invocation(
         let (resp_tx, resp_rx) = oneshot::channel();
         sess.pending_requests.insert(srv_id.clone(), resp_tx);
 
-        let (rendered_msg, rendered_schema) = with_optional_runtime(runtime.as_ref(), || {
-            (
-                render_template_str(&elicit.message, &ctx),
-                render_json_templates(&elicit.requested_schema, &ctx),
-            )
-        });
         let request = json!({
             "jsonrpc": "2.0",
             "id": srv_id,
             "method": "elicitation/create",
-            "params": {
-                "message": rendered_msg,
-                "requestedSchema": rendered_schema,
-            }
+            "params": elicitation_params(elicit, &ctx, runtime.as_ref()),
         });
         if !emit_json(&request) {
             let _ = sess.pending_requests.remove(&srv_id);
@@ -1123,27 +1562,11 @@ async fn stream_mcp_invocation(
         let (resp_tx, resp_rx) = oneshot::channel();
         sess.pending_requests.insert(srv_id.clone(), resp_tx);
 
-        let mut sp = serde_json::Map::new();
-        let rendered_msgs = with_optional_runtime(runtime.as_ref(), || {
-            sampling
-                .messages
-                .iter()
-                .map(|m| render_json_templates(m, &ctx))
-                .collect::<Vec<_>>()
-        });
-        sp.insert("messages".to_string(), Value::Array(rendered_msgs));
-        sp.insert("maxTokens".to_string(), json!(sampling.max_tokens));
-        if let Some(ref sys) = sampling.system_prompt {
-            let rendered_sys =
-                with_optional_runtime(runtime.as_ref(), || render_template_str(sys, &ctx));
-            sp.insert("systemPrompt".to_string(), json!(rendered_sys));
-        }
-
         let request = json!({
             "jsonrpc": "2.0",
             "id": srv_id,
             "method": "sampling/createMessage",
-            "params": Value::Object(sp),
+            "params": sampling_params(sampling, &ctx, runtime.as_ref()),
         });
         if !emit_json(&request) {
             let _ = sess.pending_requests.remove(&srv_id);
@@ -1176,6 +1599,10 @@ async fn stream_mcp_invocation(
     let rpc = with_optional_runtime(runtime.as_ref(), || {
         render_mcp_rpc_response(&req_id, &method, &params, &resp, &ctx)
     });
+    let rpc = match &stateless {
+        Some(call) => call.finish(&method, rpc).1,
+        None => rpc,
+    };
     let _ = emit_json(&rpc);
     let _ = tx.send(SseSinkMsg::Close);
 }

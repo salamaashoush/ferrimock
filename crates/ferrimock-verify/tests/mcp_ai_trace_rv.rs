@@ -3787,3 +3787,97 @@ fn poisoning_is_found_at_any_depth_and_needed_joiners_are_not() {
         assert_eq!(described(hidden), 1, "{hidden:?}");
     }
 }
+
+// ============================================================================
+// MCP 2026-07-28
+// ============================================================================
+
+const STATELESS_SERVER: &str = r#"
+mocks:
+  - id: ops
+    match: { url: /mcp }
+    serve:
+      protocol: mcp
+      behaviour: { validate: strict }
+      mcp:
+        server_name: ops
+        server_version: "1.0.0"
+        VERSION
+        tools:
+          - name: restart
+            description: Restarts a service.
+            input_schema:
+              type: object
+              properties: { region: { type: string, x-mcp-header: Region } }
+              required: [region]
+              additionalProperties: false
+            result: "restarted in {{ args.region }}"
+        resources:
+          - { name: runbook, uri: "docs://runbook", text: Stay calm. }
+"#;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sound_server_passes_with_sessions_without_and_with_both() {
+    for version in [
+        "",
+        "protocol_version: \"2026-07-28\"",
+        "protocol_version: \"2025-11-25\"",
+    ] {
+        let yaml = STATELESS_SERVER.replace("VERSION", version);
+        let (server, _registry) = start_ferrimock_from_yaml(&yaml).await;
+        let cfg = McpCheckConfig::http(format!("{}/mcp", server.base_url));
+        let report = check_mcp_server(&cfg).await;
+        let wrong: Vec<_> = report
+            .findings
+            .iter()
+            .filter(|f| f.severity != DiagnosticSeverity::Info)
+            .map(|f| format!("{} {}: {}", f.code, f.rule, f.message))
+            .collect();
+        assert!(wrong.is_empty(), "{version}: {wrong:#?}");
+        assert!(report.sampled_ok_count > 10, "{version}: {report:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_that_skips_the_new_rules_is_told_which() {
+    let app = axum::Router::new().fallback(axum::routing::any(|req: Request| async move {
+        let bytes = axum::body::to_bytes(req.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+        let result = match body["method"].as_str() {
+            Some("server/discover") => json!({
+                "supportedVersions": ["2026-07-28"], "capabilities": {},
+                "resultType": "complete", "ttlMs": -1, "cacheScope": "public",
+            }),
+            _ => json!({ "tools": [] }),
+        };
+        let mut res = axum::Json(json!({ "jsonrpc": "2.0", "id": body["id"], "result": result }))
+            .into_response();
+        res.headers_mut()
+            .insert("mcp-session-id", HeaderValue::from_static("abc"));
+        res
+    }));
+    let server = start_router(app).await;
+    let cfg = McpCheckConfig::http(format!("{}/mcp", server.base_url));
+    let report = check_mcp_server(&cfg).await;
+    let rules: std::collections::BTreeSet<&str> = report
+        .findings
+        .iter()
+        .filter(|f| f.code == "MCP-10")
+        .map(|f| f.rule.as_str())
+        .collect();
+    let expected = [
+        "mcp-discover-server-info",
+        "mcp-header-body-mismatch",
+        "mcp-missing-capabilities-accepted",
+        "mcp-missing-method-header",
+        "mcp-origin-not-validated",
+        "mcp-result-fields",
+        "mcp-session-minted",
+        "mcp-unknown-method-status",
+        "mcp-unsupported-version-accepted",
+    ];
+    assert_eq!(rules.into_iter().collect::<Vec<_>>(), expected);
+    assert!(report.violated_count > 0);
+}

@@ -217,7 +217,7 @@ const checkReport = await services.check({
   includeJunit: true,
 });
 
-// 2. Live MCP 2025-11-25 audit (Streamable HTTP or stdio)
+// 2. Live MCP audit (Streamable HTTP or stdio)
 const mcpReport = await services.checkMcp({
   url: "http://127.0.0.1:3006/mcp", // or `stdio: "ferrimock serve mocks/ops.yaml --stdio"`
   manifest: "./ops.mcp.json",

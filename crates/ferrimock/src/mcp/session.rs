@@ -14,15 +14,17 @@ use dashmap::DashMap;
 use lean_string::LeanString;
 use parking_lot::{Mutex, RwLock};
 use serde_json::Value;
-use tokio::sync::{Notify, broadcast, oneshot};
+use tokio::sync::{Notify, broadcast, oneshot, watch};
 use uuid::Uuid;
 
 use crate::config::mcp::{McpAuthConfig, McpServeOptions, McpSessionsConfig};
-use crate::mcp::DEFAULT_PROTOCOL_VERSION;
+use crate::mcp::modern::WaitingCall;
 use crate::mcp::protocol::{
     McpPromptDef, McpResourceDef, McpResourceTemplateDef, McpTaskState, McpTaskStatus, McpToolDef,
 };
 use crate::types::{SseMessage, normalize_host};
+
+const MAX_WAITING_CALLS: usize = 1024;
 
 /// Partition key isolating MCP sessions & policies per `(host, path)`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -274,7 +276,7 @@ impl Default for McpEndpointPolicy {
         Self {
             server_name: "ferrimock-mcp".to_string(),
             server_version: "1.0.0".to_string(),
-            protocol_version: Some(DEFAULT_PROTOCOL_VERSION.to_string()),
+            protocol_version: None,
             instructions: None,
             // Permissive default for standalone `match.mcp` without `serve: mcp`
             sessions: McpSessionsConfig {
@@ -378,6 +380,7 @@ impl Drop for McpEndpointGuard {
                 *slot = None;
             }
         }
+        self.store.catalog_changed.send_replace(());
     }
 }
 
@@ -395,6 +398,7 @@ impl Drop for McpCatalogContributor {
         if let Some(bucket) = self.store.endpoints.get(&self.key) {
             let _ = bucket.contributions.remove(&self.contribution_id);
         }
+        self.store.catalog_changed.send_replace(());
     }
 }
 
@@ -404,6 +408,9 @@ pub struct McpSessionStore {
     endpoints: DashMap<McpEndpointKey, Arc<McpEndpointBucket>>,
     next_id: AtomicU64,
     default_policy: Arc<McpEndpointPolicy>,
+    /// Calls that asked their client for input, oldest first.
+    waiting: Mutex<VecDeque<(String, WaitingCall)>>,
+    catalog_changed: watch::Sender<()>,
 }
 
 impl Default for McpSessionStore {
@@ -419,6 +426,8 @@ impl McpSessionStore {
             endpoints: DashMap::new(),
             next_id: AtomicU64::new(1),
             default_policy: Arc::new(McpEndpointPolicy::default()),
+            waiting: Mutex::new(VecDeque::new()),
+            catalog_changed: watch::Sender::new(()),
         }
     }
 
@@ -458,6 +467,7 @@ impl McpSessionStore {
         let generation = self.next_id.fetch_add(1, Ordering::SeqCst);
         let bucket = self.bucket_or_create(&key);
         *bucket.policy.write() = Some((generation, Arc::new(policy)));
+        self.catalog_changed.send_replace(());
         McpEndpointGuard {
             store: Arc::clone(self),
             key,
@@ -475,6 +485,7 @@ impl McpSessionStore {
         let contribution_id = self.next_id.fetch_add(1, Ordering::SeqCst);
         let bucket = self.bucket_or_create(&key);
         bucket.contributions.insert(contribution_id, contribution);
+        self.catalog_changed.send_replace(());
         McpCatalogContributor {
             store: Arc::clone(self),
             key,
@@ -499,6 +510,36 @@ impl McpSessionStore {
             return Arc::clone(policy);
         }
         Arc::clone(&self.default_policy)
+    }
+
+    /// Whether an endpoint with a handler of its own answers at `(host, path)`.
+    #[must_use]
+    pub fn is_mounted(&self, host: Option<&str>, path: &str) -> bool {
+        self.matching_buckets(host, path)
+            .iter()
+            .any(|bucket| bucket.policy.read().is_some())
+    }
+
+    /// Wakes whenever a tool, resource or prompt may have come or gone.
+    #[must_use]
+    pub fn catalog_changes(&self) -> watch::Receiver<()> {
+        self.catalog_changed.subscribe()
+    }
+
+    /// Keep a call until its client answers. Clients are free not to, so the
+    /// oldest one goes when there are too many.
+    pub(crate) fn wait_for_input(&self, state: String, call: WaitingCall) {
+        let mut waiting = self.waiting.lock();
+        if waiting.len() >= MAX_WAITING_CALLS {
+            waiting.pop_front();
+        }
+        waiting.push_back((state, call));
+    }
+
+    pub(crate) fn take_waiting(&self, state: &str) -> Option<WaitingCall> {
+        let mut waiting = self.waiting.lock();
+        let at = waiting.iter().position(|(known, _)| known == state)?;
+        waiting.remove(at).map(|(_, call)| call)
     }
 
     /// Whether an endpoint at `path` was mounted for exactly this host.
@@ -750,6 +791,8 @@ impl McpSessionStore {
             entry.value().contributions.clear();
         }
         self.endpoints.clear();
+        self.waiting.lock().clear();
+        self.catalog_changed.send_replace(());
     }
 
     fn resolve_session_key(&self, host: Option<&str>, path: &str) -> McpEndpointKey {

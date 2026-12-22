@@ -91,7 +91,7 @@ Default feature set: `default = ["engine", "consolidator", "fake-media", "mcp"]`
 | Feature | Default | Implies | Description |
 |---|---|---|---|
 | `engine` | Yes | `fake-data` | Matching, templates, state machines, YAML/JSON collections, request and response patching |
-| `mcp` | Yes | `engine` | First-class MCP `2025-11-25` protocol kernel (Streamable HTTP, `stdio`, sessions, SSE `Last-Event-ID`, async `tasks/*`, OAuth 2.1, manifests) |
+| `mcp` | Yes | `engine` | First-class MCP protocol kernel (`2026-07-28` and earlier, Streamable HTTP, `stdio`, sessions, SSE `Last-Event-ID`, async `tasks/*`, OAuth 2.1, manifests) |
 | `fake-media` | Yes | `fake-data` | Procedural PNG/JPEG image generator (21 kinds) and multi-page PDF document generator (20 presets + embedded NotoSans font) |
 | `fake-data` | Yes (via `engine`) | `type-detector` | 150+ pure-Rust scalar, text, place, and distribution fake generators (no image/PDF dependencies) |
 | `type-detector` | Yes (via `engine`) | — | Semantic field type inference from field names and observed JSON values |

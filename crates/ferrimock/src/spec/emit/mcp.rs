@@ -20,13 +20,12 @@ use crate::ai::{build_json_response, header_get_ci};
 use crate::config::mcp::McpServeOptions;
 use crate::mcp::auth::{build_oauth_mock_definition, check_bearer_auth};
 use crate::mcp::dispatcher::McpDispatcher;
-use crate::mcp::http::{build_lifecycle_handler, extract_mcp_endpoint_key};
-use crate::mcp::protocol::{
-    ERR_INVALID_REQUEST, ERR_PARSE, ERR_SESSION_NOT_FOUND, JsonRpcEnvelope, id_to_key,
-    json_rpc_error,
+use crate::mcp::http::{
+    build_lifecycle_handler, extract_mcp_endpoint_key, resolve_session, validate_protocol_version,
 };
+use crate::mcp::modern::{self, StatelessCall};
+use crate::mcp::protocol::{ERR_PARSE, JsonRpcEnvelope, id_to_key, json_rpc_error};
 use crate::mcp::session::{McpEndpointPolicy, McpSession, McpSessionStore};
-use crate::mcp::{DEFAULT_PROTOCOL_VERSION, SUPPORTED_PROTOCOL_VERSIONS};
 use crate::spec::bind::mcp::McpBackend;
 use crate::spec::validate::{CONTRACT_WARNINGS_HEADER, format_warnings_header};
 use crate::types::{
@@ -69,14 +68,13 @@ pub fn bind_mcp(
             let sess_store = Arc::clone(&sess_store);
             let path = path_clone.clone();
             Box::pin(async move {
-                let prepared = match prepare_rpc_request(&sess_store, &path, &ctx) {
+                let mut prepared = match prepare_rpc_request(&sess_store, &path, &ctx) {
                     Ok(p) => p,
                     Err(early) => return Ok(early),
                 };
                 let exec = tool.execute(&prepared.req_id, &prepared.params, &ctx, &path);
-                let mut headers = prepared.headers;
                 if !exec.warnings.is_empty() {
-                    headers.insert(
+                    prepared.headers.insert(
                         CONTRACT_WARNINGS_HEADER.to_ascii_lowercase(),
                         format_warnings_header(&exec.warnings),
                     );
@@ -89,11 +87,7 @@ pub fn bind_mcp(
                         retry: None,
                     });
                 }
-                Ok(build_json_response(
-                    StatusCode::OK,
-                    headers,
-                    &exec.rpc_payload,
-                ))
+                Ok(prepared.reply(exec.rpc_payload))
             })
         });
 
@@ -137,7 +131,7 @@ pub fn bind_mcp(
                         retry: None,
                     });
                 }
-                Ok(build_json_response(StatusCode::OK, prepared.headers, &rpc))
+                Ok(prepared.reply(rpc))
             })
         });
 
@@ -179,7 +173,7 @@ pub fn bind_mcp(
                         retry: None,
                     });
                 }
-                Ok(build_json_response(StatusCode::OK, prepared.headers, &rpc))
+                Ok(prepared.reply(rpc))
             })
         });
 
@@ -221,7 +215,7 @@ pub fn bind_mcp(
                         retry: None,
                     });
                 }
-                Ok(build_json_response(StatusCode::OK, prepared.headers, &rpc))
+                Ok(prepared.reply(rpc))
             })
         });
 
@@ -283,10 +277,9 @@ fn build_endpoint_policy(
         policy.server_version.clone_from(ver);
     }
     if policy.protocol_version.is_none() {
-        policy.protocol_version = manifest
+        policy
             .protocol_version
-            .clone()
-            .or_else(|| Some(DEFAULT_PROTOCOL_VERSION.to_string()));
+            .clone_from(&manifest.protocol_version);
     }
     if policy.instructions.is_none() {
         policy.instructions.clone_from(&manifest.instructions);
@@ -319,7 +312,19 @@ struct PreparedRpc {
     req_id: JsonValue,
     params: JsonValue,
     session: Option<Arc<McpSession>>,
+    stateless: Option<StatelessCall>,
+    method: String,
     headers: FxHashMap<String, String>,
+}
+
+impl PreparedRpc {
+    fn reply(self, rpc: JsonValue) -> DynamicStreamOutcome {
+        let (status, rpc) = match &self.stateless {
+            Some(call) => call.finish(&self.method, rpc),
+            None => (StatusCode::OK, rpc),
+        };
+        build_json_response(status, self.headers, &rpc)
+    }
 }
 
 fn prepare_rpc_request(
@@ -335,24 +340,13 @@ fn prepare_rpc_request(
         return Err(unauth);
     }
 
-    // 2. MCP-Protocol-Version header validation
-    if let Some(version) = header_get_ci(&ctx.headers, "mcp-protocol-version") {
-        let trimmed = version.trim();
-        if !SUPPORTED_PROTOCOL_VERSIONS.contains(&trimmed) {
-            let body = json!({
-                "jsonrpc": "2.0",
-                "error": {
-                    "code": ERR_INVALID_REQUEST,
-                    "message": format!("Unsupported MCP-Protocol-Version: {trimmed}"),
-                    "data": { "supported": SUPPORTED_PROTOCOL_VERSIONS },
-                }
-            });
-            return Err(build_json_response(
-                StatusCode::BAD_REQUEST,
-                FxHashMap::default(),
-                &body,
-            ));
-        }
+    // 2. Which revision the request speaks
+    let tool_schema = |name: &str| sessions.tool_input_schema(host, mcp_path, name);
+    let stateless = modern::admit(&policy, ctx, tool_schema)?;
+    if stateless.is_none()
+        && let Some(refused) = validate_protocol_version(ctx)
+    {
+        return Err(refused);
     }
 
     // 3. Accept negotiation
@@ -377,47 +371,10 @@ fn prepare_rpc_request(
     }
 
     // 4. Shared session resolution
-    let session = if policy.sessions.enabled {
-        let header_sid = header_get_ci(&ctx.headers, "mcp-session-id")
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
-        match header_sid {
-            None if policy.sessions.required => {
-                let body = json!({
-                    "jsonrpc": "2.0",
-                    "error": {
-                        "code": ERR_INVALID_REQUEST,
-                        "message": "Missing required Mcp-Session-Id header",
-                    }
-                });
-                return Err(build_json_response(
-                    StatusCode::BAD_REQUEST,
-                    FxHashMap::default(),
-                    &body,
-                ));
-            }
-            None => None,
-            Some(sid) => {
-                if let Some(s) = sessions.get_session(host, mcp_path, sid) {
-                    Some(s)
-                } else {
-                    let body = json!({
-                        "jsonrpc": "2.0",
-                        "error": {
-                            "code": ERR_SESSION_NOT_FOUND,
-                            "message": format!("Unknown or terminated MCP session: {sid}"),
-                        }
-                    });
-                    return Err(build_json_response(
-                        StatusCode::NOT_FOUND,
-                        FxHashMap::default(),
-                        &body,
-                    ));
-                }
-            }
-        }
-    } else {
+    let session = if stateless.is_some() {
         None
+    } else {
+        resolve_session(sessions, &policy, host, mcp_path, ctx)?
     };
 
     // 5. Parse JSON-RPC envelope
@@ -435,8 +392,8 @@ fn prepare_rpc_request(
         ));
     };
 
-    let (req_id, params) = match JsonRpcEnvelope::parse(payload) {
-        Ok(JsonRpcEnvelope::Request { id, params, .. }) => (id, params),
+    let (req_id, method, params) = match JsonRpcEnvelope::parse(payload) {
+        Ok(JsonRpcEnvelope::Request { id, method, params }) => (id, method, params),
         Ok(JsonRpcEnvelope::Notification { .. }) => {
             return Err(DynamicStreamOutcome::Buffered(DynamicResponse {
                 status: Some(StatusCode::ACCEPTED),
@@ -482,6 +439,8 @@ fn prepare_rpc_request(
         req_id,
         params,
         session,
+        stateless,
+        method,
         headers,
     })
 }

@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use anyhow::Result;
 use clap::{Args, Subcommand, ValueHint};
-use ferrimock::mcp::DEFAULT_PROTOCOL_VERSION;
+use ferrimock::mcp::MODERN_PROTOCOL_VERSION;
 use ferrimock::mcp::introspect::IntrospectOptions;
 use ferrimock::services::mcp::{self as mcp_service, McpListInput, McpStdioInput};
 
@@ -46,8 +46,8 @@ pub enum McpAction {
         #[arg(short = 'H', long = "header", value_name = "HEADER")]
         headers: Vec<String>,
 
-        /// Protocol version to ask for
-        #[arg(long, value_name = "VERSION", default_value = DEFAULT_PROTOCOL_VERSION)]
+        /// Newest protocol version to ask for
+        #[arg(long, value_name = "VERSION", default_value = MODERN_PROTOCOL_VERSION)]
         protocol_version: String,
 
         /// Time to wait for an answer

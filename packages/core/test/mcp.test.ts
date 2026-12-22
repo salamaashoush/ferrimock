@@ -403,3 +403,116 @@ describe("First-class MCP DSL (mcp.* & McpResponse)", () => {
     });
   });
 });
+
+describe("MCP 2026-07-28", () => {
+  const url = "https://mcp.example.com/mcp";
+
+  function call(name: string, params: Record<string, unknown> = {}, meta = {}, headers = {}) {
+    return rpcPost(
+      url,
+      {
+        id: 1,
+        method: "tools/call",
+        params: {
+          name,
+          arguments: {},
+          ...params,
+          _meta: {
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientCapabilities": { elicitation: {} },
+            ...meta,
+          },
+        },
+      },
+      {
+        "mcp-protocol-version": "2026-07-28",
+        "mcp-method": "tools/call",
+        "mcp-name": name,
+        ...headers,
+      }
+    );
+  }
+
+  function start(...handlers: Parameters<typeof setupServer>) {
+    activeServer = setupServer(...handlers);
+    activeServer.listen();
+  }
+
+  it("answers without a session and says the result is complete", async () => {
+    start(mcp.link(url).tool("status", () => McpResponse.text("fine")));
+    const response = await call("status");
+    expect(response.headers.get("mcp-session-id")).toBeNull();
+    const { result } = await response.json();
+    expect(result).toMatchObject({ resultType: "complete", content: [{ text: "fine" }] });
+  });
+
+  it("refuses a request whose headers contradict its body", async () => {
+    start(mcp.link(url).tool("status", () => McpResponse.text("fine")));
+    const response = await call("status", {}, {}, { "mcp-name": "other" });
+    expect(response.status).toBe(400);
+    expect((await response.json()).error.code).toBe(-32020);
+  });
+
+  it("discovers the tools that handlers provide", async () => {
+    start(mcp.link(url).tool("status", () => McpResponse.text("fine")));
+    const ask = async (method: string) => {
+      const response = await rpcPost(
+        url,
+        {
+          id: 1,
+          method,
+          params: {
+            _meta: {
+              "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+              "io.modelcontextprotocol/clientCapabilities": {},
+            },
+          },
+        },
+        { "mcp-protocol-version": "2026-07-28", "mcp-method": method }
+      );
+      return (await response.json()).result;
+    };
+    expect((await ask("server/discover")).supportedVersions).toContain("2026-07-28");
+    expect((await ask("tools/list")).tools.map((t: { name: string }) => t.name)).toEqual(["status"]);
+  });
+
+  it("asks the client and is called again with the answer", async () => {
+    start(
+      mcp.link(url).tool("wipe", ({ rpcParams }) => {
+        const answer = rpcParams.inputResponses?.sure;
+        if (!answer) {
+          return McpResponse.inputRequired(
+            { sure: { method: "elicitation/create", params: { message: "Sure?" } } },
+            "step-1"
+          );
+        }
+        return McpResponse.text(`${rpcParams.requestState} ${answer.action}`);
+      })
+    );
+    const first = (await (await call("wipe")).json()).result;
+    expect(first.resultType).toBe("input_required");
+    expect(first.inputRequests.sure.params.message).toBe("Sure?");
+    const second = await call("wipe", {
+      requestState: first.requestState,
+      inputResponses: { sure: { action: "accept" } },
+    });
+    expect((await second.json()).result.content[0].text).toBe("step-1 accept");
+  });
+
+  it("streams logs only to a request that asks for them", async () => {
+    start(
+      mcp.link(url).tool("slow", () =>
+        McpResponse.stream(async (stream) => {
+          stream.log("debug", "detail");
+          stream.log("error", "trouble");
+          return McpResponse.text("done");
+        })
+      )
+    );
+    const quiet = parseSseFrames(await (await call("slow")).text());
+    expect(quiet).toHaveLength(1);
+    const meta = { "io.modelcontextprotocol/logLevel": "warning" };
+    const asked = parseSseFrames(await (await call("slow", {}, meta)).text());
+    expect(asked.map((f) => (f.params as { data?: string })?.data)).toEqual(["trouble", undefined]);
+  });
+});

@@ -11,7 +11,7 @@
 | **Standalone HTTP/WS/SSE server** | Yes (Rust) | No | Yes (JVM) | Yes (Node) | No | No | Yes (JVM) |
 | **Declarative YAML/JSON + HAR** | Yes | No | JSON | OpenAPI | No | No | OpenAPI |
 | **Spec-driven live relational `World`** | REST + GQL + MCP | No | No | Stateless | No | No | Limited |
-| **First-class MCP `2025-11-25` (HTTP & stdio)** | Yes | No | No | No | No | No | No |
+| **First-class MCP `2026-07-28` (HTTP & stdio)** | Yes | No | No | No | No | No | No |
 | **First-class AI/LLM streaming (4 providers)** | Yes | No | No | No | No | No | No |
 | **Timed State Machines (`machines:`)** | Yes | No | Basic scenarios | No | No | No | No |
 | **Seeded Chaos (`SplitMix64`, 7 fault kinds)** | Yes | No | Basic faults | No | No | No | No |

@@ -1,6 +1,23 @@
-# Model Context Protocol (MCP 2025-11-25)
+# Model Context Protocol
 
-MCP is a **first-class peer protocol** in `ferrimock` — on equal footing with REST and GraphQL. You can mock individual tools, resources, and prompts, serve complete MCP `2025-11-25` servers over Streamable HTTP or `stdio`, project OpenAPI 3.0/3.1 specs into MCP tools sharing the live `World`, introspect live MCP servers into portable manifests, and record/consolidate MCP sessions automatically.
+MCP is a **first-class peer protocol** in `ferrimock` — on equal footing with REST and GraphQL. You can mock individual tools, resources, and prompts, serve complete MCP servers over Streamable HTTP or `stdio`, in the revision without sessions (`2026-07-28`) and the ones before it (`2025-11-25`, `2025-06-18`, `2025-03-26`), project OpenAPI 3.0/3.1 specs into MCP tools sharing the live `World`, introspect live MCP servers into portable manifests, and record/consolidate MCP sessions automatically.
+
+## Protocol Versions
+
+One endpoint answers every version. A request that carries `2026-07-28` in its `_meta` is answered on its own, and a client that begins with `initialize` gets a session. You write the same mock for both; what differs is on the wire:
+
+| | `2026-07-28` | `2025-11-25` and earlier |
+|---|---|---|
+| Start | None, or `server/discover` | `initialize`, `Mcp-Session-Id` |
+| Checked on every request | `_meta` version and capabilities, and the headers `MCP-Protocol-Version`, `Mcp-Method`, `Mcp-Name` and `Mcp-Param-*` against the body | `MCP-Protocol-Version`, session id |
+| `elicitation`, `sampling` | The result is `input_required` with a `requestState`; the client calls again with `inputResponses` | A request from the server on the event stream |
+| `logs` | Only for a request that names a `logLevel` | Always |
+| Changes to tools, resources and prompts | `subscriptions/listen` | Not announced |
+| Errors | HTTP `404` for unknown methods, `-32602` for unknown resources, `-32020` to `-32022` for headers, capabilities and versions | HTTP `200`, `-32002` for unknown resources |
+
+To test how a client treats an old or a new server, make the endpoint speak one side only with `protocol_version` under `serve.mcp`: `"2026-07-28"` refuses `initialize`, and `"2025-11-25"` does not know `server/discover`.
+
+A retry with a `requestState` continues the call it belongs to. It does not count as another match, so `times: 1` and `verify()` see one call.
 
 ## Declarative MCP Matching & Responses
 
@@ -81,10 +98,10 @@ mocks:
 
 ## Full Spec-Driven MCP Servers (`serve: mcp`)
 
-`serve: mcp` mounts `POST`, `GET`, and `DELETE` on your endpoint URL with full MCP `2025-11-25` protocol behavior (do not pin an HTTP method on `match:` — write `url:` instead):
+`serve: mcp` mounts `POST`, `GET`, and `DELETE` on your endpoint URL (do not pin an HTTP method on `match:` — write `url:` instead):
 
-- **Streamable HTTP Transport:** `Mcp-Session-Id` lifecycle (issuance on `initialize`, `400`/`404` on missing, unknown, or `DELETE`-terminated sessions), `Accept` negotiation, SSE streaming on `POST` and `GET`, and per-session event ring buffer (`event_buffer_size`) with `Last-Event-ID` resumability.
-- **Async Tasks (`tasks/*`):** Supports long-running MCP task execution (`tasks/get`, `tasks/result`, `tasks/list`, `tasks/cancel`) and tool `execution: { taskSupport: "optional" | "required" }`.
+- **Sessions (up to `2025-11-25`):** `Mcp-Session-Id` lifecycle (issuance on `initialize`, `400`/`404` on missing, unknown, or `DELETE`-terminated sessions), `Accept` negotiation, SSE streaming on `POST` and `GET`, and per-session event ring buffer (`event_buffer_size`) with `Last-Event-ID` resumability.
+- **Async Tasks (`tasks/*`, up to `2025-11-25`):** Supports long-running MCP task execution (`tasks/get`, `tasks/result`, `tasks/list`, `tasks/cancel`) and tool `execution: { taskSupport: "optional" | "required" }`.
 - **OAuth 2.1 Protected Resource Metadata (RFC 9728):** Configure `auth:` to auto-serve `/.well-known/oauth-protected-resource` and enforce `Authorization: Bearer` with `WWW-Authenticate` challenges.
 - **Manifest Auto-Discovery:** Automatically discovers `.mcp.json`, `.mcp.yaml`, or `server.json` manifests beside your collection or listed under `world.schemas`.
 - **OpenAPI 3.0/3.1 → MCP Projection Sharing the Live `World`:** Point `serve.schema` at an OpenAPI 3.0/3.1 spec to auto-project REST endpoints into MCP tools backed by the **exact same** seeded `EntityStore` as `serve: rest` and `serve: graphql`.
@@ -101,7 +118,6 @@ mocks:
       mcp:
         server_name: ops-mcp
         server_version: "1.0.0"
-        protocol_version: "2025-11-25"
         instructions: "Operations control plane for staging clusters."
         page_size: 20
         # Browser origins besides loopback; others get HTTP 403
@@ -244,7 +260,30 @@ const server = setupServer(
 );
 ```
 
-`McpResponse` builders: `text`, `json`, `content`, `error`, `rpcError`, `resourceText`, `resourceBlob`, `prompt`, `rawResult`, and `stream`.
+`McpResponse` builders: `text`, `json`, `content`, `error`, `rpcError`, `resourceText`, `resourceBlob`, `prompt`, `rawResult`, `inputRequired`, and `stream`.
+
+A handler asks the user something with `inputRequired`, and is called again with the answer:
+
+```ts
+import { mcp, McpResponse } from "ferrimock";
+
+mcp.tool("delete_project", ({ rpcParams }) => {
+  const answer = rpcParams.inputResponses?.confirm;
+  if (!answer) {
+    return McpResponse.inputRequired({
+      confirm: {
+        method: "elicitation/create",
+        params: {
+          mode: "form",
+          message: "Delete the project?",
+          requestedSchema: { type: "object", properties: { sure: { type: "boolean" } } },
+        },
+      },
+    });
+  }
+  return McpResponse.text(answer.content?.sure ? "Deleted" : "Kept");
+});
+```
 
 **Rust (`ferrimock::handler::{mcp, McpResponse}`):**
 
@@ -270,4 +309,4 @@ Rust builders: `mcp::link` / `mcp::{tool, tool_regex, resource, prompt, method}`
 
 ## Formal Auditing (`ferrimock check mcp`)
 
-Audit any live Streamable HTTP or `stdio` MCP server against `MCP-01..09` — including `DELETE` session use-after-free, Draft 2020-12 schema fuzzing, static tool-poisoning detection, and dynamic rug-pull detection. See [MCP & AI Oracles](/verify/mcp-ai-oracles).
+Audit any live Streamable HTTP or `stdio` MCP server against `MCP-01..10` — including `DELETE` session use-after-free, Draft 2020-12 schema fuzzing, static tool-poisoning detection, and dynamic rug-pull detection. See [MCP & AI Oracles](/verify/mcp-ai-oracles).

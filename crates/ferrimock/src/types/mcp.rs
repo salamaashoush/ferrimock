@@ -173,6 +173,9 @@ pub struct McpMatcher {
     pub params: FxHashMap<String, Value>,
 }
 
+/// Begins the `requestState` of a call that its endpoint continues.
+pub(crate) const MCP_WAITING_CALL_PREFIX: &str = "ferrimock-call-";
+
 impl McpMatcher {
     /// Wildcard matcher matching any MCP endpoint request (used by `serve: mcp` lifecycle).
     #[must_use]
@@ -236,6 +239,16 @@ impl McpMatcher {
         let obj = parsed_json?.as_object()?;
         let rpc_method = obj.get("method").and_then(Value::as_str)?;
         let params = obj.get("params");
+
+        // A client coming back with an answer continues a call that was matched
+        // before. Matching it again would count it, and spend a `times:`, twice.
+        let continues = params
+            .and_then(|p| p.get("requestState"))
+            .and_then(Value::as_str)
+            .is_some_and(|state| state.starts_with(MCP_WAITING_CALL_PREFIX));
+        if continues {
+            return None;
+        }
 
         // 1. Explicit or implied JSON-RPC method check
         if let Some(ref method_pat) = self.method {

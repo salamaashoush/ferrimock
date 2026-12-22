@@ -1,6 +1,7 @@
 //! Live MCP Streamable HTTP server introspection.
 //!
-//! Connects to a running MCP server over Streamable HTTP, executes the standard
+//! Connects to a running MCP server over Streamable HTTP and lists what it has.
+//! It asks `server/discover` first; a server that does not know it gets the
 //! `initialize` -> `notifications/initialized` -> paginated `tools/list`,
 //! `resources/list`, `resources/templates/list`, `prompts/list` -> `DELETE`
 //! session teardown sequence, and returns a normalized [`McpManifest`].
@@ -14,12 +15,13 @@ use rustc_hash::FxHashSet;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
-use crate::mcp::DEFAULT_PROTOCOL_VERSION;
 use crate::mcp::manifest::McpManifest;
+use crate::mcp::modern::{META_SERVER_INFO, request_headers, stamp};
 use crate::mcp::protocol::{
     ERR_METHOD_NOT_FOUND, McpPromptDef, McpResourceDef, McpResourceTemplateDef, McpToolDef,
     id_to_key,
 };
+use crate::mcp::{DEFAULT_PROTOCOL_VERSION, MODERN_PROTOCOL_VERSION};
 use crate::streaming::SseFrameParser;
 
 const MAX_PAGINATION_PAGES: usize = 256;
@@ -33,7 +35,8 @@ pub struct IntrospectOptions {
     pub bearer_token: Option<String>,
     /// Extra HTTP request headers (`(name, value)` pairs).
     pub headers: Vec<(String, String)>,
-    /// MCP protocol version requested during `initialize` (default `"2025-11-25"`).
+    /// Newest MCP version to ask for (default `"2026-07-28"`). A server that does
+    /// not speak it is asked with `initialize`.
     pub protocol_version: String,
     /// Per-request HTTP timeout (default 30s).
     pub timeout: Duration,
@@ -47,7 +50,7 @@ impl IntrospectOptions {
             url: url.into(),
             bearer_token: None,
             headers: Vec::new(),
-            protocol_version: DEFAULT_PROTOCOL_VERSION.to_string(),
+            protocol_version: MODERN_PROTOCOL_VERSION.to_string(),
             timeout: Duration::from_secs(30),
         }
     }
@@ -61,6 +64,13 @@ pub async fn introspect_server(opts: &IntrospectOptions) -> crate::Result<McpMan
         .map_err(|e| crate::mp_err!("Failed to build HTTP client for MCP introspection: {e}"))?;
 
     let mut next_id: u64 = 1;
+    let mut handshake = opts.protocol_version.as_str();
+    if handshake == MODERN_PROTOCOL_VERSION {
+        if let Some(found) = discover(&client, opts, &mut next_id).await? {
+            return Ok(found);
+        }
+        handshake = DEFAULT_PROTOCOL_VERSION;
+    }
     let init_id = next_id;
     next_id += 1;
 
@@ -70,7 +80,7 @@ pub async fn introspect_server(opts: &IntrospectOptions) -> crate::Result<McpMan
         "id": init_id,
         "method": "initialize",
         "params": {
-            "protocolVersion": opts.protocol_version,
+            "protocolVersion": handshake,
             "capabilities": {},
             "clientInfo": {
                 "name": "ferrimock-introspect",
@@ -83,7 +93,7 @@ pub async fn introspect_server(opts: &IntrospectOptions) -> crate::Result<McpMan
         &client,
         opts,
         None,
-        &opts.protocol_version,
+        handshake,
         &init_req,
         Some(&json!(init_id)),
     )
@@ -106,7 +116,7 @@ pub async fn introspect_server(opts: &IntrospectOptions) -> crate::Result<McpMan
         .get("protocolVersion")
         .and_then(Value::as_str)
         .or(init_reply.protocol_version.as_deref())
-        .unwrap_or(&opts.protocol_version)
+        .unwrap_or(handshake)
         .to_string();
 
     let server_info = init_result.get("serverInfo").and_then(Value::as_object);
@@ -210,6 +220,77 @@ pub async fn introspect_server(opts: &IntrospectOptions) -> crate::Result<McpMan
     })
 }
 
+/// The manifest of a server that speaks `2026-07-28`, or `None` for one that
+/// has to be asked with `initialize`.
+async fn discover(
+    client: &reqwest::Client,
+    opts: &IntrospectOptions,
+    next_id: &mut u64,
+) -> crate::Result<Option<McpManifest>> {
+    const VERSION: &str = MODERN_PROTOCOL_VERSION;
+    let id = *next_id;
+    *next_id += 1;
+    let mut params = json!({});
+    stamp(&mut params, "ferrimock-introspect");
+    let request = json!({
+        "jsonrpc": "2.0", "id": id, "method": "server/discover", "params": params,
+    });
+    // An older server may answer anything at all, or nothing that parses.
+    let Ok(reply) = send_rpc_post(client, opts, None, VERSION, &request, Some(&json!(id))).await
+    else {
+        return Ok(None);
+    };
+    let Some(result) = reply.rpc_payload.as_ref().and_then(|rpc| rpc.get("result")) else {
+        return Ok(None);
+    };
+    let Some(versions) = result.get("supportedVersions").and_then(Value::as_array) else {
+        return Ok(None);
+    };
+    if !versions.iter().any(|v| v == VERSION) {
+        return Ok(None);
+    }
+    let text = |value: Option<&Value>| value.and_then(Value::as_str).map(str::to_string);
+    let info = result.get("_meta").and_then(|m| m.get(META_SERVER_INFO));
+    Ok(Some(McpManifest {
+        server_name: text(info.and_then(|i| i.get("name"))),
+        server_version: text(info.and_then(|i| i.get("version"))),
+        // A server that speaks earlier versions too is mocked with both.
+        protocol_version: (versions.len() == 1).then(|| VERSION.to_string()),
+        instructions: text(result.get("instructions")),
+        tools: fetch_paginated(client, opts, None, VERSION, "tools/list", "tools", next_id).await?,
+        resources: fetch_paginated(
+            client,
+            opts,
+            None,
+            VERSION,
+            "resources/list",
+            "resources",
+            next_id,
+        )
+        .await?,
+        resource_templates: fetch_paginated(
+            client,
+            opts,
+            None,
+            VERSION,
+            "resources/templates/list",
+            "resourceTemplates",
+            next_id,
+        )
+        .await?,
+        prompts: fetch_paginated(
+            client,
+            opts,
+            None,
+            VERSION,
+            "prompts/list",
+            "prompts",
+            next_id,
+        )
+        .await?,
+    }))
+}
+
 struct RpcHttpReply {
     session_id: Option<String>,
     protocol_version: Option<String>,
@@ -230,6 +311,12 @@ async fn send_rpc_post(
         .header("accept", "application/json, text/event-stream")
         .header("mcp-protocol-version", protocol_version);
 
+    let stateless = protocol_version == MODERN_PROTOCOL_VERSION;
+    if stateless {
+        for (name, value) in request_headers(payload, None) {
+            req = req.header(name, value);
+        }
+    }
     if let Some(sid) = session_id {
         req = req.header("mcp-session-id", sid);
     }
@@ -268,6 +355,16 @@ async fn send_rpc_post(
         .await
         .map_err(|e| crate::mp_err!("Failed to read MCP response body: {e}"))?;
 
+    if stateless
+        && let Ok(rpc) = serde_json::from_str::<Value>(&body_text)
+        && rpc.get("error").is_some()
+    {
+        return Ok(RpcHttpReply {
+            session_id: None,
+            protocol_version: None,
+            rpc_payload: Some(rpc),
+        });
+    }
     if !status.is_success() {
         let snippet: String = body_text.chars().take(256).collect();
         return Err(crate::mp_err!(
@@ -364,10 +461,13 @@ async fn fetch_paginated<T: DeserializeOwned>(
         let req_id = *next_id;
         *next_id += 1;
 
-        let params = match &cursor {
+        let mut params = match &cursor {
             Some(c) => json!({ "cursor": c }),
             None => json!({}),
         };
+        if protocol_version == MODERN_PROTOCOL_VERSION {
+            stamp(&mut params, "ferrimock-introspect");
+        }
         let payload = json!({
             "jsonrpc": "2.0",
             "id": req_id,

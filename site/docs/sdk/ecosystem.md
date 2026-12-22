@@ -63,5 +63,5 @@ Because `ferrimock` (about 100 crates with only `engine`) and `ferrimock-verify`
 
 `ferricheck-exec` embeds `ferrimock-verify` directly into its native check runners:
 
-- **MCP Conformance (`McpCheckConfig` with `conformance: true`):** Runs `ferrimock-verify`'s MCP `2025-11-25` protocol and tool-poisoning oracle (`MCP-01..09`) natively inside MCP evaluation checks.
+- **MCP Conformance (`McpCheckConfig` with `conformance: true`):** Runs `ferrimock-verify`'s MCP protocol and tool-poisoning oracle (`MCP-01..10`) natively inside MCP evaluation checks.
 - **LLM SSE Wire-Grammar Verification (`LlmCheckConfig` with `verify_sse_grammar: true`):** Validates live streaming LLM responses against `ferrimock-verify`'s exact provider SSE DFAs (`openai_chat`, `openai_responses`, `anthropic`, `gemini` — `AI-01..04`).

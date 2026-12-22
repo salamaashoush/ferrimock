@@ -108,6 +108,9 @@ fn build_tera_context(context: &RequestContext) -> Context {
         tera_context.insert_value("body_json", super::convert::to_tera_ref(body_json));
     }
     if let Some(vars) = &context.vars {
+        if let Some(mcp) = vars.get("mcp") {
+            tera_context.insert_value("mcp", super::convert::to_tera_ref(mcp));
+        }
         if let Some(args) = vars.get("args") {
             tera_context.insert_value("args", super::convert::to_tera_ref(args));
         }

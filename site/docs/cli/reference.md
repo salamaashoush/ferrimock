@@ -148,7 +148,7 @@ All `check` commands but `check learn` take these.
 
 | | |
 |---|---|
-| `-f, --format <FORMAT>` | How to print the report: `text`, `json`, `sarif`, `junit` (default: `text`) |
+| `-f, --format <FORMAT>` | How to print the report: `text`, `json`, `sarif`, `junit`, `github` (default: `text`) |
 | `-o, --output <FILE>` | Write the report to this file |
 | `--repro <FILE>` | Write something that reproduces the findings: `.sh`, `.test.ts`, `.rs` or `.har` |
 | `--accept <RULE>` | Do not fail because of this code or rule (repeatable) |
@@ -595,7 +595,7 @@ ferrimock mcp introspect https://mcp.example.com/mcp -H "Authorization: Bearer $
 | `<URL>` | Address of the MCP endpoint |
 | `-o, --output <FILE>` | File to write, `.json` or `.yaml` (default: JSON on stdout) |
 | `-H, --header <HEADER>` | Header to send, as `Name: Value` (repeatable) |
-| `--protocol-version <VERSION>` | Protocol version to ask for (default: `2025-11-25`) |
+| `--protocol-version <VERSION>` | Newest protocol version to ask for (default: `2026-07-28`) |
 | `--timeout <TIME>` | Time to wait for an answer (default: `30s`) |
 
 ### `ferrimock mcp list`

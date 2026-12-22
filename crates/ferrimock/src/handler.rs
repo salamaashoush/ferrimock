@@ -781,6 +781,8 @@ pub mod mcp {
             })
         });
 
+        #[cfg(feature = "mcp")]
+        let wrapped = crate::mcp::modern::speaking_both_plain(wrapped);
         let mut mock = build_handler_mock(Some(Method::POST), "*", wrapped, id_prefix);
         mock.request.mcp_matcher = Some(matcher);
         mock

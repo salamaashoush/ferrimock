@@ -446,6 +446,36 @@ fn mcp_resp_prompt<'js>(
     )
 }
 
+fn mcp_resp_raw_result<'js>(ctx: Ctx<'js>, result: Value<'js>) -> rquickjs::Result<Object<'js>> {
+    make_mcp_response_obj(
+        &ctx,
+        &McpResponseConfig {
+            raw_result: Some(js_to_json(result)?),
+            ..McpResponseConfig::default()
+        },
+    )
+}
+
+fn mcp_resp_input_required<'js>(
+    ctx: Ctx<'js>,
+    requests: Value<'js>,
+    state: Opt<String>,
+) -> rquickjs::Result<Object<'js>> {
+    let mut result = serde_json::Map::new();
+    result.insert("resultType".to_string(), json!("input_required"));
+    result.insert("inputRequests".to_string(), js_to_json(requests)?);
+    if let Some(state) = state.0 {
+        result.insert("requestState".to_string(), json!(state));
+    }
+    make_mcp_response_obj(
+        &ctx,
+        &McpResponseConfig {
+            raw_result: Some(JsonValue::Object(result)),
+            ..McpResponseConfig::default()
+        },
+    )
+}
+
 fn mcp_resp_stream<'js>(ctx: Ctx<'js>, callback: Function<'js>) -> rquickjs::Result<Object<'js>> {
     let obj = Object::new(ctx)?;
     obj.set("__ferrimockMcpStream", callback)?;
@@ -575,6 +605,8 @@ pub fn install(ctx: &Ctx<'_>) -> rquickjs::Result<()> {
     resp.set("resourceText", Func::from(mcp_resp_resource_text))?;
     resp.set("resourceBlob", Func::from(mcp_resp_resource_blob))?;
     resp.set("prompt", Func::from(mcp_resp_prompt))?;
+    resp.set("rawResult", Func::from(mcp_resp_raw_result))?;
+    resp.set("inputRequired", Func::from(mcp_resp_input_required))?;
     resp.set("stream", Func::from(mcp_resp_stream))?;
     ctx.globals().set("McpResponse", resp)?;
 
@@ -799,5 +831,65 @@ mod tests {
             }
             DynamicStreamOutcome::Sse { .. } => panic!("expected buffered"),
         }
+    }
+
+    #[cfg(feature = "mcp")]
+    #[tokio::test]
+    async fn a_script_serves_the_revision_without_sessions() {
+        let dir = TempDir::new().unwrap();
+        let file = dir.path().join("mcp.ts");
+        std::fs::write(
+            &file,
+            r#"
+            import { mcp, McpResponse } from "ferrimock";
+            mcp.tool("wipe", ({ rpcParams }) =>
+                rpcParams.inputResponses
+                    ? McpResponse.text(rpcParams.inputResponses.sure.action)
+                    : McpResponse.inputRequired({ sure: { method: "elicitation/create" } }, "s1"));
+            "#,
+        )
+        .unwrap();
+        let host = ScriptHost::new();
+        let mut defs = host.load_file(&file, Some(dir.path())).await.unwrap();
+        let Some(StreamingResponse::DynamicStream(handler)) = defs.remove(0).streaming else {
+            panic!("expected DynamicStream");
+        };
+        let ask = async |extra: Value| {
+            let mut params = json!({
+                "name": "wipe",
+                "_meta": {
+                    "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                    "io.modelcontextprotocol/clientCapabilities": {},
+                },
+            });
+            params
+                .as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            let mut ctx = RequestContext::new();
+            for (name, value) in [
+                ("mcp-protocol-version", "2026-07-28"),
+                ("mcp-method", "tools/call"),
+                ("mcp-name", "wipe"),
+            ] {
+                ctx.headers.insert(name.to_string(), value.to_string());
+            }
+            let body =
+                json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params });
+            ctx.body = Some(body.to_string());
+            ctx.body_json = Some(body);
+            match handler(ctx).await.unwrap() {
+                DynamicStreamOutcome::Buffered(resp) => {
+                    serde_json::from_slice::<Value>(&resp.body).unwrap()["result"].clone()
+                }
+                DynamicStreamOutcome::Sse { .. } => panic!("expected buffered JSON"),
+            }
+        };
+        let asked = ask(json!({})).await;
+        assert_eq!(asked["resultType"], "input_required");
+        assert_eq!(asked["requestState"], "s1");
+        let done = ask(json!({ "inputResponses": { "sure": { "action": "accept" } } })).await;
+        assert_eq!(done["resultType"], "complete");
+        assert_eq!(done["content"][0]["text"], "accept");
     }
 }

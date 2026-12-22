@@ -9,6 +9,7 @@ use crate::types::HandlerResponse;
 use ferrimock::engine::MockRegistry;
 use ferrimock::handler;
 use ferrimock::mcp::http::{build_lifecycle_handler, extract_mcp_endpoint_key};
+use ferrimock::mcp::modern::admit;
 use ferrimock::mcp::{
     ERR_INVALID_REQUEST, ERR_SESSION_NOT_FOUND, McpCatalogContribution, McpCatalogContributor,
     McpDispatcher, McpEndpointKey, McpEndpointPolicy, McpPromptArgDef, McpPromptDef,
@@ -16,8 +17,9 @@ use ferrimock::mcp::{
     json_rpc_error,
 };
 use ferrimock::types::{
-    BodySource, DynamicResponse, HostMatcher, McpMatcher, McpPattern, MockDefinition,
-    RequestContext, RequestMatcher, ResponseGenerator, StreamingResponse, UrlPattern,
+    BodySource, DynamicResponse, DynamicStreamOutcome, HostMatcher, McpMatcher, McpPattern,
+    MockDefinition, RequestContext, RequestMatcher, ResponseGenerator, StreamingResponse,
+    UrlPattern,
 };
 use http::{Method, StatusCode};
 use napi::bindgen_prelude::*;
@@ -502,6 +504,18 @@ pub(crate) fn validate_mcp_request_session(
             .map(|(_, v)| v.as_str())
     };
 
+    let (_, mcp_path) = extract_mcp_endpoint_key(&mock_def.request);
+    let host = header_ci("host");
+    let sessions = registry.mcp_sessions();
+    let policy = sessions.policy_for(host, &mcp_path);
+
+    let tool_schema = |name: &str| sessions.tool_input_schema(host, &mcp_path, name);
+    match admit(&policy, ctx, tool_schema) {
+        Ok(None) => {}
+        Ok(Some(_)) => return Ok(HashMap::new()),
+        Err(DynamicStreamOutcome::Buffered(refused)) => return Err(refused),
+        Err(DynamicStreamOutcome::Sse { .. }) => return Ok(HashMap::new()),
+    }
     if let Some(version) = header_ci("mcp-protocol-version").map(str::trim)
         && !SUPPORTED_PROTOCOL_VERSIONS.contains(&version)
     {
@@ -513,11 +527,6 @@ pub(crate) fn validate_mcp_request_session(
         );
         return Err(json_error_dynamic(StatusCode::BAD_REQUEST, &err));
     }
-
-    let (_, mcp_path) = extract_mcp_endpoint_key(&mock_def.request);
-    let host = header_ci("host");
-    let sessions = registry.mcp_sessions();
-    let policy = sessions.policy_for(host, &mcp_path);
 
     let mut out_headers = HashMap::new();
     if policy.sessions.enabled

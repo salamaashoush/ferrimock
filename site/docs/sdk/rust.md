@@ -24,7 +24,7 @@ Enable additional features as needed:
 | `consolidator` | yes | Merging recorded requests into patterns, suggestions for unmatched ones. Implies `har` |
 | `fake-data` | yes (via `engine`) | Scalar/text/place/distribution fake generators and unified catalogue (zero image/PDF deps) |
 | `fake-media` | yes | Procedural PNG/JPEG generation (21 kinds) and multi-page PDF composition (20 presets) |
-| `mcp` | yes | First-class MCP `2025-11-25` protocol kernel (Streamable HTTP, `stdio`, sessions, OAuth 2.1, manifests) |
+| `mcp` | yes | First-class MCP protocol kernel (`2026-07-28` and earlier, Streamable HTTP, `stdio`, sessions, OAuth 2.1, manifests) |
 | `graphql` | no | GraphQL schema introspection and mock generation |
 | `spec` | no | Spec-driven relational Entity `World` (`OpenAPI` + `GraphQL` + `MCP` bindings) |
 | `server` | no | Standalone Axum HTTP/SSE/WebSocket mock server with hot reload (`--watch`) |
@@ -249,7 +249,7 @@ async fn verify_suite(registry: &MockRegistry) -> anyhow::Result<()> {
     let trace_report = check_har_trace(&har_json, registry, &[], &[], &CheckConfig::default());
     assert!(trace_report.is_ok());
 
-    // 3. Live MCP 2025-11-25 server audit (Streamable HTTP or stdio via `McpCheckConfig::stdio`)
+    // 3. Live MCP server audit (Streamable HTTP or stdio via `McpCheckConfig::stdio`)
     let mut mcp_cfg = McpCheckConfig::http("http://127.0.0.1:3006/mcp");
     mcp_cfg.strict = true;
     let mcp_report = check_mcp_server(&mcp_cfg).await;

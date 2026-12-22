@@ -1,12 +1,12 @@
 # MCP & AI Servers
 
-`ferrimock check mcp` and `ferrimock check ai` probe live Model Context Protocol (`2025-11-25`) servers and streaming LLM endpoints and compare the answers with the published protocol.
+`ferrimock check mcp` and `ferrimock check ai` probe live Model Context Protocol servers (`2026-07-28` and `2025-11-25`) and streaming LLM endpoints and compare the answers with the published protocol.
 
 These are tests on observed traffic, not proofs. A check that saw no violation counts under `sampled_ok`, never under `proved`, and says nothing about requests that were not sent. Whatever could not be exercised is listed as `unchecked`.
 
 ## MCP Servers (`ferrimock check mcp`)
 
-Audit a live **Streamable HTTP** (`POST` / `GET` SSE / `DELETE`) or **`--stdio`** newline-delimited JSON-RPC MCP server (`MCP-01..09`). A broken MUST of the specification is an error and a broken SHOULD a warning (`--pedantic` makes most of those errors). Behaviour the specification does not speak about is reported as info and never fails the run:
+Audit a live **Streamable HTTP** (`POST` / `GET` SSE / `DELETE`) or **`--stdio`** newline-delimited JSON-RPC MCP server (`MCP-01..10`). The server is asked with `server/discover` first. One that speaks only `2026-07-28` gets the checks that do not need a session, and one that speaks both gets all of them. A broken MUST of the specification is an error and a broken SHOULD a warning (`--pedantic` makes most of those errors). Behaviour the specification does not speak about is reported as info and never fails the run:
 
 ```bash
 # Audit a Streamable HTTP MCP server (calls only tools declared harmless)
@@ -32,7 +32,7 @@ ferrimock check mcp http://127.0.0.1:3006/mcp --sandbox
 - **Incremental Chunked SSE POST Reading:** When an MCP server responds to a `POST` with `text/event-stream`, the oracle reads frames incrementally via `resp.chunk().await` with a bounded per-chunk timeout (`<= 500ms` capped by `--timeout`) so long-lived streaming connections never hang waiting for EOF.
 - **Offline + Online Agentic Security (`MCP-08`):** Tool-poisoning detection (`lint_mcp_manifest_security`) also runs **offline** inside `Verifier::run()` whenever an MCP manifest is loaded via `--mcp` or `serve:`.
 
-### Complete `MCP-01..09` Check Matrix
+### Complete `MCP-01..10` Check Matrix
 
 | Code | Check | What It Verifies |
 |---|---|---|
@@ -45,6 +45,7 @@ ferrimock check mcp http://127.0.0.1:3006/mcp --sandbox
 | `MCP-07` | **Unknown Names** | Error codes for unknown tools, methods, resources and prompts, and reading the first declared resource and prompt without a crash |
 | `MCP-08` | **Agentic Security: Tool-Poisoning & Rug-Pull** | Heuristic scan of `server.instructions` and every string of every tool, schema (including `anyOf` and `$defs`), resource and prompt for prompt-injection phrases, instruction tags (e.g. `<IMPORTANT>`) and invisible Unicode, except where emoji, joining scripts or right-to-left text need it. When tools were called, `tools/list` is compared before and after; changes are a violation unless the server declares `listChanged` |
 | `MCP-09` | **Differential `--manifest`** | Compares the live catalog with `--manifest`: removed tools, resources, resource templates and prompts, newly required input or prompt arguments, a removed `outputSchema`, and breaking schema changes (`check_subtype`) |
+| `MCP-10` | **Requests That Stand Alone (`2026-07-28`)** | `server/discover`, `resultType`, `ttlMs` and `cacheScope` in results, and the refusals that are required: a missing or contradicting `Mcp-Method` header (`-32020`), an unsupported version (`-32022`), missing client capabilities (`-32602`), HTTP `404` for an unknown method and `403` for a foreign `Origin`. An `Mcp-Session-Id` in the answer is a broken SHOULD. An earlier server is not checked and not at fault |
 
 ## LLM Endpoints (`ferrimock check ai`)
 

@@ -17,7 +17,6 @@ use lean_string::LeanString;
 use rustc_hash::FxHashSet;
 use serde_json::{Map as JsonMap, Value as JsonValue, json};
 
-use crate::mcp::DEFAULT_PROTOCOL_VERSION;
 use crate::mcp::manifest::McpManifest;
 use crate::mcp::protocol::{McpToolAnnotations, McpToolDef};
 use crate::spec::infer::mcp::entities::to_snake_case;
@@ -120,7 +119,7 @@ pub fn project_openapi_with_ops(table: &OperationTable) -> (McpManifest, Vec<Pro
     let manifest = McpManifest {
         server_name: Some(server_name),
         server_version: Some("1.0.0".to_string()),
-        protocol_version: Some(DEFAULT_PROTOCOL_VERSION.to_string()),
+        protocol_version: None,
         instructions: Some(format!(
             "MCP tools projected from OpenAPI specification '{}'",
             table.title

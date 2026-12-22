@@ -16,16 +16,18 @@ use std::sync::Arc;
 
 use http::{HeaderMap, HeaderName, HeaderValue, Method};
 use parking_lot::RwLock;
+use rustc_hash::FxHashMap;
 use serde_json::Value;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::Mutex;
 
 use crate::engine::{MockMatcher, ResponseGeneratorExt};
-use crate::mcp::DEFAULT_PROTOCOL_VERSION;
+use crate::mcp::modern::{META_PROTOCOL_VERSION, STDIO_HEADER};
 use crate::mcp::protocol::{
     ERR_INTERNAL, ERR_METHOD_NOT_FOUND, ERR_PARSE, JsonRpcEnvelope, id_to_key, json_rpc_error,
 };
 use crate::mcp::session::McpSession;
+use crate::mcp::{DEFAULT_PROTOCOL_VERSION, MODERN_PROTOCOL_VERSION};
 use crate::types::{
     DynamicStreamOutcome, MockRequest, RequestContext, SseSinkMsg, StreamingResponse,
 };
@@ -88,6 +90,8 @@ where
 
     let mut lines = reader.lines();
     let mut tasks = tokio::task::JoinSet::new();
+    // Subscriptions stay open until they are cancelled or stdin closes.
+    let mut listening: FxHashMap<String, tokio::task::AbortHandle> = FxHashMap::default();
 
     while let Some(line) = lines.next_line().await? {
         let trimmed = line.trim();
@@ -129,7 +133,14 @@ where
                     let _ = waiter.send(payload);
                 }
             }
-            JsonRpcEnvelope::Notification { .. } => {
+            JsonRpcEnvelope::Notification { method, params } => {
+                if method == "notifications/cancelled"
+                    && let Some(stream) = params
+                        .get("requestId")
+                        .and_then(|id| listening.remove(&id_to_key(id)))
+                {
+                    stream.abort();
+                }
                 // Execute notification inline (updates match counts / state, emits nothing).
                 let _ = dispatch_stdio_request(
                     &matcher,
@@ -164,7 +175,8 @@ where
                     let writer_c = Arc::clone(&writer);
                     let opts_c = opts.clone();
                     let raw_bytes = trimmed.as_bytes().to_vec();
-                    tasks.spawn(async move {
+                    let subscribes = (method == "subscriptions/listen").then(|| id_to_key(&id));
+                    let task = tasks.spawn(async move {
                         if let Err(e) = dispatch_stdio_request(
                             &matcher_c,
                             &active_c,
@@ -179,9 +191,16 @@ where
                             tracing::warn!("stdio MCP request task failed: {e}");
                         }
                     });
+                    if let Some(id) = subscribes {
+                        listening.insert(id, task);
+                    }
                 }
             }
         }
+    }
+
+    for stream in listening.into_values() {
+        stream.abort();
     }
 
     // Stdin reached EOF: no further client responses can arrive, so release any
@@ -192,7 +211,9 @@ where
     }
 
     while let Some(joined) = tasks.join_next().await {
-        if let Err(e) = joined {
+        if let Err(e) = joined
+            && !e.is_cancelled()
+        {
             tracing::warn!("stdio MCP task join error: {e}");
         }
     }
@@ -232,8 +253,28 @@ fn release_pending_requests(session: &McpSession) {
     }
 }
 
-fn build_stdio_headers(opts: &StdioServeOptions, session: &McpSession) -> HeaderMap {
+/// Whether a message speaks the revision without sessions.
+fn is_stateless(body: &[u8]) -> bool {
+    serde_json::from_slice::<Value>(body).is_ok_and(|payload| {
+        payload
+            .get("params")
+            .and_then(|p| p.get("_meta"))
+            .and_then(|m| m.get(META_PROTOCOL_VERSION))
+            .and_then(Value::as_str)
+            == Some(MODERN_PROTOCOL_VERSION)
+    })
+}
+
+fn build_stdio_headers(
+    opts: &StdioServeOptions,
+    session: &McpSession,
+    stateless: bool,
+) -> HeaderMap {
     let mut headers = HeaderMap::new();
+    headers.insert(
+        HeaderName::from_static(STDIO_HEADER),
+        HeaderValue::from_static("1"),
+    );
     headers.insert(
         http::header::CONTENT_TYPE,
         HeaderValue::from_static("application/json"),
@@ -242,11 +283,15 @@ fn build_stdio_headers(opts: &StdioServeOptions, session: &McpSession) -> Header
         http::header::ACCEPT,
         HeaderValue::from_static("application/json, text/event-stream"),
     );
-    if let Ok(val) = HeaderValue::from_str(&session.id) {
-        headers.insert(HeaderName::from_static("mcp-session-id"), val);
-    }
-    let proto_ver = session.protocol_version.read().clone();
-    if let Ok(val) = HeaderValue::from_str(&proto_ver) {
+    let version = if stateless {
+        MODERN_PROTOCOL_VERSION.to_string()
+    } else {
+        if let Ok(val) = HeaderValue::from_str(&session.id) {
+            headers.insert(HeaderName::from_static("mcp-session-id"), val);
+        }
+        session.protocol_version.read().clone()
+    };
+    if let Ok(val) = HeaderValue::from_str(&version) {
         headers.insert(HeaderName::from_static("mcp-protocol-version"), val);
     }
     if let Some(ref host) = opts.host
@@ -268,7 +313,7 @@ async fn dispatch_stdio_request<W: AsyncWrite + Unpin>(
     emit_response: bool,
 ) -> crate::Result<()> {
     let session_snapshot = Arc::clone(&active_session.read());
-    let headers = build_stdio_headers(opts, &session_snapshot);
+    let headers = build_stdio_headers(opts, &session_snapshot, is_stateless(body_bytes));
     let req = MockRequest::new(
         &Method::POST,
         &opts.endpoint_path,

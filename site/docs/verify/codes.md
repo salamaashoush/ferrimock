@@ -104,7 +104,7 @@ See [Checking an Implementation](/verify/conformance).
 
 | Code | Domain | Summary |
 |---|---|---|
-| `MCP-01`..`MCP-09` | MCP `2025-11-25` | Handshake (`01`), HTTP framing (`02`), sessions & `DELETE` UAF (`03`), `Last-Event-ID` SSE (`04`), catalog & Draft 2020-12 (`05`), tool fuzzing & `outputSchema` (`06`), resources/prompts (`07`), static tool-poisoning & dynamic rug-pull (`08`), differential `--manifest` (`09`) |
+| `MCP-01`..`MCP-10` | MCP | Handshake (`01`), HTTP framing (`02`), sessions & `DELETE` UAF (`03`), `Last-Event-ID` SSE (`04`), catalog & Draft 2020-12 (`05`), tool fuzzing & `outputSchema` (`06`), resources/prompts (`07`), static tool-poisoning & dynamic rug-pull (`08`), differential `--manifest` (`09`) |
 | `AI-00`..`AI-04` | LLM Streaming SSE | Transport & truncated SSE framing (`00`), OpenAI Chat (`01`), OpenAI Responses (`02`), Anthropic Messages (`03`), Google Gemini (`04`) |
 
 ## Not Decided

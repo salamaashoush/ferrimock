@@ -1,4 +1,4 @@
-//! MCP 2025-11-25 conformance and security probes (`MCP-01..09`).
+//! MCP 2025-11-25 conformance and security probes (`MCP-01..10`).
 //!
 //! Every verdict is about the requests that were sent. A broken MUST of the
 //! specification is an error, a broken SHOULD a warning, and behaviour the
@@ -14,13 +14,14 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use ferrimock::mcp::SUPPORTED_PROTOCOL_VERSIONS;
 use ferrimock::mcp::manifest::McpManifest;
+use ferrimock::mcp::modern;
 use ferrimock::mcp::protocol::{
     ERR_INTERNAL, ERR_INVALID_PARAMS, ERR_INVALID_REQUEST, ERR_METHOD_NOT_FOUND, ERR_PARSE,
     ERR_RESOURCE_NOT_FOUND, McpPromptDef, McpResourceDef, McpResourceTemplateDef, McpToolDef,
     id_to_key,
 };
+use ferrimock::mcp::{MODERN_PROTOCOL_VERSION, SUPPORTED_PROTOCOL_VERSIONS};
 use ferrimock::spec::validate::{ValidationDirection, validate_value_against_json_schema};
 use ferrimock::streaming::SseFrameParser;
 use ferrimock::types::SseMessage;
@@ -177,6 +178,10 @@ struct HttpMcpClient {
     protocol_version: Option<String>,
     timeout: Duration,
     next_id: u64,
+    /// Speak `2026-07-28`: everything a request needs is in the request.
+    stateless: bool,
+    /// Schemas of the tools found, which name the headers a call has to carry.
+    tool_schemas: FxHashMap<String, Value>,
 }
 
 impl HttpMcpClient {
@@ -197,6 +202,8 @@ impl HttpMcpClient {
             protocol_version: None,
             timeout,
             next_id: 1,
+            stateless: false,
+            tool_schemas: FxHashMap::default(),
         })
     }
 
@@ -236,6 +243,15 @@ impl HttpMcpClient {
         }
         if let Some(s) = sid {
             req = req.header("mcp-session-id", s);
+        }
+        if self.stateless {
+            let schema = payload
+                .pointer("/params/name")
+                .and_then(Value::as_str)
+                .and_then(|name| self.tool_schemas.get(name));
+            for (name, value) in modern::request_headers(payload, schema) {
+                req = req.header(name, value);
+            }
         }
         for (k, v) in &self.extra_headers {
             req = req.header(k.as_str(), v.as_str());
@@ -495,6 +511,7 @@ struct StdioMcpClient {
     stdout: BufReader<ChildStdout>,
     timeout: Duration,
     next_id: u64,
+    stateless: bool,
 }
 
 impl StdioMcpClient {
@@ -525,6 +542,7 @@ impl StdioMcpClient {
             stdout: BufReader::new(stdout),
             timeout,
             next_id: 1,
+            stateless: false,
         })
     }
 
@@ -633,12 +651,32 @@ impl McpTransport {
         }
     }
 
+    fn is_stateless(&self) -> bool {
+        match self {
+            Self::Http(h) => h.stateless,
+            Self::Stdio(s) => s.stateless,
+        }
+    }
+
+    fn set_stateless(&mut self, stateless: bool) {
+        match self {
+            Self::Http(h) => {
+                h.stateless = stateless;
+                h.protocol_version = stateless.then(|| MODERN_PROTOCOL_VERSION.to_string());
+            }
+            Self::Stdio(s) => s.stateless = stateless,
+        }
+    }
+
     async fn call_rpc(
         &mut self,
         method: &str,
-        params: Value,
+        mut params: Value,
     ) -> Result<(u64, RpcCallReply), TransportError> {
         let id = self.alloc_id();
+        if self.is_stateless() {
+            modern::stamp(&mut params, CLIENT_NAME);
+        }
         let req = json!({
             "jsonrpc": "2.0",
             "id": id,
@@ -834,6 +872,8 @@ fn mcp_unchecked_finding(
     }
 }
 
+const CLIENT_NAME: &str = "ferrimock-verify-mcp-oracle";
+
 /// Severity of a broken SHOULD, which strict checking makes binding.
 const fn advisory(cfg: &McpCheckConfig) -> DiagnosticSeverity {
     if cfg.strict {
@@ -855,10 +895,10 @@ fn probe_failed(code: &str, subject: &str, probe: &str, err: &TransportError) ->
 }
 
 // ============================================================================
-// Public Entry Point: `check_mcp_server` (`MCP-01..09`)
+// Public Entry Point: `check_mcp_server` (`MCP-01..10`)
 // ============================================================================
 
-/// Execute the full MCP 2025-11-25 conformance and security oracle (`MCP-01..09`)
+/// Execute the full MCP conformance and security oracle (`MCP-01..10`)
 /// against a live Streamable HTTP or stdio MCP server.
 pub async fn check_mcp_server(cfg: &McpCheckConfig) -> CheckReport {
     let start = Instant::now();
@@ -923,7 +963,19 @@ pub async fn check_mcp_server(cfg: &McpCheckConfig) -> CheckReport {
     // ------------------------------------------------------------------
     // MCP-01: Lifecycle & Version Negotiation
     // ------------------------------------------------------------------
-    let init_state = run_mcp_01(&mut transport, &mut findings, &mut sampled_ok).await;
+    let stateless = run_mcp_10(&mut transport, cfg, &mut findings, &mut sampled_ok).await;
+    // A server that speaks both is checked further as the one with sessions,
+    // which has more to get wrong.
+    let init_state = match stateless {
+        Some(found) if !found.speaks_earlier => {
+            transport.set_stateless(true);
+            Some(found.info)
+        }
+        _ => {
+            transport.set_stateless(false);
+            run_mcp_01(&mut transport, &mut findings, &mut sampled_ok).await
+        }
+    };
     let Some(init_info) = init_state else {
         let elapsed = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
         return CheckReport::from_outcome(
@@ -940,19 +992,23 @@ pub async fn check_mcp_server(cfg: &McpCheckConfig) -> CheckReport {
     // ------------------------------------------------------------------
     // MCP-02: Streamable HTTP Framing & Accept Negotiation (and stdio error probes)
     // ------------------------------------------------------------------
-    run_mcp_02(&transport, &init_info, &mut findings, &mut sampled_ok).await;
+    if !transport.is_stateless() {
+        run_mcp_02(&transport, &init_info, &mut findings, &mut sampled_ok).await;
+    }
 
     // ------------------------------------------------------------------
     // MCP-03: Session Enforcement & DELETE Use-After-Free
     // ------------------------------------------------------------------
-    run_mcp_03(
-        &mut transport,
-        &init_info,
-        cfg,
-        &mut findings,
-        &mut sampled_ok,
-    )
-    .await;
+    if !transport.is_stateless() {
+        run_mcp_03(
+            &mut transport,
+            &init_info,
+            cfg,
+            &mut findings,
+            &mut sampled_ok,
+        )
+        .await;
+    }
 
     // ------------------------------------------------------------------
     // MCP-05: Catalog & Draft 2020-12 Schema Meta-Validation
@@ -965,6 +1021,14 @@ pub async fn check_mcp_server(cfg: &McpCheckConfig) -> CheckReport {
         &mut sampled_ok,
     )
     .await;
+
+    if let Some(http) = transport.as_http_mut() {
+        http.tool_schemas = live_manifest
+            .tools
+            .iter()
+            .map(|tool| (tool.name.clone(), tool.input_schema.clone()))
+            .collect();
+    }
 
     // ------------------------------------------------------------------
     // MCP-06: Tool Negative/Security Fuzzing & Structured Output Oracle
@@ -985,7 +1049,9 @@ pub async fn check_mcp_server(cfg: &McpCheckConfig) -> CheckReport {
     // MCP-04: SSE Resumability (`Last-Event-ID`)
     // (Executed after MCP-06 so session event buffers have live events when supported)
     // ------------------------------------------------------------------
-    run_mcp_04(&transport, &post_streams, &mut findings, &mut sampled_ok).await;
+    if !transport.is_stateless() {
+        run_mcp_04(&transport, &post_streams, &mut findings, &mut sampled_ok).await;
+    }
 
     // ------------------------------------------------------------------
     // MCP-07: Resources, Prompts & Unknown Capabilities
@@ -1083,6 +1149,305 @@ impl InitInfo {
 }
 
 // ============================================================================
+// MCP-10: Requests that stand alone (`2026-07-28`)
+// ============================================================================
+
+struct StatelessServer {
+    info: InitInfo,
+    /// Whether it also serves clients that begin with `initialize`.
+    speaks_earlier: bool,
+}
+
+/// One way to get a request wrong, and the refusal it has to meet.
+struct StatelessProbe {
+    rule: &'static str,
+    name: &'static str,
+    body: Value,
+    headers: Vec<(String, String)>,
+    status: u16,
+    code: Option<i64>,
+}
+
+fn stateless_request(method: &str) -> Value {
+    let mut params = json!({});
+    modern::stamp(&mut params, CLIENT_NAME);
+    json!({ "jsonrpc": "2.0", "id": 9100, "method": method, "params": params })
+}
+
+fn stateless_probes() -> Vec<StatelessProbe> {
+    let version = |v: &str| ("mcp-protocol-version".to_string(), v.to_string());
+    let method = |m: &str| ("mcp-method".to_string(), m.to_string());
+    let list = stateless_request("tools/list");
+    let sound = || vec![version(MODERN_PROTOCOL_VERSION), method("tools/list")];
+
+    let mut unknown_version = list.clone();
+    let mut no_capabilities = list.clone();
+    if let Some(meta) = unknown_version
+        .pointer_mut("/params/_meta")
+        .and_then(Value::as_object_mut)
+    {
+        meta.insert(
+            modern::META_PROTOCOL_VERSION.to_string(),
+            json!("1900-01-01"),
+        );
+    }
+    if let Some(meta) = no_capabilities
+        .pointer_mut("/params/_meta")
+        .and_then(Value::as_object_mut)
+    {
+        meta.remove(modern::META_CLIENT_CAPABILITIES);
+    }
+    vec![
+        StatelessProbe {
+            rule: "mcp-missing-method-header",
+            name: "a request without `Mcp-Method`",
+            body: list.clone(),
+            headers: vec![version(MODERN_PROTOCOL_VERSION)],
+            status: 400,
+            code: Some(modern::ERR_HEADER_MISMATCH),
+        },
+        StatelessProbe {
+            rule: "mcp-header-body-mismatch",
+            name: "an `Mcp-Method` header that contradicts the body",
+            body: list.clone(),
+            headers: vec![version(MODERN_PROTOCOL_VERSION), method("tools/call")],
+            status: 400,
+            code: Some(modern::ERR_HEADER_MISMATCH),
+        },
+        StatelessProbe {
+            rule: "mcp-unsupported-version-accepted",
+            name: "a request in version `1900-01-01`",
+            body: unknown_version,
+            headers: vec![version("1900-01-01"), method("tools/list")],
+            status: 400,
+            code: Some(modern::ERR_UNSUPPORTED_PROTOCOL_VERSION),
+        },
+        StatelessProbe {
+            rule: "mcp-missing-capabilities-accepted",
+            name: "a request without `clientCapabilities` in `_meta`",
+            body: no_capabilities,
+            headers: sound(),
+            status: 400,
+            code: Some(ERR_INVALID_PARAMS),
+        },
+        StatelessProbe {
+            rule: "mcp-unknown-method-status",
+            name: "a method that does not exist",
+            body: stateless_request("ferrimock/unknown"),
+            headers: vec![
+                version(MODERN_PROTOCOL_VERSION),
+                method("ferrimock/unknown"),
+            ],
+            status: 404,
+            code: Some(ERR_METHOD_NOT_FOUND),
+        },
+        StatelessProbe {
+            rule: "mcp-origin-not-validated",
+            name: "a foreign `Origin`",
+            body: list,
+            headers: sound()
+                .into_iter()
+                .chain([(
+                    "origin".to_string(),
+                    "http://ferrimock-rebinding.invalid".to_string(),
+                )])
+                .collect(),
+            status: 403,
+            code: None,
+        },
+    ]
+}
+
+/// Ask `server/discover`. A server that knows it is checked against what
+/// `2026-07-28` adds; any other answer means an earlier server, which is no
+/// fault.
+async fn run_mcp_10(
+    transport: &mut McpTransport,
+    cfg: &McpCheckConfig,
+    findings: &mut Vec<CheckFinding>,
+    sampled_ok: &mut usize,
+) -> Option<StatelessServer> {
+    let target = transport.target_label();
+    transport.set_stateless(true);
+    let (_, reply) = transport
+        .call_rpc("server/discover", json!({}))
+        .await
+        .ok()?;
+    let rpc = reply.rpc_payload.as_ref()?;
+    let result = rpc.get("result").and_then(Value::as_object)?;
+    let versions = result.get("supportedVersions").and_then(Value::as_array)?;
+    if !versions.iter().any(|v| v == MODERN_PROTOCOL_VERSION) {
+        return None;
+    }
+    *sampled_ok += 1;
+
+    let mut violated = |rule: &str, message: String, severity: DiagnosticSeverity, hint: &str| {
+        findings.push(mcp_finding(
+            "MCP-10",
+            rule,
+            severity,
+            target.clone(),
+            message,
+            Some(hint),
+            None,
+        ));
+    };
+    if !result.get("capabilities").is_some_and(Value::is_object) {
+        violated(
+            "mcp-discover-capabilities",
+            "`server/discover` has no `capabilities` object".to_string(),
+            DiagnosticSeverity::Error,
+            "List what the server offers under `capabilities`, or `{}`.",
+        );
+    }
+    let info = result
+        .get("_meta")
+        .and_then(|m| m.get(modern::META_SERVER_INFO));
+    let text = |key: &str| {
+        info.and_then(|i| i.get(key))
+            .and_then(Value::as_str)
+            .map(str::to_string)
+    };
+    if text("name").is_none() || text("version").is_none() {
+        violated(
+            "mcp-discover-server-info",
+            format!(
+                "`server/discover` names no server in `_meta[\"{}\"]`",
+                modern::META_SERVER_INFO
+            ),
+            advisory(cfg),
+            "Results should carry the server's name and version.",
+        );
+    }
+    let list = transport.call_rpc("tools/list", json!({})).await;
+    let listed = list
+        .as_ref()
+        .ok()
+        .and_then(|(_, r)| r.rpc_payload.as_ref()?.get("result"));
+    for (method, result) in [
+        ("server/discover", rpc.get("result")),
+        ("tools/list", listed),
+    ] {
+        let Some(result) = result else { continue };
+        let kind = result.get("resultType").and_then(Value::as_str);
+        let fresh = result.get("ttlMs").and_then(Value::as_u64).is_some();
+        let scoped = matches!(
+            result.get("cacheScope").and_then(Value::as_str),
+            Some("public" | "private")
+        );
+        let wrong = [
+            (kind != Some("complete"), "`resultType: \"complete\"`"),
+            (!fresh, "a whole `ttlMs` of 0 or more"),
+            (!scoped, "a `cacheScope` of `public` or `private`"),
+        ];
+        let missing: Vec<&str> = wrong
+            .into_iter()
+            .filter_map(|(wrong, what)| wrong.then_some(what))
+            .collect();
+        if missing.is_empty() {
+            *sampled_ok += 1;
+        } else {
+            findings.push(mcp_finding(
+                "MCP-10",
+                "mcp-result-fields",
+                DiagnosticSeverity::Error,
+                target.clone(),
+                format!("The result of `{method}` lacks {}", missing.join(" and ")),
+                Some("Results of `2026-07-28` say what they are and how long they may be cached."),
+                None,
+            ));
+        }
+    }
+    let speaks_earlier = versions
+        .iter()
+        .filter_map(Value::as_str)
+        .any(|v| SUPPORTED_PROTOCOL_VERSIONS.contains(&v));
+    let server = StatelessServer {
+        info: InitInfo {
+            protocol_version: MODERN_PROTOCOL_VERSION.to_string(),
+            server_name: text("name"),
+            server_version: text("version"),
+            instructions: result
+                .get("instructions")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+            session_id: None,
+            capabilities: result
+                .get("capabilities")
+                .and_then(Value::as_object)
+                .cloned()
+                .unwrap_or_default(),
+        },
+        speaks_earlier,
+    };
+
+    let Some(http) = transport.as_http() else {
+        return Some(server);
+    };
+    if reply.headers.contains_key("mcp-session-id") {
+        findings.push(mcp_finding(
+            "MCP-10",
+            "mcp-session-minted",
+            advisory(cfg),
+            target.clone(),
+            "A `2026-07-28` request was answered with an `Mcp-Session-Id`",
+            Some("This revision has no sessions; do not send the header."),
+            None,
+        ));
+    }
+    for probe in stateless_probes() {
+        let body = probe.body.to_string();
+        let mut headers = vec![
+            ("content-type", "application/json"),
+            ("accept", "application/json, text/event-stream"),
+        ];
+        headers.extend(probe.headers.iter().map(|(k, v)| (k.as_str(), v.as_str())));
+        let reply = match http
+            .send_raw(reqwest::Method::POST, &headers, Some(&body))
+            .await
+        {
+            Ok(reply) => reply,
+            Err(err) => {
+                findings.push(probe_failed("MCP-10", &target, probe.name, &err));
+                continue;
+            }
+        };
+        let code = reply.rpc_error_code();
+        if reply.status == probe.status && (probe.code.is_none() || code == probe.code) {
+            *sampled_ok += 1;
+            continue;
+        }
+        let said = |status: u16, code: Option<i64>| match code {
+            Some(code) => format!("HTTP {status} / JSON-RPC {code}"),
+            None => format!("HTTP {status}"),
+        };
+        let (wanted, got) = (said(probe.status, probe.code), said(reply.status, code));
+        let mut request = ConcreteRequest::new("POST", target.clone());
+        request.headers = headers
+            .iter()
+            .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+            .collect();
+        request.body = Some(body.clone());
+        findings.push(mcp_finding(
+            "MCP-10",
+            probe.rule,
+            DiagnosticSeverity::Error,
+            target.clone(),
+            format!("{}: expected {wanted}, got {got}", probe.name),
+            Some("See the Streamable HTTP transport of MCP 2026-07-28, \"Server Validation\"."),
+            Some(Counterexample::single(
+                format!("{} got {got}", probe.name),
+                request,
+                Some(wanted),
+                Some(got),
+                true,
+            )),
+        ));
+    }
+    Some(server)
+}
+
+// ============================================================================
 // MCP-01: Lifecycle & Version Negotiation
 // ============================================================================
 
@@ -1096,7 +1461,7 @@ async fn run_mcp_01(
         "protocolVersion": "2025-11-25",
         "capabilities": {},
         "clientInfo": {
-            "name": "ferrimock-verify-mcp-oracle",
+            "name": CLIENT_NAME,
             "version": env!("CARGO_PKG_VERSION"),
         }
     });

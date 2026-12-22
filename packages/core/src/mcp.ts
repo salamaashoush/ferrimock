@@ -216,6 +216,26 @@ export const McpResponse = {
   },
 
   /**
+   * Ask the client for something before answering (MCP `2026-07-28`). It sends
+   * the request again with its answers in `info.rpcParams.inputResponses`, under
+   * the same keys, and `state` in `info.rpcParams.requestState`.
+   */
+  inputRequired(
+    requests: Record<string, { method: string; params?: unknown }>,
+    state?: string
+  ): McpResponseValue {
+    return {
+      [MCP_RESPONSE_TAG]: true,
+      kind: "raw_result",
+      rawResult: {
+        resultType: "input_required",
+        inputRequests: requests,
+        ...(state === undefined ? {} : { requestState: state }),
+      },
+    };
+  },
+
+  /**
    * Stream MCP `notifications/message` (logs), `notifications/progress`, and
    * custom notifications over Streamable HTTP SSE before resolving to the
    * final JSON-RPC response frame.
@@ -241,10 +261,28 @@ function isMcpStreamResponseValue(v: unknown): v is McpStreamResponseValue {
   );
 }
 
+/** The revision of MCP that has no sessions. */
+const STATELESS_VERSION = "2026-07-28";
+
+/** What `2026-07-28` requires of every result, unless the handler said it. */
 function renderMcpRpcEnvelope(
   info: McpRequestInfo,
   val: McpResponseValue
 ): Record<string, unknown> {
+  const envelope = renderEnvelope(info, val);
+  if (info.protocolVersion !== STATELESS_VERSION || !envelope.result) return envelope;
+  const result: Record<string, unknown> = {
+    resultType: "complete",
+    ...(envelope.result as Record<string, unknown>),
+  };
+  if (result.resultType === "complete" && info.method === "resources/read") {
+    result.ttlMs ??= 0;
+    result.cacheScope ??= "private";
+  }
+  return { ...envelope, result };
+}
+
+function renderEnvelope(info: McpRequestInfo, val: McpResponseValue): Record<string, unknown> {
   const id = info.id ?? null;
 
   if (val.kind === "rpc_error") {
@@ -321,10 +359,10 @@ function renderMcpRpcEnvelope(
 
 function buildSessionHeaders(info: McpRequestInfo): Record<string, string> {
   const headers: Record<string, string> = {};
-  if (info.sessionId) {
+  if (info.sessionId && info.protocolVersion !== STATELESS_VERSION) {
     headers["mcp-session-id"] = info.sessionId;
   }
-  if (info.protocolVersion) {
+  if (info.protocolVersion && info.protocolVersion !== STATELESS_VERSION) {
     headers["mcp-protocol-version"] = info.protocolVersion;
   }
   return headers;
@@ -336,6 +374,26 @@ function encodeSseFrame(payload: unknown): Uint8Array {
   return textEncoder.encode(
     `event: message\ndata: ${JSON.stringify(payload)}\n\n`
   );
+}
+
+const LOG_LEVELS = [
+  "debug",
+  "info",
+  "notice",
+  "warning",
+  "error",
+  "critical",
+  "alert",
+  "emergency",
+];
+
+/** `2026-07-28` sends log messages only to requests that name a level. */
+function wantsLog(info: McpRequestInfo, level: string): boolean {
+  if (info.protocolVersion !== STATELESS_VERSION) return true;
+  const least = info.rpcParams?._meta?.["io.modelcontextprotocol/logLevel"];
+  if (least === undefined) return false;
+  const at = LOG_LEVELS.indexOf(level);
+  return at < 0 || at >= LOG_LEVELS.indexOf(least);
 }
 
 function buildMcpStreamResponse(
@@ -353,6 +411,7 @@ function buildMcpStreamResponse(
 
       const writer: McpStreamWriter = {
         log(level: string, data: unknown, logger?: string) {
+          if (!wantsLog(info, level)) return;
           const params: Record<string, unknown> = { level, data };
           if (logger !== undefined) {
             params.logger = logger;
@@ -431,8 +490,10 @@ async function normalizeMcpResult(
   }
   if (isMcpResponseValue(result)) {
     const envelope = renderMcpRpcEnvelope(info, result);
+    const missing =
+      info.protocolVersion === STATELESS_VERSION && result.kind === "rpc_error" && result.code === -32601;
     return {
-      status: 200,
+      status: missing ? 404 : 200,
       headers: {
         "content-type": "application/json",
         ...buildSessionHeaders(info),
