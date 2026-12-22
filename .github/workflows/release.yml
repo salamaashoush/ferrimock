@@ -22,7 +22,7 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - name: Extract version from tag
@@ -59,7 +59,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - uses: taiki-e/install-action@nextest
@@ -96,7 +96,7 @@ jobs:
             os: windows-latest
             cross: false
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
@@ -146,7 +146,7 @@ jobs:
           echo "ARCHIVE=${ARCHIVE}" >> "$GITHUB_ENV"
 
       - name: Attest archive provenance
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest-build-provenance@v4
         with:
           subject-path: ${{ env.ARCHIVE }}
 
@@ -159,7 +159,7 @@ jobs:
       # Raw binary for the npm platform packages (ferrimock-cli-*),
       # assembled by npm-shim/scripts/prepare.mjs in publish-npm.
       - name: Upload npm binary artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: cli-npm-${{ matrix.target }}
           path: target/${{ matrix.target }}/release/ferrimock${{ runner.os == 'Windows' && '.exe' || '' }}
@@ -202,7 +202,7 @@ jobs:
             target: aarch64-pc-windows-msvc
             build: bunx @napi-rs/cli build --platform --release --target aarch64-pc-windows-msvc
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.settings.target }}
@@ -216,7 +216,7 @@ jobs:
         run: ${{ matrix.settings.build }}
         shell: bash
       - name: Upload artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: napi-${{ matrix.settings.target }}
           path: crates/ferrimock-napi/*.node
@@ -231,13 +231,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: "1.3.14"
       - run: bun install
       - name: Download native module
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: napi-x86_64-unknown-linux-gnu
           path: crates/ferrimock-napi/
@@ -257,7 +257,7 @@ jobs:
     needs: [create-release, test-rust, test-napi, build-cli, build-napi]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
 
       - name: Publish ferrimock library crate
@@ -310,13 +310,13 @@ jobs:
       # npm --provenance signs through the Actions OIDC token.
       id-token: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: "1.3.14"
       # npm publish authenticates through the .npmrc this step writes
       # (NODE_AUTH_TOKEN alone does nothing without it).
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           registry-url: "https://registry.npmjs.org"
@@ -329,7 +329,7 @@ jobs:
         run: bun run build
 
       - name: Download all native modules
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           path: crates/ferrimock-napi/artifacts
           pattern: napi-*
@@ -480,7 +480,7 @@ jobs:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
       - name: Download CLI binaries
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           path: cli-artifacts
           pattern: cli-npm-*
@@ -520,7 +520,7 @@ jobs:
     needs: [build-cli, build-napi, test-napi, publish-crates, publish-npm]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Un-draft release
         env:
           GH_TOKEN: ${{ github.token }}
