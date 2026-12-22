@@ -239,11 +239,11 @@ tera = "2.4"
 # oxc + oxc_resolver bundler; ferrimock adds only its MSW-shaped host bindings.
 # `fetch` is compiled in for the multipart codec and the stream bridge;
 # the runtime itself is built `without_fetch`.
-ferrijs = { version = "0.12.1", default-features = false, features = ["fetch"] }
-ferrijs-bundle = "0.12.1"
-ferrijs-fetch = "0.12.1"
-ferrijs-serde = "0.12.1"
-ferrijs-std = "0.12.1"
+ferrijs = { version = "0.13.0", default-features = false, features = ["fetch"] }
+ferrijs-bundle = "0.13.0"
+ferrijs-fetch = "0.13.0"
+ferrijs-serde = "0.13.0"
+ferrijs-std = "0.13.0"
 # What ferrijs enables, and not `full-async`, which adds chrono (unmaintained).
 # Without `parallel` AsyncRuntime is !Send/!Sync, and HandlerFn closures
 # (Send + Sync) cannot reach the VM.
