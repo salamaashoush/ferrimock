@@ -1,0 +1,75 @@
+openapi: 3.1.0
+info: { title: Orders, version: "1" }
+paths:
+  /orders:
+    post:
+      operationId: createOrder
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [total]
+              properties: { total: { type: number, minimum: 1, example: 40 } }
+      responses:
+        "201":
+          description: Created
+          content: { application/json: { schema: { $ref: "#/components/schemas/Order" } } }
+  /orders/{id}:
+    parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+    get:
+      operationId: getOrder
+      responses:
+        "200":
+          description: The order
+          content: { application/json: { schema: { $ref: "#/components/schemas/Order" } } }
+    delete:
+      operationId: deleteOrder
+      responses: { "200": { description: Deleted } }
+  /orders/{id}/pay:
+    parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+    post:
+      operationId: payOrder
+      requestBody: { $ref: "#/components/requestBodies/Amount" }
+      responses: { "200": { description: Paid }, "409": { description: Not payable } }
+  /orders/{id}/refund:
+    parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+    post:
+      operationId: refundOrder
+      requestBody: { $ref: "#/components/requestBodies/Amount" }
+      responses: { "200": { description: Refunded }, "409": { description: Not refundable } }
+  /orders/{id}/cancel:
+    parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+    post:
+      operationId: cancelOrder
+      responses: { "200": { description: Cancelled }, "409": { description: Too late } }
+  /orders/{id}/ship:
+    parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+    post:
+      operationId: shipOrder
+      responses: { "200": { description: Shipped }, "409": { description: Not paid } }
+  /orders/{id}/deliver:
+    parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+    post:
+      operationId: deliverOrder
+      responses: { "200": { description: Delivered }, "409": { description: Not shipped } }
+components:
+  requestBodies:
+    Amount:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [amount]
+            properties: { amount: { type: number, exclusiveMinimum: 0, example: 40 } }
+  schemas:
+    Order:
+      type: object
+      required: [id, status, total]
+      properties:
+        id: { type: [string, integer] }
+        status: { type: string, enum: [draft, paid, shipped, delivered, refunded, cancelled] }
+        total: { type: number }
+        amount_paid: { type: number }

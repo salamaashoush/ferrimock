@@ -10,8 +10,7 @@
 use ferrimock::config::MockCollectionConfig;
 use ferrimock::engine::MockRegistry;
 use ferrimock_verify::tefsm::{
-    GuardStatus, InstanceLocalState, ScalarsetState, TefsmModel, analyze_guard_expr,
-    check_machines_and_invariants, explore_scalarset_state_space, export_quint,
+    GuardStatus, analyze_guard_expr, check_machines_and_invariants, export_quint,
 };
 use ferrimock_verify::verdict::{CheckConfig, DiagnosticSeverity, FindingVerdict};
 
@@ -178,7 +177,7 @@ invariants:
         "expected shipped-never-cancelled to be proved when shadowed: {:#?}",
         out.findings
     );
-    assert!(out.proved_count >= 1);
+    assert!(!out.proofs.is_empty());
 }
 
 // ============================================================================
@@ -257,7 +256,7 @@ invariants:
         "valid machine should have zero findings: {:#?}",
         valid_out.findings
     );
-    assert!(valid_out.proved_count >= 1);
+    assert!(!valid_out.proofs.is_empty());
 }
 
 // ============================================================================
@@ -353,7 +352,7 @@ invariants:
         "pure idle-wait urgent timer should prove liveness: {:#?}",
         out.findings
     );
-    assert!(out.proved_count >= 1);
+    assert!(!out.proofs.is_empty());
 }
 
 // ============================================================================
@@ -424,7 +423,7 @@ invariants:
         "5s timer within 10s SLA should be proved cleanly: {:#?}",
         fast_out.findings
     );
-    assert!(fast_out.proved_count >= 1);
+    assert!(!fast_out.proofs.is_empty());
 }
 
 // ============================================================================
@@ -703,91 +702,6 @@ mocks:
 }
 
 // ============================================================================
-// 6. Scalarset Canonical Symmetry Reduction
-// ============================================================================
-
-#[tokio::test]
-async fn test_scalarset_canonical_symmetry_reduction_collapses_permutations() {
-    let yaml = r"
-machines:
-  order:
-    states:
-      - name: draft
-        on:
-          pay: paid
-          cancel: cancelled
-      - name: paid
-        on:
-          ship: shipped
-      - name: shipped
-      - name: cancelled
-";
-
-    let reg = MockRegistry::isolated();
-    reg.load_yaml_str(yaml).await.unwrap();
-    let model = TefsmModel::from_registry(&reg, &[]).with_max_instances(3);
-
-    // Verify canonical symmetry invariance: all 3! = 6 permutations of (draft, paid, shipped)
-    // collapse to the exact same canonical state and 128-bit fingerprint!
-    let s1 = ScalarsetState {
-        machines: vec![vec![
-            InstanceLocalState {
-                state_idx: 0,
-                timer_elapsed_ms: 0,
-                monitor_bits: 0,
-            },
-            InstanceLocalState {
-                state_idx: 1,
-                timer_elapsed_ms: 0,
-                monitor_bits: 0,
-            },
-            InstanceLocalState {
-                state_idx: 2,
-                timer_elapsed_ms: 0,
-                monitor_bits: 0,
-            },
-        ]],
-        global_flags: 0,
-    }
-    .canonicalized();
-
-    let s2 = ScalarsetState {
-        machines: vec![vec![
-            InstanceLocalState {
-                state_idx: 2,
-                timer_elapsed_ms: 0,
-                monitor_bits: 0,
-            },
-            InstanceLocalState {
-                state_idx: 0,
-                timer_elapsed_ms: 0,
-                monitor_bits: 0,
-            },
-            InstanceLocalState {
-                state_idx: 1,
-                timer_elapsed_ms: 0,
-                monitor_bits: 0,
-            },
-        ]],
-        global_flags: 0,
-    }
-    .canonicalized();
-
-    assert_eq!(s1, s2);
-    assert_eq!(s1.fingerprint_128(), s2.fingerprint_128());
-
-    // Explore 3 instances of this 4-state machine:
-    // Naive product = 4^3 = 64 states.
-    // Multiset combinations with repetition = C(4 + 3 - 1, 3) = C(6, 3) = 20 canonical states!
-    let stats = explore_scalarset_state_space(&model, 3, &CheckConfig::default());
-    assert!(!stats.truncated);
-    assert_eq!(
-        stats.canonical_states, 20,
-        "4^3 = 64 concrete states must collapse to exactly C(6,3) = 20 canonical scalarset states"
-    );
-}
-
-// ============================================================================
 // 7. Quint Spec Exporter (`export_quint`)
 // ============================================================================
 
@@ -835,13 +749,13 @@ invariants:
         "expected valid Quint PascalCase ADT constructors:\n{quint}"
     );
     assert!(quint.contains("var order_state: OrderState"));
-    assert!(quint.contains("var order_clock_ms: int"));
-    assert!(quint.contains("var order_seen_shipped: bool"));
-    assert!(quint.contains("var order_seen_paid: bool"));
+    assert!(quint.contains("var order_shipped_never_cancelled_open: bool"));
+    assert!(quint.contains("var order_shipped_never_cancelled_ok: bool"));
+    assert!(quint.contains("var order_ship_requires_payment_open: bool"));
     assert!(quint.contains("action init = all {"));
     assert!(quint.contains("order_state' = Draft,"));
     assert!(quint.contains("action order_draft_pay = all {"));
-    assert!(quint.contains("action order_paid_after_5000ms_0 = all {"));
+    assert!(quint.contains("action order_paid_after_5000ms = all {"));
     assert!(quint.contains("action step = any {"));
     assert!(quint.contains("val inv_shipped_never_cancelled ="));
     assert!(quint.contains("val inv_ship_requires_payment ="));
@@ -1051,7 +965,7 @@ invariants:
 
 #[tokio::test]
 async fn test_timer_reset_semantics_catches_retry_starving_liveness_and_bounded_sla() {
-    // At runtime (`machine.rs:876`), `retry` resets `since = now_millis()`.
+    // At runtime, `retry` restarts the timer of `pending`.
     // Therefore `pending (after 30s -> expired) --retry--> pending` MUST violate BOTH
     // unbounded `eventually: pending -> expired` AND bounded `within: 10s`!
     let yaml = r"
@@ -1422,11 +1336,854 @@ invariants:
         "expected PascalCase ADT type:\n{quint}"
     );
     assert!(
-        quint.contains("var order_seen_pay: bool"),
-        "event-based precedes monitor must declare var order_seen_pay:\n{quint}"
+        quint.contains("var order_pay_event_precedes_shipped_open: bool"),
+        "an event-based `precedes` needs a monitor variable:\n{quint}"
     );
     assert!(
         quint.contains("// Guard `positive`"),
         "dropped guard must emit clean comment:\n{quint}"
     );
+}
+
+// ============================================================================
+// 10. Verdicts that used to be wrong
+// ============================================================================
+
+use ferrimock::types::{
+    BodySource, DynamicResponse, MockDefinition, RequestContext, RequestMatcher, ResponseGenerator,
+    SmallVec, UrlPattern,
+};
+use ferrimock_verify::tefsm::TefsmOutput;
+use ferrimock_verify::verdict::CheckFinding;
+
+async fn load(yaml: &str) -> MockRegistry {
+    let registry = MockRegistry::isolated();
+    registry.load_yaml_str(yaml).await.unwrap();
+    assert!(registry.load_issues().is_empty());
+    registry
+}
+
+fn check(registry: &MockRegistry) -> TefsmOutput {
+    check_machines_and_invariants(registry, &[], &CheckConfig::default())
+}
+
+fn is_proved(out: &TefsmOutput, subject: &str) -> bool {
+    out.proofs.iter().any(|p| p.subject() == subject)
+}
+
+fn finding<'a>(out: &'a TefsmOutput, subject: &str) -> &'a CheckFinding {
+    assert!(!is_proved(out, subject), "`{subject}` must not be proved");
+    out.findings
+        .iter()
+        .find(|f| f.subject == subject)
+        .unwrap_or_else(|| panic!("no finding on `{subject}`: {:#?}", out.findings))
+}
+
+fn assert_verdict(out: &TefsmOutput, subject: &str, rule: &str, verdict: FindingVerdict) {
+    let found = finding(out, subject);
+    assert_eq!(
+        (found.rule.as_str(), found.verdict),
+        (rule, verdict),
+        "{found:#?}"
+    );
+}
+
+fn post(id: &str, path: &str, body: BodySource) -> MockDefinition {
+    MockDefinition {
+        id: id.into(),
+        priority: 100,
+        request: RequestMatcher {
+            methods: SmallVec::from_vec(vec![http::Method::POST]),
+            url_patterns: SmallVec::from_vec(vec![UrlPattern::exact(path)]),
+            ..RequestMatcher::default()
+        },
+        response: ResponseGenerator::new(http::StatusCode::OK, body),
+        enabled: true,
+        once: false,
+        times: None,
+        chaos: None,
+        scope: None,
+        source_file: None,
+        request_transforms: None,
+        vars: None,
+        streaming: None,
+    }
+}
+
+const TWO_ROUTES: &str = r"
+machines:
+  m:
+    states:
+      - { name: a, on: { go: b } }
+      - { name: b, on: { boom: c } }
+      - { name: c }
+mocks:
+  - id: go
+    match: { POST: /go }
+    fire: { machine: m, event: go, key: left }
+    response: { status: 200, json: {} }
+";
+
+#[tokio::test]
+async fn invariants_that_name_nothing_real_are_errors_not_proofs() {
+    let registry = load(
+        r#"
+machines:
+  m:
+    states:
+      - { name: draft, on: { ship: shipped } }
+      - { name: shipped, on: { retry: shipped } }
+invariants:
+  - { id: target-typo, machine: m, eventually: { trigger: draft, target: shiped } }
+  - { id: before-typo, machine: m, precedes: { before: payed, target: shipped } }
+  - { id: never-typo, machine: m, never: "state == 'shiped'" }
+  - { id: always-typo, machine: m, always: "state != 'shiped'" }
+  - { id: in-typo, machine: m, never: "state in ['shiped']" }
+  - { id: field-typo, machine: m, never: "bdy_json.total < 0" }
+  - { id: event-typo, machine: m, after: ship, forbid_until: { elapsed: 5s, event: rety } }
+  - { id: bad-duration, machine: m, eventually: { trigger: draft, target: shipped, within: 5min } }
+  - { id: unreadable, machine: m, always: "body_json.items | length > 0" }
+  - { id: no-anchor, machine: m, forbid_until: { elapsed: 5s, event: retry } }
+  - { id: no-cooldown, machine: m, after: ship }
+  - { id: empty, machine: m }
+  - { id: no-machine, machine: nope, never: "state == 'draft'" }
+  - { id: terminal-typo, machine: m, terminal: [shiped] }
+"#,
+    )
+    .await;
+    let out = check(&registry);
+    for id in [
+        "target-typo",
+        "before-typo",
+        "never-typo",
+        "always-typo",
+        "in-typo",
+        "field-typo",
+        "event-typo",
+        "bad-duration",
+        "unreadable",
+        "no-anchor",
+        "no-cooldown",
+        "empty",
+        "no-machine",
+        "terminal-typo",
+    ] {
+        assert_verdict(&out, id, "invalid-invariant", FindingVerdict::Violated);
+        assert_eq!(finding(&out, id).severity, DiagnosticSeverity::Error);
+    }
+}
+
+#[tokio::test]
+async fn bare_names_mean_the_state_or_event_they_name() {
+    let registry = load(
+        r"
+machines:
+  m:
+    states:
+      - { name: draft, on: { ship: shipped, stop: cancelled } }
+      - { name: shipped }
+      - { name: cancelled }
+invariants:
+  - { id: bare, machine: m, never: cancelled }
+  - { id: bare-after, machine: m, never: cancelled after shipped }
+",
+    )
+    .await;
+    let out = check(&registry);
+    let found = finding(&out, "bare");
+    assert_eq!(found.verdict, FindingVerdict::Violated);
+    assert_eq!(found.counterexample.as_ref().unwrap().steps.len(), 1);
+    assert!(is_proved(&out, "bare-after"));
+}
+
+#[tokio::test]
+async fn string_guards_a_request_can_satisfy_are_not_called_unsatisfiable() {
+    for (guard, body) in [
+        ("body_json.due < '2024-01-01'", r#"{"due":"2023-05-05"}"#),
+        (
+            "body_json.t >= 'gold' and body_json.t != 'gold'",
+            r#"{"t":"silver"}"#,
+        ),
+        (
+            "body_json.from != '' and body_json.to != '' and body_json.from != body_json.to",
+            r#"{"from":"alice","to":"bob"}"#,
+        ),
+        ("body_json.a > 'a' and body_json.a < 'a1'", r#"{"a":"a0"}"#),
+    ] {
+        let registry = load(&format!(
+            r#"
+machines:
+  m:
+    guards: {{ g: "{guard}" }}
+    states:
+      - {{ name: a, on: {{ go: {{ target: b, guard: g }} }} }}
+      - {{ name: b }}
+invariants:
+  - {{ id: i, machine: m, never: "state == 'b'" }}
+"#
+        ))
+        .await;
+        let ctx = RequestContext::from_request(
+            "POST",
+            "/",
+            None,
+            &http::HeaderMap::new(),
+            Some(body.as_bytes()),
+        );
+        assert!(
+            registry
+                .machines()
+                .evaluate_guard("m", "g", "k", Some(&ctx)),
+            "the runtime opens `{guard}` for {body}"
+        );
+        let out = check(&registry);
+        assert!(
+            !out.findings
+                .iter()
+                .any(|f| ["V030", "V031", "V035"].contains(&f.code.as_str())),
+            "{:#?}",
+            out.findings
+        );
+        assert_verdict(&out, "i", "invariant-never", FindingVerdict::Violated);
+    }
+}
+
+#[tokio::test]
+async fn query_values_are_strings_and_never_exceed_a_number() {
+    let registry = load(
+        r#"
+machines:
+  m:
+    guards: { q: "query.qty > 5" }
+    states:
+      - { name: a, on: { go: { target: b, guard: q } } }
+      - { name: b }
+invariants:
+  - { id: i, machine: m, never: "state == 'b'" }
+"#,
+    )
+    .await;
+    let out = check(&registry);
+    assert_verdict(&out, "m.q", "unsatisfiable-guard", FindingVerdict::Violated);
+    assert!(is_proved(&out, "i"));
+}
+
+/// Guards read the query decoded, so a witness has to send it encoded.
+#[tokio::test]
+async fn a_guard_on_text_that_needs_encoding_can_open() {
+    for (wanted, sent) in [
+        ("not needed", "not%20needed"),
+        ("a&b=c", "a%26b%3Dc"),
+        ("1+1", "1%2B1"),
+        ("50%", "50%25"),
+        ("a%20b", "a%2520b"),
+    ] {
+        let registry = load(&format!(
+            r#"
+machines:
+  m:
+    guards: {{ q: "query.why == '{wanted}'" }}
+    states:
+      - {{ name: a, on: {{ go: {{ target: b, guard: q }} }} }}
+      - {{ name: b }}
+mocks:
+  - id: go
+    match: "POST /go/:id"
+    fire: {{ machine: m, key: "{{{{ captures.id }}}}", event: go }}
+    response: {{ body: ok }}
+invariants:
+  - {{ id: i, machine: m, never: "state == 'b'" }}
+"#
+        ))
+        .await;
+        let out = check(&registry);
+        assert_verdict(&out, "i", "invariant-never", FindingVerdict::Violated);
+        let witness = format!("{:?}", finding(&out, "i").counterexample);
+        assert!(witness.contains(sent), "{wanted}: {witness}");
+    }
+}
+
+#[tokio::test]
+async fn a_handler_beside_the_machine_leaves_invariants_unchecked() {
+    let registry = load(&format!(
+        "{TWO_ROUTES}\ninvariants:\n  - {{ id: i, machine: m, never: \"state == 'c'\" }}\n"
+    ))
+    .await;
+    assert!(is_proved(&check(&registry), "i"));
+
+    let inside = registry.clone();
+    registry.add_mock(post(
+        "handler",
+        "/handler",
+        BodySource::handler(std::sync::Arc::new(move |_ctx| {
+            let registry = inside.clone();
+            Box::pin(async move {
+                registry
+                    .machines()
+                    .fire_with_context("m", "left", "boom", None);
+                Ok(DynamicResponse::body_only(bytes::Bytes::new()))
+            })
+        })),
+    ));
+    let out = check(&registry);
+    assert_verdict(&out, "i", "undecided-invariant", FindingVerdict::Unchecked);
+    assert_eq!(
+        registry.machines().instances_of("m").len(),
+        0,
+        "checking must not run the handler or touch the registry"
+    );
+}
+
+#[tokio::test]
+async fn an_event_computed_at_request_time_counts_as_any_event() {
+    let registry = load(&format!(
+        "{TWO_ROUTES}  - id: dynamic
+    match: {{ POST: /dynamic }}
+    response: {{ status: 200, template: '{{{{ machine_fire(machine=\"m\", key=\"left\", event=body_json.ev) }}}}' }}
+invariants:
+  - {{ id: i, machine: m, never: \"state == 'c'\" }}
+"
+    ))
+    .await;
+    let out = check(&registry);
+    assert_verdict(&out, "i", "undecided-invariant", FindingVerdict::Unchecked);
+    assert!(
+        !out.findings
+            .iter()
+            .any(|f| f.verdict == FindingVerdict::Violated),
+        "{:#?}",
+        out.findings
+    );
+}
+
+#[tokio::test]
+async fn possible_is_not_certain_for_request_predicates() {
+    let registry = load(
+        r#"
+machines:
+  m:
+    states:
+      - { name: draft, on: { ship: shipped } }
+      - { name: shipped, after: { 5s: done } }
+      - { name: done }
+invariants:
+  - { id: before, machine: m, precedes: { before: "body_json.approved == true", target: shipped } }
+  - { id: target, machine: m, eventually: { trigger: shipped, target: "state == 'done' and body_json.receipt == true" } }
+"#,
+    )
+    .await;
+    let out = check(&registry);
+    assert_verdict(
+        &out,
+        "before",
+        "invariant-precedes",
+        FindingVerdict::Violated,
+    );
+    assert_verdict(
+        &out,
+        "target",
+        "invariant-eventually",
+        FindingVerdict::Violated,
+    );
+}
+
+#[tokio::test]
+async fn a_guard_can_make_a_request_predicate_certain() {
+    let registry = load(
+        r#"
+machines:
+  m:
+    guards: { approved: "body_json.approved == true" }
+    states:
+      - { name: draft, on: { ship: { target: shipped, guard: approved } } }
+      - { name: shipped }
+invariants:
+  - { id: i, machine: m, precedes: { before: "body_json.approved == true", target: shipped } }
+"#,
+    )
+    .await;
+    assert!(is_proved(&check(&registry), "i"));
+}
+
+#[tokio::test]
+async fn liveness_that_waits_for_a_client_is_not_proved() {
+    let registry = load(
+        r"
+machines:
+  m:
+    states:
+      - { name: paid, on: { ship: shipped } }
+      - { name: shipped }
+invariants:
+  - { id: unbounded, machine: m, eventually: { trigger: paid, target: shipped } }
+  - { id: bounded, machine: m, eventually: { trigger: paid, target: shipped, within: 3600s } }
+",
+    )
+    .await;
+    let out = check(&registry);
+    assert_verdict(
+        &out,
+        "unbounded",
+        "client-dependent-liveness",
+        FindingVerdict::Unchecked,
+    );
+    assert_verdict(
+        &out,
+        "bounded",
+        "invariant-bounded-response",
+        FindingVerdict::Violated,
+    );
+}
+
+#[tokio::test]
+async fn a_callback_guard_overrides_the_expression_of_the_same_name() {
+    let registry = load(
+        r#"
+machines:
+  m:
+    guards: { g: "body_json.a > 5 and body_json.a < 3" }
+    states:
+      - { name: a, on: { go: { target: b, guard: g } } }
+      - { name: b }
+invariants:
+  - { id: i, machine: m, never: "state == 'b'" }
+"#,
+    )
+    .await;
+    assert!(is_proved(&check(&registry), "i"));
+    registry
+        .machines()
+        .register_guard("m", "g", std::sync::Arc::new(|_, _| true));
+    let out = check(&registry);
+    assert_verdict(&out, "m.g", "opaque-guard", FindingVerdict::Unchecked);
+    assert_verdict(&out, "i", "undecided-invariant", FindingVerdict::Unchecked);
+
+    registry
+        .machines()
+        .register_expr_guard("m", "h", "body_json.a > 5");
+    registry.machines().declare(
+        "n",
+        ferrimock::core::machine::Machine::clone(&registry.machines().get("m").unwrap()),
+    );
+    registry
+        .machines()
+        .register_expr_guard("n", "g", "body_json.a > 5");
+    assert!(
+        is_proved(&check(&registry), "n.g"),
+        "a registered expression replaces the declared one"
+    );
+}
+
+#[tokio::test]
+async fn a_guard_too_large_to_decide_never_proves_anything() {
+    let chain: Vec<String> = (10..30)
+        .collect::<Vec<_>>()
+        .windows(2)
+        .map(|w| format!("body_json.v{} > body_json.v{}", w[0], w[1]))
+        .collect();
+    let registry = load(&format!(
+        r#"
+machines:
+  m:
+    guards: {{ g: "{}" }}
+    states:
+      - {{ name: a, on: {{ go: {{ target: b, guard: g }} }} }}
+      - {{ name: b }}
+invariants:
+  - {{ id: i, machine: m, never: "state == 'b'" }}
+"#,
+        chain.join(" and ")
+    ))
+    .await;
+    let out = check(&registry);
+    assert_verdict(&out, "m.g", "opaque-guard", FindingVerdict::Unchecked);
+    assert_verdict(&out, "i", "undecided-invariant", FindingVerdict::Unchecked);
+}
+
+#[tokio::test]
+async fn an_unrelated_else_does_not_answer_for_a_missing_state() {
+    let template = |rest: &str| {
+        format!(
+            r#"
+machines:
+  m:
+    states:
+      - {{ name: aa, on: {{ go: bb }} }}
+      - {{ name: bb }}
+mocks:
+  - id: g
+    match: {{ GET: /g }}
+    response:
+      status: 200
+      template: '{{% if query.v == "1" %}}v1{{% else %}}v2{{% endif %}}{{% set at = machine_state(machine="m", key="k") %}}{{% if at == "aa" %}}A{rest}{{% endif %}}'
+"#
+        )
+    };
+    let out = check(&load(&template("")).await);
+    assert_verdict(
+        &out,
+        "g:m.bb",
+        "missing-state-handler",
+        FindingVerdict::Unchecked,
+    );
+    let out = check(&load(&template("{% else %}B")).await);
+    assert!(!out.findings.iter().any(|f| f.subject == "g:m.bb"));
+}
+
+#[tokio::test]
+async fn a_trace_no_request_can_run_is_not_a_violation() {
+    let other_instance = format!(
+        "{TWO_ROUTES}  - id: boom
+    match: {{ POST: /boom }}
+    fire: {{ machine: m, event: boom, key: right }}
+    response: {{ status: 200, json: {{}} }}
+invariants:
+  - {{ id: i, machine: m, never: \"state == 'c'\" }}
+"
+    );
+    let shadowed = r#"
+machines:
+  m:
+    states:
+      - { name: a, on: { go: b } }
+      - { name: b }
+mocks:
+  - id: go
+    priority: 10
+    match: { POST: /go }
+    fire: { machine: m, event: go, key: k }
+    response: { status: 200, json: {} }
+  - id: block
+    priority: 500
+    match: { POST: /go }
+    response: { status: 403, json: {} }
+invariants:
+  - { id: i, machine: m, never: "state == 'b'" }
+"#;
+    let contradictory = r#"
+machines:
+  m:
+    guards: { vip: "captures.id == 'vip'", other: "captures.id != 'vip'" }
+    states:
+      - { name: a, on: { go: { target: b, guard: vip } } }
+      - { name: b, on: { boom: { target: c, guard: other } } }
+      - { name: c }
+mocks:
+  - id: go
+    match: { POST: "/m/:id/go" }
+    fire: { machine: m, event: go, key: "{{ captures.id }}" }
+    response: { status: 200, json: {} }
+  - id: boom
+    match: { POST: "/m/:id/boom" }
+    fire: { machine: m, event: boom, key: "{{ captures.id }}" }
+    response: { status: 200, json: {} }
+invariants:
+  - { id: i, machine: m, never: "state == 'c'" }
+"#;
+    for yaml in [other_instance.as_str(), shadowed, contradictory] {
+        let out = check(&load(yaml).await);
+        assert_verdict(&out, "i", "undecided-invariant", FindingVerdict::Unchecked);
+    }
+}
+
+#[tokio::test]
+async fn a_trace_picks_the_instance_its_guards_ask_for() {
+    let registry = load(
+        r#"
+machines:
+  m:
+    guards: { vip: "captures.id == 'vip'" }
+    states:
+      - { name: a, on: { go: b } }
+      - { name: b, on: { boom: { target: c, guard: vip } } }
+      - { name: c }
+mocks:
+  - id: go
+    match: { POST: "/m/:id/go" }
+    fire: { machine: m, event: go, key: "{{ captures.id }}" }
+    response: { status: 200, json: {} }
+  - id: boom
+    match: { POST: "/m/:id/boom", body: { "$.really": true } }
+    fire: { machine: m, event: boom, key: "{{ captures.id }}" }
+    response: { status: 200, json: {} }
+invariants:
+  - { id: i, machine: m, never: "state == 'c'" }
+"#,
+    )
+    .await;
+    let out = check(&registry);
+    let cx = finding(&out, "i").counterexample.as_ref().unwrap();
+    assert!(cx.self_verified);
+    assert_eq!(cx.steps[0].request.url, "/m/vip/go");
+    assert_eq!(cx.steps[1].request.url, "/m/vip/boom");
+}
+
+#[tokio::test]
+async fn running_out_of_depth_is_not_a_deadlock() {
+    let states: String = (0..15)
+        .map(|i| {
+            if i < 14 {
+                format!("      - {{ name: s{i}, after: {{ 1s: s{} }} }}\n", i + 1)
+            } else {
+                "      - { name: s14 }\n".to_string()
+            }
+        })
+        .collect();
+    let registry = load(&format!(
+        "machines:\n  m:\n    states:\n{states}invariants:\n  - {{ id: i, machine: m, eventually: {{ trigger: s0, target: s14 }} }}\n"
+    ))
+    .await;
+    assert_verdict(
+        &check(&registry),
+        "i",
+        "invariant-bounded-ok",
+        FindingVerdict::BoundedOk,
+    );
+    let deep = CheckConfig {
+        max_depth: 20,
+        ..CheckConfig::default()
+    };
+    assert!(is_proved(
+        &check_machines_and_invariants(&registry, &[], &deep),
+        "i"
+    ));
+}
+
+#[tokio::test]
+async fn deadlines_are_exact_to_the_millisecond() {
+    let registry = load(
+        r"
+machines:
+  m:
+    states:
+      - { name: idle, on: { start: open } }
+      - { name: open, on: { ship: done }, after: { 5ms: expired } }
+      - { name: done, on: { retry: idle }, after: { 7ms: idle } }
+      - { name: expired }
+invariants:
+  - { id: ship-late, machine: m, precedes: { before: start, target: ship, within: 3ms } }
+  - { id: ship-on-time, machine: m, precedes: { before: start, target: ship, within: 4ms } }
+  - { id: gone-late, machine: m, eventually: { trigger: open, target: state != 'open', within: 4ms } }
+  - { id: gone-on-time, machine: m, eventually: { trigger: open, target: state != 'open', within: 5ms } }
+",
+    )
+    .await;
+    let out = check(&registry);
+    assert!(is_proved(&out, "ship-on-time"));
+    assert!(is_proved(&out, "gone-on-time"));
+    for id in ["ship-late", "gone-late"] {
+        assert_eq!(finding(&out, id).verdict, FindingVerdict::Violated);
+    }
+}
+
+#[tokio::test]
+async fn a_zero_timer_leaves_before_any_event() {
+    let registry = load(
+        r#"
+machines:
+  m:
+    states:
+      - { name: s, on: { go: validating } }
+      - { name: validating, after: { 0ms: ok }, on: { cancel: cancelled } }
+      - { name: ok }
+      - { name: cancelled }
+invariants:
+  - { id: i, machine: m, never: "state == 'cancelled'" }
+"#,
+    )
+    .await;
+    let out = check(&registry);
+    assert!(is_proved(&out, "i"));
+    assert_verdict(
+        &out,
+        "m.cancelled",
+        "unreachable-state",
+        FindingVerdict::Violated,
+    );
+}
+
+#[tokio::test]
+async fn of_two_equal_timers_only_the_one_the_engine_takes_exists() {
+    let registry = load(
+        r#"
+machines:
+  m:
+    states:
+      - { name: s, after: { "1000ms": first, "1s": second } }
+      - { name: first }
+      - { name: second }
+invariants:
+  - { id: i, machine: m, never: "state == 'second'" }
+"#,
+    )
+    .await;
+    let out = check(&registry);
+    assert!(is_proved(&out, "i"));
+    assert_verdict(&out, "m.s", "shadowed-timer", FindingVerdict::Violated);
+}
+
+#[tokio::test]
+async fn a_machine_without_transitions_has_no_events() {
+    let registry = load(
+        r#"
+machines:
+  m:
+    states:
+      - { name: a }
+      - { name: b }
+invariants:
+  - { id: i, machine: m, never: "state == 'b'" }
+"#,
+    )
+    .await;
+    assert_verdict(
+        &check(&registry),
+        "i",
+        "undecided-invariant",
+        FindingVerdict::Unchecked,
+    );
+}
+
+#[tokio::test]
+async fn an_invariant_nothing_exercises_is_not_proved() {
+    let registry = load(
+        r#"
+machines:
+  m:
+    states:
+      - { name: a, on: { go: b } }
+      - { name: b }
+      - { name: orphan, on: { back: a } }
+invariants:
+  - { id: after, machine: m, never: "state == 'b' after state == 'orphan'" }
+  - { id: precedes, machine: m, precedes: { before: a, target: orphan } }
+  - { id: leads, machine: m, eventually: { trigger: orphan, target: a } }
+"#,
+    )
+    .await;
+    let out = check(&registry);
+    for id in ["after", "precedes", "leads"] {
+        assert_verdict(&out, id, "vacuous-invariant", FindingVerdict::Unchecked);
+    }
+}
+
+#[tokio::test]
+async fn an_edge_to_a_missing_state_goes_where_the_engine_puts_it() {
+    let registry = load(
+        r"
+machines:
+  m:
+    on: { cancel: canceled }
+    states:
+      - { name: a, on: { go: b } }
+      - { name: b }
+",
+    )
+    .await;
+    let out = check(&registry);
+    assert!(
+        out.findings
+            .iter()
+            .any(|f| f.rule == "undeclared-target" && f.message.contains("canceled")),
+        "{:#?}",
+        out.findings
+    );
+}
+
+#[tokio::test]
+async fn proofs_say_what_they_assume() {
+    let registry = load(&format!(
+        "{TWO_ROUTES}\ninvariants:\n  - {{ id: i, machine: m, never: \"state == 'c'\" }}\n"
+    ))
+    .await;
+    let out = check(&registry);
+    let proof = out.proofs.iter().find(|p| p.subject() == "i").unwrap();
+    assert!(matches!(
+        proof.evidence(),
+        ferrimock_verify::Evidence::InductiveInvariant { states: 2, .. }
+    ));
+    assert!(proof.assumptions()[0].contains("no admin API call"));
+}
+
+// ============================================================================
+// 11. Quint: nothing undefined, nothing silently true
+// ============================================================================
+
+#[tokio::test]
+async fn quint_modules_define_every_name_once_and_omit_nothing_silently() {
+    let registry = load(
+        r#"
+machines:
+  order:
+    states:
+      - { name: pending, on: { pay: done } }
+      - { name: done, on: { retry: done }, after: { 5s: pending } }
+  refund:
+    states:
+      - { name: pending, on: { ok: done } }
+      - { name: done }
+invariants:
+  - { id: field, machine: order, never: "state == 'done' and body_json.total < 0" }
+  - { id: cooldown, machine: order, after: pay, forbid_until: { elapsed: 3s, event: retry } }
+  - { id: soon, machine: order, precedes: { before: pay, target: retry, within: 4s } }
+  - { id: bounded, machine: refund, eventually: { trigger: pending, target: done, within: 9s } }
+  - { id: unreadable, machine: order, always: "body_json.items | length > 0" }
+"#,
+    )
+    .await;
+    let quint = export_quint(&registry);
+    assert!(quint.contains("type OrderState = OrderPending | OrderDone"));
+    assert!(quint.contains("type RefundState = RefundPending | RefundDone"));
+    assert!(!quint.contains("body_json_total"), "{quint}");
+    assert!(!quint.contains("= true\n"), "{quint}");
+    assert!(
+        quint.contains("// Invariant `unreadable` is not exported"),
+        "{quint}"
+    );
+    for id in ["field", "cooldown", "soon", "bounded"] {
+        assert!(quint.contains(&format!("val inv_{id} = ")), "{quint}");
+    }
+    assert!(quint.contains("order_cooldown_elapsed) < 3000"), "{quint}");
+    assert!(quint.contains("> 4000"), "{quint}");
+
+    let mut names = std::collections::HashSet::new();
+    for line in quint.lines() {
+        let mut words = line.split_whitespace();
+        if matches!(words.next(), Some("var" | "action" | "val" | "temporal")) {
+            let name = words.next().unwrap();
+            assert!(names.insert(name.to_string()), "`{name}` twice:\n{quint}");
+        }
+    }
+}
+
+// ============================================================================
+// 12. The documentation's own examples
+// ============================================================================
+
+#[tokio::test]
+async fn every_yaml_example_in_the_docs_loads_and_checks_out() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../site/docs/verify/model-checking.md"
+    );
+    let docs = std::fs::read_to_string(path).unwrap();
+    let examples: Vec<&str> = docs
+        .split("```yaml\n")
+        .skip(1)
+        .map(|rest| rest.split("```").next().unwrap())
+        .collect();
+    assert!(!examples.is_empty());
+    for example in examples {
+        let registry = load(example).await;
+        assert!(!registry.machines().names().is_empty(), "{example}");
+        let out = check(&registry);
+        assert!(
+            !out.findings
+                .iter()
+                .any(|f| f.verdict == FindingVerdict::Violated),
+            "{example}\n{:#?}",
+            out.findings
+        );
+        assert!(!out.proofs.is_empty());
+    }
 }

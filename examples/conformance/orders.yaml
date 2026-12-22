@@ -1,0 +1,102 @@
+# One description, four uses:
+#   ferrimock serve ...                       serve it as a mock
+#   ferrimock check orders.yaml                    prove the design
+#   ferrimock check conform URL orders.yaml        test an implementation
+#   ferrimock check trace session.har orders.yaml  check recorded traffic
+name: orders
+
+machines:
+  order:
+    guards:
+      has_amount: "body_json.amount > 0"
+    states:
+      - name: draft
+        on:
+          pay: { target: paid, guard: has_amount }
+          cancel: cancelled
+      - name: paid
+        on: { ship: shipped, refund: refunded }
+      - name: shipped
+        on: { deliver: delivered }
+      - { name: delivered }
+      - { name: refunded }
+      - { name: cancelled }
+
+invariants:
+  - id: pay-before-ship
+    machine: order
+    precedes: { before: paid, target: shipped }
+  - id: refunds-are-final
+    machine: order
+    never: "state != 'refunded' after state == 'refunded'"
+
+conformance:
+  order:
+    create: { POST: /orders, json: { total: 40 } }
+    observe: { GET: "/orders/{id}", state: $.status }
+    events:
+      pay: { POST: "/orders/{id}/pay", json: { amount: 40 } }
+      cancel: { POST: "/orders/{id}/cancel" }
+      ship: { POST: "/orders/{id}/ship" }
+      deliver: { POST: "/orders/{id}/deliver" }
+      refund:
+        POST: "/orders/{id}/refund"
+        json: { amount: 40 }
+        # The server may refuse these. If it accepts one, `rules:` judge it.
+        vary: [{ amount: 1 }, { amount: 41 }]
+    delete: { DELETE: "/orders/{id}" }
+    rules:
+      - id: total-never-changes
+        that: "after.total == created.total"
+      - id: refund-within-payment
+        on: [refund]
+        that: "request.amount <= before.amount_paid"
+
+mocks:
+  - id: create-order
+    match: { POST: /orders }
+    response:
+      status: 201
+      headers: { content-type: application/json }
+      template: |-
+        {%- set id = fake_uuid() -%}
+        {%- set _ = store_set(key="total." ~ id, value=body_json.total) -%}
+        {"id": "{{ id }}", "status": "draft", "total": {{ body_json.total | json_encode }}, "amount_paid": 0}
+  - id: get-order
+    match: { GET: "/orders/:id" }
+    response:
+      headers: { content-type: application/json }
+      template: |-
+        {
+          "id": {{ captures.id | json_encode }},
+          "status": {{ machine_state(machine="order", key=captures.id) | json_encode }},
+          "total": {{ store_get(key="total." ~ captures.id) | json_encode }},
+          "amount_paid": {% if machine_state(machine="order", key=captures.id) in ["draft", "cancelled"] %}0{% else %}40{% endif %}
+        }
+  - id: delete-order
+    match: { DELETE: "/orders/:id" }
+    response: { json: { deleted: true } }
+  - id: pay-order
+    match: { POST: "/orders/:id/pay" }
+    fire: { machine: order, key: "{{ captures.id }}", event: pay }
+    response: { json: { ok: true } }
+  - id: cancel-order
+    match: { POST: "/orders/:id/cancel" }
+    fire: { machine: order, key: "{{ captures.id }}", event: cancel }
+    response: { json: { ok: true } }
+  - id: ship-order
+    match: { POST: "/orders/:id/ship" }
+    fire: { machine: order, key: "{{ captures.id }}", event: ship }
+    response: { json: { ok: true } }
+  - id: deliver-order
+    match: { POST: "/orders/:id/deliver" }
+    fire: { machine: order, key: "{{ captures.id }}", event: deliver }
+    response: { json: { ok: true } }
+  - id: refund-too-much
+    priority: 200
+    match: { POST: "/orders/:id/refund", body: { $.amount: 41 } }
+    response: { status: 422, json: { error: more than was paid } }
+  - id: refund-order
+    match: { POST: "/orders/:id/refund" }
+    fire: { machine: order, key: "{{ captures.id }}", event: refund }
+    response: { json: { ok: true } }

@@ -1,0 +1,37 @@
+# A lifecycle that moves on its own: timers, tested through a movable clock.
+name: trials
+
+machines:
+  subscription:
+    states:
+      - name: trial
+        on: { activate: active, cancel: cancelled }
+        after: { 14s: expired }
+      - name: active
+        on: { cancel: cancelled, fail_payment: past_due }
+      - name: past_due
+        on: { retry: active, cancel: cancelled }
+        after: { 7s: cancelled }
+      - { name: expired, on: { activate: active } }
+      - { name: cancelled }
+
+invariants:
+  - id: cancelled-is-final
+    machine: subscription
+    never: "state != 'cancelled' after state == 'cancelled'"
+
+conformance:
+  subscription:
+    create: { POST: /subscriptions, json: { plan: pro } }
+    # The server says `state`, and calls two of them something else.
+    observe:
+      GET: "/subscriptions/{id}"
+      state: $.data.state
+      states: { trial: TRIALING, past_due: [GRACE, DUNNING] }
+    events:
+      activate: { POST: "/subscriptions/{id}/activate" }
+      cancel: { POST: "/subscriptions/{id}/cancel" }
+      fail_payment: { POST: "/subscriptions/{id}/events", json: { type: payment_failed } }
+      retry: { POST: "/subscriptions/{id}/events", json: { type: payment_succeeded } }
+    delete: { DELETE: "/subscriptions/{id}" }
+    clock: { POST: /test/clock, json: { advance_ms: "{ms}" } }

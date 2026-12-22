@@ -1,4 +1,6 @@
-//! Deterministic LLM streaming SSE wire-grammar & tool-call JSON reassembly DFAs.
+//! Checks observed LLM event streams against their documented event grammar.
+//!
+//! Each verdict is about the stream that was read, not about the endpoint.
 //!
 //! Works both offline on raw SSE byte streams (from recorded HARs or fixtures)
 //! and online against live HTTP endpoints via [`check_ai_endpoint`].
@@ -9,8 +11,8 @@
 //! - [`AiStreamProtocol::Anthropic`] (`message_start` .. `message_stop`)
 //! - [`AiStreamProtocol::Gemini`] (`candidates` + `functionCall` + `usageMetadata`)
 
-use std::collections::BTreeMap;
 use std::collections::btree_map::Entry as BTreeEntry;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
 use ferrimock::spec::validate::{ValidationDirection, validate_value_against_json_schema};
@@ -20,7 +22,7 @@ use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::report::CheckReport;
+use crate::report::{CheckOutcome, CheckReport};
 use crate::verdict::{
     CheckCategory, CheckConfig, CheckFinding, ConcreteRequest, Counterexample, DiagnosticSeverity,
     FindingVerdict,
@@ -65,20 +67,60 @@ pub struct ReassembledToolCall {
 #[derive(Debug, Clone, Default)]
 pub struct AiStreamCheckResult {
     pub findings: Vec<CheckFinding>,
-    pub proved_count: usize,
+    pub sampled_ok: usize,
     pub reassembled_text: String,
     pub tool_calls: Vec<ReassembledToolCall>,
 }
 
-/// Verify raw SSE bytes against the deterministic protocol DFA for `protocol`,
-/// validating reassembled tool call arguments against `expected_tool_schemas`
-/// (keyed by tool/function name).
+/// Check one recorded SSE stream against the event grammar of `protocol`.
+///
+/// Reassembled tool call arguments are validated against
+/// `expected_tool_schemas`, keyed by tool name.
 #[must_use]
 #[allow(clippy::implicit_hasher)]
 pub fn check_sse_stream(
     protocol: AiStreamProtocol,
     raw_sse: &[u8],
     expected_tool_schemas: &FxHashMap<String, Value>,
+) -> AiStreamCheckResult {
+    check_stream(
+        protocol,
+        raw_sse,
+        &Tools {
+            schemas: expected_tool_schemas,
+            declared: None,
+        },
+    )
+}
+
+/// Check one recorded stream together with the request that asked for it, which
+/// says what tools the model was offered.
+pub(crate) fn check_sse_exchange(
+    protocol: AiStreamProtocol,
+    raw_sse: &[u8],
+    request: &Value,
+) -> AiStreamCheckResult {
+    check_stream(
+        protocol,
+        raw_sse,
+        &Tools {
+            schemas: &extract_tool_schemas_from_request(protocol, request),
+            declared: declared_tools(protocol, request),
+        },
+    )
+}
+
+/// The tools a request offered.
+struct Tools<'a> {
+    schemas: &'a FxHashMap<String, Value>,
+    /// `None` when the full list is not known.
+    declared: Option<BTreeSet<String>>,
+}
+
+fn check_stream(
+    protocol: AiStreamProtocol,
+    raw_sse: &[u8],
+    tools: &Tools<'_>,
 ) -> AiStreamCheckResult {
     let text = match std::str::from_utf8(raw_sse) {
         Ok(s) => s,
@@ -91,7 +133,7 @@ pub fn check_sse_stream(
                     format!("SSE stream is not valid UTF-8: {err}"),
                     Some("Ensure the endpoint emits valid UTF-8 SSE frames."),
                 )],
-                proved_count: 0,
+                sampled_ok: 0,
                 reassembled_text: String::new(),
                 tool_calls: Vec::new(),
             };
@@ -100,10 +142,10 @@ pub fn check_sse_stream(
 
     let (frames, truncated_tail) = parse_sse_frames(text);
     let mut res = match protocol {
-        AiStreamProtocol::OpenAiChat => check_openai_chat(&frames, expected_tool_schemas),
-        AiStreamProtocol::OpenAiResponses => check_openai_responses(&frames, expected_tool_schemas),
-        AiStreamProtocol::Anthropic => check_anthropic(&frames, expected_tool_schemas),
-        AiStreamProtocol::Gemini => check_gemini(&frames, expected_tool_schemas),
+        AiStreamProtocol::OpenAiChat => check_openai_chat(&frames, tools),
+        AiStreamProtocol::OpenAiResponses => check_openai_responses(&frames, tools),
+        AiStreamProtocol::Anthropic => check_anthropic(&frames, tools),
+        AiStreamProtocol::Gemini => check_gemini(&frames, tools),
     };
     if let Some(tail) = truncated_tail {
         res.findings.push(ai_finding(
@@ -162,8 +204,9 @@ pub async fn check_ai_endpoint_with_timeout(
     let start = Instant::now();
     let cfg = CheckConfig::default().with_rules(vec![CheckCategory::Ai]);
     let mut findings = Vec::new();
-    let mut proved_count = 0usize;
+    let mut sampled_ok = 0usize;
 
+    let declared = declared_tools(protocol, &body);
     let inferred_schemas;
     let effective_schemas = if tool_schemas.is_empty() {
         inferred_schemas = extract_tool_schemas_from_request(protocol, &body);
@@ -183,7 +226,15 @@ pub async fn check_ai_endpoint_with_timeout(
                 None,
             ));
             let elapsed_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
-            return CheckReport::from_parts(findings, proved_count, 0, elapsed_ms, &cfg);
+            return CheckReport::from_outcome(
+                CheckOutcome {
+                    findings,
+                    sampled_ok_count: sampled_ok,
+                    elapsed_ms,
+                    ..CheckOutcome::default()
+                },
+                &cfg,
+            );
         }
     };
 
@@ -218,7 +269,15 @@ pub async fn check_ai_endpoint_with_timeout(
             ));
             findings.push(f);
             let elapsed_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
-            return CheckReport::from_parts(findings, proved_count, 0, elapsed_ms, &cfg);
+            return CheckReport::from_outcome(
+                CheckOutcome {
+                    findings,
+                    sampled_ok_count: sampled_ok,
+                    elapsed_ms,
+                    ..CheckOutcome::default()
+                },
+                &cfg,
+            );
         }
     };
 
@@ -241,7 +300,15 @@ pub async fn check_ai_endpoint_with_timeout(
                 None,
             ));
             let elapsed_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
-            return CheckReport::from_parts(findings, proved_count, 0, elapsed_ms, &cfg);
+            return CheckReport::from_outcome(
+                CheckOutcome {
+                    findings,
+                    sampled_ok_count: sampled_ok,
+                    elapsed_ms,
+                    ..CheckOutcome::default()
+                },
+                &cfg,
+            );
         }
     };
 
@@ -268,14 +335,22 @@ pub async fn check_ai_endpoint_with_timeout(
         ));
         findings.push(f);
         let elapsed_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
-        return CheckReport::from_parts(findings, proved_count, 0, elapsed_ms, &cfg);
+        return CheckReport::from_outcome(
+            CheckOutcome {
+                findings,
+                sampled_ok_count: sampled_ok,
+                elapsed_ms,
+                ..CheckOutcome::default()
+            },
+            &cfg,
+        );
     }
 
     if content_type
         .to_ascii_lowercase()
         .contains("text/event-stream")
     {
-        proved_count += 1;
+        sampled_ok += 1;
     } else {
         findings.push(ai_finding(
             "AI-00",
@@ -286,10 +361,21 @@ pub async fn check_ai_endpoint_with_timeout(
         ));
     }
 
-    let stream_res = check_sse_stream(protocol, &raw_bytes, effective_schemas);
-    proved_count += stream_res.proved_count;
+    let stream_res = check_stream(
+        protocol,
+        &raw_bytes,
+        &Tools {
+            schemas: effective_schemas,
+            declared,
+        },
+    );
+    sampled_ok += stream_res.sampled_ok;
     for mut finding in stream_res.findings {
-        if finding.counterexample.is_none() {
+        if finding.rule == STREAM_ERROR_RULE {
+            // The endpoint under test never delivered the stream to check.
+            finding.severity = DiagnosticSeverity::Error;
+        }
+        if finding.counterexample.is_none() && finding.verdict == FindingVerdict::Violated {
             let mut cx_req = ConcreteRequest::new("POST", url);
             cx_req.headers = headers.to_vec();
             cx_req.body = Some(req_body_str.clone());
@@ -305,7 +391,15 @@ pub async fn check_ai_endpoint_with_timeout(
     }
 
     let elapsed_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
-    CheckReport::from_parts(findings, proved_count, 0, elapsed_ms, &cfg)
+    CheckReport::from_outcome(
+        CheckOutcome {
+            findings,
+            sampled_ok_count: sampled_ok,
+            elapsed_ms,
+            ..CheckOutcome::default()
+        },
+        &cfg,
+    )
 }
 
 /// Extract tool parameter JSON Schemas from an LLM request payload (`body["tools"]`).
@@ -369,10 +463,17 @@ pub fn extract_tool_schemas_from_request(
                         if let Some(d_obj) = decl.as_object()
                             && let Some(name) = d_obj.get("name").and_then(Value::as_str)
                             && !name.is_empty()
-                            && let Some(params) = d_obj.get("parameters")
-                            && params.is_object()
                         {
-                            schemas.insert(name.to_string(), params.clone());
+                            let json_schema = d_obj
+                                .get("parametersJsonSchema")
+                                .or_else(|| d_obj.get("parameters_json_schema"));
+                            if let Some(params) = json_schema.filter(|p| p.is_object()) {
+                                schemas.insert(name.to_string(), params.clone());
+                            } else if let Some(params) =
+                                d_obj.get("parameters").filter(|p| p.is_object())
+                            {
+                                schemas.insert(name.to_string(), gemini_schema_to_json(params));
+                            }
                         }
                     }
                 }
@@ -381,6 +482,119 @@ pub fn extract_tool_schemas_from_request(
     }
 
     schemas
+}
+
+/// Names of every tool the request offers, or `None` when the request may offer
+/// more than it spells out.
+fn declared_tools(protocol: AiStreamProtocol, body: &Value) -> Option<BTreeSet<String>> {
+    if !body.is_object() || body.get("prompt").is_some_and(Value::is_object) {
+        return None;
+    }
+    let mut names = BTreeSet::new();
+    let entries = body.get("tools").and_then(Value::as_array);
+    let functions = body.get("functions").and_then(Value::as_array);
+    for tool in entries.into_iter().chain(functions).flatten() {
+        let declarations = tool
+            .get("functionDeclarations")
+            .or_else(|| tool.get("function_declarations"))
+            .filter(|_| protocol == AiStreamProtocol::Gemini)
+            .and_then(Value::as_array);
+        if let Some(declarations) = declarations {
+            names.extend(
+                declarations
+                    .iter()
+                    .filter_map(|d| d.get("name").and_then(Value::as_str))
+                    .map(str::to_string),
+            );
+            continue;
+        }
+        let name = tool
+            .get("name")
+            .or_else(|| tool.get("function").and_then(|f| f.get("name")))
+            .or_else(|| tool.get("custom").and_then(|f| f.get("name")))
+            .and_then(Value::as_str);
+        if let Some(name) = name {
+            names.insert(name.to_string());
+        } else if tool.get("type").and_then(Value::as_str) == Some("mcp_toolset") {
+            return None;
+        }
+    }
+    Some(names)
+}
+
+/// Gemini's `Schema` is the OpenAPI 3.0 dialect with upper-case type names.
+fn gemini_schema_to_json(schema: &Value) -> Value {
+    let Some(source) = schema.as_object() else {
+        return schema.clone();
+    };
+    let mut out = serde_json::Map::new();
+    for (key, value) in source {
+        let converted = match key.as_str() {
+            "type" => match value.as_str().map(str::to_ascii_lowercase) {
+                Some(name) if name == "type_unspecified" => continue,
+                Some(name) => Value::String(name),
+                None => value.clone(),
+            },
+            "nullable" => continue,
+            "properties" => value.as_object().map_or_else(
+                || value.clone(),
+                |props| {
+                    props
+                        .iter()
+                        .map(|(name, sub)| (name.clone(), gemini_schema_to_json(sub)))
+                        .collect::<serde_json::Map<_, _>>()
+                        .into()
+                },
+            ),
+            "items" | "additionalProperties" => gemini_schema_to_json(value),
+            "anyOf" => value.as_array().map_or_else(
+                || value.clone(),
+                |arms| arms.iter().map(gemini_schema_to_json).collect(),
+            ),
+            // `int64` bounds are strings on the wire.
+            "minItems" | "maxItems" | "minLength" | "maxLength" | "minProperties"
+            | "maxProperties" => value
+                .as_str()
+                .and_then(|s| s.parse::<u64>().ok())
+                .map_or_else(|| value.clone(), Value::from),
+            _ => value.clone(),
+        };
+        out.insert(key.clone(), converted);
+    }
+    if source.get("nullable") == Some(&Value::Bool(true)) {
+        return json!({ "anyOf": [Value::Object(out), { "type": "null" }] });
+    }
+    Value::Object(out)
+}
+
+const STREAM_ERROR_RULE: &str = "ai-stream-error";
+
+fn ai_unchecked(
+    code: &str,
+    rule: &str,
+    severity: DiagnosticSeverity,
+    subject: impl Into<String>,
+    message: impl Into<String>,
+) -> CheckFinding {
+    CheckFinding {
+        severity,
+        verdict: FindingVerdict::Unchecked,
+        ..ai_finding(code, rule, subject, message, None)
+    }
+}
+
+/// Every protocol documents an error in place of the rest of the stream. That
+/// is legal on the wire and leaves nothing after it to check.
+fn stream_error(code: &str, protocol: AiStreamProtocol, error: &Value) -> CheckFinding {
+    ai_unchecked(
+        code,
+        STREAM_ERROR_RULE,
+        DiagnosticSeverity::Warning,
+        protocol.as_str(),
+        format!(
+            "The stream ended with a provider error, so the rest of it was not checked: {error}"
+        ),
+    )
 }
 
 fn parse_sse_frames(text: &str) -> (Vec<SseMessage>, Option<String>) {
@@ -419,26 +633,42 @@ fn ai_finding(
     }
 }
 
+/// Validate one reassembled call. `truncated` says that the provider reported
+/// cutting its output short at this call, which may leave its JSON unfinished.
 fn validate_tool_call_json(
     code: &str,
-    invalid_json_rule: &str,
-    schema_rule: &str,
+    rule_prefix: &str,
     tool_call: &mut ReassembledToolCall,
-    expected_tool_schemas: &FxHashMap<String, Value>,
+    tools: &Tools<'_>,
+    truncated: bool,
     findings: &mut Vec<CheckFinding>,
-    proved_count: &mut usize,
+    sampled_ok: &mut usize,
 ) {
+    let subject = format!("tool:{}", tool_call.name);
     let raw = tool_call.raw_arguments.trim();
     let parsed = match serde_json::from_str::<Value>(raw) {
         Ok(v) => {
-            *proved_count += 1;
+            *sampled_ok += 1;
             v
+        }
+        Err(err) if truncated && err.is_eof() => {
+            findings.push(ai_unchecked(
+                code,
+                "ai-tool-call-truncated",
+                DiagnosticSeverity::Info,
+                subject,
+                format!(
+                    "Tool call `{}` was cut off by the output limit; its arguments were not checked",
+                    tool_call.name
+                ),
+            ));
+            return;
         }
         Err(err) => {
             findings.push(ai_finding(
                 code,
-                invalid_json_rule,
-                format!("tool:{}", tool_call.name),
+                &format!("{rule_prefix}-invalid-tool-json"),
+                subject,
                 format!(
                     "Reassembled tool call `{}` arguments are not valid JSON: {err} (raw: `{raw}`)",
                     tool_call.name
@@ -448,32 +678,68 @@ fn validate_tool_call_json(
             return;
         }
     };
+    judge_tool_call(
+        code,
+        rule_prefix,
+        &tool_call.name,
+        &parsed,
+        tools,
+        findings,
+        sampled_ok,
+    );
+    tool_call.parsed_arguments = Some(parsed);
+}
 
-    if let Some(schema) = expected_tool_schemas.get(&tool_call.name) {
-        let violations =
-            validate_value_against_json_schema(schema, &parsed, ValidationDirection::Request);
-        if violations.is_empty() {
-            *proved_count += 1;
-        } else {
-            let summary = violations
-                .iter()
-                .map(|v| format!("{} [{}]: {}", v.pointer, v.keyword, v.message))
-                .collect::<Vec<_>>()
-                .join("; ");
-            findings.push(ai_finding(
+fn judge_tool_call(
+    code: &str,
+    rule_prefix: &str,
+    name: &str,
+    arguments: &Value,
+    tools: &Tools<'_>,
+    findings: &mut Vec<CheckFinding>,
+    sampled_ok: &mut usize,
+) {
+    let subject = format!("tool:{name}");
+    if tools.declared.as_ref().is_some_and(|d| !d.contains(name)) {
+        findings.push(ai_finding(
+            code,
+            "ai-undeclared-tool",
+            subject,
+            format!("The stream calls tool `{name}`, which the request does not offer"),
+            Some("Only emit calls to tools listed in the request's `tools`."),
+        ));
+        return;
+    }
+    let Some(schema) = tools.schemas.get(name) else {
+        if tools.declared.is_some() || !tools.schemas.is_empty() {
+            findings.push(ai_unchecked(
                 code,
-                schema_rule,
-                format!("tool:{}", tool_call.name),
-                format!(
-                    "Reassembled tool call `{}` arguments violated expected JSON Schema: {summary}",
-                    tool_call.name
-                ),
-                Some("Ensure emitted tool arguments conform to the declared function schema."),
+                "ai-tool-schema-unknown",
+                DiagnosticSeverity::Info,
+                subject,
+                format!("No schema is known for tool `{name}`; its arguments were only parsed"),
             ));
         }
+        return;
+    };
+    let violations =
+        validate_value_against_json_schema(schema, arguments, ValidationDirection::Request);
+    if violations.is_empty() {
+        *sampled_ok += 1;
+        return;
     }
-
-    tool_call.parsed_arguments = Some(parsed);
+    let summary = violations
+        .iter()
+        .map(|v| format!("{} [{}]: {}", v.pointer, v.keyword, v.message))
+        .collect::<Vec<_>>()
+        .join("; ");
+    findings.push(ai_finding(
+        code,
+        &format!("{rule_prefix}-tool-schema-violation"),
+        subject,
+        format!("Reassembled tool call `{name}` arguments violated their JSON Schema: {summary}"),
+        Some("Ensure emitted tool arguments conform to the declared function schema."),
+    ));
 }
 
 // ============================================================================
@@ -488,14 +754,9 @@ struct OpenAiChatToolState {
     flagged_uninitialized: bool,
 }
 
-fn check_openai_chat(
-    frames: &[SseMessage],
-    expected_tool_schemas: &FxHashMap<String, Value>,
-) -> AiStreamCheckResult {
+fn check_openai_chat(frames: &[SseMessage], tools: &Tools<'_>) -> AiStreamCheckResult {
     let mut findings = Vec::new();
-    let mut proved_count = 0usize;
-    let mut reassembled_text = String::new();
-
+    let mut sampled_ok = 0usize;
     if frames.is_empty() {
         findings.push(ai_finding(
             "AI-01",
@@ -506,8 +767,8 @@ fn check_openai_chat(
         ));
         return AiStreamCheckResult {
             findings,
-            proved_count,
-            reassembled_text,
+            sampled_ok,
+            reassembled_text: String::new(),
             tool_calls: Vec::new(),
         };
     }
@@ -517,6 +778,9 @@ fn check_openai_chat(
     let mut expected_id: Option<String> = None;
     let mut expected_model: Option<String> = None;
     let mut finish_counts: BTreeMap<u64, usize> = BTreeMap::new();
+    let mut finish_reasons: BTreeMap<u64, String> = BTreeMap::new();
+    let mut choices_seen: BTreeSet<u64> = BTreeSet::new();
+    let mut text_by_choice: BTreeMap<u64, String> = BTreeMap::new();
     let mut tools_by_idx: BTreeMap<(u64, u64), OpenAiChatToolState> = BTreeMap::new();
 
     for (frame_idx, frame) in frames.iter().enumerate() {
@@ -538,7 +802,7 @@ fn check_openai_chat(
 
         if data == "[DONE]" {
             saw_done = true;
-            proved_count += 1;
+            sampled_ok += 1;
             continue;
         }
 
@@ -567,23 +831,21 @@ fn check_openai_chat(
             continue;
         };
 
-        if obj.contains_key("error") {
+        if let Some(error) = obj.get("error").filter(|e| !e.is_null()) {
             saw_error_frame = true;
-            findings.push(ai_finding(
-                "AI-01",
-                "ai-openai-chat-stream-error",
-                format!("openai_chat#frame[{frame_idx}]"),
-                format!(
-                    "OpenAI Chat stream emitted a mid-stream error object: {}",
-                    obj.get("error").unwrap_or(&Value::Null)
-                ),
-                None,
-            ));
+            findings.push(stream_error("AI-01", AiStreamProtocol::OpenAiChat, error));
+            break;
+        }
+
+        // Azure opens with a content-filter chunk whose identity is blank.
+        if obj.contains_key("prompt_filter_results")
+            && obj.get("id").and_then(Value::as_str) == Some("")
+        {
             continue;
         }
 
         match obj.get("object").and_then(Value::as_str) {
-            Some("chat.completion.chunk") => proved_count += 1,
+            Some("chat.completion.chunk") => sampled_ok += 1,
             other => findings.push(ai_finding(
                 "AI-01",
                 "ai-openai-chat-invalid-object",
@@ -609,7 +871,7 @@ fn check_openai_chat(
                 }
             } else {
                 expected_id = Some(id.to_string());
-                proved_count += 1;
+                sampled_ok += 1;
             }
         } else {
             findings.push(ai_finding(
@@ -636,7 +898,7 @@ fn check_openai_chat(
                 }
             } else {
                 expected_model = Some(model.to_string());
-                proved_count += 1;
+                sampled_ok += 1;
             }
         } else {
             findings.push(ai_finding(
@@ -651,10 +913,14 @@ fn check_openai_chat(
         if let Some(choices) = obj.get("choices").and_then(Value::as_array) {
             for choice in choices {
                 let choice_idx = choice.get("index").and_then(Value::as_u64).unwrap_or(0);
+                choices_seen.insert(choice_idx);
 
                 if let Some(delta) = choice.get("delta").and_then(Value::as_object) {
                     if let Some(content) = delta.get("content").and_then(Value::as_str) {
-                        reassembled_text.push_str(content);
+                        text_by_choice
+                            .entry(choice_idx)
+                            .or_default()
+                            .push_str(content);
                     }
                     if let Some(tc_arr) = delta.get("tool_calls").and_then(Value::as_array) {
                         for tc in tc_arr {
@@ -722,7 +988,7 @@ fn check_openai_chat(
                                 entry.id = Some(id.to_string());
                                 entry.name = Some(name.to_string());
                                 entry.initialized = true;
-                                proved_count += 1;
+                                sampled_ok += 1;
                             } else if tc_args.is_some() && !entry.flagged_uninitialized {
                                 entry.flagged_uninitialized = true;
                                 findings.push(ai_finding(
@@ -748,6 +1014,7 @@ fn check_openai_chat(
                 if let Some(fr) = choice.get("finish_reason").and_then(Value::as_str)
                     && !fr.is_empty()
                 {
+                    finish_reasons.insert(choice_idx, fr.to_string());
                     let count = finish_counts.entry(choice_idx).or_insert(0);
                     *count += 1;
                     if *count > 1 {
@@ -761,10 +1028,18 @@ fn check_openai_chat(
                             Some("Emit a non-null `finish_reason` exactly once per choice."),
                         ));
                     } else {
-                        proved_count += 1;
+                        sampled_ok += 1;
                     }
                 }
             }
+        } else {
+            findings.push(ai_finding(
+                "AI-01",
+                "ai-openai-chat-missing-choices",
+                format!("openai_chat#frame[{frame_idx}]"),
+                "OpenAI Chat chunk is missing its `choices` array",
+                Some("Send `choices: []` on chunks that carry only usage."),
+            ));
         }
 
         if let Some(usage) = obj.get("usage").and_then(Value::as_object)
@@ -775,7 +1050,7 @@ fn check_openai_chat(
             )
         {
             if prompt.saturating_add(completion) == total {
-                proved_count += 1;
+                sampled_ok += 1;
             } else {
                 findings.push(ai_finding(
                     "AI-01",
@@ -800,19 +1075,33 @@ fn check_openai_chat(
                 Some("Always emit `data: [DONE]\\n\\n` as the final SSE frame."),
             ));
         }
-        if finish_counts.is_empty() {
+        if choices_seen.is_empty() {
+            choices_seen.insert(0);
+        }
+        for choice in choices_seen
+            .iter()
+            .filter(|c| !finish_counts.contains_key(c))
+        {
             findings.push(ai_finding(
                 "AI-01",
                 "ai-openai-chat-missing-finish-reason",
-                "openai_chat",
-                "OpenAI Chat SSE stream ended without a terminal `finish_reason`",
-                Some("Emit a final choice chunk with a non-null `finish_reason` before `[DONE]`."),
+                format!("openai_chat#choice[{choice}]"),
+                format!("Choice {choice} ended without a terminal `finish_reason`"),
+                Some("Emit a final chunk with a non-null `finish_reason` for every choice."),
             ));
         }
     }
 
+    let mut last_call: BTreeMap<u64, u64> = BTreeMap::new();
+    for (choice_idx, tc_idx) in tools_by_idx.keys() {
+        last_call.insert(*choice_idx, *tc_idx);
+    }
     let mut tool_calls = Vec::with_capacity(tools_by_idx.len());
     for ((choice_idx, tc_idx), state) in tools_by_idx {
+        let cut_off = finish_reasons
+            .get(&choice_idx)
+            .is_some_and(|r| matches!(r.as_str(), "length" | "content_filter"))
+            && last_call.get(&choice_idx) == Some(&tc_idx);
         let name = state
             .name
             .unwrap_or_else(|| format!("<uninitialized-{choice_idx}-{tc_idx}>"));
@@ -827,15 +1116,15 @@ fn check_openai_chat(
             raw_arguments,
             parsed_arguments: None,
         };
-        if state.initialized {
+        if state.initialized && !saw_error_frame {
             validate_tool_call_json(
                 "AI-01",
-                "ai-openai-chat-invalid-tool-json",
-                "ai-openai-chat-tool-schema-violation",
+                "ai-openai-chat",
                 &mut tc,
-                expected_tool_schemas,
+                tools,
+                cut_off,
                 &mut findings,
-                &mut proved_count,
+                &mut sampled_ok,
             );
         }
         tool_calls.push(tc);
@@ -843,8 +1132,8 @@ fn check_openai_chat(
 
     AiStreamCheckResult {
         findings,
-        proved_count,
-        reassembled_text,
+        sampled_ok,
+        reassembled_text: text_by_choice.into_values().collect(),
         tool_calls,
     }
 }
@@ -868,15 +1157,13 @@ struct ResponsesOutputItem {
     name: Option<String>,
     closed: bool,
     func_arg_deltas: String,
+    done_arguments: Option<String>,
     text_deltas_by_content: BTreeMap<u64, String>,
 }
 
-fn check_openai_responses(
-    frames: &[SseMessage],
-    expected_tool_schemas: &FxHashMap<String, Value>,
-) -> AiStreamCheckResult {
+fn check_openai_responses(frames: &[SseMessage], tools: &Tools<'_>) -> AiStreamCheckResult {
     let mut findings = Vec::new();
-    let mut proved_count = 0usize;
+    let mut sampled_ok = 0usize;
     let mut reassembled_text = String::new();
     let mut tool_calls = Vec::new();
 
@@ -890,7 +1177,7 @@ fn check_openai_responses(
         ));
         return AiStreamCheckResult {
             findings,
-            proved_count,
+            sampled_ok,
             reassembled_text,
             tool_calls,
         };
@@ -902,6 +1189,9 @@ fn check_openai_responses(
     let mut terminal_was_completed = false;
     let mut next_output_index = 0u64;
     let mut items: BTreeMap<u64, ResponsesOutputItem> = BTreeMap::new();
+    let mut finished_calls: Vec<(u64, ReassembledToolCall)> = Vec::new();
+    let mut terminal: Option<String> = None;
+    let mut errored = false;
 
     for (frame_idx, frame) in frames.iter().enumerate() {
         let data = frame.data.trim();
@@ -947,7 +1237,7 @@ fn check_openai_responses(
 
         // SSE `event:` must match JSON `type`
         match frame.event.as_deref() {
-            Some(sse_event) if sse_event == event_type => proved_count += 1,
+            Some(sse_event) if sse_event == event_type => sampled_ok += 1,
             Some(sse_event) => findings.push(ai_finding(
                 "AI-02",
                 "ai-openai-responses-event-type-mismatch",
@@ -968,7 +1258,7 @@ fn check_openai_responses(
         match obj.get("sequence_number").and_then(Value::as_u64) {
             Some(seq) if seq == expected_seq => {
                 expected_seq += 1;
-                proved_count += 1;
+                sampled_ok += 1;
             }
             Some(seq) => {
                 findings.push(ai_finding(
@@ -994,6 +1284,16 @@ fn check_openai_responses(
             }
         }
 
+        if event_type == "error" {
+            errored = true;
+            findings.push(stream_error(
+                "AI-02",
+                AiStreamProtocol::OpenAiResponses,
+                &payload,
+            ));
+            break;
+        }
+
         // Lifecycle transitions
         if lifecycle == ResponsesLifecycle::Terminal {
             findings.push(ai_finding(
@@ -1010,7 +1310,7 @@ fn check_openai_responses(
             "response.created" => {
                 if lifecycle == ResponsesLifecycle::Start {
                     lifecycle = ResponsesLifecycle::Created;
-                    proved_count += 1;
+                    sampled_ok += 1;
                 } else {
                     findings.push(ai_finding(
                         "AI-02",
@@ -1027,7 +1327,7 @@ fn check_openai_responses(
                     ResponsesLifecycle::Created | ResponsesLifecycle::Queued
                 ) {
                     lifecycle = ResponsesLifecycle::Queued;
-                    proved_count += 1;
+                    sampled_ok += 1;
                 } else {
                     findings.push(ai_finding(
                         "AI-02",
@@ -1044,7 +1344,7 @@ fn check_openai_responses(
                     ResponsesLifecycle::Created | ResponsesLifecycle::Queued
                 ) {
                     lifecycle = ResponsesLifecycle::InProgress;
-                    proved_count += 1;
+                    sampled_ok += 1;
                 } else {
                     findings.push(ai_finding(
                         "AI-02",
@@ -1067,8 +1367,9 @@ fn check_openai_responses(
                 }
                 terminal_count += 1;
                 terminal_was_completed = event_type == "response.completed";
+                terminal = Some(event_type.to_string());
                 lifecycle = ResponsesLifecycle::Terminal;
-                proved_count += 1;
+                sampled_ok += 1;
             }
             _ => {
                 if lifecycle == ResponsesLifecycle::Start {
@@ -1158,9 +1459,10 @@ fn check_openai_responses(
                             name,
                             closed: false,
                             func_arg_deltas: String::new(),
+                            done_arguments: None,
                             text_deltas_by_content: BTreeMap::new(),
                         });
-                        proved_count += 1;
+                        sampled_ok += 1;
                     }
                 }
             }
@@ -1178,7 +1480,60 @@ fn check_openai_responses(
                 match items.get_mut(&out_idx) {
                     Some(item) if !item.closed => {
                         item.closed = true;
-                        proved_count += 1;
+                        sampled_ok += 1;
+                        let snapshot = obj.get("item");
+                        for (content_idx, streamed) in &item.text_deltas_by_content {
+                            let done = snapshot
+                                .and_then(|i| i.get("content"))
+                                .and_then(|c| c.get(usize::try_from(*content_idx).ok()?))
+                                .and_then(|part| part.get("text"))
+                                .and_then(Value::as_str);
+                            if done.is_some_and(|text| text != streamed) {
+                                findings.push(ai_finding(
+                                    "AI-02",
+                                    "ai-openai-responses-text-mismatch",
+                                    format!("openai_responses#output[{out_idx}].content[{content_idx}]"),
+                                    format!(
+                                        "`response.output_item.done` text (`{}`) != concatenation of `output_text.delta` (`{streamed}`)",
+                                        done.unwrap_or_default()
+                                    ),
+                                    None,
+                                ));
+                            }
+                        }
+                        if item.item_type == "function_call" {
+                            let done = snapshot
+                                .and_then(|i| i.get("arguments"))
+                                .and_then(Value::as_str);
+                            let streamed = item
+                                .done_arguments
+                                .clone()
+                                .unwrap_or_else(|| item.func_arg_deltas.clone());
+                            if done.is_some_and(|args| args != streamed) {
+                                findings.push(ai_finding(
+                                    "AI-02",
+                                    "ai-openai-responses-args-mismatch",
+                                    format!("openai_responses#output[{out_idx}]"),
+                                    format!(
+                                        "`response.output_item.done` arguments (`{}`) != streamed arguments (`{streamed}`)",
+                                        done.unwrap_or_default()
+                                    ),
+                                    None,
+                                ));
+                            }
+                            finished_calls.push((
+                                out_idx,
+                                ReassembledToolCall {
+                                    id: item.call_id.clone(),
+                                    name: item
+                                        .name
+                                        .clone()
+                                        .unwrap_or_else(|| format!("function_call_{out_idx}")),
+                                    raw_arguments: streamed,
+                                    parsed_arguments: None,
+                                },
+                            ));
+                        }
                     }
                     Some(_) => findings.push(ai_finding(
                         "AI-02",
@@ -1249,7 +1604,7 @@ fn check_openai_responses(
                         .get(&content_idx)
                         .map_or("", String::as_str);
                     if streamed == done_text {
-                        proved_count += 1;
+                        sampled_ok += 1;
                     } else {
                         findings.push(ai_finding(
                             "AI-02",
@@ -1306,9 +1661,10 @@ fn check_openai_responses(
             "response.function_call_arguments.done" => {
                 let out_idx = obj.get("output_index").and_then(Value::as_u64).unwrap_or(0);
                 let done_args = obj.get("arguments").and_then(Value::as_str).unwrap_or("");
-                if let Some(item) = items.get(&out_idx) {
+                if let Some(item) = items.get_mut(&out_idx) {
+                    item.done_arguments = Some(done_args.to_string());
                     if item.func_arg_deltas == done_args {
-                        proved_count += 1;
+                        sampled_ok += 1;
                     } else {
                         findings.push(ai_finding(
                             "AI-02",
@@ -1323,25 +1679,6 @@ fn check_openai_responses(
                             ),
                         ));
                     }
-                    let mut tc = ReassembledToolCall {
-                        id: item.call_id.clone(),
-                        name: item
-                            .name
-                            .clone()
-                            .unwrap_or_else(|| format!("function_call_{out_idx}")),
-                        raw_arguments: done_args.to_string(),
-                        parsed_arguments: None,
-                    };
-                    validate_tool_call_json(
-                        "AI-02",
-                        "ai-openai-responses-invalid-tool-json",
-                        "ai-openai-responses-tool-schema-violation",
-                        &mut tc,
-                        expected_tool_schemas,
-                        &mut findings,
-                        &mut proved_count,
-                    );
-                    tool_calls.push(tc);
                 } else {
                     findings.push(ai_finding(
                         "AI-02",
@@ -1358,7 +1695,44 @@ fn check_openai_responses(
         }
     }
 
-    if terminal_count == 0 {
+    // A call whose item never closed still had arguments worth checking.
+    if !errored {
+        for (idx, item) in &items {
+            if let (false, Some(arguments)) = (item.closed, &item.done_arguments) {
+                finished_calls.push((
+                    *idx,
+                    ReassembledToolCall {
+                        id: item.call_id.clone(),
+                        name: item
+                            .name
+                            .clone()
+                            .unwrap_or_else(|| format!("function_call_{idx}")),
+                        raw_arguments: arguments.clone(),
+                        parsed_arguments: None,
+                    },
+                ));
+            }
+        }
+    }
+    let last_item = items.keys().next_back().copied();
+    for (idx, mut call) in finished_calls {
+        if call.raw_arguments.trim().is_empty() {
+            call.raw_arguments = "{}".to_string();
+        }
+        let cut_off = terminal.as_deref() != Some("response.completed") && Some(idx) == last_item;
+        validate_tool_call_json(
+            "AI-02",
+            "ai-openai-responses",
+            &mut call,
+            tools,
+            cut_off,
+            &mut findings,
+            &mut sampled_ok,
+        );
+        tool_calls.push(call);
+    }
+
+    if terminal_count == 0 && !errored {
         findings.push(ai_finding(
             "AI-02",
             "ai-openai-responses-missing-terminal",
@@ -1387,7 +1761,7 @@ fn check_openai_responses(
 
     AiStreamCheckResult {
         findings,
-        proved_count,
+        sampled_ok,
         reassembled_text,
         tool_calls,
     }
@@ -1414,12 +1788,9 @@ struct AnthropicBlock {
     closed: bool,
 }
 
-fn check_anthropic(
-    frames: &[SseMessage],
-    expected_tool_schemas: &FxHashMap<String, Value>,
-) -> AiStreamCheckResult {
+fn check_anthropic(frames: &[SseMessage], tools: &Tools<'_>) -> AiStreamCheckResult {
     let mut findings = Vec::new();
-    let mut proved_count = 0usize;
+    let mut sampled_ok = 0usize;
     let mut reassembled_text = String::new();
     let mut tool_calls = Vec::new();
 
@@ -1433,7 +1804,7 @@ fn check_anthropic(
         ));
         return AiStreamCheckResult {
             findings,
-            proved_count,
+            sampled_ok,
             reassembled_text,
             tool_calls,
         };
@@ -1442,6 +1813,9 @@ fn check_anthropic(
     let mut phase = AnthropicPhase::Start;
     let mut next_block_index = 0u64;
     let mut blocks: BTreeMap<u64, AnthropicBlock> = BTreeMap::new();
+    let mut closed_calls: Vec<u64> = Vec::new();
+    let mut stop_reason: Option<String> = None;
+    let mut unknown_events: BTreeSet<String> = BTreeSet::new();
 
     for (frame_idx, frame) in frames.iter().enumerate() {
         let data = frame.data.trim();
@@ -1487,7 +1861,7 @@ fn check_anthropic(
 
         // SSE `event:` must match JSON `type`
         match frame.event.as_deref() {
-            Some(sse_ev) if sse_ev == event_type => proved_count += 1,
+            Some(sse_ev) if sse_ev == event_type => sampled_ok += 1,
             Some(sse_ev) => findings.push(ai_finding(
                 "AI-03",
                 "ai-anthropic-event-type-mismatch",
@@ -1504,29 +1878,34 @@ fn check_anthropic(
             )),
         }
 
-        if matches!(phase, AnthropicPhase::Stopped | AnthropicPhase::Error) {
+        if phase == AnthropicPhase::Stopped {
             findings.push(ai_finding(
                 "AI-03",
                 "ai-anthropic-trailing-after-stop",
                 format!("anthropic#frame[{frame_idx}]"),
                 format!("Unexpected event `{event_type}` after terminal Anthropic event"),
-                Some("Close the stream immediately after `message_stop` or `error`."),
+                Some("Close the stream immediately after `message_stop`."),
             ));
             continue;
         }
 
         match event_type {
             "ping" => {
-                proved_count += 1;
+                sampled_ok += 1;
             }
             "error" => {
                 phase = AnthropicPhase::Error;
-                proved_count += 1;
+                findings.push(stream_error(
+                    "AI-03",
+                    AiStreamProtocol::Anthropic,
+                    obj.get("error").unwrap_or(&Value::Null),
+                ));
+                break;
             }
             "message_start" => {
                 if phase == AnthropicPhase::Start {
                     phase = AnthropicPhase::Open;
-                    proved_count += 1;
+                    sampled_ok += 1;
                 } else {
                     findings.push(ai_finding(
                         "AI-03",
@@ -1603,7 +1982,7 @@ fn check_anthropic(
                             partial_json: String::new(),
                             closed: false,
                         });
-                        proved_count += 1;
+                        sampled_ok += 1;
                     }
                 }
             }
@@ -1633,11 +2012,13 @@ fn check_anthropic(
                             "thinking" => {
                                 delta_type == "thinking_delta" || delta_type == "signature_delta"
                             }
-                            "tool_use" => delta_type == "input_json_delta",
+                            "tool_use" | "server_tool_use" | "mcp_tool_use" => {
+                                delta_type == "input_json_delta"
+                            }
                             _ => true,
                         };
                         if compatible {
-                            proved_count += 1;
+                            sampled_ok += 1;
                         } else {
                             findings.push(ai_finding(
                                 "AI-03",
@@ -1695,32 +2076,12 @@ fn check_anthropic(
                 match blocks.get_mut(&idx) {
                     Some(block) if !block.closed => {
                         block.closed = true;
-                        proved_count += 1;
-                        if block.block_type == "tool_use" {
-                            let raw_args = if block.partial_json.trim().is_empty() {
-                                "{}".to_string()
-                            } else {
-                                block.partial_json.clone()
-                            };
-                            let mut tc = ReassembledToolCall {
-                                id: block.tool_id.clone(),
-                                name: block
-                                    .tool_name
-                                    .clone()
-                                    .unwrap_or_else(|| format!("tool_use_{idx}")),
-                                raw_arguments: raw_args,
-                                parsed_arguments: None,
-                            };
-                            validate_tool_call_json(
-                                "AI-03",
-                                "ai-anthropic-invalid-tool-json",
-                                "ai-anthropic-tool-schema-violation",
-                                &mut tc,
-                                expected_tool_schemas,
-                                &mut findings,
-                                &mut proved_count,
-                            );
-                            tool_calls.push(tc);
+                        sampled_ok += 1;
+                        if matches!(
+                            block.block_type.as_str(),
+                            "tool_use" | "server_tool_use" | "mcp_tool_use"
+                        ) {
+                            closed_calls.push(idx);
                         }
                     }
                     Some(_) => findings.push(ai_finding(
@@ -1740,7 +2101,10 @@ fn check_anthropic(
                 }
             }
             "message_delta" => {
-                if phase != AnthropicPhase::Open {
+                if !matches!(
+                    phase,
+                    AnthropicPhase::Open | AnthropicPhase::AfterMessageDelta
+                ) {
                     findings.push(ai_finding(
                         "AI-03",
                         "ai-anthropic-out-of-order-message-delta",
@@ -1750,7 +2114,7 @@ fn check_anthropic(
                     ));
                 }
                 for (idx, block) in &blocks {
-                    if !block.closed {
+                    if !block.closed && phase == AnthropicPhase::Open {
                         findings.push(ai_finding(
                             "AI-03",
                             "ai-anthropic-unclosed-block",
@@ -1763,20 +2127,14 @@ fn check_anthropic(
                         ));
                     }
                 }
-                let stop_reason = obj
+                if let Some(reason) = obj
                     .get("delta")
                     .and_then(|d| d.get("stop_reason"))
-                    .and_then(Value::as_str);
-                if stop_reason.is_some_and(|s| !s.is_empty()) {
-                    proved_count += 1;
-                } else {
-                    findings.push(ai_finding(
-                        "AI-03",
-                        "ai-anthropic-missing-stop-reason",
-                        format!("anthropic#frame[{frame_idx}]"),
-                        "`message_delta` is missing non-empty `delta.stop_reason`",
-                        Some("Include `delta.stop_reason` (e.g. `end_turn`, `tool_use`) in `message_delta`."),
-                    ));
+                    .and_then(Value::as_str)
+                    .filter(|r| !r.is_empty())
+                {
+                    stop_reason = Some(reason.to_string());
+                    sampled_ok += 1;
                 }
                 phase = AnthropicPhase::AfterMessageDelta;
             }
@@ -1789,18 +2147,82 @@ fn check_anthropic(
                         "`message_stop` must follow `message_delta`",
                         Some("Emit `message_delta` before `message_stop`."),
                     ));
+                } else if stop_reason.is_none() {
+                    findings.push(ai_finding(
+                        "AI-03",
+                        "ai-anthropic-missing-stop-reason",
+                        format!("anthropic#frame[{frame_idx}]"),
+                        "No `message_delta` carried a non-empty `delta.stop_reason`",
+                        Some("Include `delta.stop_reason` (e.g. `end_turn`, `tool_use`) in `message_delta`."),
+                    ));
                 }
                 phase = AnthropicPhase::Stopped;
-                proved_count += 1;
+                sampled_ok += 1;
             }
             other => {
-                findings.push(ai_finding(
-                    "AI-03",
-                    "ai-anthropic-unknown-event",
-                    format!("anthropic#frame[{frame_idx}]"),
-                    format!("Unrecognized Anthropic SSE event type `{other}`"),
-                    None,
-                ));
+                unknown_events.insert(other.to_string());
+            }
+        }
+    }
+
+    if !unknown_events.is_empty() {
+        findings.push(ai_unchecked(
+            "AI-03",
+            "ai-unknown-event",
+            DiagnosticSeverity::Info,
+            "anthropic",
+            format!(
+                "Event types this check does not know were skipped, as clients must: {}",
+                unknown_events.into_iter().collect::<Vec<_>>().join(", ")
+            ),
+        ));
+    }
+
+    if phase != AnthropicPhase::Error {
+        let last_block = blocks.keys().next_back().copied();
+        let limited = stop_reason.as_deref().is_some_and(|r| {
+            matches!(
+                r,
+                "max_tokens" | "model_context_window_exceeded" | "refusal"
+            )
+        });
+        for idx in closed_calls {
+            let Some(block) = blocks.get(&idx) else {
+                continue;
+            };
+            let mut call = ReassembledToolCall {
+                id: block.tool_id.clone(),
+                name: block
+                    .tool_name
+                    .clone()
+                    .unwrap_or_else(|| format!("tool_use_{idx}")),
+                raw_arguments: if block.partial_json.trim().is_empty() {
+                    "{}".to_string()
+                } else {
+                    block.partial_json.clone()
+                },
+                parsed_arguments: None,
+            };
+            // The provider runs server tools itself; the request holds no schema.
+            let provider_side = Tools {
+                schemas: &FxHashMap::default(),
+                declared: None,
+            };
+            validate_tool_call_json(
+                "AI-03",
+                "ai-anthropic",
+                &mut call,
+                if block.block_type == "tool_use" {
+                    tools
+                } else {
+                    &provider_side
+                },
+                limited && Some(idx) == last_block,
+                &mut findings,
+                &mut sampled_ok,
+            );
+            if block.block_type == "tool_use" {
+                tool_calls.push(call);
             }
         }
     }
@@ -1840,7 +2262,7 @@ fn check_anthropic(
 
     AiStreamCheckResult {
         findings,
-        proved_count,
+        sampled_ok,
         reassembled_text,
         tool_calls,
     }
@@ -1850,12 +2272,9 @@ fn check_anthropic(
 // 4. Google Gemini DFA (`AI-04`)
 // ============================================================================
 
-fn check_gemini(
-    frames: &[SseMessage],
-    expected_tool_schemas: &FxHashMap<String, Value>,
-) -> AiStreamCheckResult {
+fn check_gemini(frames: &[SseMessage], tools: &Tools<'_>) -> AiStreamCheckResult {
     let mut findings = Vec::new();
-    let mut proved_count = 0usize;
+    let mut sampled_ok = 0usize;
     let mut reassembled_text = String::new();
     let mut tool_calls = Vec::new();
 
@@ -1869,7 +2288,7 @@ fn check_gemini(
         ));
         return AiStreamCheckResult {
             findings,
-            proved_count,
+            sampled_ok,
             reassembled_text,
             tool_calls,
         };
@@ -1910,19 +2329,10 @@ fn check_gemini(
             continue;
         };
 
-        if obj.contains_key("error") {
+        if let Some(error) = obj.get("error").filter(|e| !e.is_null()) {
             saw_error_frame = true;
-            findings.push(ai_finding(
-                "AI-04",
-                "ai-gemini-stream-error",
-                format!("gemini#frame[{frame_idx}]"),
-                format!(
-                    "Gemini SSE stream emitted a mid-stream error object: {}",
-                    obj.get("error").unwrap_or(&Value::Null)
-                ),
-                None,
-            ));
-            continue;
+            findings.push(stream_error("AI-04", AiStreamProtocol::Gemini, error));
+            break;
         }
 
         let has_prompt_block = obj
@@ -1932,14 +2342,14 @@ fn check_gemini(
             .is_some_and(|s| !s.is_empty());
         if has_prompt_block {
             saw_prompt_block = true;
-            proved_count += 1;
+            sampled_ok += 1;
         }
 
         let has_usage = obj.get("usageMetadata").is_some_and(Value::is_object);
 
         match obj.get("candidates").and_then(Value::as_array) {
             Some(candidates) if !candidates.is_empty() => {
-                proved_count += 1;
+                sampled_ok += 1;
                 for candidate in candidates {
                     if let Some(parts) = candidate
                         .get("content")
@@ -1963,6 +2373,14 @@ fn check_gemini(
                                     .and_then(Value::as_str)
                                     .unwrap_or("")
                                     .to_string();
+                                // Streamed arguments arrive in nameless continuation parts.
+                                if name.is_empty()
+                                    && (fc.is_empty()
+                                        || fc.contains_key("partialArgs")
+                                        || fc.contains_key("willContinue"))
+                                {
+                                    continue;
+                                }
                                 if name.is_empty() {
                                     findings.push(ai_finding(
                                         "AI-04",
@@ -1980,41 +2398,15 @@ fn check_gemini(
                                     raw_arguments: args.to_string(),
                                     parsed_arguments: Some(args.clone()),
                                 };
-                                if let Some(schema) = expected_tool_schemas.get(&name) {
-                                    let violations = validate_value_against_json_schema(
-                                        schema,
-                                        &args,
-                                        ValidationDirection::Request,
-                                    );
-                                    if violations.is_empty() {
-                                        proved_count += 1;
-                                    } else {
-                                        let summary = violations
-                                            .iter()
-                                            .map(|v| {
-                                                format!(
-                                                    "{} [{}]: {}",
-                                                    v.pointer, v.keyword, v.message
-                                                )
-                                            })
-                                            .collect::<Vec<_>>()
-                                            .join("; ");
-                                        findings.push(ai_finding(
-                                            "AI-04",
-                                            "ai-gemini-tool-schema-violation",
-                                            format!("tool:{name}"),
-                                            format!(
-                                                "Gemini `functionCall.args` for `{name}` violated expected JSON Schema: {summary}"
-                                            ),
-                                            Some(
-                                                "Ensure emitted `functionCall.args` satisfies the declared tool schema.",
-                                            ),
-                                        ));
-                                    }
-                                } else {
-                                    proved_count += 1;
-                                }
-                                // Keep parsed args already attached.
+                                judge_tool_call(
+                                    "AI-04",
+                                    "ai-gemini",
+                                    &name,
+                                    &args,
+                                    tools,
+                                    &mut findings,
+                                    &mut sampled_ok,
+                                );
                                 tc.parsed_arguments = Some(args);
                                 tool_calls.push(tc);
                             }
@@ -2025,7 +2417,7 @@ fn check_gemini(
                         && !fr.is_empty()
                     {
                         saw_finish_reason = true;
-                        proved_count += 1;
+                        sampled_ok += 1;
                     }
                 }
             }
@@ -2052,7 +2444,7 @@ fn check_gemini(
             )
         {
             if total >= prompt.saturating_add(candidates_tok) {
-                proved_count += 1;
+                sampled_ok += 1;
             } else {
                 findings.push(ai_finding(
                     "AI-04",
@@ -2081,7 +2473,7 @@ fn check_gemini(
 
     AiStreamCheckResult {
         findings,
-        proved_count,
+        sampled_ok,
         reassembled_text,
         tool_calls,
     }

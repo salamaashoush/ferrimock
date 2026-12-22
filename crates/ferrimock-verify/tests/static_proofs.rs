@@ -216,7 +216,7 @@ fn times_and_once_predecessor_is_conditionally_shadowed_not_dead_code() {
 }
 
 #[test]
-fn globset_mcp_uri_shadowing_and_scope_partitioning() {
+fn globset_mcp_uri_shadowing_crosses_scopes_like_the_matcher() {
     let registry = MockRegistry::isolated();
 
     let mut broad_mcp = req_post(UrlPattern::exact("/mcp"));
@@ -231,7 +231,7 @@ fn globset_mcp_uri_shadowing_and_scope_partitioning() {
     registry.add_mock(base_mock("mcp-broad", 100, broad_mcp));
     registry.add_mock(base_mock("mcp-narrow", 50, narrow_mcp));
 
-    // Distinct scope mock should NOT be shadowed by default-scope mock!
+    // The matcher ignores scopes, so an unscoped mock hides a scoped one too.
     let mut scoped = base_mock("scoped-other", 10, req_post(UrlPattern::exact("/mcp")));
     scoped.scope = Some("test-b".into());
     scoped.request.mcp_matcher = Some(McpMatcher::resource_pattern(
@@ -246,13 +246,17 @@ fn globset_mcp_uri_shadowing_and_scope_partitioning() {
             .iter()
             .any(|f| f.rule == "shadowed-mock" && f.subject == "mcp-narrow")
     );
-    assert!(
-        !report
-            .findings
-            .iter()
-            .any(|f| f.rule == "shadowed-mock" && f.subject == "scoped-other"),
-        "mocks in distinct scopes must not shadow each other"
+    let hidden = report
+        .findings
+        .iter()
+        .find(|f| f.rule == "shadowed-mock" && f.subject == "scoped-other")
+        .unwrap();
+    let request = &hidden.counterexample.as_ref().unwrap().steps[0].request;
+    let winner = ferrimock_verify::lattice::run_witness_against_mocks(
+        &registry.get_enabled_mocks(),
+        request,
     );
+    assert_eq!(winner.as_deref(), Some("mcp-broad"));
 }
 
 // ============================================================================
@@ -787,7 +791,7 @@ paths:
     let (v1, _) = parse_openapi(v1_yaml).unwrap();
     let (v2, _) = parse_openapi(v2_breaking_yaml).unwrap();
 
-    let changes = diff_openapi_breaking(&v1, &v2, 4096).unwrap();
+    let changes = diff_openapi_breaking(&v1, &v2, 4096).changes;
     assert_eq!(
         changes.len(),
         2,
@@ -840,7 +844,7 @@ paths:
                   status: { type: string, enum: ["succeeded"] }
 "#;
     let (v2_safe, _) = parse_openapi(v2_safe_yaml).unwrap();
-    let safe_changes = diff_openapi_breaking(&v1, &v2_safe, 4096).unwrap();
+    let safe_changes = diff_openapi_breaking(&v1, &v2_safe, 4096).changes;
     assert!(
         safe_changes.is_empty(),
         "compatible evolution should have zero breaking changes: {safe_changes:?}"
@@ -1161,7 +1165,7 @@ fn sarif_junit_accept_lenient_and_all_four_repro_exporters() {
     let parsed_json: Value = serde_json::from_str(&json_str).unwrap();
     assert_eq!(parsed_json["violatedCount"], 1);
 
-    // 4. All 4 `--export-repro` formats
+    // 4. All 4 repro formats
     let curl = export_repro(
         &strict_report,
         ReproFormat::Curl,
@@ -1520,10 +1524,11 @@ fn sfa_anchored_regex_crlf_glob_escapes_named_captures_and_hopcroft_minimization
     assert!(crlf.accepts("foo\r\n"));
     assert!(!crlf.accepts("afoo"));
 
-    // 3. `parse_glob_class`: escapes, inverted range rejection, full UTF-8 negation
+    // 3. Glob classes: `globset` has no escapes inside one, so this is a class
+    //    holding a backslash, followed by `]`
     let esc_glob = Sfa::from_glob(r"[\]]", 4096).unwrap();
-    assert!(esc_glob.accepts("]"));
-    assert!(!esc_glob.accepts("a"));
+    assert!(esc_glob.accepts(r"\]"));
+    assert!(!esc_glob.accepts("]"));
 
     let inv_glob = Sfa::from_glob("[z-a]", 4096);
     assert!(
@@ -1534,9 +1539,10 @@ fn sfa_anchored_regex_crlf_glob_escapes_named_captures_and_hopcroft_minimization
     let neg_glob = Sfa::from_glob("[!a]", 4096).unwrap();
     assert!(!neg_glob.accepts("a"));
     assert!(neg_glob.accepts("b"));
-    assert!(
+    assert_eq!(
         neg_glob.accepts("é"),
-        "negated glob class must accept UTF-8 scalars"
+        UrlPattern::glob("[!a]").unwrap().matches("é"),
+        "`globset` classes work on bytes"
     );
     assert!(!neg_glob.accepts("bb"));
 
@@ -1643,7 +1649,7 @@ fn json_tree_subset_avoiding_and_cross_domain_json_byte_regex() {
 
 #[test]
 fn repro_sanitization_header_casing_bodyless_fetch_deterministic_har_and_report_rendering() {
-    use ferrimock_verify::report::CheckReport;
+    use ferrimock_verify::report::{CheckOutcome, CheckReport};
     use ferrimock_verify::verdict::{
         CheckCategory, CheckFinding, ConcreteRequest, Counterexample, TraceStep,
     };
@@ -1680,6 +1686,7 @@ fn repro_sanitization_header_casing_bodyless_fetch_deterministic_har_and_report_
         loop_start: None,
         self_verified: true,
         timeline_ascii: Some("t=0ms   GET /search\nt=1500ms POST /submit".to_string()),
+        script: None,
     };
 
     let violated_finding = CheckFinding {
@@ -1695,7 +1702,14 @@ fn repro_sanitization_header_casing_bodyless_fetch_deterministic_har_and_report_
         counterexample: Some(cx),
     };
 
-    let report = CheckReport::from_parts(vec![violated_finding], 1, 0, 12, &CheckConfig::default());
+    let report = CheckReport::from_outcome(
+        CheckOutcome {
+            findings: vec![violated_finding],
+            elapsed_ms: 12,
+            ..CheckOutcome::default()
+        },
+        &CheckConfig::default(),
+    );
 
     // 1. `render_text()` renders `timeline_ascii` indented
     let text = report.render_text();
@@ -1794,8 +1808,14 @@ fn repro_sanitization_header_casing_bodyless_fetch_deterministic_har_and_report_
         fix_hint: None,
         counterexample: None,
     };
-    let info_report =
-        CheckReport::from_parts(vec![info_only_finding], 1, 0, 5, &CheckConfig::default());
+    let info_report = CheckReport::from_outcome(
+        CheckOutcome {
+            findings: vec![info_only_finding],
+            elapsed_ms: 5,
+            ..CheckOutcome::default()
+        },
+        &CheckConfig::default(),
+    );
     assert!(
         info_report.is_ok(),
         "Info-severity finding must not fail is_ok()"
@@ -1829,7 +1849,10 @@ fn offline_verifier_emits_u090_for_online_categories_and_deduplicates_serve_beha
         CheckCategory::Linearizability,
     ]);
     let report = Verifier::new(&registry).with_config(cfg).run();
-    assert_eq!(report.unchecked_count, 4);
+    assert_eq!(
+        report.findings.iter().filter(|f| f.code == "U090").count(),
+        4
+    );
     for cat in [
         CheckCategory::Ai,
         CheckCategory::Trace,
@@ -1886,7 +1909,7 @@ mocks:
         soft_delete: true
         validate: strict
 ";
-    let col: MockCollectionConfig = serde_yaml_ng::from_str(col_yaml).unwrap();
+    let col: MockCollectionConfig = ferrimock::yaml::from_str(col_yaml).unwrap();
     let dedup_report = Verifier::new(&registry)
         .with_openapi_str(openapi)
         .unwrap()
@@ -1904,4 +1927,1035 @@ mocks:
         "identical serve behaviours must be deduplicated cleanly:\n{}",
         dedup_report.render_text()
     );
+}
+
+// ============================================================================
+// Contract, schema and world regressions
+// ============================================================================
+
+mod contract_regressions {
+    use super::*;
+    use ferrimock::spec::infer::openapi::OperationTable;
+    use ferrimock_verify::schema_witness::{
+        OpenApiDiff, check_api_surface_completeness, check_json_schema_subtype,
+        check_openapi_baseline_str, check_response_contracts,
+    };
+    use ferrimock_verify::{CheckFinding, Proof};
+
+    fn subtype(sub: &Value, sup: &Value) -> Result<Option<Value>, UncheckedReason> {
+        check_json_schema_subtype(sub, sup, 4096)
+    }
+
+    fn proved(sub: Value, sup: Value) {
+        let [sub, sup] = &[sub, sup];
+        assert_eq!(subtype(sub, sup), Ok(None), "{sub} <: {sup}");
+    }
+
+    fn refuted(sub: Value, sup: Value) {
+        let [sub, sup] = &[sub, sup];
+        let outcome = subtype(sub, sup);
+        assert!(
+            matches!(outcome, Ok(Some(_))),
+            "{sub} <: {sup}: {outcome:?}"
+        );
+    }
+
+    fn undecided(sub: Value, sup: Value) {
+        let [sub, sup] = &[sub, sup];
+        assert!(
+            subtype(sub, sup).is_err(),
+            "{sub} <: {sup} must stay undecided"
+        );
+    }
+
+    #[test]
+    fn number_is_not_integer_at_any_depth() {
+        let number = json!({ "type": "number" });
+        let integer = json!({ "type": "integer" });
+        let wrap = |s: &Value| {
+            [
+                s.clone(),
+                json!({ "type": "object", "required": ["a"], "properties": { "a": s } }),
+                json!({ "type": "object", "properties": { "a": s } }),
+                json!({ "type": "array", "items": s }),
+                json!({ "type": "object", "additionalProperties": { "type": "array", "items": s } }),
+            ]
+        };
+        for (sub, sup) in wrap(&number).into_iter().zip(wrap(&integer)) {
+            refuted(sub.clone(), sup.clone());
+            proved(sup, sub);
+        }
+    }
+
+    #[test]
+    fn numeric_inclusion_is_exact() {
+        refuted(
+            json!({ "type": "number", "minimum": 0 }),
+            json!({ "type": "number", "minimum": 0, "multipleOf": 0.01 }),
+        );
+        refuted(json!({ "type": "number" }), json!({ "multipleOf": 0.25 }));
+        refuted(json!({ "const": 1e-10 }), json!({ "multipleOf": 1 }));
+        refuted(
+            json!({ "const": 9_007_199_254_740_993i64 }),
+            json!({ "maximum": 9_007_199_254_740_992i64 }),
+        );
+        refuted(
+            json!({ "type": "integer", "minimum": 0, "maximum": 1000 }),
+            json!({ "enum": [0, 1, 2, 3, 4, 500, 1000] }),
+        );
+        proved(json!({ "type": "integer" }), json!({ "multipleOf": 0.01 }));
+        proved(json!({ "const": 1 }), json!({ "const": 1.0 }));
+        proved(
+            json!({ "type": "integer", "minimum": 1, "maximum": 3 }),
+            json!({ "enum": [1, 2, 3] }),
+        );
+        proved(
+            json!({ "multipleOf": 6, "type": "number" }),
+            json!({ "type": "integer", "multipleOf": 3 }),
+        );
+    }
+
+    #[test]
+    fn witnesses_are_right_or_refused() {
+        let witness = |schema: Value| {
+            let expr = SchemaExpr::from_json_schema(&schema).unwrap();
+            generate_witness(&expr, 4096)
+        };
+        for schema in [
+            json!({ "type": "integer", "minimum": 1, "allOf": [{ "multipleOf": 2003 }, { "multipleOf": 2011 }] }),
+            json!({ "type": "integer", "minimum": 1e20 }),
+            json!({ "type": "number", "exclusiveMinimum": 0, "maximum": 1e-17 }),
+            json!({
+                "type": "object", "minProperties": 1,
+                "allOf": [
+                    { "properties": { "z": {} }, "additionalProperties": false },
+                    { "properties": { "a": {} } }
+                ]
+            }),
+            json!({ "oneOf": [{ "type": "integer" }, { "type": "number" }] }),
+        ] {
+            let expr = SchemaExpr::from_json_schema(&schema).unwrap();
+            let value = generate_witness(&expr, 4096).unwrap().unwrap();
+            assert!(
+                ferrimock_verify::schema_witness::matches_schema_expr(&expr, &value),
+                "{value} does not satisfy {schema}"
+            );
+        }
+        assert_eq!(
+            witness(json!({ "type": "integer", "exclusiveMinimum": 5, "exclusiveMaximum": 6 })),
+            Ok(None)
+        );
+    }
+
+    #[test]
+    fn unresolved_and_unmodelled_schemas_accept_nothing_for_free() {
+        for sup in [
+            json!({ "$ref": "https://example.com/a.json" }),
+            json!({ "$ref": "#/$defs/Missing" }),
+            json!({ "minContains": 2 }),
+            json!({ "dependencies": { "a": ["b"] } }),
+            json!({ "items": [{ "type": "string" }] }),
+            json!({ "format": "my-token" }),
+        ] {
+            undecided(json!({}), sup);
+        }
+        let external = json!({ "$ref": "https://example.com/a.json" });
+        undecided(external.clone(), external);
+    }
+
+    #[test]
+    fn formats_and_patterns_are_not_guessed() {
+        refuted(
+            json!({ "const": "nope" }),
+            json!({ "type": "string", "format": "ipv6" }),
+        );
+        refuted(
+            json!({ "const": "2026-02-30" }),
+            json!({ "type": "string", "format": "date" }),
+        );
+        undecided(
+            json!({ "const": "abc" }),
+            json!({ "type": "string", "pattern": "^(?!abc)" }),
+        );
+        let digit = subtype(
+            &json!({ "type": "string", "pattern": "^\\d$" }),
+            &json!({ "type": "string", "pattern": "^[0-9]$" }),
+        );
+        assert!(!matches!(digit, Ok(Some(_))), "{digit:?}");
+        let mailto = subtype(
+            &json!({ "const": "mailto:a@example.com" }),
+            &json!({ "type": "string", "format": "uri" }),
+        );
+        assert!(!matches!(mailto, Ok(Some(_))), "{mailto:?}");
+        proved(
+            json!({ "type": "string", "format": "ipv6" }),
+            json!({ "type": "string", "pattern": "^[0-9a-fA-F:.]+$" }),
+        );
+    }
+
+    #[test]
+    fn a_schema_is_included_in_itself_however_it_is_written() {
+        let mut nested = json!({ "type": "string" });
+        for _ in 0..12 {
+            nested = json!({ "type": "object", "required": ["a"], "properties": { "a": nested } });
+        }
+        let wide: serde_json::Map<String, Value> = (0..400)
+            .map(|i| (format!("p{i}"), json!({ "type": "string" })))
+            .collect();
+        for schema in [
+            json!({ "type": "string", "format": "my-token" }),
+            json!({ "type": "object", "patternProperties": { "^x": { "type": "string" } } }),
+            json!({
+                "$defs": { "Node": { "properties": { "next": { "$ref": "#/$defs/Node" } } } },
+                "$ref": "#/$defs/Node"
+            }),
+            nested,
+            json!({ "type": "object", "properties": wide }),
+        ] {
+            proved(schema.clone(), schema);
+        }
+        // Same name, different definition.
+        let changed = subtype(
+            &json!({
+                "$defs": { "Node": { "properties": { "next": { "$ref": "#/$defs/Node" } } } },
+                "$ref": "#/$defs/Node"
+            }),
+            &json!({
+                "$defs": { "Node": { "properties": {
+                    "next": { "$ref": "#/$defs/Node" }, "v": { "type": "string", "format": "x" } } } },
+                "$ref": "#/$defs/Node"
+            }),
+        );
+        assert_ne!(changed, Ok(None));
+    }
+
+    fn api(request: &str, responses: &str, extra: &str) -> String {
+        format!(
+            "openapi: 3.1.0\ninfo: {{ title: T }}\npaths:\n  /x:\n    post:\n      operationId: x\n      \
+             requestBody: {{ content: {{ application/json: {{ schema: {request} }} }} }}\n      \
+             responses: {responses}\n{extra}"
+        )
+    }
+
+    const OK: &str = "{ '200': { description: ok } }";
+    const OBJECT: &str = "{ type: object }";
+
+    fn diff(old: &str, new: &str) -> OpenApiDiff {
+        let (old, _) = parse_openapi(old).unwrap();
+        let (new, _) = parse_openapi(new).unwrap();
+        diff_openapi_breaking(&old, &new, 4096)
+    }
+
+    fn request_diff(old: &str, new: &str) -> OpenApiDiff {
+        diff(&api(old, OK, ""), &api(new, OK, ""))
+    }
+
+    fn response_diff(old: &str, new: &str) -> OpenApiDiff {
+        diff(&api(OBJECT, old, ""), &api(OBJECT, new, ""))
+    }
+
+    #[test]
+    fn number_to_integer_breaks_requests() {
+        let body =
+            |t: &str| format!("{{ type: object, properties: {{ amount: {{ type: {t} }} }} }}");
+        assert_eq!(
+            request_diff(&body("number"), &body("integer"))
+                .changes
+                .len(),
+            1
+        );
+        let safe = request_diff(&body("integer"), &body("number"));
+        assert!(
+            safe.changes.is_empty() && safe.unchecked.is_empty(),
+            "{safe:?}"
+        );
+        assert_eq!(safe.proofs.len(), 1);
+    }
+
+    #[test]
+    fn keywords_the_reader_does_not_model_are_reported() {
+        for (kind, keyword, rule) in [
+            ("object", "patternProperties", "{ '^x': { type: string } }"),
+            ("object", "dependentRequired", "{ a: [b] }"),
+            ("object", "dependentSchemas", "{ a: { required: [b] } }"),
+            ("object", "propertyNames", "{ pattern: '^a' }"),
+            ("object", "if", "{ required: [a] }"),
+            ("object", "unevaluatedProperties", "false"),
+            ("object", "properties", "{ a: false }"),
+            ("array", "prefixItems", "[ { type: string } ]"),
+            ("array", "contains", "{ type: string }"),
+            ("array", "uniqueItems", "true"),
+            ("array", "items", "false"),
+        ] {
+            let out = request_diff(
+                &format!("{{ type: {kind} }}"),
+                &format!("{{ type: {kind}, {keyword}: {rule} }}"),
+            );
+            assert!(
+                out.changes.is_empty() && out.proofs.is_empty(),
+                "{keyword}: {out:?}"
+            );
+            assert!(
+                out.unchecked.iter().any(|u| u.reason.contains(keyword)),
+                "{keyword} is not named: {out:?}"
+            );
+        }
+        for target in ["./o.yaml#/X", "#/components/schemas/Nope"] {
+            for schema in [
+                format!("{{ $ref: '{target}' }}"),
+                format!("{{ type: object, properties: {{ a: {{ $ref: '{target}' }} }} }}"),
+            ] {
+                let out = request_diff(OBJECT, &schema);
+                assert!(
+                    out.proofs.is_empty() && !out.unchecked.is_empty(),
+                    "{schema}: {out:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn an_undecidable_schema_does_not_hide_other_changes() {
+        let node = "components: { schemas: { Node: { type: object, properties: { next: { $ref: '#/components/schemas/Node' } } } } }";
+        let gone = format!("  /gone: {{ get: {{ operationId: gone, responses: {{}} }} }}\n{node}");
+        let recursive = "{ $ref: '#/components/schemas/Node' }";
+        let out = diff(&api(recursive, OK, &gone), &api(recursive, OK, node));
+        assert_eq!(out.changes.len(), 1, "{out:?}");
+        assert!(out.changes[0].message.contains("was removed"));
+        assert!(out.unchecked.is_empty(), "recursion is reflexive: {out:?}");
+
+        let out = diff(
+            &api("{ $ref: './a.yaml' }", OK, &gone),
+            &api("{ $ref: './a.yaml' }", OK, node),
+        );
+        assert_eq!((out.changes.len(), out.unchecked.len()), (1, 1), "{out:?}");
+
+        let password = "{ type: string, format: password }";
+        assert_eq!(request_diff(password, password).proofs.len(), 1);
+    }
+
+    #[test]
+    fn media_types_statuses_and_missing_schemas_are_compared() {
+        let content = |media: &str, schema: &str| {
+            format!("{{ '200': {{ content: {{ {media}: {{ schema: {schema} }} }} }} }}")
+        };
+        let json = content("application/json", "{ type: string }");
+        let swapped = response_diff(&json, &content("application/xml", "{ type: string }"));
+        assert_eq!(swapped.changes.len(), 2, "{swapped:?}");
+        assert_eq!(
+            response_diff(&json, "{ '200': { content: { application/json: {} } } }")
+                .changes
+                .len(),
+            1
+        );
+        assert_eq!(
+            response_diff(
+                "{ default: { content: { application/json: { schema: { type: string } } } } }",
+                "{ default: { content: { application/json: { schema: { type: string } } } }, '404': { content: { application/json: { schema: { type: integer } } } } }",
+            )
+            .changes
+            .len(),
+            1
+        );
+        assert_eq!(request_diff("{}", "{ type: string }").changes.len(), 1);
+        assert_eq!(
+            response_diff(
+                "{ '200': { headers: { X-Rate: { required: true } } } }",
+                "{ '200': { description: ok } }"
+            )
+            .changes
+            .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn parameters_are_compared_as_they_are_sent() {
+        let with = |params: &str| {
+            format!(
+                "openapi: 3.1.0\ninfo: {{ title: T }}\npaths:\n  /x:\n    get:\n      operationId: x\n      parameters: {params}\n      responses: {OK}\n"
+            )
+        };
+        let header = |name: &str| {
+            with(&format!(
+                "[ {{ name: {name}, in: header, required: true, schema: {{ type: string }} }} ]"
+            ))
+        };
+        let renamed = diff(&header("X-Id"), &header("x-id"));
+        assert!(
+            renamed.changes.is_empty() && renamed.unchecked.is_empty(),
+            "{renamed:?}"
+        );
+        assert_eq!(
+            diff(
+                &with("[ { name: q, in: query } ]"),
+                &with("[ { name: q, in: query, schema: { type: integer } } ]")
+            )
+            .changes
+            .len(),
+            1
+        );
+        let dropped = diff(&with("[ { name: q, in: query } ]"), &with("[]"));
+        assert_eq!((dropped.changes.len(), dropped.unchecked.len()), (0, 1));
+    }
+
+    #[test]
+    fn read_only_properties_are_not_demanded_of_requests() {
+        let out = request_diff(
+            OBJECT,
+            "{ type: object, required: [id], properties: { id: { type: string, readOnly: true } } }",
+        );
+        assert!(out.changes.is_empty(), "{out:?}");
+        assert!(out.unchecked[0].reason.contains("readOnly"), "{out:?}");
+    }
+
+    #[test]
+    fn baseline_findings_carry_both_verdicts() {
+        let out = check_openapi_baseline_str(
+            &api("{ type: number }", OK, ""),
+            &api("{ type: integer }", OK, "  /y: { get: { $ref: './y.yaml', operationId: y, requestBody: { $ref: './b.yaml' }, responses: {} } }"),
+            &CheckConfig::default(),
+        )
+        .unwrap();
+        assert!(out.findings.iter().any(|f| f.code == "V014"));
+        assert!(
+            out.findings.iter().any(|f| f.code == "U008"),
+            "{:?}",
+            out.findings
+        );
+    }
+
+    struct Outcome {
+        findings: Vec<CheckFinding>,
+        proofs: Vec<Proof>,
+        sampled: usize,
+    }
+
+    impl Outcome {
+        fn codes(&self) -> Vec<&str> {
+            self.findings.iter().map(|f| f.code.as_str()).collect()
+        }
+
+        fn message(&self, code: &str) -> &str {
+            self.findings.iter().find(|f| f.code == code).map_or_else(
+                || panic!("no {code} in {:?}", self.findings),
+                |f| &f.message,
+            )
+        }
+    }
+
+    async fn load(mocks: &str) -> MockRegistry {
+        let registry = MockRegistry::isolated();
+        registry.load_yaml_str(mocks).await.unwrap();
+        registry
+    }
+
+    fn table(spec: &str) -> Arc<OperationTable> {
+        Arc::new(parse_openapi(spec).unwrap().0)
+    }
+
+    async fn contracts(mocks: &str, spec: Option<&str>) -> Outcome {
+        let registry = load(mocks).await;
+        let tables: Vec<_> = spec.into_iter().map(table).collect();
+        let configs = [ferrimock::config::MockCollectionConfig::from_yaml(mocks).unwrap()];
+        let out =
+            check_response_contracts(&registry, &tables, &[], &configs, &CheckConfig::default());
+        Outcome {
+            findings: out.findings,
+            proofs: out.proofs,
+            sampled: out.sampled_ok_count,
+        }
+    }
+
+    async fn coverage(mocks: &str, spec: &str) -> Outcome {
+        let registry = load(mocks).await;
+        let out = check_api_surface_completeness(
+            &registry,
+            &[table(spec)],
+            &[],
+            &[],
+            &CheckConfig::default(),
+        );
+        Outcome {
+            findings: out.findings,
+            proofs: out.proofs,
+            sampled: out.sampled_ok_count,
+        }
+    }
+
+    fn get(url: &str, conditions: &str, response: &str) -> String {
+        format!(
+            "mocks:\n  - id: m\n{conditions}    match:\n      GET: {url}\n    response:\n      headers: {{ content-type: application/json }}\n      {response}\n"
+        )
+    }
+
+    fn template(url: &str, text: &str) -> String {
+        get(url, "", &format!("template: |\n        {text}"))
+    }
+
+    fn spec(path: &str, params: &str, schema: &str) -> String {
+        format!(
+            "openapi: 3.1.0\ninfo: {{ title: T }}\npaths:\n  {path}:\n    get:\n      operationId: op\n      parameters: {params}\n      \
+             responses: {{ '200': {{ content: {{ application/json: {{ schema: {schema} }} }} }} }}\n"
+        )
+    }
+
+    const TOTAL: &str =
+        "{ type: object, required: [total], properties: { total: { type: integer } } }";
+    const BODY: &str = "body: '{\"total\": 1}'";
+
+    #[tokio::test]
+    async fn fixed_responses_are_proved_and_templates_are_only_sampled() {
+        let spec = spec("/x", "[]", TOTAL);
+        let fixed = contracts(&get("/x", "", BODY), Some(&spec)).await;
+        assert_eq!(
+            (fixed.proofs.len(), fixed.sampled),
+            (1, 0),
+            "{:?}",
+            fixed.findings
+        );
+
+        let sampled = contracts(&template("/x", "{\"total\": {{ 1 + 1 }}}"), Some(&spec)).await;
+        assert!(sampled.proofs.is_empty() && sampled.sampled > 0);
+    }
+
+    #[tokio::test]
+    async fn a_template_that_does_not_render_is_reported() {
+        let spec = spec("/x", "[]", TOTAL);
+        let out = contracts(
+            &template("/x", "{\"total\": {{ query.total }}}"),
+            Some(&spec),
+        )
+        .await;
+        assert!(
+            out.message("V011").contains("fails to render"),
+            "{:?}",
+            out.findings
+        );
+        assert!(out.codes().contains(&"V012"), "{:?}", out.findings);
+
+        let out = contracts(
+            &template("/x", "{\"total\": {{ nowhere.total }}}"),
+            Some(&spec),
+        )
+        .await;
+        assert!(out.codes().contains(&"U009"), "{:?}", out.findings);
+        assert!(out.proofs.is_empty());
+    }
+
+    /// The pattern keeps `"` out and lets `%22` in, which a template reads as `"`.
+    #[tokio::test]
+    async fn a_capture_is_judged_by_what_it_decodes_to() {
+        for (pattern, breaks) in [
+            (r#"^/x/(?P<id>[^/"\\]+)$"#, true),
+            (r"^/x/(?P<id>[a-z0-9]+)$", false),
+        ] {
+            let out = contracts(&template(pattern, "{\"id\": \"{{ captures.id }}\"}"), None).await;
+            assert_eq!(
+                out.codes().contains(&"V012"),
+                breaks,
+                "{pattern}: {:?}",
+                out.findings
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_long_capture_is_tried_too() {
+        let params = "[ { name: id, in: path, required: true, schema: { type: string } } ]";
+        let out = contracts(
+            &template("/x/:id", "{\"id\": {{ captures.id | json_encode }}}"),
+            Some(&spec(
+                "/x/{id}",
+                params,
+                "{ type: object, properties: { id: { type: string, maxLength: 3 } } }",
+            )),
+        )
+        .await;
+        assert!(
+            out.message("V011").contains("maxLength"),
+            "{:?}",
+            out.findings
+        );
+    }
+
+    #[tokio::test]
+    async fn schemas_with_unmodelled_parts_neither_pass_nor_fail_bodies() {
+        for (schema, body) in [
+            (
+                "{ type: object, dependentRequired: { a: [b] } }",
+                "{\"a\": 1}",
+            ),
+            ("{ $ref: './o.yaml#/X' }", "{\"a\": 1}"),
+            (
+                "{ type: object, patternProperties: { '^x-': { type: string } }, additionalProperties: false }",
+                "{\"x-a\": \"s\"}",
+            ),
+        ] {
+            let mock = get("/x", "", &format!("body: '{body}'"));
+            let out = contracts(&mock, Some(&spec("/x", "[]", schema))).await;
+            assert_eq!(out.codes(), ["U011"], "{schema}: {:?}", out.findings);
+            assert!(out.proofs.is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn recursive_schemas_are_evaluated_on_concrete_bodies() {
+        let spec = spec("/x", "[]", "{ $ref: '#/components/schemas/Node' }")
+            + "components: { schemas: { Node: { type: object, required: [v], properties: { v: { type: integer }, next: { $ref: '#/components/schemas/Node' } } } } }\n";
+        let mock = |body: &str| get("/x", "", &format!("body: '{body}'"));
+        let good = contracts(
+            &mock("{\"v\": 1, \"next\": {\"v\": 2, \"next\": {\"v\": 3}}}"),
+            Some(&spec),
+        )
+        .await;
+        assert_eq!(good.proofs.len(), 1, "{:?}", good.findings);
+        let bad = contracts(
+            &mock("{\"v\": 1, \"next\": {\"v\": 2, \"next\": {}}}"),
+            Some(&spec),
+        )
+        .await;
+        assert_eq!(bad.codes(), ["V011"]);
+    }
+
+    #[tokio::test]
+    async fn required_response_headers_are_checked() {
+        let spec = "openapi: 3.1.0\ninfo: { title: T }\npaths:\n  /x:\n    get:\n      operationId: op\n      responses: { '200': { headers: { X-Rate: { required: true, schema: { type: integer } } }, content: { application/json: {} } } }\n";
+        let out = contracts(&get("/x", "", BODY), Some(spec)).await;
+        assert!(out.message("V011").contains("X-Rate"));
+        let with = |value: &str| {
+            get("/x", "", BODY).replace(
+                "application/json }",
+                &format!("application/json, x-rate: \"{value}\" }}"),
+            )
+        };
+        assert_eq!(contracts(&with("5"), Some(spec)).await.proofs.len(), 1);
+        assert_eq!(contracts(&with("soon"), Some(spec)).await.codes(), ["V011"]);
+    }
+
+    #[tokio::test]
+    async fn a_response_answers_for_the_most_specific_operation() {
+        let spec = "openapi: 3.1.0\ninfo: { title: T }\npaths:\n  /users/me:\n    get: { operationId: me, responses: { '200': { content: { application/json: { schema: { type: object, required: [email] } } } } } }\n  /users/{id}:\n    get: { operationId: getUser, parameters: [ { name: id, in: path, required: true, schema: { type: string } } ], responses: { '200': { content: { application/json: { schema: { type: object, required: [id] } } } } } }\n";
+        let out = contracts(
+            &get("/users/me", "", "body: '{\"email\": \"a@example.com\"}'"),
+            Some(spec),
+        )
+        .await;
+        assert!(out.findings.is_empty(), "{:?}", out.findings);
+        assert_eq!(out.proofs.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn responses_that_are_not_in_the_definition_are_unchecked() {
+        let spec = spec("/x", "[]", TOTAL);
+        for mock in [
+            "mocks:\n  - id: m\n    match:\n      GET: /x\n    patch:\n      jsonpath: { $.total: 1 }\n",
+            "mocks:\n  - id: m\n    match:\n      GET: /x\n    sse:\n      events: [ { data: hi } ]\n",
+            &get(r"'regex:^/x\b'", "", BODY),
+        ] {
+            let out = contracts(mock, Some(&spec)).await;
+            assert_eq!(out.codes(), ["U011"], "{mock}: {:?}", out.findings);
+        }
+    }
+
+    #[tokio::test]
+    async fn state_responses_are_rendered_before_they_are_checked() {
+        let params = "[ { name: id, in: path, required: true, schema: { type: string } } ]";
+        let mock = |body: &str| {
+            format!(
+                "machines:\n  order:\n    states:\n      - name: draft\nmocks:\n  - id: m\n    match:\n      GET: /x/:id\n    when:\n      machine: order\n      key: \"{{{{ captures.id }}}}\"\n    states:\n      draft:\n        status: 200\n        headers: {{ content-type: application/json }}\n        template: '{body}'\n"
+            )
+        };
+        let spec = spec("/x/{id}", params, TOTAL);
+        let good = contracts(
+            &mock("{\"total\": {{ captures.id | length }}}"),
+            Some(&spec),
+        )
+        .await;
+        assert!(
+            !good
+                .findings
+                .iter()
+                .any(|f| f.subject.contains("states.draft")),
+            "{:?}",
+            good.findings
+        );
+        assert!(good.sampled > 0);
+        let bad = contracts(
+            &mock("{\"total\": {{ captures.id | json_encode }}}"),
+            Some(&spec),
+        )
+        .await;
+        assert!(
+            bad.findings
+                .iter()
+                .any(|f| f.code == "V011" && f.subject.contains("states.draft")),
+            "{:?}",
+            bad.findings
+        );
+    }
+
+    #[tokio::test]
+    async fn injection_is_followed_through_the_template() {
+        for text in [
+            r#"{"n": "{{ captures.name }}"}"#,
+            r#"{"n": "hi {{ captures.name }}"}"#,
+            r#"{"n": "{{ captures["name"] }}"}"#,
+            r#"{"n": "{{ captures.name | json_encode }}"}"#,
+            r#"{"n": "{{ "a" ~ captures.name }}"}"#,
+            r#"{% set v = captures.name %}{"n": "{{ v }}"}"#,
+            r#"{% set v = captures.name | upper %}{% set w = v %}{"n": "{{ w }}"}"#,
+            r#"{% if query.v %}{"n": "{{ captures.name }}"}{% else %}{"n": "x"}{% endif %}"#,
+            r#"{% if query.v %}{"n": "x"}{% else %}{"n": "{{ captures.name }}"}{% endif %}"#,
+            r#"{% if query.v == "deep" %}{"n": "{{ captures.name }}"}{% else %}{"n": "x"}{% endif %}"#,
+            r#"{"n": "{{ query.q }}"}"#,
+            r#"{"n": {{ query.q }}}"#,
+            r#"{"n": "{{ body_json.name }}"}"#,
+            r#"{"n": "{{ headers.agent }}"}"#,
+        ] {
+            let out = contracts(&template("/u/:name", text), None).await;
+            assert!(out.codes().contains(&"V012"), "{text}: {:?}", out.findings);
+            assert!(out.proofs.is_empty(), "{text}");
+        }
+    }
+
+    #[tokio::test]
+    async fn encoded_or_harmless_request_data_is_proved_safe() {
+        for (url, text) in [
+            ("/u/:name", r#"{"n": {{ captures.name | json_encode }}}"#),
+            (
+                "/u/:name",
+                r#"{"n": {{ ("a" ~ captures.name) | json_encode }}}"#,
+            ),
+            (
+                "/u/:name",
+                r#"{% set v = "a" ~ captures.name %}{"n": {{ v | json_encode }}}"#,
+            ),
+            ("/u/:name", r#"{"n": {{ captures.name | length }}}"#),
+            (
+                r"'regex:^/u/(?P<name>[0-9a-f]+)$'",
+                r#"{"n": "id-{{ captures.name }}"}"#,
+            ),
+            (
+                r"'regex:^/u/(?P<name>[1-9][0-9]*)$'",
+                r#"{"n": {{ captures.name }}}"#,
+            ),
+        ] {
+            let out = contracts(&template(url, text), None).await;
+            assert!(out.findings.is_empty(), "{text}: {:?}", out.findings);
+            assert_eq!(out.proofs.len(), 1, "{text}");
+        }
+    }
+
+    #[tokio::test]
+    async fn flow_that_cannot_be_followed_is_undecided() {
+        for text in [
+            r#"{% filter upper %}{"n": 1}{% endfilter %}"#,
+            r#"{"n": "{{ captures.name | truncate(length=0) }}"}"#,
+        ] {
+            let out = contracts(&template("/u/:name", text), None).await;
+            assert!(out.codes().contains(&"U009"), "{text}: {:?}", out.findings);
+            assert!(out.proofs.is_empty(), "{text}");
+        }
+    }
+
+    #[tokio::test]
+    async fn coverage_is_proved_only_for_every_request() {
+        let id = |schema: &str| {
+            spec(
+                "/x/{id}",
+                &format!("[ {{ name: id, in: path, required: true, schema: {schema} }} ]"),
+                TOTAL,
+            )
+        };
+        let query = spec(
+            "/x",
+            "[ { name: q, in: query, required: true, schema: { type: string } } ]",
+            TOTAL,
+        );
+        let regex = |r: &str| get(&format!("'regex:{r}'"), "", BODY);
+        let gated = |value: &str| {
+            format!(
+                "mocks:\n  - id: m\n    match:\n      GET: /x\n      query: {{ q: \"{value}\" }}\n    response:\n      {BODY}\n"
+            )
+        };
+        for (mock, spec) in [
+            (get("/x", "", BODY), spec("/x", "[]", TOTAL)),
+            (get("/x/:id", "", BODY), id("{ type: string }")),
+            (regex("^/x/(true|false)$"), id("{ type: boolean }")),
+            (
+                regex("^/x/[1-3]$"),
+                id("{ type: integer, minimum: 1, maximum: 3 }"),
+            ),
+            (
+                regex("^/x/[1-9][0-9]*$"),
+                id("{ type: integer, minimum: 1 }"),
+            ),
+            (
+                get("https://api.example.com/x", "", BODY),
+                spec("/x", "[]", TOTAL),
+            ),
+            (gated("?"), query.clone()),
+        ] {
+            let out = coverage(&mock, &spec).await;
+            assert!(out.findings.is_empty(), "{mock}: {:?}", out.findings);
+            assert_eq!(out.proofs.len(), 1, "{mock}");
+        }
+        for (mock, spec) in [
+            (regex("^/x/[0-9]+$"), id("{ type: integer }")),
+            (get("/x", "    once: true\n", BODY), spec("/x", "[]", TOTAL)),
+            (get("/x", "    times: 3\n", BODY), spec("/x", "[]", TOTAL)),
+            (gated("fixed"), query),
+            (get("'exact:/x?a=1'", "", BODY), spec("/x", "[]", TOTAL)),
+        ] {
+            let out = coverage(&mock, &spec).await;
+            assert_eq!(out.codes(), ["V010"], "{mock}: {:?}", out.findings);
+            assert!(out.proofs.is_empty(), "{mock}");
+        }
+        let out = coverage(&regex(r"^/x\b"), &spec("/x", "[]", TOTAL)).await;
+        assert_eq!(out.codes(), ["U006"], "{:?}", out.findings);
+    }
+
+    #[tokio::test]
+    async fn a_served_backend_covers_its_own_document_wherever_it_is_mounted() {
+        for base in [
+            "/",
+            "https://api.example.com/",
+            "https://api.example.com/2.0",
+        ] {
+            let world = Arc::new(World::new());
+            load_schema(
+                &spec(
+                    "/x/{id}",
+                    "[ { name: id, in: path, required: true, schema: { type: string } } ]",
+                    TOTAL,
+                ),
+                Path::new("x.openapi.yaml"),
+                &world,
+                false,
+            )
+            .unwrap();
+            let registry = MockRegistry::with_world(world);
+            registry
+                .load_yaml_str(&format!(
+                    "mocks:\n  - id: m\n    match:\n      url: {base}\n    serve: rest\n"
+                ))
+                .await
+                .unwrap();
+            let report = Verifier::new(&registry).run();
+            assert!(
+                !report.findings.iter().any(|f| f.code == "V010"),
+                "{base}: {}",
+                report.render_text()
+            );
+            assert!(
+                report.proofs.iter().any(|p| p.subject() == "GET /x/{id}"
+                    && p.assumptions().iter().any(|a| a.contains("handlers"))),
+                "{base}: {:?}",
+                report.proofs
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn body_gated_mocks_are_tried_on_more_than_one_body() {
+        let spec = "openapi: 3.1.0\ninfo: { title: T }\npaths:\n  /e:\n    post:\n      operationId: e\n      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [amount], properties: { amount: { type: integer } } } } } }\n      responses: { '200': { description: ok } }\n";
+        let mock = |gate: &str| {
+            format!(
+                "mocks:\n  - id: m\n    match:\n      POST: /e\n      body:\n        {gate}\n    response:\n      body: ok\n"
+            )
+        };
+        for amount in ["0", "1", "5"] {
+            let out = coverage(&mock(&format!("$.amount: {amount}")), spec).await;
+            assert_eq!(out.codes(), ["V010"], "{amount}: {:?}", out.findings);
+        }
+        let out = coverage(&mock("$.amount: '~.*'"), spec).await;
+        assert!(out.proofs.is_empty(), "{:?}", out.proofs);
+        assert!(!out.findings.is_empty());
+    }
+
+    async fn mcp(mock: &str) -> (Outcome, Outcome) {
+        let manifest = r#"{"tools":[{"name":"weather",
+            "inputSchema":{"type":"object","required":["city"],"properties":{"city":{"type":"string"}}},
+            "outputSchema":{"type":"object","required":["t"],"properties":{"t":{"type":"number"}}}}]}"#;
+        let manifest = Arc::new(serde_json::from_str(manifest).unwrap());
+        let registry = load(mock).await;
+        let config = CheckConfig::default();
+        let a =
+            check_api_surface_completeness(&registry, &[], &[Arc::clone(&manifest)], &[], &config);
+        let b = check_response_contracts(&registry, &[], &[manifest], &[], &config);
+        let pack = |out: ferrimock_verify::schema_witness::ContractProofOutput| Outcome {
+            findings: out.findings,
+            proofs: out.proofs,
+            sampled: out.sampled_ok_count,
+        };
+        (pack(a), pack(b))
+    }
+
+    #[tokio::test]
+    async fn mcp_calls_and_results_are_never_passed_in_silence() {
+        let mock = |extra: &str, arguments: &str, body: &str| {
+            format!(
+                "mocks:\n  - id: m\n{extra}    match:\n      url: /mcp\n      mcp:\n        tool: weather\n{arguments}    response:\n      headers: {{ content-type: application/json }}\n      body: '{body}'\n"
+            )
+        };
+        let good = r#"{"result":{"structuredContent":{"t":1}}}"#;
+        let (calls, results) = mcp(&mock("", "", good)).await;
+        assert_eq!(
+            (calls.proofs.len(), results.proofs.len()),
+            (1, 1),
+            "{:?}",
+            calls.findings
+        );
+
+        let (calls, _) = mcp(&mock(
+            "",
+            "        arguments:\n          city: \"\"\n",
+            good,
+        ))
+        .await;
+        assert_eq!(calls.codes(), ["V010"], "{:?}", calls.findings);
+        let (calls, _) = mcp(&mock("    once: true\n", "", good)).await;
+        assert!(calls.codes().contains(&"V010"));
+
+        let (_, results) = mcp(&mock("", "", "not json")).await;
+        assert_eq!(results.codes(), ["U011"]);
+        let (_, results) = mcp(&mock(
+            "",
+            "",
+            r#"{"result":{"structuredContent":{"t":"x"}}}"#,
+        ))
+        .await;
+        assert_eq!(results.codes(), ["V011"]);
+        let (_, results) =
+            mcp(&mock("", "", good).replace(&format!("body: '{good}'"), "file: ./missing.json"))
+                .await;
+        assert_eq!(results.codes(), ["U007"]);
+    }
+
+    fn user_world(default_error: &str) -> (Arc<World>, String) {
+        let spec = format!(
+            "openapi: 3.1.0\ninfo: {{ title: W }}\npaths:\n  /users/{{id}}:\n    parameters: [ {{ name: id, in: path, required: true, schema: {{ type: string }} }} ]\n    get:\n      operationId: g\n      responses:\n        '200': {{ content: {{ application/json: {{ schema: {{ $ref: '#/components/schemas/User' }} }} }} }}\n{default_error}\n    put:\n      operationId: p\n      requestBody: {{ content: {{ application/json: {{ schema: {{ $ref: '#/components/schemas/User' }} }} }} }}\n      responses:\n        '200': {{ content: {{ application/json: {{ schema: {{ $ref: '#/components/schemas/User' }} }} }} }}\ncomponents: {{ schemas: {{ User: {{ type: object, required: [id, age, code], properties: {{ id: {{ type: string }}, age: {{ type: integer, minimum: 0, maximum: 10 }}, role: {{ type: string, enum: [admin, member] }}, code: {{ type: string, maxLength: 3 }} }} }} }} }}\n"
+        );
+        let world = Arc::new(World::new());
+        load_schema(&spec, Path::new("u.openapi.yaml"), &world, false).unwrap();
+        (world, spec)
+    }
+
+    #[test]
+    fn field_rules_have_to_stay_within_the_schema() {
+        let run = |field: &str, rule: FieldRule| {
+            let (world, _) = user_world("");
+            let mut rules = FieldRules::default();
+            rules.insert(
+                RuleKey::Field {
+                    entity: "User".into(),
+                    field: field.into(),
+                },
+                rule,
+            );
+            world
+                .configure(
+                    &WorldSettings {
+                        overrides: rules,
+                        ..WorldSettings::default()
+                    },
+                    Path::new("w.yaml"),
+                )
+                .unwrap();
+            let out = ferrimock_verify::world_check::check_world_consistency(&world, &[], &[]);
+            let conflicts = out.findings.iter().filter(|f| f.code == "V022").count();
+            let proofs = out
+                .proofs
+                .iter()
+                .filter(|p| p.claim().contains("rule can produce"))
+                .count();
+            (conflicts, proofs)
+        };
+        let range = |min, max| FieldRule::Number {
+            float: false,
+            min: Some(min),
+            max: Some(max),
+        };
+        for (field, rule) in [
+            ("age", range(0.0, 1000.0)),
+            ("age", FieldRule::OneOf(vec!["abc".into()])),
+            ("code", FieldRule::OneOf(vec!["toolong".into()])),
+            ("role", FieldRule::Pattern("^(admin|root)$".into())),
+        ] {
+            assert_eq!(run(field, rule.clone()), (1, 0), "{field}: {rule:?}");
+        }
+        for (field, rule) in [
+            ("age", range(1.0, 9.0)),
+            ("code", FieldRule::OneOf(vec!["ab".into()])),
+            ("role", FieldRule::Pattern("^admin$".into())),
+        ] {
+            assert_eq!(run(field, rule.clone()), (0, 1), "{field}: {rule:?}");
+        }
+    }
+
+    #[test]
+    fn behaviour_conflicts_cover_default_responses_and_name_the_document() {
+        let json_error =
+            "        default: { content: { application/json: { schema: { type: object } } } }";
+        let (world, spec) = user_world(json_error);
+        let behaviour = Behaviour {
+            problem_json: true,
+            validate: ValidationMode::Strict,
+            ..Behaviour::none()
+        };
+        let one = table(&spec);
+        let check = |tables: &[Arc<OperationTable>]| {
+            ferrimock_verify::world_check::check_world_consistency(&world, tables, &[behaviour])
+                .findings
+                .into_iter()
+                .filter(|f| f.subject.contains("problem_json"))
+                .map(|f| f.code)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(check(&[Arc::clone(&one)]), ["V023"]);
+        let other = table("openapi: 3.1.0\ninfo: { title: O }\npaths: {}\n");
+        assert_eq!(check(&[one, other]), ["U012"]);
+    }
+
+    #[tokio::test]
+    async fn updating_a_soft_deleted_record_answers_gone() {
+        let (world, _) = user_world("");
+        let registry = MockRegistry::with_world(world);
+        registry
+            .load_yaml_str(
+                "mocks:\n  - id: m\n    match:\n      url: /\n    serve: { protocol: rest, behaviour: { soft_delete: true } }\n",
+            )
+            .await
+            .unwrap();
+        let store = registry.world().store();
+        let record = store
+            .list(
+                "User",
+                &ferrimock::core::world::algebra::Selection::default(),
+            )
+            .unwrap()
+            .records
+            .remove(0);
+        let key = record.key.clone();
+        store
+            .apply_if(
+                "User",
+                ferrimock::core::world::algebra::Mutation::Remove { key: key.clone() },
+                |_| true,
+            )
+            .unwrap();
+        let put = registry.get_mock("m#p").unwrap();
+        let BodySource::Handler { handler, .. } = &put.response.body else {
+            panic!("a served operation is a handler");
+        };
+        let mut context = ferrimock::types::RequestContext::new();
+        context.method = "PUT".to_string();
+        context.path = format!("/users/{key}");
+        context.captures.insert("id".to_string(), key.to_string());
+        context.body = Some("{\"code\": \"a\"}".to_string());
+        context.body_json = Some(json!({ "code": "a" }));
+        let answer = handler(context).await.unwrap();
+        assert_eq!(answer.status, Some(StatusCode::GONE));
+    }
 }

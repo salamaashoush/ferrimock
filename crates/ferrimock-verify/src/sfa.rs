@@ -343,6 +343,8 @@ pub enum RegAst {
     Epsilon,
     /// Single byte matching the given [`ByteSet`].
     CharSet(ByteSet),
+    /// One character out of a set of disjoint scalar value ranges.
+    CharClass(Vec<(char, char)>),
     /// Concatenation $R_1 \cdot R_2 \cdots R_k$.
     Concat(Vec<RegAst>),
     /// Alternation (union) $R_1 \cup R_2 \cup \cdots \cup R_k$.
@@ -495,6 +497,22 @@ impl RegAst {
                     Self::CharSet(pre)
                 }
             }
+            Self::CharClass(ranges) => {
+                let mut ascii = ByteSet::EMPTY;
+                let mut branches = Vec::new();
+                for &(lo, hi) in ranges {
+                    if let (Ok(lo), Ok(hi)) = (u8::try_from(lo), u8::try_from(hi.min('\x7f')))
+                        && lo <= hi
+                    {
+                        ascii = ascii.union(ByteSet::range(lo, hi));
+                    }
+                    if hi > '\x7f' {
+                        branches.push(Self::CharClass(vec![(lo.max('\u{80}'), hi)]));
+                    }
+                }
+                branches.push(Self::CharSet(ascii).preimage_ascii_lowercase());
+                Self::Alt(branches)
+            }
             Self::Concat(parts) => {
                 Self::Concat(parts.iter().map(Self::preimage_ascii_lowercase).collect())
             }
@@ -523,7 +541,25 @@ impl RegAst {
 
     /// Lower a `globset` glob pattern (default `literal_separator = false` semantics).
     pub fn from_glob(pattern: &str) -> Result<Self, UncheckedReason> {
-        lower_glob(pattern)
+        let glob = globset::Glob::new(pattern)
+            .map_err(|_| UncheckedReason::UnsupportedRegexFeature("invalid-glob"))?;
+        Self::from_compiled_glob(&glob)
+    }
+
+    /// Lower the regex `globset` itself compiles a glob to, so the two cannot
+    /// disagree about separators, `**`, empty alternates or character classes.
+    pub fn from_compiled_glob(glob: &globset::Glob) -> Result<Self, UncheckedReason> {
+        let hir = regex_syntax::ParserBuilder::new()
+            .utf8(false)
+            .dot_matches_new_line(true)
+            .build()
+            .parse(glob.regex())
+            .map_err(|_| UncheckedReason::UnsupportedRegexFeature("glob-regex-syntax"))?;
+        // The generated regex works on bytes; only UTF-8 inputs are in scope.
+        Ok(Self::Inter(
+            Box::new(lower_hir_unanchored(&hir)?),
+            Box::new(Self::any_utf8_star()),
+        ))
     }
 }
 
@@ -765,36 +801,9 @@ fn lower_hir_anchored(hir: &Hir) -> Result<RegAst, UncheckedReason> {
                 Ok(RegAst::CharSet(bs))
             }
         }
-        HirKind::Class(Class::Unicode(cu)) => {
-            let mut alts = Vec::new();
-            let mut single_bytes = ByteSet::EMPTY;
-
-            for range in cu.iter() {
-                for seq in Utf8Sequences::new(range.start(), range.end()) {
-                    let slices = seq.as_slice();
-                    if slices.len() == 1
-                        && let Some(r) = slices.first()
-                    {
-                        single_bytes = single_bytes.union(ByteSet::range(r.start, r.end));
-                    } else {
-                        let mut parts = Vec::with_capacity(slices.len());
-                        for r in slices {
-                            parts.push(RegAst::CharSet(ByteSet::range(r.start, r.end)));
-                        }
-                        alts.push(RegAst::Concat(parts));
-                    }
-                }
-            }
-
-            if !single_bytes.is_empty() {
-                alts.push(RegAst::CharSet(single_bytes));
-            }
-            match alts.len() {
-                0 => Ok(RegAst::Empty),
-                1 => Ok(alts.into_iter().next().unwrap_or(RegAst::Empty)),
-                _ => Ok(RegAst::Alt(alts)),
-            }
-        }
+        HirKind::Class(Class::Unicode(cu)) => Ok(RegAst::CharClass(
+            cu.iter().map(|r| (r.start(), r.end())).collect(),
+        )),
         HirKind::Capture(cap) => lower_hir_anchored(&cap.sub),
         HirKind::Concat(parts) => {
             let mut seq = Vec::with_capacity(parts.len());
@@ -826,220 +835,6 @@ fn lower_hir_anchored(hir: &Hir) -> Result<RegAst, UncheckedReason> {
             }
         }
     }
-}
-
-// ============================================================================
-// Lowering globset patterns (exact default literal_separator = false)
-// ============================================================================
-
-fn lower_glob(pattern: &str) -> Result<RegAst, UncheckedReason> {
-    let chars: Vec<char> = pattern.chars().collect();
-    let (ast, pos) = parse_glob_seq(&chars, 0, false)?;
-    if pos != chars.len() {
-        return Err(UncheckedReason::UnsupportedRegexFeature("malformed-glob"));
-    }
-    Ok(ast)
-}
-
-fn parse_glob_seq(
-    chars: &[char],
-    start: usize,
-    in_braces: bool,
-) -> Result<(RegAst, usize), UncheckedReason> {
-    let mut parts: Vec<RegAst> = Vec::new();
-    let mut i = start;
-
-    while let Some(&ch) = chars.get(i) {
-        if in_braces && (ch == ',' || ch == '}') {
-            break;
-        }
-        match ch {
-            '\\' => {
-                i += 1;
-                if let Some(&escaped) = chars.get(i) {
-                    let mut buf = [0u8; 4];
-                    parts.push(RegAst::literal(escaped.encode_utf8(&mut buf)));
-                    i += 1;
-                } else {
-                    parts.push(RegAst::CharSet(ByteSet::single(b'\\')));
-                }
-            }
-            '*' => {
-                if chars.get(i + 1) == Some(&'*') {
-                    // `**/` matches zero or more path segments (`(?:.*/)?`)
-                    if chars.get(i + 2) == Some(&'/') {
-                        parts.push(RegAst::Alt(vec![
-                            RegAst::Epsilon,
-                            RegAst::Concat(vec![
-                                RegAst::any_utf8_star(),
-                                RegAst::CharSet(ByteSet::single(b'/')),
-                            ]),
-                        ]));
-                        i += 3;
-                    } else {
-                        parts.push(RegAst::any_utf8_star());
-                        i += 2;
-                    }
-                } else {
-                    // Default `globset::Glob::new` sets `literal_separator = false`,
-                    // so `*` matches any sequence of characters including `/`.
-                    parts.push(RegAst::any_utf8_star());
-                    i += 1;
-                }
-            }
-            '?' => {
-                parts.push(RegAst::any_utf8_char());
-                i += 1;
-            }
-            '[' => {
-                let (cls_ast, next_i) = parse_glob_class(chars, i + 1)?;
-                parts.push(cls_ast);
-                i = next_i;
-            }
-            '{' => {
-                let mut alts = Vec::new();
-                let mut cursor = i + 1;
-                loop {
-                    let (branch, next_cursor) = parse_glob_seq(chars, cursor, true)?;
-                    alts.push(branch);
-                    match chars.get(next_cursor) {
-                        Some(&',') => {
-                            cursor = next_cursor + 1;
-                        }
-                        Some(&'}') => {
-                            i = next_cursor + 1;
-                            break;
-                        }
-                        _ => {
-                            return Err(UncheckedReason::UnsupportedRegexFeature(
-                                "unclosed-glob-brace",
-                            ));
-                        }
-                    }
-                }
-                parts.push(RegAst::Alt(alts));
-            }
-            '/' => {
-                // `/**` at end of pattern matches `(/.*)?` in globset
-                if chars.get(i + 1) == Some(&'*')
-                    && chars.get(i + 2) == Some(&'*')
-                    && chars.get(i + 3).is_none()
-                {
-                    parts.push(RegAst::Alt(vec![
-                        RegAst::Epsilon,
-                        RegAst::Concat(vec![
-                            RegAst::CharSet(ByteSet::single(b'/')),
-                            RegAst::any_utf8_star(),
-                        ]),
-                    ]));
-                    i += 3;
-                } else {
-                    parts.push(RegAst::CharSet(ByteSet::single(b'/')));
-                    i += 1;
-                }
-            }
-            other => {
-                let mut buf = [0u8; 4];
-                parts.push(RegAst::literal(other.encode_utf8(&mut buf)));
-                i += 1;
-            }
-        }
-    }
-
-    let ast = match parts.len() {
-        0 => RegAst::Epsilon,
-        1 => parts.into_iter().next().unwrap_or(RegAst::Epsilon),
-        _ => RegAst::Concat(parts),
-    };
-    Ok((ast, i))
-}
-
-fn read_glob_class_char(chars: &[char], idx: usize) -> Result<(char, usize), UncheckedReason> {
-    match chars.get(idx) {
-        Some(&'\\') => match chars.get(idx + 1) {
-            Some(&escaped) => Ok((escaped, idx + 2)),
-            None => Err(UncheckedReason::UnsupportedRegexFeature(
-                "unclosed-glob-class",
-            )),
-        },
-        Some(&ch) => Ok((ch, idx + 1)),
-        None => Err(UncheckedReason::UnsupportedRegexFeature(
-            "unclosed-glob-class",
-        )),
-    }
-}
-
-fn parse_glob_class(chars: &[char], start: usize) -> Result<(RegAst, usize), UncheckedReason> {
-    let mut i = start;
-    let negated = matches!(chars.get(i), Some('!' | '^'));
-    if negated {
-        i += 1;
-    }
-
-    let mut ascii_bs = ByteSet::EMPTY;
-    let mut extra_alts: Vec<RegAst> = Vec::new();
-    let mut first = true;
-    while let Some(&ch) = chars.get(i) {
-        if ch == ']' && !first {
-            let positive_ast = if extra_alts.is_empty() {
-                if ascii_bs.is_empty() {
-                    RegAst::Empty
-                } else {
-                    RegAst::CharSet(ascii_bs)
-                }
-            } else {
-                if !ascii_bs.is_empty() {
-                    extra_alts.push(RegAst::CharSet(ascii_bs));
-                }
-                RegAst::Alt(extra_alts)
-            };
-
-            let final_ast = if negated {
-                // Complement over full valid UTF-8 scalar values (1-to-4-byte sequences).
-                RegAst::Diff(Box::new(RegAst::any_utf8_char()), Box::new(positive_ast))
-            } else {
-                positive_ast
-            };
-            return Ok((final_ast, i + 1));
-        }
-        first = false;
-        let (lo_ch, after_lo) = read_glob_class_char(chars, i)?;
-        if chars.get(after_lo) == Some(&'-') && chars.get(after_lo + 1).is_some_and(|&c| c != ']') {
-            let (hi_ch, after_hi) = read_glob_class_char(chars, after_lo + 1)?;
-            if lo_ch > hi_ch {
-                return Err(UncheckedReason::UnsupportedRegexFeature(
-                    "inverted-glob-class-range",
-                ));
-            }
-            for seq in Utf8Sequences::new(lo_ch, hi_ch) {
-                let slices = seq.as_slice();
-                if slices.len() == 1
-                    && let Some(r) = slices.first()
-                {
-                    ascii_bs = ascii_bs.union(ByteSet::range(r.start, r.end));
-                } else {
-                    let mut parts = Vec::with_capacity(slices.len());
-                    for r in slices {
-                        parts.push(RegAst::CharSet(ByteSet::range(r.start, r.end)));
-                    }
-                    extra_alts.push(RegAst::Concat(parts));
-                }
-            }
-            i = after_hi;
-        } else {
-            if lo_ch.is_ascii() {
-                ascii_bs.insert(lo_ch as u8);
-            } else {
-                let mut buf = [0u8; 4];
-                extra_alts.push(RegAst::literal(lo_ch.encode_utf8(&mut buf)));
-            }
-            i = after_lo;
-        }
-    }
-
-    Err(UncheckedReason::UnsupportedRegexFeature(
-        "unclosed-glob-class",
-    ))
 }
 
 enum ResolvedAst {
@@ -1077,6 +872,7 @@ fn resolve_boolean_nodes(ast: &RegAst, max_states: usize) -> Result<ResolvedAst,
         RegAst::Empty => Ok(ResolvedAst::Empty),
         RegAst::Epsilon => Ok(ResolvedAst::Epsilon),
         RegAst::CharSet(bs) => Ok(ResolvedAst::CharSet(*bs)),
+        RegAst::CharClass(ranges) => Ok(ResolvedAst::Compiled(Box::new(Sfa::char_class(ranges)))),
         RegAst::Concat(items) => {
             let mut out = Vec::with_capacity(items.len());
             for item in items {
@@ -1188,12 +984,15 @@ impl Nfa {
                         dfa.partition.class_of(rep)
                     })
                     .collect();
+                let live = dfa.states_reaching_acceptance();
                 for st in 0..dfa.num_states {
                     if dfa.accept.get(st).copied().unwrap_or(false) {
                         self.add_eps(base + st, end);
                     }
                     for (cid, &dfa_cid) in proj.iter().enumerate() {
-                        if let Some(&next_st) = dfa.transitions.get(st * dfa_classes + dfa_cid) {
+                        if let Some(&next_st) = dfa.transitions.get(st * dfa_classes + dfa_cid)
+                            && live.get(next_st) == Some(&true)
+                        {
                             self.add_trans(base + st, cid, base + next_st);
                         }
                     }
@@ -1335,7 +1134,68 @@ pub struct Sfa {
     transitions: Vec<usize>,
 }
 
+/// States that witness emptiness: closed under transitions, none accepting.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EmptinessCertificate {
+    closed: Vec<bool>,
+}
+
+impl EmptinessCertificate {
+    /// Re-validate against `sfa` without trusting whoever built the set.
+    ///
+    /// The set has to contain the start state, contain no accepting state, and
+    /// contain the target of every transition leaving it. By induction on the
+    /// input no word can then reach an accepting state.
+    #[must_use]
+    pub fn validates(&self, sfa: &Sfa) -> bool {
+        let classes = sfa.partition.len();
+        if self.closed.len() != sfa.num_states
+            || sfa.accept.len() != sfa.num_states
+            || sfa.transitions.len() != sfa.num_states * classes
+            || self.closed.get(sfa.start) != Some(&true)
+        {
+            return false;
+        }
+        self.closed.iter().enumerate().all(|(state, &member)| {
+            !member
+                || (sfa.accept.get(state) == Some(&false)
+                    && sfa
+                        .transitions
+                        .get(state * classes..(state + 1) * classes)
+                        .is_some_and(|row| {
+                            row.iter().all(|&next| self.closed.get(next) == Some(&true))
+                        }))
+        })
+    }
+
+    #[must_use]
+    pub fn state_count(&self) -> usize {
+        self.closed.iter().filter(|&&member| member).count()
+    }
+}
+
 impl Sfa {
+    /// Certificate that this language is empty, or `None` when it is not.
+    #[must_use]
+    pub fn emptiness_certificate(&self) -> Option<EmptinessCertificate> {
+        let classes = self.partition.len();
+        let mut closed = vec![false; self.num_states];
+        let mut stack = vec![self.start];
+        while let Some(state) = stack.pop() {
+            match closed.get_mut(state) {
+                Some(slot) if !*slot => *slot = true,
+                _ => continue,
+            }
+            stack.extend(
+                self.transitions
+                    .get(state * classes..(state + 1) * classes)
+                    .unwrap_or(&[]),
+            );
+        }
+        let certificate = EmptinessCertificate { closed };
+        certificate.validates(self).then_some(certificate)
+    }
+
     /// Empty language ($\emptyset$).
     #[must_use]
     pub fn empty() -> Self {
@@ -1435,6 +1295,64 @@ impl Sfa {
         }
     }
 
+    /// One character out of `ranges`, as a deterministic automaton.
+    ///
+    /// A class such as `\w` has hundreds of UTF-8 byte sequences. As an
+    /// alternation they make subset construction explode; sharing the states
+    /// that have the same remaining sequences keeps it near a hundred states.
+    fn char_class(ranges: &[(char, char)]) -> Self {
+        type Tails = Vec<Vec<(u8, u8)>>;
+        let sequences: Tails = ranges
+            .iter()
+            .flat_map(|&(lo, hi)| Utf8Sequences::new(lo, hi))
+            .map(|seq| seq.as_slice().iter().map(|r| (r.start, r.end)).collect())
+            .collect();
+        let bytes: Vec<ByteSet> = sequences
+            .iter()
+            .flatten()
+            .map(|&(lo, hi)| ByteSet::range(lo, hi))
+            .collect();
+        let partition = MintermPartition::from_predicates(&bytes);
+
+        // A state is the set of sequences still open; the empty one is dead,
+        // and one holding the empty sequence accepts.
+        let mut ids: FxHashMap<Tails, usize> = FxHashMap::default();
+        let mut states: Vec<Tails> = vec![sequences.clone()];
+        ids.insert(sequences, 0);
+        let mut transitions = Vec::new();
+        let mut accept = Vec::new();
+        let mut next = 0;
+        while let Some(open) = states.get(next).cloned() {
+            next += 1;
+            accept.push(open.iter().any(Vec::is_empty));
+            for class in &partition.classes {
+                let mut tails: Tails = class.first_byte().map_or_else(Vec::new, |byte| {
+                    open.iter()
+                        .filter_map(|seq| seq.split_first())
+                        .filter(|((lo, hi), _)| (*lo..=*hi).contains(&byte))
+                        .map(|(_, tail)| tail.to_vec())
+                        .collect()
+                });
+                tails.sort_unstable();
+                tails.dedup();
+                let fresh = states.len();
+                let id = *ids.entry(tails).or_insert_with_key(|tails| {
+                    states.push(tails.clone());
+                    fresh
+                });
+                transitions.push(id);
+            }
+        }
+        Self {
+            partition,
+            num_states: accept.len(),
+            start: 0,
+            accept,
+            transitions,
+        }
+        .minimize()
+    }
+
     /// Exact literal string SFA (`{s}`).
     pub fn literal(s: &str) -> Self {
         if s.is_empty() {
@@ -1486,17 +1404,20 @@ impl Sfa {
                 let db = Self::compile(b, max_states)?;
                 da.difference(&db, max_states)
             }
-            _ => {
-                let resolved = resolve_boolean_nodes(ast, max_states)?;
-                let mut preds = Vec::new();
-                resolved.collect_predicates(&mut preds);
-                let partition = MintermPartition::from_predicates(&preds);
-                let mut nfa = Nfa::new();
-                let (nfa_start, nfa_accept) =
-                    nfa.build_resolved(&resolved, &partition, max_states)?;
-                Self::determinize(&nfa, nfa_start, nfa_accept, partition, max_states)
-            }
+            _ => Self::compile_resolved(&resolve_boolean_nodes(ast, max_states)?, max_states),
         }
+    }
+
+    fn compile_resolved(
+        resolved: &ResolvedAst,
+        max_states: usize,
+    ) -> Result<Self, UncheckedReason> {
+        let mut preds = Vec::new();
+        resolved.collect_predicates(&mut preds);
+        let partition = MintermPartition::from_predicates(&preds);
+        let mut nfa = Nfa::new();
+        let (nfa_start, nfa_accept) = nfa.build_resolved(resolved, &partition, max_states)?;
+        Self::determinize(&nfa, nfa_start, nfa_accept, partition, max_states)
     }
 
     fn determinize(
@@ -1520,24 +1441,22 @@ impl Sfa {
         transitions.resize(num_classes, 0);
         worklist.push_back((0, start_set));
 
-        let mut move_buf: Vec<usize> = Vec::new();
+        let mut moves: Vec<Vec<usize>> = vec![Vec::new(); num_classes];
 
         while let Some((dfa_id, nfa_set)) = worklist.pop_front() {
-            for cid in 0..num_classes {
-                move_buf.clear();
-                for &u in &nfa_set {
-                    if let Some(edges) = nfa.trans.get(u) {
-                        for &(edge_cid, target) in edges {
-                            if edge_cid == cid {
-                                move_buf.push(target);
-                            }
-                        }
-                    }
+            for targets in &mut moves {
+                targets.clear();
+            }
+            for &(class, target) in nfa_set.iter().filter_map(|&u| nfa.trans.get(u)).flatten() {
+                if let Some(targets) = moves.get_mut(class) {
+                    targets.push(target);
                 }
+            }
+            for (cid, move_buf) in moves.iter().enumerate() {
                 let next_set = if move_buf.is_empty() {
                     Vec::new()
                 } else {
-                    nfa.eps_closure_with(&move_buf, &mut eps_ws)
+                    nfa.eps_closure_with(move_buf, &mut eps_ws)
                 };
 
                 let next_id = if let Some(&existing) = state_map.get(&next_set) {
@@ -1603,32 +1522,199 @@ impl Sfa {
     }
 
     /// Exact emptiness check: returns `true` iff $L(\text{self}) = \emptyset$.
+    ///
+    /// Decided by a certificate, so a wrong search can only answer "not empty".
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        let num_classes = self.partition.len();
-        let mut visited = vec![false; self.num_states];
-        let mut queue = VecDeque::new();
+        self.emptiness_certificate().is_some()
+    }
 
-        if let Some(v) = visited.get_mut(self.start) {
-            *v = true;
+    /// Languages over request targets: `path` or `path?query`, starting with `/`.
+    ///
+    /// Whitespace, control characters and `#` cannot occur in either part.
+    pub fn valid_request_lines() -> Result<Self, UncheckedReason> {
+        static LINES: OnceLock<Result<Sfa, UncheckedReason>> = OnceLock::new();
+        LINES
+            .get_or_init(|| {
+                Self::compile(
+                    &RegAst::Concat(vec![
+                        request_path_ast(),
+                        RegAst::Alt(vec![
+                            RegAst::Epsilon,
+                            RegAst::Concat(vec![
+                                RegAst::literal("?"),
+                                RegAst::Repeat {
+                                    inner: Box::new(utf8_char_without(&line_excluded_bytes())),
+                                    min: 0,
+                                    max: None,
+                                },
+                            ]),
+                        ]),
+                    ]),
+                    DEFAULT_MAX_DFA_STATES,
+                )
+            })
+            .clone()
+    }
+
+    fn valid_request_paths() -> Result<Self, UncheckedReason> {
+        static PATHS: OnceLock<Result<Sfa, UncheckedReason>> = OnceLock::new();
+        PATHS
+            .get_or_init(|| Self::compile(&request_path_ast(), DEFAULT_MAX_DFA_STATES))
+            .clone()
+    }
+
+    /// Request lines matched by a URL pattern whose own language is `self`.
+    ///
+    /// The matcher tests a pattern against the bare path and, when there is a
+    /// query, against `path?query` too, so a line matches when either does.
+    /// `whole_line` is off for the patterns that only ever see the path.
+    pub fn matching_request_lines(
+        &self,
+        whole_line: bool,
+        max_states: usize,
+    ) -> Result<Self, UncheckedReason> {
+        let lines = Self::valid_request_lines()?;
+        let whole = if whole_line {
+            self.intersect(&lines, max_states)?
+        } else {
+            Self::empty()
+        };
+        let paths = self.intersect(&Self::valid_request_paths()?, max_states)?;
+        if paths.is_empty() {
+            return Ok(whole);
         }
-        queue.push_back(self.start);
+        let any_query = paths.followed_by(
+            &RegAst::Alt(vec![
+                RegAst::Epsilon,
+                RegAst::Concat(vec![RegAst::literal("?"), RegAst::any_utf8_star()]),
+            ]),
+            max_states,
+        )?;
+        whole.union(&any_query.intersect(&lines, max_states)?, max_states)
+    }
 
-        while let Some(u) = queue.pop_front() {
-            if self.accept.get(u).copied().unwrap_or(false) {
-                return false;
+    /// Concatenation of this language with the one `tail` denotes.
+    pub fn followed_by(&self, tail: &RegAst, max_states: usize) -> Result<Self, UncheckedReason> {
+        let resolved = ResolvedAst::Concat(vec![
+            ResolvedAst::Compiled(Box::new(self.clone())),
+            resolve_boolean_nodes(tail, max_states)?,
+        ]);
+        Self::compile_resolved(&resolved, max_states)
+    }
+
+    /// Up to `limit` accepted words, shortest first, one per path through the
+    /// automaton's byte classes.
+    #[must_use]
+    pub fn sample_words(&self, limit: usize) -> Vec<String> {
+        let classes = self.partition.len();
+        let live = self.states_reaching_acceptance();
+        let mut words = Vec::new();
+        let mut queue: VecDeque<(usize, Vec<u8>)> = VecDeque::from([(self.start, Vec::new())]);
+        let mut expansions = limit.saturating_mul(64);
+        while let Some((state, word)) = queue.pop_front() {
+            if live.get(state) != Some(&true) {
+                continue;
             }
-            for cid in 0..num_classes {
-                if let Some(&next) = self.transitions.get(u * num_classes + cid)
-                    && let Some(slot) = visited.get_mut(next)
-                    && !*slot
+            if self.accept.get(state) == Some(&true)
+                && let Ok(text) = String::from_utf8(word.clone())
+            {
+                words.push(text);
+                if words.len() >= limit {
+                    break;
+                }
+            }
+            if expansions == 0 {
+                continue;
+            }
+            expansions -= 1;
+            for class in 0..classes {
+                let Some(&next) = self.transitions.get(state * classes + class) else {
+                    continue;
+                };
+                if live.get(next) == Some(&true)
+                    && let Some(byte) = self
+                        .partition
+                        .classes
+                        .get(class)
+                        .and_then(|set| set.preferred_witness_byte(&ByteSet::EMPTY))
                 {
-                    *slot = true;
-                    queue.push_back(next);
+                    let mut extended = word.clone();
+                    extended.push(byte);
+                    queue.push_back((next, extended));
                 }
             }
         }
-        true
+        words
+    }
+
+    /// Every word of a finite language with at most `limit` of them.
+    #[must_use]
+    pub fn finite_words(&self, limit: usize) -> Option<Vec<String>> {
+        let classes = self.partition.len();
+        let live = self.states_reaching_acceptance();
+        let mut words = Vec::new();
+        let mut stack: Vec<(usize, Vec<u8>)> = vec![(self.start, Vec::new())];
+        while let Some((state, word)) = stack.pop() {
+            if live.get(state) != Some(&true) {
+                continue;
+            }
+            // A live path longer than the state count repeats a state, which
+            // makes the language infinite.
+            if word.len() > self.num_states {
+                return None;
+            }
+            if self.accept.get(state) == Some(&true) {
+                words.push(String::from_utf8(word.clone()).ok()?);
+            }
+            for class in 0..classes {
+                let next = *self.transitions.get(state * classes + class)?;
+                if live.get(next) != Some(&true) {
+                    continue;
+                }
+                let set = self.partition.classes.get(class)?;
+                for byte in (0..=u8::MAX).filter(|&b| set.contains(b)) {
+                    let mut extended = word.clone();
+                    extended.push(byte);
+                    stack.push((next, extended));
+                }
+            }
+            if words.len() + stack.len() > limit.saturating_mul(4) {
+                return None;
+            }
+        }
+        (words.len() <= limit).then_some(words)
+    }
+
+    fn states_reaching_acceptance(&self) -> Vec<bool> {
+        let classes = self.partition.len();
+        let mut incoming: Vec<Vec<usize>> = vec![Vec::new(); self.num_states];
+        for state in 0..self.num_states {
+            for &next in self
+                .transitions
+                .get(state * classes..(state + 1) * classes)
+                .unwrap_or(&[])
+            {
+                if let Some(sources) = incoming.get_mut(next) {
+                    sources.push(state);
+                }
+            }
+        }
+        let mut live = self.accept.clone();
+        let mut stack: Vec<usize> = (0..self.num_states)
+            .filter(|&state| live.get(state) == Some(&true))
+            .collect();
+        while let Some(state) = stack.pop() {
+            for &source in incoming.get(state).map_or(&[][..], Vec::as_slice) {
+                if let Some(slot) = live.get_mut(source)
+                    && !*slot
+                {
+                    *slot = true;
+                    stack.push(source);
+                }
+            }
+        }
+        live
     }
 
     /// Exact complement over valid UTF-8 strings: $\Sigma_{\text{UTF-8}}^* \setminus L(\text{self})$.
@@ -2158,7 +2244,9 @@ impl Sfa {
             UrlPattern::Regex(re) | UrlPattern::HrefRegex(re) => {
                 Self::from_regex(re.as_str(), max_states)
             }
-            UrlPattern::Glob(gm) => Self::from_glob(gm.glob().glob(), max_states),
+            UrlPattern::Glob(gm) => {
+                Self::compile(&RegAst::from_compiled_glob(gm.glob())?, max_states)
+            }
         }
     }
 
@@ -2192,7 +2280,9 @@ impl Sfa {
     ) -> Result<Self, UncheckedReason> {
         match pattern {
             McpPattern::Exact(s) => Ok(Self::literal(s)),
-            McpPattern::Glob(gm) => Self::from_glob(gm.glob().glob(), max_states),
+            McpPattern::Glob(gm) => {
+                Self::compile(&RegAst::from_compiled_glob(gm.glob())?, max_states)
+            }
             McpPattern::Regex(re) | McpPattern::UriTemplate { regex: re, .. } => {
                 Self::from_regex(re.as_str(), max_states)
             }
@@ -2206,7 +2296,9 @@ impl Sfa {
     ) -> Result<Self, UncheckedReason> {
         match pattern {
             AiStringPattern::Exact(s) => Ok(Self::literal(s)),
-            AiStringPattern::Glob(gm) => Self::from_glob(gm.glob().glob(), max_states),
+            AiStringPattern::Glob(gm) => {
+                Self::compile(&RegAst::from_compiled_glob(gm.glob())?, max_states)
+            }
             AiStringPattern::Regex(re) => Self::from_regex(re.as_str(), max_states),
         }
     }
@@ -2253,6 +2345,34 @@ impl Sfa {
         };
         Self::compile(&ast, max_states)
     }
+}
+
+fn line_excluded_bytes() -> ByteSet {
+    let mut set = ByteSet::range(0x00, 0x20);
+    set.insert(0x7F);
+    set.insert(b'#');
+    set
+}
+
+/// One UTF-8 character that is not one of the ASCII bytes in `excluded`.
+fn utf8_char_without(excluded: &ByteSet) -> RegAst {
+    RegAst::Diff(
+        Box::new(RegAst::any_utf8_char()),
+        Box::new(RegAst::CharSet(*excluded)),
+    )
+}
+
+fn request_path_ast() -> RegAst {
+    let mut excluded = line_excluded_bytes();
+    excluded.insert(b'?');
+    RegAst::Concat(vec![
+        RegAst::literal("/"),
+        RegAst::Repeat {
+            inner: Box::new(utf8_char_without(&excluded)),
+            min: 0,
+            max: None,
+        },
+    ])
 }
 
 fn has_explicit_port(host: &str) -> bool {
@@ -2305,10 +2425,20 @@ fn host_matcher_to_ast(matcher: &HostMatcher) -> Result<RegAst, UncheckedReason>
                 default_port_suffix_ast(),
             ]))
         }
-        HostMatcher::Regex(re) => Ok(RegAst::Concat(vec![
-            RegAst::from_regex(re.as_str())?,
-            default_port_suffix_ast(),
-        ])),
+        HostMatcher::Regex(re) => {
+            // The regex only ever sees a host whose default port was elided.
+            let default_port = RegAst::Concat(vec![
+                RegAst::any_utf8_star(),
+                RegAst::Alt(vec![RegAst::literal(":80"), RegAst::literal(":443")]),
+            ]);
+            Ok(RegAst::Concat(vec![
+                RegAst::Diff(
+                    Box::new(RegAst::from_regex(re.as_str())?),
+                    Box::new(default_port),
+                ),
+                default_port_suffix_ast(),
+            ]))
+        }
         HostMatcher::AnyOf(list) => {
             let mut alts = Vec::with_capacity(list.len());
             for item in list {
@@ -2392,7 +2522,12 @@ impl OptionSfa {
             HeaderMatchPattern::Exact(v) => Ok(Self::exact(v)),
             HeaderMatchPattern::Regex(re) => Ok(Self {
                 allows_absent: false,
-                present_lang: Sfa::from_regex(re.as_str(), max_states)?,
+                present_lang: Sfa::from_regex(re.as_str(), max_states)?.intersect(
+                    // `HeaderValue::to_str` fails on anything else, and a
+                    // value that is not text matches no regex.
+                    &Sfa::from_anchored_regex(r"[\t\x20-\x7e]*", max_states)?,
+                    max_states,
+                )?,
             }),
         }
     }
@@ -2586,4 +2721,77 @@ pub fn extract_named_capture_patterns(regex_str: &str) -> BTreeMap<String, Strin
     }
 
     out
+}
+
+/// Bounded model checking of the pieces every routing proof rests on.
+///
+/// Run with `cargo kani -p ferrimock-verify`. Unlike a property test these
+/// cover every input: all byte sets, and all automata up to the given size.
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    const STATES: usize = 3;
+    const CLASSES: usize = 2;
+    const WORD: usize = 4;
+
+    fn any_set() -> ByteSet {
+        ByteSet(kani::any())
+    }
+
+    #[kani::proof]
+    fn byte_set_algebra_is_membership_logic() {
+        let (a, b, x) = (any_set(), any_set(), kani::any::<u8>());
+        let (in_a, in_b) = (a.contains(x), b.contains(x));
+        assert_eq!(a.union(b).contains(x), in_a || in_b);
+        assert_eq!(a.intersect(b).contains(x), in_a && in_b);
+        assert_eq!(a.difference(b).contains(x), in_a && !in_b);
+        assert_eq!(a.complement().contains(x), !in_a);
+        assert!(!a.is_empty() || !in_a);
+        let mut grown = a;
+        let added: u8 = kani::any();
+        grown.insert(added);
+        assert_eq!(grown.contains(x), in_a || x == added);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(6)]
+    fn first_byte_is_the_least_member() {
+        let (a, x) = (any_set(), kani::any::<u8>());
+        match a.first_byte() {
+            Some(first) => assert!(a.contains(first) && (!a.contains(x) || first <= x)),
+            None => assert!(!a.contains(x)),
+        }
+    }
+
+    /// Whatever the certificate and whatever the automaton, corrupt ones
+    /// included: validation does not panic, and success means no word of the
+    /// bounded length is accepted.
+    #[kani::proof]
+    #[kani::unwind(7)]
+    fn a_validated_certificate_excludes_every_short_word() {
+        let partition = MintermPartition {
+            classes: vec![ByteSet::single(b'a'), ByteSet::single(b'a').complement()],
+            byte_to_class: Box::new([0; 256]),
+        };
+        let sfa = Sfa {
+            partition,
+            num_states: STATES,
+            start: kani::any(),
+            accept: kani::any::<[bool; STATES]>().to_vec(),
+            transitions: kani::any::<[usize; STATES * CLASSES]>().to_vec(),
+        };
+        let certificate = EmptinessCertificate {
+            closed: kani::any::<[bool; STATES]>().to_vec(),
+        };
+        if certificate.validates(&sfa) {
+            let word: [bool; WORD] = kani::any();
+            let mut state = sfa.start;
+            for class in word {
+                assert!(!sfa.accept[state]);
+                state = sfa.transitions[state * CLASSES + usize::from(class)];
+            }
+            assert!(!sfa.accept[state]);
+        }
+    }
 }

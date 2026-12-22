@@ -6,7 +6,10 @@ use rustc_hash::FxHashSet;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::verdict::{CheckConfig, CheckFinding, DiagnosticSeverity, FindingVerdict};
+use crate::evidence::Proof;
+use crate::verdict::{
+    CheckCategory, CheckConfig, CheckFinding, DiagnosticSeverity, FindingVerdict,
+};
 
 /// Aggregate severity counts for a [`CheckReport`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -24,8 +27,13 @@ pub struct SummaryCounts {
 pub struct CheckReport {
     /// All diagnostic findings (violations, unchecked obligations, and optional info notes).
     pub findings: Vec<CheckFinding>,
-    /// Number of proof obligations mathematically proved.
+    /// Obligations discharged with re-checked evidence.
+    pub proofs: Vec<Proof>,
+    /// Always `proofs.len()`.
     pub proved_count: usize,
+    /// Checks over sampled traffic or inputs that observed no violation.
+    /// Evidence about the samples, never about the inputs that were not tried.
+    pub sampled_ok_count: usize,
     /// Number of violated findings.
     pub violated_count: usize,
     /// Number of bounded-ok obligations.
@@ -42,18 +50,64 @@ pub struct CheckReport {
     /// Lenient mode flag carried from [`CheckConfig`] for [`Self::is_ok`].
     #[serde(skip)]
     lenient: bool,
+    /// Deny-unchecked flag carried from [`CheckConfig`] for [`Self::is_ok`].
+    #[serde(skip)]
+    deny_unchecked: bool,
+}
+
+/// Raw results of a verification run, before policy is applied.
+#[derive(Debug, Clone, Default)]
+pub struct CheckOutcome {
+    pub findings: Vec<CheckFinding>,
+    pub proofs: Vec<Proof>,
+    pub sampled_ok_count: usize,
+    pub bounded_ok_count: usize,
+    pub elapsed_ms: u64,
 }
 
 impl CheckReport {
-    /// Construct a report from collected findings, proof counts, elapsed time, and config.
+    /// Construct a report from a run's outcome and the caller's policy.
+    ///
+    /// A run that decided nothing at all gains an `E001` finding: silence about
+    /// an empty input is indistinguishable from a clean bill.
     #[must_use]
-    pub fn from_parts(
-        findings: Vec<CheckFinding>,
-        proved_count: usize,
-        bounded_ok_count: usize,
-        elapsed_ms: u64,
-        config: &CheckConfig,
-    ) -> Self {
+    pub fn from_outcome(outcome: CheckOutcome, config: &CheckConfig) -> Self {
+        let CheckOutcome {
+            mut findings,
+            proofs,
+            sampled_ok_count,
+            bounded_ok_count,
+            elapsed_ms,
+        } = outcome;
+        let decided = !proofs.is_empty()
+            || sampled_ok_count > 0
+            || bounded_ok_count > 0
+            || findings.iter().any(|f| {
+                f.verdict != FindingVerdict::Unchecked || f.severity == DiagnosticSeverity::Error
+            });
+        if !decided {
+            findings.push(CheckFinding {
+                code: "E001".to_string(),
+                rule: "nothing-verified".to_string(),
+                category: config
+                    .rules
+                    .first()
+                    .copied()
+                    .unwrap_or(CheckCategory::Routing),
+                severity: DiagnosticSeverity::Error,
+                verdict: FindingVerdict::Unchecked,
+                subject: "report".to_string(),
+                message: "no obligation was decided: nothing was loaded, or nothing that was loaded could be checked".to_string(),
+                location: None,
+                fix_hint: Some(
+                    "Point the check at a directory or file that declares mocks, and check the `--only` filter."
+                        .to_string(),
+                ),
+                counterexample: None,
+            });
+        }
+        let proved_count = proofs.len();
+
         let mut violated_count = 0usize;
         let mut unchecked_count = 0usize;
         let mut summary_counts = SummaryCounts::default();
@@ -77,7 +131,9 @@ impl CheckReport {
 
         Self {
             findings,
+            proofs,
             proved_count,
+            sampled_ok_count,
             violated_count,
             bounded_ok_count,
             unchecked_count,
@@ -85,7 +141,53 @@ impl CheckReport {
             summary_counts,
             accepted_rules: config.accepted_rules.clone(),
             lenient: config.lenient,
+            deny_unchecked: config.deny_unchecked,
         }
+    }
+
+    /// Re-apply another policy, optionally keeping only its categories.
+    #[must_use]
+    pub fn reconfigured(self, config: &CheckConfig, filter_categories: bool) -> Self {
+        let keep = |category: CheckCategory| !filter_categories || config.includes(category);
+        Self::from_outcome(
+            CheckOutcome {
+                findings: self
+                    .findings
+                    .into_iter()
+                    .filter(|f| keep(f.category) && f.rule != "nothing-verified")
+                    .collect(),
+                proofs: self
+                    .proofs
+                    .into_iter()
+                    .filter(|p| keep(p.category()))
+                    .collect(),
+                sampled_ok_count: self.sampled_ok_count,
+                bounded_ok_count: self.bounded_ok_count,
+                elapsed_ms: self.elapsed_ms,
+            },
+            config,
+        )
+    }
+
+    /// Combine with the outcome of a check that ran on its own.
+    #[must_use]
+    pub fn merged(mut self, extra: CheckOutcome, config: &CheckConfig) -> Self {
+        self.findings.extend(extra.findings);
+        self.proofs.extend(extra.proofs);
+        self.sampled_ok_count += extra.sampled_ok_count;
+        self.bounded_ok_count += extra.bounded_ok_count;
+        self.elapsed_ms += extra.elapsed_ms;
+        self.reconfigured(config, false)
+    }
+
+    /// Add findings produced outside the run itself, such as inputs that never loaded.
+    #[must_use]
+    pub fn with_findings(mut self, extra: Vec<CheckFinding>, config: &CheckConfig) -> Self {
+        if extra.is_empty() {
+            return self;
+        }
+        self.findings.extend(extra);
+        self.reconfigured(config, false)
     }
 
     /// Returns `true` if a finding was explicitly accepted by config.
@@ -99,8 +201,15 @@ impl CheckReport {
     /// and [`Self::to_junit_xml`]).
     #[must_use]
     fn is_blocking_failure(&self, finding: &CheckFinding) -> bool {
-        if finding.verdict != FindingVerdict::Violated || self.is_accepted(finding) {
+        if self.is_accepted(finding) {
             return false;
+        }
+        match finding.verdict {
+            FindingVerdict::Violated => {}
+            FindingVerdict::Unchecked => {
+                return self.deny_unchecked || finding.severity == DiagnosticSeverity::Error;
+            }
+            FindingVerdict::Proved | FindingVerdict::BoundedOk => return false,
         }
         match finding.severity {
             DiagnosticSeverity::Error => true,
@@ -111,6 +220,9 @@ impl CheckReport {
 
     /// Returns `true` if no unaccepted blocking violations were found.
     ///
+    /// - An `Unchecked` finding of severity `Error` (input that failed to load, a
+    ///   run that decided nothing) always fails; with `deny_unchecked` every
+    ///   unaccepted `Unchecked` finding does.
     /// - In strict mode (`lenient == false`): fails on any unaccepted `Violated` finding
     ///   with severity `Error` or `Warning`.
     /// - In lenient mode (`lenient == true`): fails only on unaccepted `Violated` findings
@@ -132,14 +244,22 @@ impl CheckReport {
     pub fn render_text(&self) -> String {
         let mut out = String::new();
         let status = if self.is_ok() { "PASS" } else { "FAIL" };
+        let counts: Vec<String> = [
+            (self.proved_count, "proved"),
+            (self.violated_count, "violated"),
+            (self.sampled_ok_count, "sampled_ok"),
+            (self.bounded_ok_count, "bounded_ok"),
+            (self.unchecked_count, "unchecked"),
+        ]
+        .into_iter()
+        .filter(|(n, _)| *n > 0)
+        .map(|(n, verdict)| format!("{n} {verdict}"))
+        .collect();
         let _ = writeln!(
             out,
-            "ferrimock-verify [{status}] proved={} violated={} bounded_ok={} unchecked={} ({}ms)",
-            self.proved_count,
-            self.violated_count,
-            self.bounded_ok_count,
-            self.unchecked_count,
-            self.elapsed_ms,
+            "{status}  {}  ({}ms)",
+            counts.join(", "),
+            self.elapsed_ms
         );
 
         for finding in &self.findings {
@@ -293,9 +413,12 @@ impl CheckReport {
         let skipped = self
             .findings
             .iter()
-            .filter(|f| f.verdict == FindingVerdict::Unchecked || self.is_accepted(f))
+            .filter(|f| {
+                !self.is_blocking_failure(f)
+                    && (f.verdict == FindingVerdict::Unchecked || self.is_accepted(f))
+            })
             .count();
-        let tests = self.findings.len().max(1);
+        let tests = self.findings.len() + self.proofs.len();
         let secs = self.elapsed_ms / 1000;
         let millis = self.elapsed_ms % 1000;
         let time_secs = format!("{secs}.{millis:03}");
@@ -311,11 +434,16 @@ impl CheckReport {
             "  <testsuite name=\"ferrimock-verify\" tests=\"{tests}\" failures=\"{failures}\" skipped=\"{skipped}\" time=\"{time_secs}\">"
         );
 
-        if self.findings.is_empty() {
-            xml.push_str(
-                "    <testcase classname=\"ferrimock.verify\" name=\"all-checks-proved\"/>\n",
+        for proof in &self.proofs {
+            let _ = writeln!(
+                xml,
+                "    <testcase classname=\"ferrimock.verify.{}\" name=\"{}\"/>",
+                proof.category(),
+                xml_escape(&format!("proved: {} ({})", proof.claim(), proof.subject())),
             );
-        } else {
+        }
+
+        {
             for finding in &self.findings {
                 let classname = xml_escape(&format!("ferrimock.verify.{}", finding.category));
                 let name = xml_escape(&format!(

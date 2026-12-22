@@ -15,10 +15,9 @@ categories = ["development-tools::testing", "web-programming"]
 exclude = ["tests/"]
 
 [dependencies]
-ferrimock = { version = "0.12.0", path = "../ferrimock", default-features = false, features = ["engine", "spec", "mcp", "graphql", "har"] }
-async-graphql-parser = { workspace = true }
+ferrimock = { version = "0.12.0", path = "../ferrimock", default-features = false, features = ["har", "spec"] }
 bytes = { workspace = true }
-futures = { workspace = true }
+futures-util = { workspace = true }
 globset = { workspace = true }
 har = { workspace = true }
 http = { workspace = true }
@@ -30,9 +29,7 @@ reqwest = { workspace = true }
 rustc-hash = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-serde_yaml_ng = { workspace = true }
 smallvec = { workspace = true }
-tera = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "process", "io-util", "time", "sync"] }
 tracing = { workspace = true }
@@ -42,6 +39,7 @@ uuid = { workspace = true }
 
 [dev-dependencies]
 axum = { workspace = true }
+proptest = { workspace = true }
 tempfile = { workspace = true }
 
 [lints]

@@ -1,0 +1,17 @@
+# Learn how a Gitea issue behaves:
+#   ferrimock check learn http://127.0.0.1:3000 gitea-issue.yaml \
+#     --auth "token $GITEA_TOKEN" --workers 1
+# One worker, because a user has a single stopwatch: starting it on one issue
+# stops it on another.
+name: gitea-issue
+
+conformance:
+  issue:
+    create: { POST: /api/v1/repos/tester/demo/issues, json: { title: probe }, id: $.number }
+    observe: { GET: "/api/v1/repos/tester/demo/issues/{id}", state: $.state }
+    events:
+      close: { PATCH: "/api/v1/repos/tester/demo/issues/{id}", json: { state: closed } }
+      reopen: { PATCH: "/api/v1/repos/tester/demo/issues/{id}", json: { state: open } }
+      start_timer: { POST: "/api/v1/repos/tester/demo/issues/{id}/stopwatch/start" }
+      stop_timer: { POST: "/api/v1/repos/tester/demo/issues/{id}/stopwatch/stop" }
+    delete: { DELETE: "/api/v1/repos/tester/demo/issues/{id}" }

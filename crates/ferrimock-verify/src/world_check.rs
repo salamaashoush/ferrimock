@@ -8,11 +8,17 @@ use std::sync::Arc;
 
 use ferrimock::config::serve::Behaviour;
 use ferrimock::core::World;
-use ferrimock::core::world::model::{EntityGraph, EntityType, FieldDef, ScalarKind, ValueSpec};
+use ferrimock::core::world::model::{
+    Cardinality, EntityGraph, EntityType, FieldDef, Lifecycle, Scalar, ScalarKind, ValueSpec,
+};
 use ferrimock::core::world::overrides::{FieldRule, FieldRules, RuleKey};
-use ferrimock::spec::infer::openapi::document::{OperationTable, StatusPattern};
+use ferrimock::spec::infer::openapi::document::{Operation, OperationTable, StatusPattern};
 use serde_json::Value as JsonValue;
 
+use crate::evidence::Proof;
+use crate::schema_witness::{
+    Bound, Decimal, SchemaExpr, SubtypeVerdict, TypeMask, decide_subtype, generate_witness,
+};
 use crate::sfa::{DEFAULT_MAX_DFA_STATES, Sfa};
 use crate::verdict::{CheckCategory, CheckFinding, DiagnosticSeverity, FindingVerdict};
 
@@ -20,7 +26,22 @@ use crate::verdict::{CheckCategory, CheckFinding, DiagnosticSeverity, FindingVer
 #[derive(Debug, Default)]
 pub struct WorldProofOutput {
     pub findings: Vec<CheckFinding>,
-    pub proved_count: usize,
+    pub proofs: Vec<Proof>,
+}
+
+fn undecided(subject: impl Into<String>, message: impl Into<String>) -> CheckFinding {
+    CheckFinding {
+        code: "U012".to_string(),
+        rule: "unchecked-world".to_string(),
+        category: CheckCategory::World,
+        severity: DiagnosticSeverity::Info,
+        verdict: FindingVerdict::Unchecked,
+        subject: subject.into(),
+        message: message.into(),
+        location: None,
+        fix_hint: None,
+        counterexample: None,
+    }
 }
 
 /// Run all World / EntityGraph / Serve algebraic consistency checks.
@@ -78,10 +99,24 @@ fn check_merged_schema_conflicts(
                 let Some(entity_b) = graph_b.get(entity_a.name.as_str()) else {
                     continue;
                 };
+                let mut agreeing: Vec<(&FieldDef, &FieldDef)> = Vec::new();
                 for field_a in &entity_a.fields {
                     let Some(field_b) = entity_b.field(field_a.name.as_str()) else {
                         continue;
                     };
+                    if !is_comparable(&field_a.value, &field_b.value) {
+                        output.findings.push(undecided(
+                            format!("{}.{}", entity_a.name, field_a.name),
+                            format!(
+                                "whether `{}` and `{}` agree on `{}.{}` is undecided: a templated field has no declared shape",
+                                path_a.display(),
+                                path_b.display(),
+                                entity_a.name,
+                                field_a.name
+                            ),
+                        ));
+                        continue;
+                    }
 
                     if let Some(reason) = describe_field_conflict(field_a, field_b) {
                         output.findings.push(CheckFinding {
@@ -106,9 +141,21 @@ fn check_merged_schema_conflicts(
                             counterexample: None,
                         });
                     } else {
-                        output.proved_count += 1;
+                        agreeing.push((field_a, field_b));
                     }
                 }
+                output.proofs.extend(Proof::by_exhaustion(
+                    CheckCategory::World,
+                    entity_a.name.to_string(),
+                    format!(
+                        "`{}` and `{}` agree on the type and nullability of the {} listed field(s) they share",
+                        path_a.display(),
+                        path_b.display(),
+                        agreeing.len()
+                    ),
+                    agreeing,
+                    |(a, b)| describe_field_conflict(a, b).is_none(),
+                ));
             }
         }
     }
@@ -128,6 +175,19 @@ fn describe_field_conflict(a: &FieldDef, b: &FieldDef) -> Option<String> {
         ));
     }
     describe_value_spec_conflict(&a.value, &b.value)
+}
+
+fn is_comparable(a: &ValueSpec, b: &ValueSpec) -> bool {
+    match (a, b) {
+        (ValueSpec::Template(_), _) | (_, ValueSpec::Template(_)) => false,
+        (ValueSpec::List(a), ValueSpec::List(b)) => is_comparable(a, b),
+        (ValueSpec::Embedded(a), ValueSpec::Embedded(b)) => a.iter().all(|field| {
+            b.iter()
+                .find(|other| other.name == field.name)
+                .is_none_or(|other| is_comparable(&field.value, &other.value))
+        }),
+        _ => true,
+    }
 }
 
 fn describe_value_spec_conflict(a: &ValueSpec, b: &ValueSpec) -> Option<String> {
@@ -159,12 +219,28 @@ fn describe_value_spec_conflict(a: &ValueSpec, b: &ValueSpec) -> Option<String> 
             }
             None
         }
+        (ValueSpec::Embedded(fields_a), ValueSpec::Embedded(fields_b)) => {
+            fields_a.iter().find_map(|field_a| {
+                let field_b = fields_b.iter().find(|f| f.name == field_a.name)?;
+                describe_field_conflict(field_a, field_b)
+                    .map(|reason| format!("in `{}`: {reason}", field_a.name))
+            })
+        }
+        (ValueSpec::Lifecycle(a), ValueSpec::Lifecycle(b)) => {
+            let names = |machine: &Lifecycle| -> BTreeSet<String> {
+                machine
+                    .states()
+                    .iter()
+                    .map(|s| s.name.to_string())
+                    .collect()
+            };
+            let (states_a, states_b) = (names(a), names(b));
+            (states_a != states_b)
+                .then(|| format!("lifecycle states differ ({states_a:?} vs {states_b:?})"))
+        }
         // A relation supersedes a scalar foreign-key carrier cleanly in EntityType::absorb
         (ValueSpec::Relation(_), ValueSpec::Scalar(_))
-        | (ValueSpec::Scalar(_), ValueSpec::Relation(_))
-        | (ValueSpec::Embedded(_), ValueSpec::Embedded(_))
-        | (ValueSpec::Lifecycle(_), ValueSpec::Lifecycle(_))
-        | (ValueSpec::Template(_), ValueSpec::Template(_)) => None,
+        | (ValueSpec::Scalar(_), ValueSpec::Relation(_)) => None,
         _ => Some(format!(
             "incompatible field shapes (`{}` vs `{}`)",
             value_spec_kind_label(a),
@@ -206,6 +282,7 @@ fn check_lifecycle_state_empty(graph: &EntityGraph, output: &mut WorldProofOutpu
             let ValueSpec::Lifecycle(ref machine) = field.value else {
                 continue;
             };
+            let mut clearable: Vec<&FieldDef> = Vec::new();
             for state in machine.states() {
                 for empty_field in &state.empty {
                     match entity.field(empty_field.as_str()) {
@@ -233,7 +310,7 @@ fn check_lifecycle_state_empty(graph: &EntityGraph, output: &mut WorldProofOutpu
                                     counterexample: None,
                                 });
                             } else {
-                                output.proved_count += 1;
+                                clearable.push(target);
                             }
                         }
                         None => {
@@ -262,6 +339,13 @@ fn check_lifecycle_state_empty(graph: &EntityGraph, output: &mut WorldProofOutpu
                     }
                 }
             }
+            output.proofs.extend(Proof::by_exhaustion(
+                CheckCategory::World,
+                format!("{}.{}", entity.name, field.name),
+                "every field a state of this lifecycle clears may be absent or null",
+                clearable,
+                |target| !target.required || target.nullable,
+            ));
         }
     }
 }
@@ -371,12 +455,12 @@ fn check_field_constraints(
                     if !rule_key_matches_field(rule_key, entity.name.as_str(), field) {
                         continue;
                     }
-                    check_override_vs_schema_field(
-                        &format!("{}.{}", entity.name, field.name),
-                        rule,
-                        &field.value,
-                        output,
-                    );
+                    let subject = format!("{}.{}", entity.name, field.name);
+                    let reported = output.findings.len();
+                    check_override_vs_schema_field(&subject, rule, &field.value, output);
+                    if output.findings.len() == reported {
+                        check_override_is_included(&subject, rule, &field.value, output);
+                    }
                 }
             }
         }
@@ -475,7 +559,11 @@ fn check_value_spec_constraints(
                 });
             }
             if ok {
-                output.proved_count += 1;
+                check_scalar_is_satisfiable(
+                    &format!("{}.{field_name}", entity.name),
+                    scalar,
+                    output,
+                );
             }
         }
         ValueSpec::Enum(vals) if vals.is_empty() => {
@@ -497,6 +585,187 @@ fn check_value_spec_constraints(
         }
         ValueSpec::List(inner) => check_value_spec_constraints(entity, field_name, inner, output),
         _ => {}
+    }
+}
+
+/// The values a scalar field accepts, or `None` for a scalar whose JSON type
+/// the schema does not say.
+fn scalar_expr(scalar: &Scalar) -> Option<SchemaExpr> {
+    let c = &scalar.constraints;
+    let kind = match scalar.kind {
+        ScalarKind::String | ScalarKind::Id => TypeMask::STRING,
+        ScalarKind::Int => TypeMask::INTEGER,
+        ScalarKind::Float => TypeMask::NUMBER,
+        ScalarKind::Boolean => TypeMask::BOOL,
+        ScalarKind::Custom(_) => return None,
+    };
+    let mut parts = vec![SchemaExpr::Types(kind)];
+    if c.min.is_some() || c.max.is_some() {
+        parts.push(range_expr(c.min, c.max)?);
+    }
+    if c.min_length.is_some() || c.max_length.is_some() || c.pattern.is_some() {
+        parts.push(SchemaExpr::String {
+            min_len: c.min_length,
+            max_len: c.max_length,
+            pattern: c.pattern.as_ref().map(ToString::to_string),
+        });
+    }
+    if let Some(format) = &c.format {
+        parts.push(SchemaExpr::Format(format.to_string()));
+    }
+    Some(SchemaExpr::AllOf(parts))
+}
+
+fn range_expr(min: Option<f64>, max: Option<f64>) -> Option<SchemaExpr> {
+    let bound = |value: Option<f64>| match value {
+        Some(value) => Decimal::from_f64(value).map(|value| {
+            Some(Bound {
+                value,
+                exclusive: false,
+            })
+        }),
+        None => Some(None),
+    };
+    Some(SchemaExpr::Number {
+        min: bound(min)?,
+        max: bound(max)?,
+        multiple_of: None,
+    })
+}
+
+fn strings_expr(values: &[lean_string::LeanString]) -> SchemaExpr {
+    SchemaExpr::Enum(values.iter().map(|v| v.as_str().into()).collect())
+}
+
+/// The values a `world.fields` rule can put into a field, when it says so.
+fn rule_expr(rule: &FieldRule) -> Option<SchemaExpr> {
+    match rule {
+        FieldRule::OneOf(values) => Some(strings_expr(values)),
+        FieldRule::Constant(value) => Some(SchemaExpr::Const(value.clone())),
+        FieldRule::Number { float, min, max } => Some(SchemaExpr::AllOf(vec![
+            SchemaExpr::Types(if *float {
+                TypeMask::NUMBER
+            } else {
+                TypeMask::INTEGER
+            }),
+            range_expr(*min, *max)?,
+        ])),
+        FieldRule::Pattern(pattern) => Some(SchemaExpr::AllOf(vec![
+            SchemaExpr::Types(TypeMask::STRING),
+            SchemaExpr::String {
+                min_len: None,
+                max_len: None,
+                pattern: Some(pattern.to_string()),
+            },
+        ])),
+        FieldRule::Semantic(_)
+        | FieldRule::Shape(_)
+        | FieldRule::Lifecycle(_)
+        | FieldRule::Template(_) => None,
+    }
+}
+
+fn is_constrained(scalar: &Scalar) -> bool {
+    let c = &scalar.constraints;
+    !matches!(scalar.kind, ScalarKind::String | ScalarKind::Id)
+        || c.pattern.is_some()
+        || c.min_length.is_some()
+        || c.max_length.is_some()
+}
+
+/// Every value the rule can produce has to be one the schema accepts.
+fn check_override_is_included(
+    subject: &str,
+    rule: &FieldRule,
+    schema_spec: &ValueSpec,
+    output: &mut WorldProofOutput,
+) {
+    let inner = match schema_spec {
+        ValueSpec::List(inner) => inner.as_ref(),
+        other => other,
+    };
+    let (accepted, constrained) = match inner {
+        ValueSpec::Enum(values) => (Some(strings_expr(values)), true),
+        ValueSpec::Scalar(scalar) => (scalar_expr(scalar), is_constrained(scalar)),
+        ValueSpec::Embedded(_)
+        | ValueSpec::Relation(_)
+        | ValueSpec::Lifecycle(_)
+        | ValueSpec::List(_)
+        | ValueSpec::Template(_) => (None, true),
+    };
+    let (Some(produced), Some(accepted)) = (rule_expr(rule), accepted) else {
+        if constrained {
+            output.findings.push(undecided(
+                subject,
+                format!(
+                    "whether the `world.fields` rule for `{subject}` stays within its schema is undecided: the rule or the field does not state its set of values"
+                ),
+            ));
+        }
+        return;
+    };
+    match decide_subtype(&produced, &accepted, DEFAULT_MAX_DFA_STATES) {
+        SubtypeVerdict::Proved { rules } => output.proofs.extend(Proof::by_derivation(
+            CheckCategory::World,
+            subject,
+            "every value the `world.fields` rule can produce satisfies the schema",
+            rules,
+        )),
+        SubtypeVerdict::Violated { witness } => output.findings.push(CheckFinding {
+            code: "V022".to_string(),
+            rule: "world-field-constraint-conflict".to_string(),
+            severity: DiagnosticSeverity::Error,
+            verdict: FindingVerdict::Violated,
+            fix_hint: Some(format!(
+                "Narrow the `world.fields` rule for `{subject}` to values its schema accepts."
+            )),
+            ..undecided(
+                subject,
+                format!(
+                    "`world.fields` rule for `{subject}` can produce `{witness}`, which its schema rejects"
+                ),
+            )
+        }),
+        SubtypeVerdict::Unchecked(reason) => output.findings.push(undecided(
+            subject,
+            format!(
+                "whether the `world.fields` rule for `{subject}` stays within its schema is undecided: {reason}"
+            ),
+        )),
+    }
+}
+
+fn check_scalar_is_satisfiable(subject: &str, scalar: &Scalar, output: &mut WorldProofOutput) {
+    let Some(expr) = scalar_expr(scalar) else {
+        return;
+    };
+    match generate_witness(&expr, DEFAULT_MAX_DFA_STATES) {
+        Ok(Some(witness)) => output.proofs.extend(Proof::by_exhaustion(
+            CheckCategory::World,
+            subject,
+            format!("the declared constraints admit a value, such as `{witness}`"),
+            [witness],
+            |witness| crate::schema_witness::matches_schema_expr(&expr, witness),
+        )),
+        Ok(None) => output.findings.push(CheckFinding {
+            code: "V022".to_string(),
+            rule: "world-field-constraint-conflict".to_string(),
+            severity: DiagnosticSeverity::Error,
+            verdict: FindingVerdict::Violated,
+            fix_hint: Some(
+                "Relax the constraints so at least one value satisfies them.".to_string(),
+            ),
+            ..undecided(
+                subject,
+                format!("the declared constraints of field `{subject}` admit no value"),
+            )
+        }),
+        Err(reason) => output.findings.push(undecided(
+            subject,
+            format!(
+                "whether the constraints of field `{subject}` admit a value is undecided: {reason}"
+            ),
+        )),
     }
 }
 
@@ -944,30 +1213,67 @@ fn check_serve_behaviour_contradictions(
         return;
     }
 
+    // Which mount serves which document is not known here, so with several
+    // documents a conflict may be with one the behaviour never applies to.
+    let ambiguous = openapi_tables.len() > 1;
     for behaviour in behaviours {
         if !behaviour.validate.validates_response() {
             continue;
         }
 
         for table in openapi_tables {
-            // 1. `soft_delete: true` produces HTTP 410 Gone on deleted items (item GET & DELETE);
-            //    if OpenAPI doesn't declare 410 (or 4XX / default), `validate: strict` turns it into 500!
-            if behaviour.soft_delete {
-                let mut offending_ops = Vec::new();
-                for op in &table.operations {
-                    let is_soft_delete_op = op.addresses_item()
-                        && matches!(op.method, http::Method::GET | http::Method::DELETE);
-                    if is_soft_delete_op
-                        && !op.responses.is_empty()
-                        && op.response_for_status(410).is_none()
-                    {
-                        offending_ops.push(format!("{} {}", op.method, op.path));
-                    }
+            let first = output.findings.len();
+            check_behaviour_against_table(behaviour, table, output);
+            if ambiguous {
+                for finding in output.findings.iter_mut().skip(first) {
+                    *finding = undecided(
+                        finding.subject.clone(),
+                        format!(
+                            "{}. Several OpenAPI documents are loaded and it is not known which one this mount serves",
+                            finding.message
+                        ),
+                    );
                 }
-                if offending_ops.is_empty() {
-                    output.proved_count += 1;
-                } else {
-                    output.findings.push(CheckFinding {
+            }
+        }
+    }
+}
+
+fn check_behaviour_against_table(
+    behaviour: &Behaviour,
+    table: &OperationTable,
+    output: &mut WorldProofOutput,
+) {
+    let answered: Vec<&Operation> = table
+        .operations
+        .iter()
+        .filter(|op| !op.responses.is_empty())
+        .collect();
+    let prove = |claim: &str, holds: &dyn Fn(&Operation) -> bool| {
+        Proof::by_exhaustion(
+            CheckCategory::World,
+            table.title.to_string(),
+            claim,
+            answered.iter().copied(),
+            |op| holds(op),
+        )
+    };
+    // 1. `soft_delete: true` produces HTTP 410 Gone on deleted items (item GET, PUT, PATCH & DELETE);
+    //    if OpenAPI doesn't declare 410 (or 4XX / default), `validate: strict` turns it into 500!
+    if behaviour.soft_delete {
+        let mut offending_ops = Vec::new();
+        for op in &table.operations {
+            if lacks_gone(op) {
+                offending_ops.push(format!("{} {}", op.method, op.path));
+            }
+        }
+        if offending_ops.is_empty() {
+            output.proofs.extend(prove(
+                "every operation that can answer 410 for a soft-deleted record declares it",
+                &|op| !lacks_gone(op),
+            ));
+        } else {
+            output.findings.push(CheckFinding {
                         code: "V023".to_string(),
                         rule: "world-behaviour-conflict".to_string(),
                         category: CheckCategory::World,
@@ -987,40 +1293,26 @@ fn check_serve_behaviour_contradictions(
                         ),
                         counterexample: None,
                     });
-                }
+        }
+    }
+
+    // 2. `problem_json: true` serves error responses as `application/problem+json`;
+    //    if OpenAPI error responses declare non-empty `content` without `application/problem+json`,
+    //    `validate: strict` rejects them!
+    if behaviour.problem_json {
+        let mut offending_ops = Vec::new();
+        for op in &table.operations {
+            for status in rejects_problem_json(op) {
+                offending_ops.push(format!("{} {} ({status:?})", op.method, op.path));
             }
-
-            // 2. `problem_json: true` serves error responses as `application/problem+json`;
-            //    if OpenAPI error responses declare non-empty `content` without `application/problem+json`,
-            //    `validate: strict` rejects them!
-            if behaviour.problem_json {
-                let mut offending_ops = Vec::new();
-                for op in &table.operations {
-                    for resp in &op.responses {
-                        let is_error_status =
-                            matches!(
-                                resp.status,
-                                StatusPattern::Exact(c) if c >= 400
-                            ) || matches!(resp.status, StatusPattern::Range(4 | 5));
-
-                        if is_error_status
-                            && !resp.content.is_empty()
-                            && !resp.content.iter().any(|mt| {
-                                let lower = mt.media_type.as_str().to_ascii_lowercase();
-                                lower.starts_with("application/problem+json")
-                                    || lower == "*/*"
-                                    || lower == "application/*"
-                            })
-                        {
-                            offending_ops
-                                .push(format!("{} {} ({:?})", op.method, op.path, resp.status));
-                        }
-                    }
-                }
-                if offending_ops.is_empty() {
-                    output.proved_count += 1;
-                } else {
-                    output.findings.push(CheckFinding {
+        }
+        if offending_ops.is_empty() {
+            output.proofs.extend(prove(
+                "every error response that declares content allows `application/problem+json`",
+                &|op| rejects_problem_json(op).is_empty(),
+            ));
+        } else {
+            output.findings.push(CheckFinding {
                         code: "V023".to_string(),
                         rule: "world-behaviour-conflict".to_string(),
                         category: CheckCategory::World,
@@ -1040,32 +1332,28 @@ fn check_serve_behaviour_contradictions(
                         ),
                         counterexample: None,
                     });
-                }
-            }
+        }
+    }
 
-            // 3. `conditional: true` emits 304 Not Modified on GET and 412 Precondition Failed on PUT/PATCH/DELETE
-            if behaviour.conditional {
-                let mut offending_304 = Vec::new();
-                let mut offending_412 = Vec::new();
-                for op in &table.operations {
-                    if !op.addresses_item() || op.responses.is_empty() {
-                        continue;
-                    }
-                    if op.method == http::Method::GET && op.response_for_status(304).is_none() {
-                        offending_304.push(format!("{} {}", op.method, op.path));
-                    } else if matches!(
-                        op.method,
-                        http::Method::PUT | http::Method::PATCH | http::Method::DELETE
-                    ) && op.response_for_status(412).is_none()
-                    {
-                        offending_412.push(format!("{} {}", op.method, op.path));
-                    }
-                }
-                if offending_304.is_empty() && offending_412.is_empty() {
-                    output.proved_count += 1;
-                }
-                if !offending_304.is_empty() {
-                    output.findings.push(CheckFinding {
+    // 3. `conditional: true` emits 304 Not Modified on GET and 412 Precondition Failed on PUT/PATCH/DELETE
+    if behaviour.conditional {
+        let mut offending_304 = Vec::new();
+        let mut offending_412 = Vec::new();
+        for op in &table.operations {
+            match lacks_conditional_status(op) {
+                Some(304) => offending_304.push(format!("{} {}", op.method, op.path)),
+                Some(_) => offending_412.push(format!("{} {}", op.method, op.path)),
+                None => {}
+            }
+        }
+        if offending_304.is_empty() && offending_412.is_empty() {
+            output.proofs.extend(prove(
+                "every operation that can answer 304 or 412 declares it",
+                &|op| lacks_conditional_status(op).is_none(),
+            ));
+        }
+        if !offending_304.is_empty() {
+            output.findings.push(CheckFinding {
                         code: "V023".to_string(),
                         rule: "world-behaviour-conflict".to_string(),
                         category: CheckCategory::World,
@@ -1085,9 +1373,9 @@ fn check_serve_behaviour_contradictions(
                         ),
                         counterexample: None,
                     });
-                }
-                if !offending_412.is_empty() {
-                    output.findings.push(CheckFinding {
+        }
+        if !offending_412.is_empty() {
+            output.findings.push(CheckFinding {
                         code: "V023".to_string(),
                         rule: "world-behaviour-conflict".to_string(),
                         category: CheckCategory::World,
@@ -1107,10 +1395,55 @@ fn check_serve_behaviour_contradictions(
                         ),
                         counterexample: None,
                     });
-                }
-            }
         }
     }
+}
+
+/// Whether an operation can answer 410 without declaring it. Reads, updates and
+/// deletes of a removed record all do.
+fn lacks_gone(op: &Operation) -> bool {
+    op.addresses_item()
+        && matches!(
+            op.method,
+            http::Method::GET | http::Method::PUT | http::Method::PATCH | http::Method::DELETE
+        )
+        && !op.responses.is_empty()
+        && op.response_for_status(410).is_none()
+}
+
+/// The conditional-request status an operation can answer without declaring it.
+fn lacks_conditional_status(op: &Operation) -> Option<u16> {
+    if !op.addresses_item() || op.responses.is_empty() {
+        return None;
+    }
+    let status = match op.method {
+        http::Method::GET => 304,
+        http::Method::PUT | http::Method::PATCH | http::Method::DELETE => 412,
+        _ => return None,
+    };
+    op.response_for_status(status).is_none().then_some(status)
+}
+
+/// Declared error responses whose content excludes `application/problem+json`.
+fn rejects_problem_json(op: &Operation) -> Vec<StatusPattern> {
+    let accepts = |media: &str| {
+        let media = media.to_ascii_lowercase();
+        media.starts_with("application/problem+json") || media == "*/*" || media == "application/*"
+    };
+    // `default` stands for an error only where one is certain to be possible.
+    let can_fail = op.addresses_item() || op.request_body.is_some();
+    op.responses
+        .iter()
+        .filter(|resp| match resp.status {
+            StatusPattern::Exact(code) => code >= 400,
+            StatusPattern::Range(class) => matches!(class, 4 | 5),
+            StatusPattern::Default => can_fail,
+        })
+        .filter(|resp| {
+            !resp.content.is_empty() && !resp.content.iter().any(|entry| accepts(&entry.media_type))
+        })
+        .map(|resp| resp.status)
+        .collect()
 }
 
 // ----------------------------------------------------------------------------
@@ -1124,9 +1457,13 @@ fn check_relation_and_cascade_cycles(
 ) {
     // 5a. Non-nullable to-one cycles & non-nullable self-relations via `EntityGraph::seed_order()`
     let order = graph.seed_order();
+    let mandatory = mandatory_links(graph);
     let mut reported_unsat = false;
     for cut in &order.broken_cycles {
-        if cut.is_unsatisfiable() {
+        let is_mandatory = mandatory
+            .iter()
+            .any(|(from, field, _)| *from == cut.from.as_str() && *field == cut.field.as_str());
+        if cut.is_unsatisfiable() && is_mandatory {
             reported_unsat = true;
             let self_rel = cut.from == cut.to;
             let kind = if self_rel {
@@ -1154,8 +1491,22 @@ fn check_relation_and_cascade_cycles(
             });
         }
     }
-    if !reported_unsat && !graph.is_empty() {
-        output.proved_count += 1;
+    if !reported_unsat && !mandatory.is_empty() {
+        let rank = seeding_ranks(&mandatory);
+        let proof = Proof::by_exhaustion(
+            CheckCategory::World,
+            "world relations",
+            "no cycle consists of mandatory to-one relations, so a finite world can satisfy them",
+            &mandatory,
+            |(from, _, to)| rank.get(to) < rank.get(from),
+        );
+        match proof {
+            Some(proof) => output.proofs.push(proof),
+            None => output.findings.push(undecided(
+                "world relations",
+                "the mandatory to-one relations could not be ordered, so a cycle among them may be unsatisfiable",
+            )),
+        }
     }
 
     // 5b. Cascade-delete directed cycles (when `cascade_delete: true`)
@@ -1192,6 +1543,46 @@ fn check_relation_and_cascade_cycles(
             );
         }
     }
+}
+
+/// To-one links every instance has to carry: `(entity, field, target)`.
+fn mandatory_links(graph: &EntityGraph) -> Vec<(&str, &str, &str)> {
+    graph
+        .entities()
+        .flat_map(|entity| {
+            entity
+                .fields
+                .iter()
+                .filter(|field| field.required && !field.nullable)
+                .filter_map(move |field| {
+                    let relation = field.relation()?;
+                    (relation.cardinality == Cardinality::One
+                        && graph.contains(relation.target.as_str()))
+                    .then_some((
+                        entity.name.as_str(),
+                        field.name.as_str(),
+                        relation.target.as_str(),
+                    ))
+                })
+        })
+        .collect()
+}
+
+/// The length of the longest mandatory chain below each entity, which strictly
+/// decreases along every link unless there is a cycle.
+fn seeding_ranks<'a>(links: &[(&'a str, &'a str, &'a str)]) -> BTreeMap<&'a str, usize> {
+    let mut rank: BTreeMap<&str, usize> = links
+        .iter()
+        .flat_map(|(from, _, to)| [(*from, 0), (*to, 0)])
+        .collect();
+    for _ in 0..=rank.len() {
+        for (from, _, to) in links {
+            let below = rank.get(to).copied().unwrap_or(0);
+            let own = rank.entry(from).or_insert(0);
+            *own = (*own).max(below + 1);
+        }
+    }
+    rank
 }
 
 fn dfs_cascade_cycles(
@@ -1458,14 +1849,14 @@ paths:
         };
 
         let out = check_world_consistency(&world, &[Arc::new(table)], &[behaviour]);
-        // `soft_delete` must NOT complain about `POST /docs/{id}` or `PUT /docs/{id}`
-        assert!(
-            !out.findings
-                .iter()
-                .any(|f| f.code == "V023" && f.subject.contains("soft_delete")),
-            "soft_delete should only check item GET and DELETE, not POST/PUT: {:?}",
-            out.findings
-        );
+        // An update of a removed record answers 410; an action on one is not modelled.
+        let gone = out
+            .findings
+            .iter()
+            .find(|f| f.code == "V023" && f.subject.contains("soft_delete"))
+            .unwrap();
+        assert!(gone.message.contains("PUT /docs/{id}"), "{}", gone.message);
+        assert!(!gone.message.contains("POST"), "{}", gone.message);
         // `conditional` MUST complain about missing `412` on `PUT /docs/{id}`
         assert!(
             out.findings.iter().any(|f| f.code == "V023"

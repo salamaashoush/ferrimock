@@ -7,7 +7,9 @@
 //! Zero C++/FFI dependencies (100% pure Rust).
 
 pub mod ai_oracle;
+pub mod conformance;
 pub mod differential;
+pub mod evidence;
 pub mod lattice;
 pub mod linearizability;
 pub mod mcp_oracle;
@@ -37,7 +39,9 @@ pub use ai_oracle::{
     AiStreamCheckResult, AiStreamProtocol, ReassembledToolCall, check_ai_endpoint,
     check_ai_endpoint_with_timeout, check_sse_stream, extract_tool_schemas_from_request,
 };
+pub use conformance::{ConformanceOptions, LearnedMachine, check_conformance, learn_machine};
 pub use differential::{DiffMode, DifferentialConfig, check_against_live};
+pub use evidence::{Evidence, Proof};
 pub use linearizability::{
     BoundedStalenessSpec, CrudSpec, IdempotencySpec, LinearizabilityConfig, LinearizabilityOutcome,
     McpSessionSpec, OptimisticCasSpec, PaginationSpec, SequentialSpec, TimedOp,
@@ -45,11 +49,14 @@ pub use linearizability::{
     run_concurrent_protocol_checks_with_context,
 };
 pub use mcp_oracle::{McpCheckConfig, McpTarget, check_mcp_server, lint_mcp_manifest_security};
-pub use report::{CheckReport, SummaryCounts};
+pub use report::{CheckOutcome, CheckReport, SummaryCounts};
 pub use repro::{ReproFormat, export_repro};
 pub use schema_witness::{
     BreakingChange, SchemaExpr, breaking_changes_to_findings, check_subtype, diff_openapi_breaking,
     generate_witness,
+};
+pub use schema_witness::{
+    check_json_schema_subtype, check_openapi_baseline, check_openapi_baseline_str,
 };
 pub use sfa::{ByteSet, MintermPartition, OptionSfa, RegAst, Sfa};
 pub use shrink::{
@@ -171,8 +178,11 @@ impl<'a> Verifier<'a> {
     pub fn run(&self) -> CheckReport {
         let start = Instant::now();
         let mut findings: Vec<CheckFinding> = Vec::new();
-        let mut proved_count = 0usize;
+        let mut proofs: Vec<Proof> = Vec::new();
+        let mut sampled_ok_count = 0usize;
         let mut bounded_ok_count = 0usize;
+
+        findings.extend(load_issue_findings(self.registry));
 
         // Combine explicitly attached specs with any specs already loaded in `registry.world()`
         let mut openapi_tables = self.openapi_tables.clone();
@@ -202,7 +212,7 @@ impl<'a> Verifier<'a> {
         // Pillar 1B: Exact Routing Lattice Proofs
         if self.config.includes(CheckCategory::Routing) {
             let routing = lattice::verify_routing(self.registry, &self.config);
-            proved_count += routing.proved_count;
+            proofs.extend(routing.proofs);
             findings.extend(routing.findings);
         }
 
@@ -215,7 +225,8 @@ impl<'a> Verifier<'a> {
                 &graphql_schemas,
                 &self.config,
             );
-            proved_count += completeness.proved_count;
+            proofs.extend(completeness.proofs);
+            sampled_ok_count += completeness.sampled_ok_count;
             findings.extend(completeness.findings);
 
             let contracts = schema_witness::check_response_contracts(
@@ -225,7 +236,8 @@ impl<'a> Verifier<'a> {
                 &self.collection_configs,
                 &self.config,
             );
-            proved_count += contracts.proved_count;
+            proofs.extend(contracts.proofs);
+            sampled_ok_count += contracts.sampled_ok_count;
             findings.extend(contracts.findings);
         }
 
@@ -236,7 +248,7 @@ impl<'a> Verifier<'a> {
                 &openapi_tables,
                 &self.serve_behaviours,
             );
-            proved_count += world_out.proved_count;
+            proofs.extend(world_out.proofs);
             findings.extend(world_out.findings);
         }
 
@@ -249,7 +261,7 @@ impl<'a> Verifier<'a> {
                 &self.collection_configs,
                 &self.config,
             );
-            proved_count += tefsm_out.proved_count;
+            proofs.extend(tefsm_out.proofs);
             bounded_ok_count += tefsm_out.bounded_ok_count;
             findings.extend(tefsm_out.findings);
         }
@@ -259,7 +271,8 @@ impl<'a> Verifier<'a> {
             for manifest in &mcp_manifests {
                 let sec_findings = mcp_oracle::lint_mcp_manifest_security(manifest);
                 if sec_findings.is_empty() {
-                    proved_count += 1;
+                    // A pattern lint: silence means no known pattern, not safety.
+                    sampled_ok_count += 1;
                 } else {
                     findings.extend(sec_findings);
                 }
@@ -276,18 +289,23 @@ impl<'a> Verifier<'a> {
             ),
             (
                 CheckCategory::Trace,
-                "`--trace <HAR_FILE>` (HAR trace runtime verification)",
-                "Run `ferrimock check --trace <HAR_FILE>` or `check_har_trace(...)`.",
+                "`check trace <HAR>` (HAR trace runtime verification)",
+                "Run `ferrimock check trace <HAR>` or `check_har_trace(...)`.",
             ),
             (
                 CheckCategory::Differential,
-                "`--against <URL>` (live differential verification)",
-                "Run `ferrimock check --against <URL>` or `check_against_live(...)`.",
+                "`check live <URL>` (live differential verification)",
+                "Run `ferrimock check live <URL>` or `check_against_live(...)`.",
             ),
             (
                 CheckCategory::Linearizability,
-                "`--against <URL> --mode sandbox --concurrency <N>` (concurrent linearizability verification)",
-                "Run `ferrimock check --against <URL> --mode sandbox --concurrency <N>` or `check_linearizability(...)`.",
+                "`check live <URL> --sandbox --concurrency <N>` (concurrent linearizability verification)",
+                "Run `ferrimock check live <URL> --sandbox --concurrency <N>` or `check_linearizability(...)`.",
+            ),
+            (
+                CheckCategory::Conformance,
+                "`check conform <URL>` (a running implementation)",
+                "Run `ferrimock check conform <URL> <PATH>` or `check_conformance(...)`.",
             ),
         ] {
             if self.config.includes(category) {
@@ -309,12 +327,45 @@ impl<'a> Verifier<'a> {
         }
 
         let elapsed_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
-        CheckReport::from_parts(
-            findings,
-            proved_count,
-            bounded_ok_count,
-            elapsed_ms,
+        CheckReport::from_outcome(
+            CheckOutcome {
+                findings,
+                proofs,
+                sampled_ok_count,
+                bounded_ok_count,
+                elapsed_ms,
+            },
             &self.config,
         )
     }
+}
+
+/// One `E002` finding per input the registry was handed and could not load.
+///
+/// Everything else in a report is about what *did* load, so without these a
+/// file that failed to parse reads as a file with nothing wrong in it.
+#[must_use]
+pub fn load_issue_findings(registry: &MockRegistry) -> Vec<CheckFinding> {
+    registry
+        .load_issues()
+        .into_iter()
+        .map(|issue| CheckFinding {
+            code: "E002".to_string(),
+            rule: "input-not-loaded".to_string(),
+            category: CheckCategory::Routing,
+            severity: DiagnosticSeverity::Error,
+            verdict: FindingVerdict::Unchecked,
+            subject: issue.subject.clone(),
+            message: format!(
+                "`{}` was not loaded and nothing in it was checked: {}",
+                issue.subject, issue.message
+            ),
+            location: issue.file,
+            fix_hint: Some(
+                "Fix the input, or accept `input-not-loaded` if it is meant to be ignored."
+                    .to_string(),
+            ),
+            counterexample: None,
+        })
+        .collect()
 }

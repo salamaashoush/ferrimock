@@ -1,26 +1,30 @@
 //! Product-domain request lattice, JSON Path-Tree solver, and exact static routing proofs.
 //!
-//! Operates over [`MockRegistry`] mocks in exact `RoutingSnapshot` precedence
-//! order (`priority` desc, `insertion_seq` asc, `id` asc), partitioned by
-//! `MockScope`. Every synthesized counterexample witness is self-verified
-//! against `ferrimock`'s own [`MockMatcher::find_match_request`] before being
-//! emitted (Cedar-style witness verification — zero false counterexamples).
+//! Every mock is lowered to a [`RequestDomain`], a superset of the requests it
+//! matches (`approximate` says when it is a strict one). Three claims follow:
+//!
+//! - **reachable** is existential, so it is proved by running a request through
+//!   the real [`MockMatcher`], never by the model alone;
+//! - **dead** is universal, so it needs every fragment of the target's domain to
+//!   be covered by blockers whose domains are exact, with each emptiness
+//!   decision backed by a re-validated certificate;
+//! - anything else is reported as unchecked.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, OnceLock};
 
 use ferrimock::config::ai::AiProtocol;
-use ferrimock::engine::{MockMatcher, MockRegistry};
+use ferrimock::engine::{MockMatch, MockMatcher, MockRegistry};
 use ferrimock::types::{
     BodyMatcher, GraphQLOperationType, HeaderMatchPattern, HostMatcher, IntrospectionMatcher,
-    MockDefinition, MockRequest, QueryMatcher, UrlPattern, normalize_host,
+    MockDefinition, MockRequest, QueryMatcher, RequestMatcher, UrlPattern, normalize_host,
     normalize_host_preserving_port,
 };
 use http::{HeaderMap, Method};
 use lean_string::LeanString;
-use rustc_hash::FxHashMap;
 use serde_json::{Map as JsonMap, Value as JsonValue, json};
 
+use crate::evidence::Proof;
 use crate::sfa::{ByteSet, DEFAULT_MAX_DFA_STATES, OptionSfa, RegAst, Sfa};
 use crate::verdict::{
     CheckCategory, CheckConfig, CheckFinding, ConcreteRequest, Counterexample, DiagnosticSeverity,
@@ -117,7 +121,10 @@ impl JsonTree {
             && let Some(s) = expected.as_str()
             && let Some(re_str) = s.strip_prefix('~')
         {
-            Self::StringLang(Box::new(Sfa::from_regex(re_str, max_states)?))
+            // The matcher accepts the spelling itself as well as its matches.
+            Self::StringLang(Box::new(
+                Sfa::from_regex(re_str, max_states)?.union(&Sfa::literal(s), max_states)?,
+            ))
         } else {
             Self::Exact(expected.clone())
         };
@@ -1071,13 +1078,14 @@ impl AiDomain {
                 OptInter::Empty => return Ok(None),
                 OptInter::Some(s) => s,
             };
-        let tool_result = match intersect_opt_sfa(
-            self.tool_result.as_ref(),
-            other.tool_result.as_ref(),
-            max_states,
-        )? {
-            OptInter::Empty => return Ok(None),
-            OptInter::Some(s) => s,
+        // A request can carry several tool results and one match suffices, so
+        // disjoint patterns still share the requests that carry both.
+        let tool_result = match (&self.tool_result, &other.tool_result) {
+            (Some(a), Some(b)) => {
+                let both = a.intersect(b, max_states)?;
+                Some(if both.is_empty() { a.clone() } else { both })
+            }
+            (only, None) | (None, only) => only.clone(),
         };
         // Coupling axiom: `tool_result.is_some()` implies `has_tool_result == true`
         let effective_has_tr = if tool_result.is_some() {
@@ -1107,7 +1115,8 @@ pub struct GraphQLDomain {
     pub op_types: u8,
     pub op_name: Option<Sfa>,
     pub variables: JsonTree,
-    pub introspection: Option<IntrospectionMatcher>,
+    /// Kinds of introspection the operation has to contain, all of them.
+    pub introspection: Vec<IntrospectionMatcher>,
     pub avoid_variables: Vec<JsonTree>,
     pub avoid_introspection: Vec<IntrospectionMatcher>,
 }
@@ -1132,13 +1141,14 @@ impl GraphQLDomain {
         let Ok(variables) = self.variables.unify(&other.variables, max_states)? else {
             return Ok(None);
         };
-        let introspection = match (&self.introspection, &other.introspection) {
-            (None, x) | (x, None) => x.clone(),
-            (Some(IntrospectionMatcher::Any), Some(x))
-            | (Some(x), Some(IntrospectionMatcher::Any)) => Some(x.clone()),
-            (Some(a), Some(b)) if a == b => Some(a.clone()),
-            _ => return Ok(None),
-        };
+        // One operation can select `__schema` and `__type` together, so two
+        // different requirements add up instead of excluding each other.
+        let mut introspection = self.introspection.clone();
+        for wanted in &other.introspection {
+            if !introspection.contains(wanted) {
+                introspection.push(wanted.clone());
+            }
+        }
         let mut avoid_variables = self.avoid_variables.clone();
         avoid_variables.extend(other.avoid_variables.iter().cloned());
         for av in &avoid_variables {
@@ -1148,11 +1158,11 @@ impl GraphQLDomain {
         }
         let mut avoid_introspection = self.avoid_introspection.clone();
         avoid_introspection.extend(other.avoid_introspection.iter().cloned());
-        if let Some(ref req_intro) = introspection
-            && avoid_introspection
+        if introspection.iter().any(|wanted| {
+            avoid_introspection
                 .iter()
-                .any(|av| *av == IntrospectionMatcher::Any || av == req_intro)
-        {
+                .any(|avoided| *avoided == IntrospectionMatcher::Any || avoided == wanted)
+        }) {
             return Ok(None);
         }
         Ok(Some(Self {
@@ -1210,8 +1220,14 @@ pub struct RequestDomain {
     pub host: Option<Sfa>,
     /// Optional explicit scheme constraint from `HostMatcher::ExactOrigin`.
     pub schemes: Option<BTreeSet<String>>,
-    /// Exact path language (without `?query` for exact patterns that embed query).
+    /// Path language of the URL patterns as declared, embedded queries dropped.
+    /// Describes the mock for coverage reports; the algebra works on `lines`.
     pub path: Sfa,
+    /// Request lines (`path` or `path?query`) the URL patterns match.
+    pub lines: Sfa,
+    /// Why this domain is a strict superset of what the mock matches, if it is.
+    /// Such a domain can never justify calling another mock dead.
+    pub approximate: Option<String>,
     /// If `Some(q)`, all URL patterns require this single exact raw query string (e.g. `exact:/items?role=admin`).
     pub exact_embedded_query: Option<String>,
     /// Exact set of allowed raw query strings when all URL patterns share a path and embed queries
@@ -1319,12 +1335,6 @@ impl RequestDomain {
                     // Exact Cartesian product: single path × finite set of exact query strings
                     // (e.g. `["/a?x=1", "/a?x=2"]`). Never silently widen to `None`!
                     exact_embedded_queries = Some(embedded_queries);
-                } else {
-                    // Mixed distinct paths/patterns with embedded queries cannot be represented
-                    // as a single product `path × query` without unsound over-approximation.
-                    return Err(UncheckedReason::BudgetExhausted {
-                        detail: "mock combines multiple URL patterns with heterogeneous embedded query strings".to_string(),
-                    });
                 }
             }
             if union_path.is_empty() {
@@ -1332,6 +1342,13 @@ impl RequestDomain {
             }
             union_path
         };
+        let (lines, approximate) = lower_request_lines(req, max_states)?;
+        if lines.is_empty() {
+            return Ok(Err(
+                "URL pattern matches no request path: paths start with `/` and hold no `#` or whitespace"
+                    .to_string(),
+            ));
+        }
 
         // --- Headers (Axiom 6: header conjunction contradictions) ---
         let mut headers: BTreeMap<String, OptionSfa> = BTreeMap::new();
@@ -1640,7 +1657,7 @@ impl RequestDomain {
 
             // Axiom 2: path-to-protocol forcing (`ai/request.rs::infer_protocol` order!)
             if let Some(expected_proto) = am.protocol
-                && let Some(forced) = path_forced_ai_protocol(&path, max_states)?
+                && let Some(forced) = path_forced_ai_protocol(&lines, max_states)?
                 && forced != expected_proto
             {
                 return Ok(Err(format!(
@@ -1756,7 +1773,7 @@ impl RequestDomain {
                 op_types,
                 op_name,
                 variables,
-                introspection: gm.introspection_matcher.clone(),
+                introspection: gm.introspection_matcher.iter().cloned().collect(),
                 avoid_variables: Vec::new(),
                 avoid_introspection: Vec::new(),
             })
@@ -1769,6 +1786,8 @@ impl RequestDomain {
             host,
             schemes,
             path,
+            lines,
+            approximate,
             exact_embedded_query,
             exact_embedded_queries,
             headers,
@@ -1784,7 +1803,7 @@ impl RequestDomain {
 
     /// Exact intersection of two [`RequestDomain`]s ($A \cap B$).
     ///
-    /// Returns `Ok(None)` when mathematically proved disjoint.
+    /// Returns `Ok(None)` when the two are disjoint.
     pub fn intersect(
         &self,
         other: &Self,
@@ -1812,21 +1831,10 @@ impl RequestDomain {
         };
 
         let path = self.path.intersect(&other.path, max_states)?;
-        if path.is_empty() {
+        let lines = self.lines.intersect(&other.lines, max_states)?;
+        if lines.is_empty() {
             return Ok(None);
         }
-
-        let mut exact_embedded_queries =
-            match (&self.exact_embedded_queries, &other.exact_embedded_queries) {
-                (None, x) | (x, None) => x.clone(),
-                (Some(a), Some(b)) => {
-                    let inter: BTreeSet<String> = a.intersection(b).cloned().collect();
-                    if inter.is_empty() {
-                        return Ok(None);
-                    }
-                    Some(inter)
-                }
-            };
 
         // Headers
         let mut headers = self.headers.clone();
@@ -1855,25 +1863,6 @@ impl RequestDomain {
                 query.insert(k.clone(), v_other.clone());
             }
         }
-        // Check embedded query consistency against merged query constraints
-        if let Some(ref mut eqs) = exact_embedded_queries {
-            eqs.retain(|eq| {
-                let parsed = QueryMatcher::parse_query(Some(eq));
-                query.iter().all(|(k, opt)| match parsed.get(k) {
-                    Some(v) => opt.present_lang.accepts(v),
-                    None => opt.allows_absent,
-                })
-            });
-            if eqs.is_empty() {
-                return Ok(None);
-            }
-        }
-        let exact_embedded_query = exact_embedded_queries.as_ref().and_then(|eqs| {
-            (eqs.len() == 1)
-                .then(|| eqs.iter().next().cloned())
-                .flatten()
-        });
-
         // Raw body bytes
         let body_bytes = match intersect_opt_sfa(
             self.body_bytes.as_ref(),
@@ -1923,7 +1912,7 @@ impl RequestDomain {
 
         // Check AI path-to-protocol consistency on intersected path
         if let Some(ref ai_dom) = ai
-            && let Some(forced) = path_forced_ai_protocol(&path, max_states)?
+            && let Some(forced) = path_forced_ai_protocol(&lines, max_states)?
             && !ai_dom.protocols.contains(forced)
         {
             return Ok(None);
@@ -1949,13 +1938,18 @@ impl RequestDomain {
             }
         }
 
-        Ok(Some(Self {
+        let merged = Self {
             methods,
             host,
             schemes,
             path,
-            exact_embedded_query,
-            exact_embedded_queries,
+            lines,
+            approximate: self
+                .approximate
+                .clone()
+                .or_else(|| other.approximate.clone()),
+            exact_embedded_query: None,
+            exact_embedded_queries: None,
             headers,
             query,
             body_bytes,
@@ -1964,37 +1958,46 @@ impl RequestDomain {
             mcp,
             ai,
             graphql,
-        }))
+        };
+        Ok((!merged.lines_contradict_query()).then_some(merged))
+    }
+
+    /// `true` when `lines` is finite and none of its queries satisfies the
+    /// parameter constraints. `false` only means the contradiction was not found.
+    fn lines_contradict_query(&self) -> bool {
+        const MAX_LINES: usize = 32;
+        if self.query.is_empty() {
+            return false;
+        }
+        self.lines.finite_words(MAX_LINES).is_some_and(|lines| {
+            !lines.iter().any(|line| {
+                let query = line.split_once('?').map(|(_, query)| query);
+                let parsed = QueryMatcher::parse_query(query);
+                self.query
+                    .iter()
+                    .all(|(name, allowed)| match parsed.get(name) {
+                        Some(value) => allowed.present_lang.accepts(value),
+                        None => allowed.allows_absent,
+                    })
+            })
+        })
     }
 
     /// Exact domain subtraction: decompose `self \ other` into a list of
     /// residual [`RequestDomain`]s covering all requests in `self` that do NOT
     /// match `other`.
     ///
-    /// Returns an empty `Vec` if and only if `self ⊆ other`!
+    /// The fragments cover at least `self \ other`, so an empty `Vec` implies
+    /// `self ⊆ other`. The converse does not hold: where a request can lack
+    /// the thing `other` constrains, the uncovered part is kept whole.
     pub fn subtract(&self, other: &Self, max_states: usize) -> Result<Vec<Self>, UncheckedReason> {
         // Fast path: if completely disjoint, `self \ other == self`.
         if self.intersect(other, max_states)?.is_none() {
             return Ok(vec![self.clone()]);
         }
 
-        // If `other` matches a union of multiple distinct exact embedded queries
-        // (e.g. `["/a?x=1", "/a?x=2"]`), decompose `self \ (A ∪ B) = (self \ A) \ B`.
-        if let Some(ref other_qs) = other.exact_embedded_queries
-            && other_qs.len() > 1
-        {
-            let mut work = vec![self.clone()];
-            for oq in other_qs {
-                let mut single_other = other.clone();
-                single_other.exact_embedded_query = Some(oq.clone());
-                single_other.exact_embedded_queries = Some(BTreeSet::from([oq.clone()]));
-                let (next, _) = subtract_one_from_list(&work, &single_other, max_states)?;
-                work = next;
-                if work.is_empty() {
-                    break;
-                }
-            }
-            return Ok(work);
+        if other.approximate.is_some() {
+            return Ok(vec![self.clone()]);
         }
 
         let mut residuals: Vec<Self> = Vec::new();
@@ -2016,6 +2019,9 @@ impl RequestDomain {
 
         // 2. Host
         if let Some(ref other_host) = other.host {
+            if narrowed.host.is_none() {
+                residuals.push(narrowed.clone());
+            }
             let cur_host = narrowed.host.clone().unwrap_or_else(Sfa::all_utf8);
             let h_diff = cur_host.difference(other_host, max_states)?;
             if !h_diff.is_empty() {
@@ -2034,19 +2040,8 @@ impl RequestDomain {
         if let Some(ref other_schemes) = other.schemes {
             match &narrowed.schemes {
                 None => {
-                    // Any scheme outside `other_schemes` survives
-                    let mut all_std: BTreeSet<String> = ["http", "https", "ws", "wss"]
-                        .into_iter()
-                        .map(str::to_string)
-                        .collect();
-                    for s in other_schemes {
-                        all_std.remove(s);
-                    }
-                    if !all_std.is_empty() {
-                        let mut r = narrowed.clone();
-                        r.schemes = Some(all_std);
-                        residuals.push(r);
-                    }
+                    // Covers an unknown scheme as well as the other known ones.
+                    residuals.push(narrowed.clone());
                     narrowed.schemes = Some(other_schemes.clone());
                 }
                 Some(cur_schemes) => {
@@ -2067,87 +2062,17 @@ impl RequestDomain {
             }
         }
 
-        // 4. Path
-        let p_diff = narrowed.path.difference(&other.path, max_states)?;
-        if !p_diff.is_empty() {
+        // 4. Request line
+        let line_diff = narrowed.lines.difference(&other.lines, max_states)?;
+        if !line_diff.is_empty() {
             let mut r = narrowed.clone();
-            r.path = p_diff;
+            r.lines = line_diff;
             residuals.push(r);
         }
-        let p_inter = narrowed.path.intersect(&other.path, max_states)?;
-        if p_inter.is_empty() {
+        narrowed.lines = narrowed.lines.intersect(&other.lines, max_states)?;
+        if narrowed.lines.is_empty() {
+            residuals.retain(|r| !r.lines_contradict_query());
             return Ok(residuals);
-        }
-        narrowed.path = p_inter;
-
-        // 5. Embedded query string (sound per-key + extra-key subtraction)
-        if let Some(ref other_qs) = other.exact_embedded_queries {
-            match &narrowed.exact_embedded_queries {
-                Some(cur_qs) => {
-                    let q_diff: BTreeSet<String> = cur_qs.difference(other_qs).cloned().collect();
-                    if !q_diff.is_empty() {
-                        let mut r = narrowed.clone();
-                        r.exact_embedded_query = (q_diff.len() == 1)
-                            .then(|| q_diff.iter().next().cloned())
-                            .flatten();
-                        r.exact_embedded_queries = Some(q_diff);
-                        residuals.push(r);
-                    }
-                    let q_inter: BTreeSet<String> =
-                        cur_qs.intersection(other_qs).cloned().collect();
-                    if q_inter.is_empty() {
-                        return Ok(residuals);
-                    }
-                    narrowed.exact_embedded_query = (q_inter.len() == 1)
-                        .then(|| q_inter.iter().next().cloned())
-                        .flatten();
-                    narrowed.exact_embedded_queries = Some(q_inter);
-                }
-                None => {
-                    if let Some(oq) = other_qs.iter().next() {
-                        // Parse into deterministic `BTreeMap` and split on EVERY key in `oq`:
-                        // any request where ANY key in `oq` is absent OR has a value != `v` escapes `other`!
-                        let parsed: BTreeMap<String, String> =
-                            QueryMatcher::parse_query(Some(oq)).into_iter().collect();
-                        for (k, v) in &parsed {
-                            let cur_q = narrowed
-                                .query
-                                .get(k)
-                                .cloned()
-                                .unwrap_or_else(OptionSfa::any);
-                            let exact_v = OptionSfa::exact(v);
-                            let diff = cur_q.difference(&exact_v, max_states)?;
-                            if !diff.is_empty() {
-                                let mut r = narrowed.clone();
-                                r.query.insert(k.clone(), diff);
-                                residuals.push(r);
-                            }
-                            let inter = cur_q.intersect(&exact_v, max_states)?;
-                            if inter.is_empty() {
-                                return Ok(residuals);
-                            }
-                            narrowed.query.insert(k.clone(), inter);
-                        }
-                        // Even if all keys in `oq` match, `UrlPattern::Exact("/p?a=1")` rejects
-                        // requests carrying an additional query key whereas `UrlPattern::Exact("/p")`
-                        // with `query(a=1)` accepts them.
-                        let mut extra_key = "_extra".to_string();
-                        let mut suffix = 0usize;
-                        while parsed.contains_key(&extra_key)
-                            || narrowed.query.contains_key(&extra_key)
-                        {
-                            suffix += 1;
-                            extra_key = format!("_extra_{suffix}");
-                        }
-                        let mut r_extra = narrowed.clone();
-                        r_extra.query.insert(extra_key, OptionSfa::exact("1"));
-                        residuals.push(r_extra);
-
-                        narrowed.exact_embedded_query = Some(oq.clone());
-                        narrowed.exact_embedded_queries = Some(BTreeSet::from([oq.clone()]));
-                    }
-                }
-            }
         }
 
         // 6. Headers constrained by `other`
@@ -2192,6 +2117,9 @@ impl RequestDomain {
 
         // 8. Raw body bytes
         if let Some(ref other_bb) = other.body_bytes {
+            if narrowed.body_bytes.is_none() {
+                residuals.push(narrowed.clone());
+            }
             let cur_bb = narrowed.body_bytes.clone().unwrap_or_else(Sfa::all_utf8);
             let diff = cur_bb.difference(other_bb, max_states)?;
             if !diff.is_empty() {
@@ -2208,6 +2136,9 @@ impl RequestDomain {
 
         // 9. Structural JSON body
         if let Some(ref other_json) = other.body_json {
+            if narrowed.body_json.is_none() {
+                residuals.push(narrowed.clone());
+            }
             let cur_json = narrowed.body_json.clone().unwrap_or(JsonTree::Any);
             if !cur_json.is_subset_of(other_json, max_states)? {
                 let mut r = narrowed.clone();
@@ -2222,6 +2153,9 @@ impl RequestDomain {
 
         // 10. AI domain subtraction (supports exact collective shadowing!)
         if let Some(ref other_ai) = other.ai {
+            if narrowed.ai.is_none() {
+                residuals.push(narrowed.clone());
+            }
             let mut cur_ai = narrowed.ai.clone().unwrap_or(AiDomain {
                 protocols: AiProtocolSet::ALL,
                 model: None,
@@ -2236,7 +2170,7 @@ impl RequestDomain {
             let proto_diff = cur_ai.protocols.difference(other_ai.protocols);
             if !proto_diff.is_empty() {
                 // Only keep protocol diff if path doesn't exclude those protocols
-                let forced = path_forced_ai_protocol(&narrowed.path, max_states)?;
+                let forced = path_forced_ai_protocol(&narrowed.lines, max_states)?;
                 let valid_diff = match forced {
                     Some(fp) => proto_diff.intersect(AiProtocolSet::single(fp)),
                     None => proto_diff,
@@ -2288,6 +2222,11 @@ impl RequestDomain {
 
             // Model SFA split
             if let Some(ref om) = other_ai.model {
+                if cur_ai.model.is_none() {
+                    let mut r = narrowed.clone();
+                    r.ai = Some(cur_ai.clone());
+                    residuals.push(r);
+                }
                 let cm = cur_ai.model.clone().unwrap_or_else(Sfa::all_utf8);
                 let diff = cm.difference(om, max_states)?;
                 if !diff.is_empty() {
@@ -2306,6 +2245,11 @@ impl RequestDomain {
 
             // Prompt SFA split
             if let Some(ref op) = other_ai.prompt {
+                if cur_ai.prompt.is_none() {
+                    let mut r = narrowed.clone();
+                    r.ai = Some(cur_ai.clone());
+                    residuals.push(r);
+                }
                 let cp = cur_ai.prompt.clone().unwrap_or_else(Sfa::all_utf8);
                 let diff = cp.difference(op, max_states)?;
                 if !diff.is_empty() {
@@ -2324,6 +2268,11 @@ impl RequestDomain {
 
             // System SFA split
             if let Some(ref os) = other_ai.system {
+                if cur_ai.system.is_none() {
+                    let mut r = narrowed.clone();
+                    r.ai = Some(cur_ai.clone());
+                    residuals.push(r);
+                }
                 let cs = cur_ai.system.clone().unwrap_or_else(Sfa::all_utf8);
                 let diff = cs.difference(os, max_states)?;
                 if !diff.is_empty() {
@@ -2342,6 +2291,11 @@ impl RequestDomain {
 
             // Tool result SFA split
             if let Some(ref otr) = other_ai.tool_result {
+                if cur_ai.tool_result.is_none() {
+                    let mut r = narrowed.clone();
+                    r.ai = Some(cur_ai.clone());
+                    residuals.push(r);
+                }
                 let ctr = cur_ai.tool_result.clone().unwrap_or_else(Sfa::all_utf8);
                 let diff = ctr.difference(otr, max_states)?;
                 if !diff.is_empty() {
@@ -2365,6 +2319,10 @@ impl RequestDomain {
         if let Some(ref other_mcp) = other.mcp
             && !other_mcp.match_any
         {
+            if narrowed.mcp.as_ref().is_none_or(|m| m.match_any) {
+                residuals.push(narrowed.clone());
+                narrowed.mcp = None;
+            }
             let mut cur_mcp = narrowed.mcp.clone().unwrap_or(McpDomain {
                 match_any: false,
                 rpc_method: None,
@@ -2379,6 +2337,11 @@ impl RequestDomain {
 
             // RPC method split
             if let Some(ref om) = other_mcp.rpc_method {
+                if cur_mcp.rpc_method.is_none() {
+                    let mut r = narrowed.clone();
+                    r.mcp = Some(cur_mcp.clone());
+                    residuals.push(r);
+                }
                 let cm = cur_mcp.rpc_method.clone().unwrap_or_else(Sfa::all_utf8);
                 let diff = cm.difference(om, max_states)?;
                 if !diff.is_empty() {
@@ -2398,6 +2361,11 @@ impl RequestDomain {
 
             // Tool split
             if let Some(ref other_tool) = other_mcp.tool {
+                if cur_mcp.tool.is_none() {
+                    let mut r = narrowed.clone();
+                    r.mcp = Some(cur_mcp.clone());
+                    residuals.push(r);
+                }
                 let ct = cur_mcp.tool.clone().unwrap_or_else(Sfa::all_utf8);
                 let diff = ct.difference(other_tool, max_states)?;
                 if !diff.is_empty() {
@@ -2417,6 +2385,11 @@ impl RequestDomain {
 
             // Resource URI split (catches globset MCP URI shadowing!)
             if let Some(ref or) = other_mcp.resource {
+                if cur_mcp.resource.is_none() {
+                    let mut r = narrowed.clone();
+                    r.mcp = Some(cur_mcp.clone());
+                    residuals.push(r);
+                }
                 let cr = cur_mcp.resource.clone().unwrap_or_else(Sfa::all_utf8);
                 let diff = cr.difference(or, max_states)?;
                 if !diff.is_empty() {
@@ -2436,6 +2409,11 @@ impl RequestDomain {
 
             // Prompt split
             if let Some(ref op) = other_mcp.prompt {
+                if cur_mcp.prompt.is_none() {
+                    let mut r = narrowed.clone();
+                    r.mcp = Some(cur_mcp.clone());
+                    residuals.push(r);
+                }
                 let cp = cur_mcp.prompt.clone().unwrap_or_else(Sfa::all_utf8);
                 let diff = cp.difference(op, max_states)?;
                 if !diff.is_empty() {
@@ -2487,15 +2465,22 @@ impl RequestDomain {
         }
 
         // 12. GraphQL domain subtraction
+        if other.graphql.is_some() && narrowed.graphql.is_none() {
+            residuals.push(narrowed.clone());
+        }
         if let Some(ref other_gql) = other.graphql
             && !other_gql.match_any
         {
+            if narrowed.graphql.as_ref().is_some_and(|g| g.match_any) {
+                residuals.push(narrowed.clone());
+                narrowed.graphql = None;
+            }
             let mut cur_gql = narrowed.graphql.clone().unwrap_or(GraphQLDomain {
                 match_any: false,
                 op_types: 0b111,
                 op_name: None,
                 variables: JsonTree::Any,
-                introspection: None,
+                introspection: Vec::new(),
                 avoid_variables: Vec::new(),
                 avoid_introspection: Vec::new(),
             });
@@ -2513,6 +2498,11 @@ impl RequestDomain {
                 return Ok(residuals);
             }
             if let Some(ref on) = other_gql.op_name {
+                if cur_gql.op_name.is_none() {
+                    let mut r = narrowed.clone();
+                    r.graphql = Some(cur_gql.clone());
+                    residuals.push(r);
+                }
                 let cn = cur_gql.op_name.clone().unwrap_or_else(Sfa::all_utf8);
                 let diff = cn.difference(on, max_states)?;
                 if !diff.is_empty() {
@@ -2545,13 +2535,10 @@ impl RequestDomain {
                     Err(_) => return Ok(residuals),
                 }
             }
-            if let Some(ref other_intro) = other_gql.introspection {
-                let covered = match &cur_gql.introspection {
-                    Some(cur_i) => {
-                        cur_i == other_intro || *other_intro == IntrospectionMatcher::Any
-                    }
-                    None => false,
-                };
+            for other_intro in &other_gql.introspection {
+                let covered = cur_gql.introspection.contains(other_intro)
+                    || (*other_intro == IntrospectionMatcher::Any
+                        && !cur_gql.introspection.is_empty());
                 if !covered {
                     let mut r = narrowed.clone();
                     let mut r_gql = cur_gql.clone();
@@ -2559,26 +2546,114 @@ impl RequestDomain {
                     r.graphql = Some(r_gql);
                     residuals.push(r);
                 }
-                match (&cur_gql.introspection, other_intro) {
-                    (None | Some(IntrospectionMatcher::Any), x) => {
-                        cur_gql.introspection = Some(x.clone());
-                    }
-                    (Some(_), IntrospectionMatcher::Any) => {}
-                    (Some(a), b) if a == b => {}
-                    _ => return Ok(residuals),
+                if !covered {
+                    cur_gql.introspection.push(other_intro.clone());
                 }
             }
             narrowed.graphql = Some(cur_gql);
         }
 
-        // Everything left in `narrowed` is fully covered by `other`!
-        let _ = narrowed;
+        residuals.retain(|r| !r.lines_contradict_query());
         Ok(residuals)
     }
 
     /// Synthesize a minimal concrete HTTP request satisfying this [`RequestDomain`].
     #[must_use]
     pub fn synthesize_witness(&self) -> Option<ConcreteRequest> {
+        self.synthesize_witnesses(1).into_iter().next()
+    }
+
+    /// Up to `limit` candidate requests that differ in their request line.
+    ///
+    /// Candidates, not proofs: the constraints of a domain are solved one
+    /// dimension at a time, so each has to be confirmed by the matcher.
+    #[must_use]
+    pub fn synthesize_witnesses(&self, limit: usize) -> Vec<ConcreteRequest> {
+        self.candidate_lines(limit)
+            .into_iter()
+            .filter_map(|line| self.witness_for_line(line))
+            .collect()
+    }
+
+    fn candidate_lines(&self, limit: usize) -> Vec<String> {
+        let mut pairs = Vec::new();
+        for (name, allowed) in &self.query {
+            match allowed.witness() {
+                Some(Some(value)) => pairs.push(format!(
+                    "{}={}",
+                    urlencoding::encode(name),
+                    urlencoding::encode(&value)
+                )),
+                Some(None) => {}
+                None => return Vec::new(),
+            }
+        }
+        let query = pairs.join("&");
+        let with_query = |path: &str| {
+            if query.is_empty() {
+                path.to_string()
+            } else {
+                format!("{path}?{query}")
+            }
+        };
+
+        let mut lines: Vec<String> = Vec::new();
+        let mut add = |line: String| {
+            if lines.len() < limit && !lines.contains(&line) && self.lines.accepts(&line) {
+                lines.push(line);
+            }
+        };
+        let preferred: &[&str] = if let Some(ref ai) = self.ai {
+            match ai.protocols.first() {
+                Some(AiProtocol::OpenaiResponses) => &["/v1/responses"],
+                Some(AiProtocol::Anthropic) => &["/v1/messages"],
+                Some(AiProtocol::Gemini) => &["/v1beta/models/gemini-2.5-pro:generateContent"],
+                Some(AiProtocol::OpenaiChat) | None => &["/v1/chat/completions"],
+            }
+        } else if self.mcp.is_some() {
+            &["/mcp"]
+        } else if self.graphql.is_some() {
+            &["/graphql"]
+        } else {
+            &["/"]
+        };
+        for path in preferred {
+            add(with_query(path));
+        }
+
+        let mut avoid = ByteSet::EMPTY;
+        avoid.insert(b'?');
+        let shaped = [
+            RegAst::Epsilon,
+            RegAst::Concat(vec![RegAst::literal("&"), RegAst::any_utf8_star()]),
+        ];
+        for (index, tail) in shaped.iter().enumerate() {
+            let mut shape = vec![RegAst::literal("/"), RegAst::any_utf8_star()];
+            if !query.is_empty() {
+                shape.push(RegAst::literal("?"));
+                shape.push(RegAst::literal(&query));
+            } else if index > 0 {
+                break;
+            }
+            shape.push(tail.clone());
+            if let Ok(language) = Sfa::compile(&RegAst::Concat(shape), DEFAULT_MAX_DFA_STATES)
+                && let Ok(language) = language.intersect(&self.lines, DEFAULT_MAX_DFA_STATES)
+            {
+                if let Some(line) = language.shortest_witness_avoiding(avoid) {
+                    add(line);
+                }
+                for line in language.sample_words(limit) {
+                    add(line);
+                }
+            }
+        }
+        for line in self.lines.sample_words(limit) {
+            add(line);
+        }
+        lines
+    }
+
+    fn witness_for_line(&self, path_and_query: String) -> Option<ConcreteRequest> {
         let prefer_post = self.mcp.is_some()
             || self.ai.is_some()
             || self.graphql.is_some()
@@ -2598,68 +2673,6 @@ impl RequestDomain {
             None => None,
         };
 
-        // Path
-        let mut path_avoid = ByteSet::range(0x00, 0x20);
-        path_avoid.insert(b'?');
-        path_avoid.insert(b'#');
-        path_avoid.insert(0x7F);
-
-        let mut path = if let Some(ref ai) = self.ai {
-            // Try canonical provider path if accepted by `self.path`
-            let preferred_path = match ai.protocols.first() {
-                Some(AiProtocol::OpenaiResponses) => "/v1/responses",
-                Some(AiProtocol::Anthropic) => "/v1/messages",
-                Some(AiProtocol::Gemini) => "/v1beta/models/gemini-2.5-pro:generateContent",
-                Some(AiProtocol::OpenaiChat) | None => "/v1/chat/completions",
-            };
-            if self.path.accepts(preferred_path) {
-                preferred_path.to_string()
-            } else {
-                self.path.shortest_witness_avoiding(path_avoid)?
-            }
-        } else if self.path.accepts("/") && self.mcp.is_none() && self.graphql.is_none() {
-            "/".to_string()
-        } else if self.mcp.is_some() && self.path.accepts("/mcp") {
-            "/mcp".to_string()
-        } else if self.graphql.is_some() && self.path.accepts("/graphql") {
-            "/graphql".to_string()
-        } else {
-            self.path.shortest_witness_avoiding(path_avoid)?
-        };
-        if path.is_empty() {
-            path = "/".to_string();
-        }
-
-        // Query string
-        let query_str = if let Some(ref eq) = self.exact_embedded_query {
-            Some(eq.clone())
-        } else if let Some(ref eqs) = self.exact_embedded_queries {
-            eqs.iter().next().cloned()
-        } else {
-            let mut pairs = Vec::new();
-            for (k, opt) in &self.query {
-                match opt.witness()? {
-                    None => {}
-                    Some(v) => {
-                        pairs.push(format!(
-                            "{}={}",
-                            urlencoding::encode(k),
-                            urlencoding::encode(&v)
-                        ));
-                    }
-                }
-            }
-            if pairs.is_empty() {
-                None
-            } else {
-                Some(pairs.join("&"))
-            }
-        };
-
-        let path_and_query = match query_str {
-            Some(ref q) => format!("{path}?{q}"),
-            None => path,
-        };
         let url = if let Some(ref schemes) = self.schemes
             && let Some(scheme) = schemes.iter().next()
         {
@@ -2714,6 +2727,7 @@ impl RequestDomain {
         };
 
         if body.is_some()
+            && !self.headers.contains_key("content-type")
             && !headers
                 .iter()
                 .any(|(k, _)| k.eq_ignore_ascii_case("content-type"))
@@ -2901,17 +2915,6 @@ fn synthesize_ai_body(ai: &AiDomain) -> Option<String> {
 }
 
 fn synthesize_graphql_body(gql: &GraphQLDomain) -> Option<String> {
-    if let Some(ref intro) = gql.introspection {
-        let query = match intro {
-            IntrospectionMatcher::Any | IntrospectionMatcher::Schema => {
-                "query IntrospectionQuery { __schema { queryType { name } } }"
-            }
-            IntrospectionMatcher::Type => "query TypeQuery { __type(name: \"Query\") { name } }",
-            IntrospectionMatcher::TypeName => "query TypeNameQuery { __typename }",
-        };
-        return Some(json!({ "query": query }).to_string());
-    }
-
     let op_keyword = if (gql.op_types & 0b001) != 0 {
         "query"
     } else if (gql.op_types & 0b010) != 0 {
@@ -2923,11 +2926,35 @@ fn synthesize_graphql_body(gql: &GraphQLDomain) -> Option<String> {
         Some(sfa) => sfa.shortest_witness()?,
         None => "Op".to_string(),
     };
-    let selection = if gql.avoid_introspection.is_empty() {
-        "__typename"
-    } else {
-        "id"
+    let field = |kind: &IntrospectionMatcher| match kind {
+        IntrospectionMatcher::Schema => "__schema { queryType { name } }",
+        IntrospectionMatcher::Type => "__type(name: \"Query\") { name }",
+        IntrospectionMatcher::Any | IntrospectionMatcher::TypeName => "__typename",
     };
+    let mut fields: Vec<&str> = gql
+        .introspection
+        .iter()
+        .filter(|kind| **kind != IntrospectionMatcher::Any)
+        .map(field)
+        .collect();
+    if fields.is_empty() && !gql.introspection.is_empty() {
+        let kind = [
+            IntrospectionMatcher::Schema,
+            IntrospectionMatcher::Type,
+            IntrospectionMatcher::TypeName,
+        ]
+        .into_iter()
+        .find(|kind| !gql.avoid_introspection.contains(kind))?;
+        fields.push(field(&kind));
+    }
+    if fields.is_empty() {
+        fields.push(if gql.avoid_introspection.is_empty() {
+            "__typename"
+        } else {
+            "id"
+        });
+    }
+    let selection = fields.join(" ");
     let query = format!("{op_keyword} {op_name} {{ {selection} }}");
     let mut obj = JsonMap::new();
     obj.insert("query".to_string(), json!(query));
@@ -2946,6 +2973,36 @@ fn synthesize_graphql_body(gql: &GraphQLDomain) -> Option<String> {
 // ============================================================================
 // Helper Functions for Lowering & Axioms
 // ============================================================================
+
+/// Request lines `req` matches, and why that is a superset when it is one.
+fn lower_request_lines(
+    req: &RequestMatcher,
+    max_states: usize,
+) -> Result<(Sfa, Option<String>), UncheckedReason> {
+    let mut approximate = match &req.host {
+        Some(HostMatcher::AnyOf(list)) if list.len() > 1 => list
+            .iter()
+            .any(|host| extract_required_schemes(host).is_some())
+            .then(|| "host alternatives pair hosts with schemes".to_string()),
+        _ => None,
+    };
+    if req.url_patterns.is_empty() {
+        return Ok((Sfa::valid_request_lines()?, approximate));
+    }
+    let mut lines = Sfa::empty();
+    for pattern in &req.url_patterns {
+        if matches!(pattern, UrlPattern::HrefRegex(_)) {
+            // Also tested against `ws://host/path`, which no line language sees.
+            approximate = Some("the URL pattern is matched against the full href".to_string());
+            lines = Sfa::valid_request_lines()?;
+            break;
+        }
+        let matched = Sfa::from_url_pattern(pattern, max_states)?
+            .matching_request_lines(!pattern.matches_path_only(), max_states)?;
+        lines = lines.union(&matched, max_states)?;
+    }
+    Ok((lines, approximate))
+}
 
 fn extract_required_schemes(hm: &HostMatcher) -> Option<BTreeSet<String>> {
     match hm {
@@ -3068,8 +3125,17 @@ fn cached_ai_path_sfas() -> &'static AiPathSfas {
     static AI_PATH_SFAS: OnceLock<AiPathSfas> = OnceLock::new();
     AI_PATH_SFAS.get_or_init(|| {
         let compile_ci = |needle: &str| -> Sfa {
+            // Only the path decides the protocol, so the needle comes before
+            // any `?` of the request line.
             let ast = RegAst::Concat(vec![
-                RegAst::any_utf8_star(),
+                RegAst::Repeat {
+                    inner: Box::new(RegAst::Diff(
+                        Box::new(RegAst::any_utf8_char()),
+                        Box::new(RegAst::literal("?")),
+                    )),
+                    min: 0,
+                    max: None,
+                },
                 RegAst::ci_ascii_literal(needle),
                 RegAst::any_utf8_star(),
             ]);
@@ -3268,14 +3334,14 @@ fn lower_body_matcher(
 }
 
 // ============================================================================
-// Cedar-Style Witness Self-Verification (Zero False Counterexamples)
+// Running requests on the real matcher
 // ============================================================================
 
 /// Build an isolated [`MockMatcher`] from `mocks` (disabling `once`/`times`
 /// counters so the matcher can be queried repeatedly across witnesses without
 /// mutation side effects).
 #[must_use]
-fn build_reusable_matcher(mocks: &[Arc<MockDefinition>]) -> MockMatcher {
+pub(crate) fn build_reusable_matcher(mocks: &[Arc<MockDefinition>]) -> MockMatcher {
     let reg = MockRegistry::isolated();
     for m in mocks {
         let mut cloned = (**m).clone();
@@ -3287,13 +3353,13 @@ fn build_reusable_matcher(mocks: &[Arc<MockDefinition>]) -> MockMatcher {
     MockMatcher::new(reg)
 }
 
-/// Execute `witness` against a pre-built [`MockMatcher`] and return `(id, priority)`
-/// of the winning mock, passing explicit `host` and `scheme` when present.
+/// Execute `witness` against a pre-built [`MockMatcher`], passing explicit
+/// `host` and `scheme` when present.
 #[must_use]
-fn run_witness_against_matcher_full(
+pub(crate) fn run_on_matcher(
     matcher: &MockMatcher,
     witness: &ConcreteRequest,
-) -> Option<(LeanString, u32)> {
+) -> Option<MockMatch> {
     let method = witness.http_method()?;
     let (path, query) = witness.path_and_query();
     let headers: HeaderMap = witness.to_header_map();
@@ -3306,9 +3372,7 @@ fn run_witness_against_matcher_full(
     if let Some(scheme) = witness.scheme() {
         req = req.with_scheme(scheme);
     }
-    matcher
-        .find_match_request(&req, &[])
-        .map(|matched| (matched.mock.id.clone(), matched.mock.priority))
+    matcher.find_match_request(&req, &[])
 }
 
 #[must_use]
@@ -3316,7 +3380,7 @@ fn run_witness_against_matcher(
     matcher: &MockMatcher,
     witness: &ConcreteRequest,
 ) -> Option<LeanString> {
-    run_witness_against_matcher_full(matcher, witness).map(|(id, _)| id)
+    run_on_matcher(matcher, witness).map(|matched| matched.mock.id.clone())
 }
 
 /// Execute `witness` against an isolated [`MockMatcher`] containing `mocks` and
@@ -3345,48 +3409,25 @@ pub fn mock_matches_witness(mock: &Arc<MockDefinition>, witness: &ConcreteReques
 #[derive(Debug, Default)]
 pub struct RoutingProofOutput {
     pub findings: Vec<CheckFinding>,
-    pub proved_count: usize,
+    pub proofs: Vec<Proof>,
 }
 
-/// Permanently blocking predicate: unlimited match budget AND not a handler closure
-/// (handlers can return fallthrough / `undefined` at runtime).
+/// Candidate requests tried per fragment before a claim is left undecided.
+const WITNESSES_PER_FRAGMENT: usize = 8;
+/// Requests a mock has to lose on the real matcher before it is called dead.
+const REFUTATION_SAMPLES: usize = 64;
+
+/// A mock that takes every request it matches: no use budget, and no handler
+/// that could fall through.
 #[must_use]
 fn is_permanent_blocker(mock: &MockDefinition) -> bool {
     mock.effective_times().is_none() && !mock.response.body.is_handler()
 }
 
-/// Run all Pillar 1B static routing proofs on `registry`:
-/// 1. Unsatisfiable matchers (all 7 coupled cross-protocol UNSAT axioms).
-/// 2. Exact single & collective shadowing (permanent vs conditional).
-/// 3. Reachable equal-priority ambiguity with Cedar-style witness self-verification.
-#[must_use]
-pub fn verify_routing(registry: &MockRegistry, config: &CheckConfig) -> RoutingProofOutput {
-    let mut output = RoutingProofOutput::default();
-    let max_states = config.max_states;
-
-    // Fetch enabled mocks in exact RoutingSnapshot precedence order.
-    let all_enabled = registry.get_enabled_mocks();
-
-    // Partition mocks by scope while preserving exact relative precedence order.
-    let mut scope_order: Vec<Option<LeanString>> = Vec::new();
-    let mut by_scope: FxHashMap<Option<LeanString>, Vec<Arc<MockDefinition>>> =
-        FxHashMap::default();
-    for mock in all_enabled {
-        let key = mock.scope.clone();
-        if !by_scope.contains_key(&key) {
-            scope_order.push(key.clone());
-        }
-        by_scope.entry(key).or_default().push(mock);
-    }
-
-    for scope_key in scope_order {
-        let Some(mocks) = by_scope.get(&scope_key) else {
-            continue;
-        };
-        verify_scope(mocks, max_states, &mut output);
-    }
-
-    output
+/// Whether `blocker` is still there whenever `target` is. The matcher ignores
+/// scopes, but a scope can be removed on its own.
+fn outlives(blocker: &MockDefinition, target: &MockDefinition) -> bool {
+    blocker.scope.is_none() || blocker.scope == target.scope
 }
 
 struct LoweredMock {
@@ -3395,437 +3436,488 @@ struct LoweredMock {
     permanent: bool,
 }
 
-fn verify_scope(mocks: &[Arc<MockDefinition>], max_states: usize, output: &mut RoutingProofOutput) {
-    // 1. Lower every mock and check all 7 UNSAT axioms.
-    let mut lowered: Vec<LoweredMock> = Vec::with_capacity(mocks.len());
+impl LoweredMock {
+    fn blocks_permanently(&self, target: &MockDefinition) -> bool {
+        self.permanent && outlives(&self.mock, target)
+    }
 
-    for mock in mocks {
-        match RequestDomain::from_mock(mock, max_states) {
-            LowerResult::Domain(domain) => {
-                output.proved_count += 1; // satisfiability obligation proved
-                lowered.push(LoweredMock {
-                    mock: Arc::clone(mock),
-                    domain: Some(*domain),
-                    permanent: is_permanent_blocker(mock),
-                });
-            }
+    /// Why this mock cannot take part in a shadowing argument, if it cannot.
+    fn opacity(&self) -> Option<&str> {
+        match &self.domain {
+            None => Some("its matcher could not be modelled"),
+            Some(domain) => domain.approximate.as_deref(),
+        }
+    }
+}
+
+fn finding(
+    code: &str,
+    rule: &str,
+    severity: DiagnosticSeverity,
+    verdict: FindingVerdict,
+    mock: &MockDefinition,
+    message: String,
+) -> CheckFinding {
+    CheckFinding {
+        code: code.to_string(),
+        rule: rule.to_string(),
+        category: CheckCategory::Routing,
+        severity,
+        verdict,
+        subject: mock.id.to_string(),
+        message,
+        location: mock.source_file.clone(),
+        fix_hint: None,
+        counterexample: None,
+    }
+}
+
+/// Decide reachability, shadowing and equal-priority ambiguity for every
+/// enabled mock of `registry`.
+#[must_use]
+pub fn verify_routing(registry: &MockRegistry, config: &CheckConfig) -> RoutingProofOutput {
+    let mut output = RoutingProofOutput::default();
+    let mut lowered: Vec<LoweredMock> = Vec::new();
+    for mock in registry.get_enabled_mocks() {
+        let domain = match RequestDomain::from_mock(&mock, config.max_states) {
+            LowerResult::Domain(domain) => Some(*domain),
             LowerResult::Unsat(reason) => {
                 output.findings.push(CheckFinding {
-                    code: "V001".to_string(),
-                    rule: "unsatisfiable-matcher".to_string(),
-                    category: CheckCategory::Routing,
-                    severity: DiagnosticSeverity::Error,
-                    verdict: FindingVerdict::Violated,
-                    subject: mock.id.to_string(),
-                    message: format!("mock `{}` can never match any request: {reason}", mock.id),
-                    location: mock.source_file.clone(),
                     fix_hint: Some(
                         "Resolve the contradictory request predicates on this mock.".to_string(),
                     ),
-                    counterexample: None,
+                    ..finding(
+                        "V001",
+                        "unsatisfiable-matcher",
+                        DiagnosticSeverity::Error,
+                        FindingVerdict::Violated,
+                        &mock,
+                        format!("mock `{}` can never match any request: {reason}", mock.id),
+                    )
                 });
-                lowered.push(LoweredMock {
-                    mock: Arc::clone(mock),
-                    domain: None,
-                    permanent: false,
-                });
+                continue;
             }
             LowerResult::Unchecked(reason) => {
-                output.findings.push(CheckFinding {
-                    code: "U003".to_string(),
-                    rule: "unchecked-matcher".to_string(),
-                    category: CheckCategory::Routing,
-                    severity: DiagnosticSeverity::Info,
-                    verdict: FindingVerdict::Unchecked,
-                    subject: mock.id.to_string(),
-                    message: format!("could not lower mock `{}` statically: {reason}", mock.id),
-                    location: mock.source_file.clone(),
-                    fix_hint: None,
-                    counterexample: None,
-                });
-                lowered.push(LoweredMock {
-                    mock: Arc::clone(mock),
-                    domain: None,
-                    permanent: is_permanent_blocker(mock),
-                });
+                output.findings.push(finding(
+                    "U003",
+                    "unchecked-matcher",
+                    DiagnosticSeverity::Info,
+                    FindingVerdict::Unchecked,
+                    &mock,
+                    format!("could not lower mock `{}` statically: {reason}", mock.id),
+                ));
+                None
             }
-        }
+        };
+        lowered.push(LoweredMock {
+            permanent: is_permanent_blocker(&mock),
+            mock,
+            domain,
+        });
     }
 
-    // Build scope-level matchers ONCE per scope (eliminating O(N^2) registry clones).
-    let all_scope_mocks: Vec<Arc<MockDefinition>> =
-        lowered.iter().map(|l| Arc::clone(&l.mock)).collect();
-    let scope_matcher = build_reusable_matcher(&all_scope_mocks);
-    let perm_scope_mocks: Vec<Arc<MockDefinition>> = lowered
-        .iter()
-        .filter(|l| l.permanent)
-        .map(|l| Arc::clone(&l.mock))
-        .collect();
-    let perm_matcher = build_reusable_matcher(&perm_scope_mocks);
-    let mut single_matchers: Vec<Option<MockMatcher>> = vec![None; lowered.len()];
+    let all: Vec<Arc<MockDefinition>> = lowered.iter().map(|l| Arc::clone(&l.mock)).collect();
+    let everything = build_reusable_matcher(&all);
+    for (index, target) in lowered.iter().enumerate() {
+        if let Some(domain) = &target.domain {
+            let earlier = lowered.get(..index).unwrap_or(&[]);
+            check_reachability(target, domain, earlier, &everything, config, &mut output);
+        }
+    }
+    for index in 0..lowered.len() {
+        check_ambiguity(&lowered, index, &everything, config, &mut output);
+    }
+    output
+}
 
-    let check_single_mock = |cache: &mut Vec<Option<MockMatcher>>,
-                             idx: usize,
-                             mock: &Arc<MockDefinition>,
-                             witness: &ConcreteRequest|
-     -> bool {
-        if let Some(slot) = cache.get_mut(idx) {
-            let m = slot.get_or_insert_with(|| build_reusable_matcher(std::slice::from_ref(mock)));
-            run_witness_against_matcher(m, witness).is_some()
-        } else {
-            mock_matches_witness(mock, witness)
+fn check_reachability(
+    target: &LoweredMock,
+    domain: &RequestDomain,
+    earlier: &[LoweredMock],
+    everything: &MockMatcher,
+    config: &CheckConfig,
+    output: &mut RoutingProofOutput,
+) {
+    let mock = &target.mock;
+    let id = mock.id.as_str();
+    let wins = |matcher: &MockMatcher, request: &ConcreteRequest| {
+        run_witness_against_matcher(matcher, request).as_deref() == Some(id)
+    };
+    let blockers: Vec<&LoweredMock> = earlier
+        .iter()
+        .filter(|p| p.blocks_permanently(mock))
+        .collect();
+    let (remaining, covering) = match subtract_predecessors(domain, &blockers, config.max_states) {
+        Ok(result) => result,
+        Err(reason) => {
+            // Replay alone can still settle the existential half.
+            let proof = domain
+                .synthesize_witnesses(WITNESSES_PER_FRAGMENT)
+                .iter()
+                .find_map(|request| {
+                    Proof::by_replay(CheckCategory::Routing, id, "reachable", request, |r| {
+                        wins(everything, r)
+                    })
+                });
+            match proof {
+                Some(proof) => output.proofs.push(proof),
+                None => output.findings.push(finding(
+                    "U004",
+                    "unchecked-shadowing",
+                    DiagnosticSeverity::Info,
+                    FindingVerdict::Unchecked,
+                    mock,
+                    format!("shadowing check for `{id}` exceeded budget: {reason}"),
+                )),
+            }
+            return;
         }
     };
 
-    // 2. Exact & Collective Shadowing (Dead Mocks vs Conditionally Shadowed)
-    for k in 0..lowered.len() {
-        let Some(target) = lowered.get(k) else {
-            continue;
-        };
-        let Some(ref target_dom) = target.domain else {
-            continue;
-        };
+    if remaining.is_empty() {
+        report_dead(target, domain, &blockers, &covering, output);
+        return;
+    }
 
-        // First subtract ONLY permanently blocking predecessors B(k).
-        let perm_preds: Vec<&LoweredMock> = lowered
-            .get(..k)
-            .unwrap_or(&[])
+    let candidates = || {
+        remaining
             .iter()
-            .filter(|p| p.permanent && p.domain.is_some())
-            .collect();
+            .chain(std::iter::once(domain))
+            .flat_map(|fragment| fragment.synthesize_witnesses(WITNESSES_PER_FRAGMENT))
+    };
+    if let Some(proof) = candidates().find_map(|request| {
+        Proof::by_replay(CheckCategory::Routing, id, "reachable", &request, |r| {
+            wins(everything, r)
+        })
+    }) {
+        output.proofs.push(proof);
+        return;
+    }
 
-        match subtract_predecessors(target_dom, &perm_preds, max_states) {
-            Ok((remaining_perm, covering_perm_ids)) => {
-                if remaining_perm.is_empty() && !covering_perm_ids.is_empty() {
-                    // Candidate dead mock (single or collective shadowing):
-                    // self-verify against the live `MockMatcher` before emitting `V002`!
-                    let blockers_str = covering_perm_ids.join(", ");
-                    let collective = covering_perm_ids.len() > 1;
-                    let kind_label = if collective {
-                        "collectively shadowed"
-                    } else {
-                        "shadowed"
-                    };
-
-                    if let Some(witness) = target_dom.synthesize_witness() {
-                        let hits_target =
-                            check_single_mock(&mut single_matchers, k, &target.mock, &witness);
-                        let actual_winner = run_witness_against_matcher(&perm_matcher, &witness);
-                        let winner_is_blocker = actual_winner.as_deref().is_some_and(|w| {
-                            w != target.mock.id.as_str()
-                                && perm_preds.iter().any(|p| p.mock.id.as_str() == w)
-                        });
-                        let verified = hits_target && winner_is_blocker;
-
-                        if verified {
-                            let actual_note = actual_winner
-                                .map(|w| format!("matched higher-precedence mock `{w}` instead"));
-                            let cx = Counterexample::single(
-                                format!(
-                                    "Request {} {} matches `{}` but is intercepted by [{}]",
-                                    witness.method, witness.url, target.mock.id, blockers_str
-                                ),
-                                witness,
-                                Some(format!("intended to reach mock `{}`", target.mock.id)),
-                                actual_note,
-                                true,
-                            );
-                            output.findings.push(CheckFinding {
-                                code: "V002".to_string(),
-                                rule: "shadowed-mock".to_string(),
-                                category: CheckCategory::Routing,
-                                severity: DiagnosticSeverity::Error,
-                                verdict: FindingVerdict::Violated,
-                                subject: target.mock.id.to_string(),
-                                message: format!(
-                                    "mock `{}` (priority {}) is {kind_label} and unreachable; every matching request is intercepted by [{}]",
-                                    target.mock.id, target.mock.priority, blockers_str
-                                ),
-                                location: target.mock.source_file.clone(),
-                                fix_hint: Some(format!(
-                                    "Increase priority of `{}` above its blocker(s) or narrow [{}].",
-                                    target.mock.id, blockers_str
-                                )),
-                                counterexample: Some(cx),
-                            });
-                        } else {
-                            let reason = UncheckedReason::WitnessVerificationMismatch {
-                                detail: format!(
-                                    "synthesized witness `{} {}` for shadowing of `{}` by [{}] did not confirm under runtime MockMatcher",
-                                    witness.method, witness.url, target.mock.id, blockers_str
-                                ),
-                            };
-                            output.findings.push(CheckFinding {
-                                code: "U002".to_string(),
-                                rule: "witness-verification-mismatch".to_string(),
-                                category: CheckCategory::Routing,
-                                severity: DiagnosticSeverity::Info,
-                                verdict: FindingVerdict::Unchecked,
-                                subject: target.mock.id.to_string(),
-                                message: reason.to_string(),
-                                location: target.mock.source_file.clone(),
-                                fix_hint: None,
-                                counterexample: None,
-                            });
-                        }
-                    } else {
-                        let reason = UncheckedReason::WitnessVerificationMismatch {
-                            detail: format!(
-                                "could not synthesize a concrete witness to confirm shadowing of `{}` by [{}]",
-                                target.mock.id, blockers_str
-                            ),
-                        };
-                        output.findings.push(CheckFinding {
-                            code: "U002".to_string(),
-                            rule: "witness-verification-mismatch".to_string(),
-                            category: CheckCategory::Routing,
-                            severity: DiagnosticSeverity::Info,
-                            verdict: FindingVerdict::Unchecked,
-                            subject: target.mock.id.to_string(),
-                            message: reason.to_string(),
-                            location: target.mock.source_file.clone(),
-                            fix_hint: None,
-                            counterexample: None,
-                        });
-                    }
-                    continue;
-                }
-
-                // Check if covered when ALSO including finite (`times`/`once`) or fallthrough handler predecessors.
-                let non_perm_preds: Vec<&LoweredMock> = lowered
-                    .get(..k)
-                    .unwrap_or(&[])
-                    .iter()
-                    .filter(|p| !p.permanent && p.domain.is_some())
-                    .collect();
-
-                if !non_perm_preds.is_empty() {
-                    let mut rem = remaining_perm;
-                    let mut all_blockers = covering_perm_ids;
-                    let mut hit_budget = false;
-                    for pred in &non_perm_preds {
-                        let Some(ref pdom) = pred.domain else {
-                            continue;
-                        };
-                        if let Ok((next_rem, affected)) =
-                            subtract_one_from_list(&rem, pdom, max_states)
-                        {
-                            if affected {
-                                all_blockers.push(pred.mock.id.to_string());
-                            }
-                            rem = next_rem;
-                            if rem.is_empty() {
-                                break;
-                            }
-                        } else {
-                            hit_budget = true;
-                            break;
-                        }
-                    }
-
-                    if !hit_budget && rem.is_empty() && !all_blockers.is_empty() {
-                        output.proved_count += 1;
-                        output.findings.push(CheckFinding {
-                            code: "V003".to_string(),
-                            rule: "conditionally-shadowed-mock".to_string(),
-                            category: CheckCategory::Routing,
-                            severity: DiagnosticSeverity::Info,
-                            verdict: FindingVerdict::Proved,
-                            subject: target.mock.id.to_string(),
-                            message: format!(
-                                "mock `{}` is conditionally shadowed by finite/fallthrough predecessor(s) [{}] and becomes reachable once they exhaust or fall through",
-                                target.mock.id,
-                                all_blockers.join(", ")
-                            ),
-                            location: target.mock.source_file.clone(),
-                            fix_hint: None,
-                            counterexample: None,
-                        });
-                        continue;
-                    }
-                }
-
-                output.proved_count += 1; // reachability proved
-            }
-            Err(reason) => {
-                output.findings.push(CheckFinding {
-                    code: "U004".to_string(),
-                    rule: "unchecked-shadowing".to_string(),
-                    category: CheckCategory::Routing,
-                    severity: DiagnosticSeverity::Info,
-                    verdict: FindingVerdict::Unchecked,
-                    subject: target.mock.id.to_string(),
-                    message: format!(
-                        "shadowing check for `{}` exceeded budget: {reason}",
-                        target.mock.id
-                    ),
-                    location: target.mock.source_file.clone(),
-                    fix_hint: None,
-                    counterexample: None,
-                });
-            }
+    let passing: Vec<&LoweredMock> = earlier
+        .iter()
+        .filter(|p| !p.blocks_permanently(mock))
+        .collect();
+    if !passing.is_empty() {
+        let mut lasting: Vec<Arc<MockDefinition>> =
+            blockers.iter().map(|p| Arc::clone(&p.mock)).collect();
+        lasting.push(Arc::clone(mock));
+        let without_passing = build_reusable_matcher(&lasting);
+        let names: Vec<&str> = passing.iter().map(|p| p.mock.id.as_str()).collect();
+        let names = names.join(", ");
+        if let Some(proof) = candidates().find_map(|request| {
+            Proof::by_replay(
+                CheckCategory::Routing,
+                id,
+                "reachable once passing predecessors step aside",
+                &request,
+                |r| wins(&without_passing, r),
+            )
+        }) {
+            output.proofs.push(proof.assuming(format!(
+                "[{names}] exhaust their budget, fall through, or leave with their scope"
+            )));
+            output.findings.push(finding(
+                "V003",
+                "conditionally-shadowed-mock",
+                DiagnosticSeverity::Info,
+                FindingVerdict::Proved,
+                mock,
+                format!(
+                    "mock `{id}` is conditionally shadowed: no request tried reaches it until finite, fallthrough or scoped predecessor(s) [{names}] step aside"
+                ),
+            ));
+            return;
         }
     }
 
-    // 3. Reachable Equal-Priority Ambiguity (with Cedar-style self-verification)
-    for a in 0..lowered.len() {
-        let Some(la) = lowered.get(a) else {
-            continue;
-        };
-        if !la.permanent {
+    let opaque: Vec<String> = blockers
+        .iter()
+        .filter_map(|p| p.opacity().map(|why| format!("`{}` ({why})", p.mock.id)))
+        .collect();
+    let detail = if let Some(why) = &domain.approximate {
+        format!("its own requests are only approximated: {why}")
+    } else if opaque.is_empty() {
+        "its constraints interact in a way the model does not solve".to_string()
+    } else {
+        format!("higher-precedence mocks are opaque: {}", opaque.join(", "))
+    };
+    output.findings.push(finding(
+        "U004",
+        "unchecked-shadowing",
+        DiagnosticSeverity::Info,
+        FindingVerdict::Unchecked,
+        mock,
+        format!(
+            "no request was found that reaches `{id}`, and it could not be shown to be shadowed; {detail}"
+        ),
+    ));
+}
+
+/// Whether `serve:` derived this mock from a document, one operation or tool at
+/// a time. Overriding those by hand is what their low priority is for.
+fn is_served_part(mock: &MockDefinition) -> bool {
+    mock.priority == ferrimock::config::serve::SERVED_PRIORITY && mock.id.contains('#')
+}
+
+fn report_dead(
+    target: &LoweredMock,
+    domain: &RequestDomain,
+    blockers: &[&LoweredMock],
+    covering: &[String],
+    output: &mut RoutingProofOutput,
+) {
+    let mock = &target.mock;
+    let names = covering.join(", ");
+    let alone = build_reusable_matcher(std::slice::from_ref(mock));
+    let mut rivals: Vec<Arc<MockDefinition>> =
+        blockers.iter().map(|p| Arc::clone(&p.mock)).collect();
+    rivals.push(Arc::clone(mock));
+    let contest = build_reusable_matcher(&rivals);
+
+    // The cover argument stands on the model. Losing real requests does not
+    // prove it, but winning a single one refutes it.
+    let mut lost: Option<(ConcreteRequest, LeanString)> = None;
+    for request in domain.synthesize_witnesses(REFUTATION_SAMPLES) {
+        if run_witness_against_matcher(&alone, &request).is_none() {
             continue;
         }
-        let Some(ref dom_a) = la.domain else {
-            continue;
-        };
-
-        for b in (a + 1)..lowered.len() {
-            let Some(lb) = lowered.get(b) else {
-                continue;
-            };
-            if !lb.permanent || la.mock.priority != lb.mock.priority {
-                continue;
+        match run_witness_against_matcher(&contest, &request) {
+            Some(winner) if winner != mock.id => {
+                lost.get_or_insert((request, winner));
             }
-            let Some(ref dom_b) = lb.domain else {
-                continue;
-            };
-
-            let inter = match dom_a.intersect(dom_b, max_states) {
-                Ok(Some(i)) => i,
-                Ok(None) => {
-                    output.proved_count += 1;
-                    continue;
-                }
-                Err(reason) => {
-                    output.findings.push(CheckFinding {
-                        code: "U005".to_string(),
-                        rule: "unchecked-ambiguity".to_string(),
-                        category: CheckCategory::Routing,
-                        severity: DiagnosticSeverity::Info,
-                        verdict: FindingVerdict::Unchecked,
-                        subject: format!("{} <> {}", la.mock.id, lb.mock.id),
-                        message: format!("ambiguity check exceeded budget: {reason}"),
-                        location: lb.mock.source_file.clone(),
-                        fix_hint: None,
-                        counterexample: None,
-                    });
-                    continue;
-                }
-            };
-
-            // Subtract strictly higher-priority permanent blockers
-            let higher_preds: Vec<&LoweredMock> = lowered
-                .iter()
-                .filter(|h| h.permanent && h.mock.priority > la.mock.priority && h.domain.is_some())
-                .collect();
-
-            match subtract_predecessors(&inter, &higher_preds, max_states) {
-                Ok((reachable_overlap, _)) => {
-                    if reachable_overlap.is_empty() {
-                        output.proved_count += 1;
-                        continue;
-                    }
-
-                    // Try synthesizing and Cedar-verifying a concrete witness from the reachable overlap
-                    let mut verified_witness: Option<ConcreteRequest> = None;
-                    let mut unverified_candidate: Option<ConcreteRequest> = None;
-
-                    for frag in &reachable_overlap {
-                        if let Some(cand) = frag.synthesize_witness() {
-                            let hits_a =
-                                check_single_mock(&mut single_matchers, a, &la.mock, &cand);
-                            let hits_b =
-                                check_single_mock(&mut single_matchers, b, &lb.mock, &cand);
-                            let blocked_by_higher =
-                                run_witness_against_matcher_full(&perm_matcher, &cand)
-                                    .is_some_and(|(_, prio)| prio > la.mock.priority);
-
-                            if hits_a && hits_b && !blocked_by_higher {
-                                verified_witness = Some(cand);
-                                break;
-                            }
-                            if unverified_candidate.is_none() {
-                                unverified_candidate = Some(cand);
-                            }
-                        }
-                    }
-
-                    if let Some(witness) = verified_witness {
-                        let winner = run_witness_against_matcher(&scope_matcher, &witness)
-                            .unwrap_or_else(|| la.mock.id.clone());
-                        let cx = Counterexample::single(
-                            format!(
-                                "Request {} {} matches both `{}` and `{}` at equal priority {} (runtime selects `{}`)",
-                                witness.method,
-                                witness.url,
-                                la.mock.id,
-                                lb.mock.id,
-                                la.mock.priority,
-                                winner
-                            ),
-                            witness,
-                            Some(format!(
-                                "unambiguous match between `{}` and `{}`",
-                                la.mock.id, lb.mock.id
-                            )),
-                            Some(format!("both match; `{winner}` wins by registration order")),
-                            true,
-                        );
-                        output.findings.push(CheckFinding {
-                            code: "V004".to_string(),
-                            rule: "equal-priority-ambiguity".to_string(),
-                            category: CheckCategory::Routing,
-                            severity: DiagnosticSeverity::Warning,
-                            verdict: FindingVerdict::Violated,
-                            subject: format!("{} <> {}", la.mock.id, lb.mock.id),
-                            message: format!(
-                                "mocks `{}` and `{}` share equal priority {} and have a reachable overlapping request",
-                                la.mock.id, lb.mock.id, la.mock.priority
-                            ),
-                            location: lb.mock.source_file.clone(),
-                            fix_hint: Some(format!(
-                                "Assign distinct priorities to `{}` and `{}` or make their matchers disjoint.",
-                                la.mock.id, lb.mock.id
-                            )),
-                            counterexample: Some(cx),
-                        });
-                    } else if let Some(cand) = unverified_candidate {
-                        let reason = UncheckedReason::WitnessVerificationMismatch {
-                            detail: format!(
-                                "synthesized witness `{} {}` for equal-priority overlap `{} <> {}` did not confirm under runtime MockMatcher",
-                                cand.method, cand.url, la.mock.id, lb.mock.id
-                            ),
-                        };
-                        output.findings.push(CheckFinding {
-                            code: "U002".to_string(),
-                            rule: "witness-verification-mismatch".to_string(),
-                            category: CheckCategory::Routing,
-                            severity: DiagnosticSeverity::Info,
-                            verdict: FindingVerdict::Unchecked,
-                            subject: format!("{} <> {}", la.mock.id, lb.mock.id),
-                            message: reason.to_string(),
-                            location: lb.mock.source_file.clone(),
-                            fix_hint: None,
-                            counterexample: None,
-                        });
-                    }
-                }
-                Err(reason) => {
-                    output.findings.push(CheckFinding {
-                        code: "U005".to_string(),
-                        rule: "unchecked-ambiguity".to_string(),
-                        category: CheckCategory::Routing,
-                        severity: DiagnosticSeverity::Info,
-                        verdict: FindingVerdict::Unchecked,
-                        subject: format!("{} <> {}", la.mock.id, lb.mock.id),
-                        message: format!("ambiguity check exceeded budget: {reason}"),
-                        location: lb.mock.source_file.clone(),
-                        fix_hint: None,
-                        counterexample: None,
-                    });
-                }
+            _ => {
+                output.findings.push(finding(
+                    "U002",
+                    "witness-verification-mismatch",
+                    DiagnosticSeverity::Info,
+                    FindingVerdict::Unchecked,
+                    mock,
+                    format!(
+                        "the model says `{}` is shadowed by [{names}], but `{} {}` reaches it",
+                        mock.id, request.method, request.url
+                    ),
+                ));
+                return;
             }
         }
+    }
+    let Some((witness, winner)) = lost else {
+        output.findings.push(finding(
+            "U002",
+            "witness-verification-mismatch",
+            DiagnosticSeverity::Info,
+            FindingVerdict::Unchecked,
+            mock,
+            format!(
+                "could not synthesize a request to confirm shadowing of `{}` by [{names}]",
+                mock.id
+            ),
+        ));
+        return;
+    };
+    if is_served_part(mock) {
+        output.findings.push(finding(
+            "V003",
+            "overridden-operation",
+            DiagnosticSeverity::Info,
+            FindingVerdict::Proved,
+            mock,
+            format!("`{}` never answers: it is overridden by [{names}]", mock.id),
+        ));
+        return;
+    }
+    let kind = if covering.len() > 1 {
+        "collectively shadowed"
+    } else {
+        "shadowed"
+    };
+    let counterexample = Counterexample::single(
+        format!(
+            "Request {} {} matches `{}` but is intercepted by [{names}]",
+            witness.method, witness.url, mock.id
+        ),
+        witness,
+        Some(format!("intended to reach mock `{}`", mock.id)),
+        Some(format!("matched higher-precedence mock `{winner}` instead")),
+        true,
+    );
+    output.findings.push(CheckFinding {
+        fix_hint: Some(format!(
+            "Increase priority of `{}` above its blocker(s) or narrow [{names}].",
+            mock.id
+        )),
+        counterexample: Some(counterexample),
+        ..finding(
+            "V002",
+            "shadowed-mock",
+            DiagnosticSeverity::Error,
+            FindingVerdict::Violated,
+            mock,
+            format!(
+                "mock `{}` (priority {}) is {kind} and unreachable; every matching request is intercepted by [{names}]",
+                mock.id, mock.priority
+            ),
+        )
+    });
+}
+
+/// How two equal-priority mocks relate.
+enum Overlap {
+    Disjoint,
+    /// Both match some requests, all of which a higher priority takes.
+    Covered,
+    Reachable(Box<ConcreteRequest>),
+    Undecided(String),
+}
+
+fn check_ambiguity(
+    lowered: &[LoweredMock],
+    index: usize,
+    everything: &MockMatcher,
+    config: &CheckConfig,
+    output: &mut RoutingProofOutput,
+) {
+    let Some(first) = lowered.get(index) else {
+        return;
+    };
+    if !first.permanent || first.domain.is_none() {
+        return;
+    }
+    let rivals: Vec<&LoweredMock> = lowered
+        .get(index + 1..)
+        .unwrap_or(&[])
+        .iter()
+        .filter(|second| {
+            second.permanent
+                && second.domain.is_some()
+                && second.mock.priority == first.mock.priority
+        })
+        .collect();
+    let relations: Vec<Overlap> = rivals
+        .iter()
+        .map(|second| {
+            classify_overlap(first, second, lowered, config.max_states)
+                .unwrap_or_else(|reason| Overlap::Undecided(reason.to_string()))
+        })
+        .collect();
+    if let Some(proof) = Proof::by_exhaustion(
+        CheckCategory::Routing,
+        first.mock.id.as_str(),
+        "shares no reachable request with a later mock of equal priority",
+        &relations,
+        |relation| matches!(relation, Overlap::Disjoint | Overlap::Covered),
+    ) {
+        output.proofs.push(proof);
+        return;
+    }
+    let mut undecided: Vec<String> = Vec::new();
+    for (second, relation) in rivals.iter().zip(relations) {
+        match relation {
+            Overlap::Disjoint | Overlap::Covered => {}
+            Overlap::Reachable(witness) => output
+                .findings
+                .push(ambiguity_finding(first, second, *witness, everything)),
+            Overlap::Undecided(why) => undecided.push(format!("`{}` ({why})", second.mock.id)),
+        }
+    }
+    if !undecided.is_empty() {
+        output.findings.push(finding(
+            "U005",
+            "unchecked-ambiguity",
+            DiagnosticSeverity::Info,
+            FindingVerdict::Unchecked,
+            &first.mock,
+            format!(
+                "could not decide whether `{}` overlaps equal-priority {}",
+                first.mock.id,
+                undecided.join(", ")
+            ),
+        ));
+    }
+}
+
+fn classify_overlap(
+    first: &LoweredMock,
+    second: &LoweredMock,
+    lowered: &[LoweredMock],
+    max_states: usize,
+) -> Result<Overlap, UncheckedReason> {
+    let (Some(a), Some(b)) = (&first.domain, &second.domain) else {
+        return Ok(Overlap::Undecided("not modelled".to_string()));
+    };
+    let Some(shared) = a.intersect(b, max_states)? else {
+        return Ok(Overlap::Disjoint);
+    };
+    let higher: Vec<&LoweredMock> = lowered
+        .iter()
+        .filter(|h| {
+            h.mock.priority > first.mock.priority
+                && h.blocks_permanently(&first.mock)
+                && h.blocks_permanently(&second.mock)
+        })
+        .collect();
+    let (reachable, _) = subtract_predecessors(&shared, &higher, max_states)?;
+    if reachable.is_empty() {
+        return Ok(Overlap::Covered);
+    }
+    let rivals: Vec<Arc<MockDefinition>> = higher.iter().map(|h| Arc::clone(&h.mock)).collect();
+    let blocked = build_reusable_matcher(&rivals);
+    let matches_first = build_reusable_matcher(std::slice::from_ref(&first.mock));
+    let matches_second = build_reusable_matcher(std::slice::from_ref(&second.mock));
+    let witness = reachable
+        .iter()
+        .flat_map(|fragment| fragment.synthesize_witnesses(WITNESSES_PER_FRAGMENT))
+        .find(|request| {
+            run_witness_against_matcher(&matches_first, request).is_some()
+                && run_witness_against_matcher(&matches_second, request).is_some()
+                && run_witness_against_matcher(&blocked, request).is_none()
+        });
+    Ok(match witness {
+        Some(request) => Overlap::Reachable(Box::new(request)),
+        None => Overlap::Undecided("the model overlaps but no request confirmed it".to_string()),
+    })
+}
+
+fn ambiguity_finding(
+    first: &LoweredMock,
+    second: &LoweredMock,
+    witness: ConcreteRequest,
+    everything: &MockMatcher,
+) -> CheckFinding {
+    let (a, b) = (&first.mock, &second.mock);
+    let winner = run_witness_against_matcher(everything, &witness).unwrap_or_else(|| a.id.clone());
+    let counterexample = Counterexample::single(
+        format!(
+            "Request {} {} matches both `{}` and `{}` at equal priority {} (runtime selects `{winner}`)",
+            witness.method, witness.url, a.id, b.id, a.priority
+        ),
+        witness,
+        Some(format!(
+            "unambiguous match between `{}` and `{}`",
+            a.id, b.id
+        )),
+        Some(format!("both match; `{winner}` wins by registration order")),
+        true,
+    );
+    CheckFinding {
+        subject: format!("{} <> {}", a.id, b.id),
+        fix_hint: Some(format!(
+            "Assign distinct priorities to `{}` and `{}` or make their matchers disjoint.",
+            a.id, b.id
+        )),
+        counterexample: Some(counterexample),
+        ..finding(
+            "V004",
+            "equal-priority-ambiguity",
+            DiagnosticSeverity::Warning,
+            FindingVerdict::Violated,
+            b,
+            format!(
+                "mocks `{}` and `{}` share equal priority {} and have a reachable overlapping request",
+                a.id, b.id, a.priority
+            ),
+        )
     }
 }
 
@@ -3868,8 +3960,7 @@ fn subtract_one_from_list(
             continue;
         }
         affected = true;
-        let residuals = frag.subtract(subtrahend, max_states)?;
-        next.extend(residuals);
+        next.extend(frag.subtract(subtrahend, max_states)?);
         if next.len() > MAX_SUBTRACT_FRAGMENTS {
             return Err(UncheckedReason::BudgetExhausted {
                 detail: format!("domain subtraction exceeded {MAX_SUBTRACT_FRAGMENTS} fragments"),

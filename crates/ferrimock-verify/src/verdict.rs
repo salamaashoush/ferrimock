@@ -139,6 +139,7 @@ pub enum CheckCategory {
     Trace,
     Differential,
     Linearizability,
+    Conformance,
 }
 
 impl CheckCategory {
@@ -166,6 +167,7 @@ impl CheckCategory {
             Self::Trace => "trace",
             Self::Differential => "differential",
             Self::Linearizability => "linearizability",
+            Self::Conformance => "conformance",
         }
     }
 }
@@ -373,6 +375,10 @@ pub struct Counterexample {
     /// Optional ASCII timeline diagram for multi-step or concurrent counterexamples.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeline_ascii: Option<String>,
+    /// A shell script that replays the steps, for runs that depend on values the
+    /// server hands out, such as the identifier of what was created.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub script: Option<String>,
 }
 
 impl Counterexample {
@@ -396,6 +402,7 @@ impl Counterexample {
             loop_start: None,
             self_verified,
             timeline_ascii: None,
+            script: None,
         }
     }
 }
@@ -442,6 +449,8 @@ pub struct CheckConfig {
     pub accepted_rules: FxHashSet<String>,
     /// When `true`, warnings do not fail `CheckReport::is_ok()` (only unaccepted `Error` violations fail).
     pub lenient: bool,
+    /// When `true`, any unaccepted `Unchecked` finding fails [`CheckReport::is_ok`](crate::CheckReport::is_ok).
+    pub deny_unchecked: bool,
 }
 
 impl Default for CheckConfig {
@@ -452,6 +461,7 @@ impl Default for CheckConfig {
             max_states: 16_384,
             accepted_rules: FxHashSet::default(),
             lenient: false,
+            deny_unchecked: false,
         }
     }
 }
@@ -480,6 +490,13 @@ impl CheckConfig {
     #[must_use]
     pub const fn with_lenient(mut self, lenient: bool) -> Self {
         self.lenient = lenient;
+        self
+    }
+
+    /// Fail on obligations that could not be decided.
+    #[must_use]
+    pub const fn with_deny_unchecked(mut self, deny_unchecked: bool) -> Self {
+        self.deny_unchecked = deny_unchecked;
         self
     }
 

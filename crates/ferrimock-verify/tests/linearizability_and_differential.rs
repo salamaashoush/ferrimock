@@ -845,6 +845,21 @@ async fn cas_put(
     }
 }
 
+fn build_cas_router(state: CasServerState) -> Router {
+    Router::new()
+        .route(
+            "/items",
+            post(|| async { (StatusCode::CREATED, Json(json!({ "id": "1" }))) }),
+        )
+        .route(
+            "/items/1",
+            get(cas_get)
+                .put(cas_put)
+                .delete(|| async { StatusCode::NO_CONTENT }),
+        )
+        .with_state(state)
+}
+
 #[tokio::test]
 async fn live_http_concurrent_cas_catches_buggy_server_and_passes_fixed_server() {
     let cfg = LinearizabilityConfig::default();
@@ -855,10 +870,7 @@ async fn live_http_concurrent_cas_catches_buggy_server_and_passes_fixed_server()
         atomic_cas: false,
         lock: Arc::new(Mutex::new(())),
     };
-    let buggy_router = Router::new()
-        .route("/items/1", get(cas_get).put(cas_put))
-        .with_state(buggy_state);
-    let buggy_url = spawn_axum(buggy_router).await;
+    let buggy_url = spawn_axum(build_cas_router(buggy_state)).await;
 
     let buggy_report = run_concurrent_protocol_checks(&buggy_url, 6, &cfg).await;
     assert!(
@@ -886,18 +898,16 @@ async fn live_http_concurrent_cas_catches_buggy_server_and_passes_fixed_server()
         atomic_cas: true,
         lock: Arc::new(Mutex::new(())),
     };
-    let fixed_router = Router::new()
-        .route("/items/1", get(cas_get).put(cas_put))
-        .with_state(fixed_state);
-    let fixed_url = spawn_axum(fixed_router).await;
+    let fixed_url = spawn_axum(build_cas_router(fixed_state)).await;
 
     let fixed_report = run_concurrent_protocol_checks(&fixed_url, 6, &cfg).await;
     assert!(
-        fixed_report.is_ok(),
+        fixed_report.findings.iter().all(|f| f.code != "V080"),
         "expected fixed CAS server to pass linearizability, got: {}",
         fixed_report.render_text()
     );
-    assert!(fixed_report.bounded_ok_count >= 1);
+    assert!(fixed_report.sampled_ok_count >= 1);
+    assert_eq!(fixed_report.bounded_ok_count, 0);
 }
 
 // ============================================================================
@@ -1428,7 +1438,11 @@ async fn differential_supports_post_endpoint_only_smoke() {
         ..DifferentialConfig::default()
     };
     let report = check_against_live(&registry, &[], &cfg, &CheckConfig::default()).await;
-    assert!(report.is_ok());
+    assert!(
+        !report.is_ok() && report.findings.iter().any(|f| f.rule == "nothing-verified"),
+        "safe mode has nothing to check on a POST-only target and must say so: {}",
+        report.render_text()
+    );
 }
 
 // ============================================================================
@@ -1464,14 +1478,14 @@ async fn differential_safe_mode_with_concurrency_never_mutates_live_server() {
         )
         .route(
             "/items/{id}",
-            get(|| async {
+            get(|req: HeaderMap| async move {
                 let mut h = HeaderMap::new();
                 h.insert("etag", HeaderValue::from_static("\"v1\""));
-                (
-                    StatusCode::OK,
-                    h,
-                    Json(json!({ "id": "1", "name": "a", "price": 5 })),
-                )
+                if req.get("if-none-match") == h.get("etag") {
+                    return (StatusCode::NOT_MODIFIED, h).into_response();
+                }
+                let body = Json(json!({ "id": "1", "name": "a", "price": 5 }));
+                (StatusCode::OK, h, body).into_response()
             })
             .put(move || {
                 let w = Arc::clone(&w2);
@@ -1866,8 +1880,9 @@ async fn linearizability_404_target_returns_unchecked_not_vacuous_linearizable()
 
     let report = run_concurrent_protocol_checks(&base_url, 4, &cfg).await;
     assert_eq!(
-        report.bounded_ok_count, 0,
-        "404 target must NEVER produce vacuous bounded_ok passes"
+        report.bounded_ok_count + report.sampled_ok_count,
+        0,
+        "404 target must NEVER produce vacuous passes"
     );
     assert!(
         report.unchecked_count >= 3,
@@ -1977,6 +1992,20 @@ async fn linearizability_discovers_openapi_cas_endpoint_with_auth_and_real_reque
 openapi: "3.1.0"
 info: { title: Docs CAS API, version: "1.0" }
 paths:
+  /documents:
+    post:
+      operationId: createDoc
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [title]
+              properties:
+                title: { type: string }
+      responses:
+        "201": { description: created }
   /documents/{docId}:
     get:
       operationId: getDoc
@@ -2014,7 +2043,14 @@ paths:
     let v_put = Arc::clone(&version);
 
     // Requires Authorization: Bearer secret-token and has a buggy non-atomic CAS race!
-    let router = Router::new().route(
+    let creates = post(|headers: HeaderMap| async move {
+        if headers.get("authorization").and_then(|v| v.to_str().ok()) != Some("Bearer secret-token")
+        {
+            return (StatusCode::UNAUTHORIZED, Json(json!({})));
+        }
+        (StatusCode::CREATED, Json(json!({ "id": "doc-1" })))
+    });
+    let router = Router::new().route("/documents", creates).route(
         "/documents/{docId}",
         get(move |headers: HeaderMap| {
             let vg = Arc::clone(&v_get);
@@ -2186,4 +2222,1136 @@ async fn shrink_respects_probe_budget_handles_duplicate_ids_and_middle_cuts_stri
     })
     .await;
     assert_eq!(shrunk_u64.as_u64(), Some(min_target));
+}
+
+// ============================================================================
+// 6. One configurable API: correct by default, one planted bug at a time
+// ============================================================================
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Bug {
+    CasRace,
+    CasIgnoresIfMatch,
+    IdempotencyRace,
+    IdempotencyIgnored,
+    StaleReads,
+    UpdatesDropped,
+    DeleteKeepsItem,
+    GhostAfterFirstDelete,
+    DeleteFails,
+    TenantsMayWrite,
+    TenantsMayRead,
+    NestedDeleteKeepsItem,
+}
+
+#[derive(Clone)]
+struct Api {
+    collections: Vec<&'static str>,
+    /// Collections `bug` applies to; empty means all.
+    buggy: Vec<&'static str>,
+    bug: Option<Bug>,
+    id_field: &'static str,
+    /// Allowed values per field; an empty list accepts any string.
+    fields: Vec<(&'static str, Vec<&'static str>)>,
+    integers: Vec<&'static str>,
+    extra: Value,
+    content_etag: bool,
+    needs_auth: bool,
+    public_reads: bool,
+    created_status: u16,
+    keyed_conflict: bool,
+    refuse_every: Option<(u64, u16)>,
+    drop_every: Option<u64>,
+    state: Arc<std::sync::Mutex<ApiState>>,
+}
+
+#[derive(Default)]
+struct ApiState {
+    rows: BTreeMap<String, Row>,
+    keys: BTreeMap<String, (Value, Option<Value>)>,
+    next: u64,
+    writes: u64,
+    ghosted: bool,
+    ghosts: Vec<String>,
+    log: Vec<String>,
+}
+
+#[derive(Clone)]
+struct Row {
+    value: Value,
+    original: Value,
+    version: u64,
+    owner: String,
+}
+
+impl Default for Api {
+    fn default() -> Self {
+        Self {
+            collections: vec!["/items"],
+            buggy: Vec::new(),
+            bug: None,
+            id_field: "id",
+            fields: vec![("name", Vec::new())],
+            integers: Vec::new(),
+            extra: json!({}),
+            content_etag: false,
+            needs_auth: false,
+            public_reads: false,
+            created_status: 201,
+            keyed_conflict: false,
+            refuse_every: None,
+            drop_every: None,
+            state: Arc::default(),
+        }
+    }
+}
+
+fn answer(status: u16, etag: Option<&str>, body: Option<&Value>) -> axum::response::Response {
+    let mut builder = axum::response::Response::builder().status(status);
+    if let Some(etag) = etag {
+        builder = builder.header("etag", etag);
+    }
+    if body.is_some() {
+        builder = builder.header("content-type", "application/json");
+    }
+    builder
+        .body(axum::body::Body::from(
+            body.map_or_default(Value::to_string),
+        ))
+        .unwrap()
+}
+
+fn merged(base: &Value, patch: &Value) -> Value {
+    let mut out = base.clone();
+    for (k, v) in patch.as_object().unwrap() {
+        out[k] = v.clone();
+    }
+    out
+}
+
+impl Api {
+    fn with(bug: Bug) -> Self {
+        Self {
+            bug: Some(bug),
+            ..Self::default()
+        }
+    }
+
+    fn has(&self, bug: Bug, collection: &str) -> bool {
+        self.bug == Some(bug) && (self.buggy.is_empty() || self.buggy.contains(&collection))
+    }
+
+    fn accepts(&self, body: &Value) -> bool {
+        body.as_object().is_some_and(|obj| {
+            self.fields.iter().all(|(name, allowed)| {
+                obj.get(*name)
+                    .and_then(Value::as_str)
+                    .is_some_and(|v| allowed.is_empty() || allowed.contains(&v))
+            }) && self
+                .integers
+                .iter()
+                .all(|name| obj.get(*name).is_some_and(Value::is_i64))
+        })
+    }
+
+    fn etag(&self, row: &Row) -> String {
+        if self.content_etag {
+            format!("\"{}\"", row.value.to_string().replace('"', "'"))
+        } else {
+            format!("\"v{}\"", row.version)
+        }
+    }
+
+    async fn handle(self, req: axum::extract::Request) -> axum::response::Response {
+        let (parts, body) = req.into_parts();
+        let path = parts.uri.path().to_string();
+        let method = parts.method.to_string();
+        let header = |name: &str| {
+            parts
+                .headers
+                .get(name)
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_string)
+        };
+        let caller = header("authorization").unwrap_or_default();
+        let body = axum::body::to_bytes(body, usize::MAX).await.unwrap();
+        let body: Option<Value> = serde_json::from_slice(&body).ok();
+        self.state
+            .lock()
+            .unwrap()
+            .log
+            .push(format!("{method} {}", parts.uri));
+
+        let is_read = method == "GET";
+        if self.needs_auth && caller.is_empty() && !(is_read && self.public_reads) {
+            return answer(401, None, Some(&json!({})));
+        }
+        let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+        // `/a/{id}/b/{id}`: an odd number of segments is a collection.
+        let depth = segments.len().div_ceil(2) * 2 - 1;
+        let name = segments[depth - 1];
+        let root = format!("/{}", segments[0]);
+        if !self.collections.contains(&root.as_str()) {
+            return answer(404, None, None);
+        }
+        if depth > 1 {
+            let parent = format!("/{}", segments[..depth - 1].join("/"));
+            if !self.state.lock().unwrap().rows.contains_key(&parent) {
+                return answer(404, None, None);
+            }
+        }
+        let collection = format!("/{}", segments[..depth].join("/"));
+        let nested_bug = depth > 1 && self.bug == Some(Bug::NestedDeleteKeepsItem);
+        if segments.len() == depth {
+            return match method.as_str() {
+                "GET" => {
+                    let state = self.state.lock().unwrap();
+                    let items: Vec<&Value> = state
+                        .rows
+                        .iter()
+                        .filter(|(k, _)| k.rsplit_once('/').unwrap().0 == collection)
+                        .map(|(_, row)| &row.value)
+                        .collect();
+                    answer(200, None, Some(&json!({ "items": items })))
+                }
+                "POST" => {
+                    self.create(&root, &collection, caller, header("idempotency-key"), body)
+                        .await
+                }
+                _ => answer(405, None, None),
+            };
+        }
+        let visible = |row: &Row| !self.needs_auth || row.owner == caller;
+        match method.as_str() {
+            "GET" => {
+                let mut state = self.state.lock().unwrap();
+                if let Some(at) = state.ghosts.iter().position(|g| *g == path) {
+                    state.ghosts.remove(at);
+                    return answer(200, None, Some(&json!({ "id": "ghost" })));
+                }
+                let Some(row) = state.rows.get(&path).filter(|row| {
+                    visible(row) || self.public_reads || self.has(Bug::TenantsMayRead, &root)
+                }) else {
+                    return answer(404, None, None);
+                };
+                let etag = self.etag(row);
+                if header("if-none-match").as_deref() == Some(&etag) {
+                    return answer(304, Some(&etag), None);
+                }
+                let shown = if self.has(Bug::StaleReads, &root) {
+                    &row.original
+                } else {
+                    &row.value
+                };
+                answer(200, Some(&etag), Some(shown))
+            }
+            "PUT" | "PATCH" => {
+                let Some(body) = body.filter(|b| self.accepts(b)) else {
+                    return answer(422, None, Some(&json!({})));
+                };
+                let writes = {
+                    let mut state = self.state.lock().unwrap();
+                    state.writes += 1;
+                    state.writes
+                };
+                if let Some((every, status)) = self.refuse_every
+                    && writes % every == 0
+                {
+                    return answer(status, None, None);
+                }
+                let may_write = |row: &Row| visible(row) || self.has(Bug::TenantsMayWrite, &root);
+                let condition = header("if-match");
+                let passes = |row: &Row| {
+                    self.has(Bug::CasIgnoresIfMatch, &root)
+                        || condition.as_ref().is_none_or(|tag| *tag == self.etag(row))
+                };
+                let racy = self.has(Bug::CasRace, &root);
+                if racy {
+                    let ok = self.state.lock().unwrap().rows.get(&path).map(passes);
+                    if ok == Some(false) {
+                        return answer(412, None, None);
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                }
+                let (value, etag) = {
+                    let mut state = self.state.lock().unwrap();
+                    let Some(row) = state.rows.get_mut(&path).filter(|row| may_write(row)) else {
+                        return answer(404, None, None);
+                    };
+                    if !racy && !passes(row) {
+                        return answer(412, None, None);
+                    }
+                    if !self.has(Bug::UpdatesDropped, &root) {
+                        let id = json!({ self.id_field: row.value[self.id_field] });
+                        row.value = merged(&merged(&row.value, &body), &id);
+                        row.version += 1;
+                    }
+                    (row.value.clone(), self.etag(row))
+                };
+                if self.drop_every.is_some_and(|every| writes % every == 0) {
+                    // Outlasts the client's patience after the write took effect.
+                    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                }
+                answer(200, Some(&etag), Some(&value))
+            }
+            "DELETE" => {
+                if self.has(Bug::DeleteFails, &root) {
+                    return answer(500, None, None);
+                }
+                let mut state = self.state.lock().unwrap();
+                let allowed = state
+                    .rows
+                    .get(&path)
+                    .is_some_and(|row| visible(row) || self.has(Bug::TenantsMayWrite, &root));
+                if !allowed {
+                    return answer(404, None, None);
+                }
+                if !self.has(Bug::DeleteKeepsItem, &root) && !nested_bug {
+                    state.rows.remove(&path);
+                }
+                if self.has(Bug::GhostAfterFirstDelete, &root) && !state.ghosted {
+                    state.ghosted = true;
+                    state.ghosts.push(path);
+                }
+                answer(204, None, None)
+            }
+            _ => answer(405, None, Some(&json!({ "unsupported": name }))),
+        }
+    }
+
+    async fn create(
+        &self,
+        root: &str,
+        collection: &str,
+        owner: String,
+        key: Option<String>,
+        body: Option<Value>,
+    ) -> axum::response::Response {
+        let Some(body) = body.filter(|b| self.accepts(b)) else {
+            return answer(422, None, Some(&json!({})));
+        };
+        let key = key.filter(|_| !self.has(Bug::IdempotencyIgnored, root));
+        if let Some(ref key) = key {
+            loop {
+                let known = self.state.lock().unwrap().keys.get(key).cloned();
+                match known {
+                    Some((sent, _)) if sent != body => {
+                        return answer(422, None, Some(&json!({})));
+                    }
+                    Some((_, Some(made))) => return answer(201, None, Some(&made)),
+                    Some((_, None)) if self.keyed_conflict => {
+                        return answer(409, None, Some(&json!({})));
+                    }
+                    Some((_, None)) => {
+                        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+                    }
+                    None if self.has(Bug::IdempotencyRace, root) => {
+                        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                        break;
+                    }
+                    None => {
+                        let mut state = self.state.lock().unwrap();
+                        if state.keys.contains_key(key) {
+                            continue;
+                        }
+                        state.keys.insert(key.clone(), (body.clone(), None));
+                        break;
+                    }
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+        }
+        let mut state = self.state.lock().unwrap();
+        state.next += 1;
+        let id = format!("r{}", state.next);
+        let value = merged(&merged(&body, &self.extra), &json!({ self.id_field: id }));
+        let row = Row {
+            value: value.clone(),
+            original: value.clone(),
+            version: 1,
+            owner,
+        };
+        let etag = self.etag(&row);
+        state.rows.insert(format!("{collection}/{id}"), row);
+        if let Some(key) = key {
+            state.keys.insert(key, (body, Some(value.clone())));
+        }
+        answer(self.created_status, Some(&etag), Some(&value))
+    }
+
+    async fn serve(&self) -> String {
+        let api = self.clone();
+        spawn_axum(
+            Router::new().fallback(move |req: axum::extract::Request| api.clone().handle(req)),
+        )
+        .await
+    }
+
+    fn seed(&self, path: &str, value: Value) {
+        self.state.lock().unwrap().rows.insert(
+            path.to_string(),
+            Row {
+                original: value.clone(),
+                value,
+                version: 1,
+                owner: String::new(),
+            },
+        );
+    }
+
+    fn row_count(&self) -> usize {
+        self.state.lock().unwrap().rows.len()
+    }
+
+    fn log(&self) -> Vec<String> {
+        self.state.lock().unwrap().log.clone()
+    }
+}
+
+struct Spec {
+    collections: Vec<&'static str>,
+    schema: Value,
+    item_param: &'static str,
+    idempotent: bool,
+    without: Vec<&'static str>,
+    item_get: Value,
+}
+
+impl Default for Spec {
+    fn default() -> Self {
+        Self {
+            collections: vec!["/items"],
+            schema: json!({
+                "type": "object",
+                "required": ["name"],
+                "properties": { "name": { "type": "string" } }
+            }),
+            item_param: "id",
+            idempotent: true,
+            without: Vec::new(),
+            item_get: json!({ "description": "ok" }),
+        }
+    }
+}
+
+impl Spec {
+    fn table(&self) -> Arc<ferrimock::spec::infer::openapi::document::OperationTable> {
+        let any = |codes: &[&str]| -> Value {
+            codes
+                .iter()
+                .map(|c| ((*c).to_string(), json!({ "description": "d" })))
+                .collect::<serde_json::Map<_, _>>()
+                .into()
+        };
+        let body = json!({
+            "required": true,
+            "content": { "application/json": { "schema": self.schema } }
+        });
+        let mut paths = json!({});
+        for collection in &self.collections {
+            let mut post = json!({
+                "requestBody": body,
+                "responses": any(&["200", "201", "401", "404", "409", "422"])
+            });
+            if self.idempotent {
+                post["parameters"] = json!([
+                    { "name": "Idempotency-Key", "in": "header", "schema": { "type": "string" } }
+                ]);
+            }
+            let parents: Vec<Value> = collection
+                .split('/')
+                .filter_map(|s| s.strip_prefix('{')?.strip_suffix('}'))
+                .map(|p| json!({ "name": p, "in": "path", "required": true, "schema": { "type": "string" } }))
+                .collect();
+            paths[*collection] = json!({
+                "parameters": parents,
+                "get": { "responses": any(&["200", "401", "404"]) },
+                "post": post
+            });
+            let mut params = parents;
+            params.push(json!({
+                "name": self.item_param, "in": "path", "required": true,
+                "schema": { "type": "string" }
+            }));
+            let mut item = json!({
+                "parameters": params,
+                "get": { "responses": { "200": self.item_get, "404": { "description": "d" } } },
+                "put": {
+                    "requestBody": body,
+                    "responses": any(&["200", "401", "404", "412", "422", "429", "503"])
+                },
+                "delete": { "responses": any(&["204", "401", "404", "500"]) }
+            });
+            for method in &self.without {
+                item.as_object_mut().unwrap().remove(*method);
+            }
+            paths[format!("{collection}/{{{}}}", self.item_param)] = item;
+        }
+        let document = json!({
+            "openapi": "3.0.3",
+            "info": { "title": "t", "version": "1" },
+            "paths": paths
+        });
+        Arc::new(parse_openapi(&document.to_string()).unwrap().0)
+    }
+}
+
+type Report = ferrimock_verify::report::CheckReport;
+
+async fn check(api: &Api, spec: &Spec, adjust: impl FnOnce(&mut DifferentialConfig)) -> Report {
+    let mut cfg = DifferentialConfig {
+        target_url: api.serve().await,
+        mode: DiffMode::Sandbox,
+        ..DifferentialConfig::default()
+    };
+    adjust(&mut cfg);
+    let registry = MockRegistry::with_world(Arc::default());
+    check_against_live(&registry, &[spec.table()], &cfg, &CheckConfig::default()).await
+}
+
+fn concurrently(cfg: &mut DifferentialConfig) {
+    cfg.concurrency = Some(6);
+}
+
+fn as_tenants(cfg: &mut DifferentialConfig) {
+    cfg.auth_a = Some("Bearer a".into());
+    cfg.auth_b = Some("Bearer b".into());
+}
+
+fn count(report: &Report, code: &str, rule: &str) -> usize {
+    report
+        .findings
+        .iter()
+        .filter(|f| f.code == code && f.rule == rule)
+        .count()
+}
+
+#[track_caller]
+fn assert_clean(report: &Report) {
+    assert!(
+        report.violated_count == 0 && report.is_ok() && report.sampled_ok_count > 0,
+        "a correct server was accused:\n{}",
+        report.render_text()
+    );
+    assert_eq!(report.bounded_ok_count + report.proved_count, 0);
+}
+
+#[track_caller]
+fn assert_finds(report: &Report, code: &str, rule: &str) {
+    assert!(
+        count(report, code, rule) > 0,
+        "expected {code} {rule}:\n{}",
+        report.render_text()
+    );
+}
+
+#[tokio::test]
+async fn correct_servers_are_never_accused() {
+    let one_field = |name: &str, schema: Value| json!({ "type": "object", "required": [name], "properties": { name: schema } });
+    let cases: Vec<(&str, Api, Spec)> = vec![
+        ("plain", Api::default(), Spec::default()),
+        (
+            "enum body",
+            Api {
+                fields: vec![("level", vec!["low", "high"])],
+                ..Api::default()
+            },
+            Spec {
+                schema: one_field(
+                    "level",
+                    json!({ "type": "string", "enum": ["low", "high"] }),
+                ),
+                ..Spec::default()
+            },
+        ),
+        (
+            "409 while the first keyed request is running",
+            Api {
+                keyed_conflict: true,
+                ..Api::default()
+            },
+            Spec::default(),
+        ),
+        (
+            "idempotency header neither declared nor honoured",
+            Api::with(Bug::IdempotencyIgnored),
+            Spec {
+                idempotent: false,
+                ..Spec::default()
+            },
+        ),
+        (
+            "content-derived etag over an integer",
+            Api {
+                fields: Vec::new(),
+                integers: vec!["qty"],
+                content_etag: true,
+                ..Api::default()
+            },
+            Spec {
+                schema: one_field(
+                    "qty",
+                    json!({ "type": "integer", "minimum": 0, "maximum": 3 }),
+                ),
+                ..Spec::default()
+            },
+        ),
+        (
+            "rate limited",
+            Api {
+                refuse_every: Some((3, 429)),
+                ..Api::default()
+            },
+            Spec::default(),
+        ),
+        (
+            "overloaded",
+            Api {
+                refuse_every: Some((4, 503)),
+                ..Api::default()
+            },
+            Spec::default(),
+        ),
+        (
+            "server-owned status",
+            Api {
+                fields: vec![("sku", Vec::new())],
+                extra: json!({ "status": "active" }),
+                ..Api::default()
+            },
+            Spec {
+                schema: one_field("sku", json!({ "type": "string" })),
+                ..Spec::default()
+            },
+        ),
+        (
+            "named identifier, 200 on create",
+            Api {
+                id_field: "itemId",
+                extra: json!({ "customerId": "c-1" }),
+                created_status: 200,
+                ..Api::default()
+            },
+            Spec {
+                item_param: "item_id",
+                ..Spec::default()
+            },
+        ),
+        (
+            "required readOnly id",
+            Api::default(),
+            Spec {
+                schema: json!({
+                    "type": "object",
+                    "required": ["id", "name"],
+                    "properties": {
+                        "id": { "type": "string", "readOnly": true },
+                        "name": { "type": "string" }
+                    }
+                }),
+                ..Spec::default()
+            },
+        ),
+        (
+            "nested collection without any parent",
+            Api {
+                collections: vec!["/orgs"],
+                ..Api::default()
+            },
+            Spec {
+                collections: vec!["/orgs", "/orgs/{orgId}/projects"],
+                ..Spec::default()
+            },
+        ),
+    ];
+    for (name, api, spec) in cases {
+        let report = check(&api, &spec, |cfg| {
+            concurrently(cfg);
+            cfg.max_sequences = 2;
+        })
+        .await;
+        println!("{name}");
+        assert_clean(&report);
+        assert_eq!(api.row_count(), 0, "{name}: everything created is removed");
+        assert!(
+            !report
+                .findings
+                .iter()
+                .any(|f| f.rule == "sandbox-cleanup-incomplete"),
+            "{name}: {}",
+            report.render_text()
+        );
+    }
+}
+
+#[tokio::test]
+async fn races_are_found_on_every_endpoint() {
+    let spec = Spec {
+        collections: vec!["/accounts", "/payments"],
+        ..Spec::default()
+    };
+    for (bug, code, rule) in [
+        (Bug::CasRace, "V080", "cas-linearizability"),
+        (Bug::CasIgnoresIfMatch, "V080", "cas-linearizability"),
+        (Bug::IdempotencyRace, "V081", "idempotency-linearizability"),
+        (Bug::StaleReads, "V082", "crud-linearizability"),
+        (Bug::UpdatesDropped, "V082", "crud-linearizability"),
+        (Bug::DeleteKeepsItem, "V082", "crud-linearizability"),
+    ] {
+        let api = Api {
+            collections: spec.collections.clone(),
+            buggy: vec!["/payments"],
+            ..Api::with(bug)
+        };
+        let base = api.serve().await;
+        let report = run_concurrent_protocol_checks_with_context(
+            &base,
+            6,
+            &[spec.table()],
+            None,
+            &LinearizabilityConfig::default(),
+        )
+        .await;
+        assert_finds(&report, code, rule);
+        let found = report.findings.iter().find(|f| f.code == code).unwrap();
+        assert!(
+            found.subject.contains("/payments"),
+            "{bug:?}: {}",
+            found.subject
+        );
+        assert!(
+            found.counterexample.as_ref().unwrap().self_verified,
+            "{bug:?} always reproduces"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_unanswered_write_is_not_a_violation() {
+    let api = Api {
+        drop_every: Some(4),
+        ..Api::default()
+    };
+    let cfg = LinearizabilityConfig {
+        timeout_ms: 500,
+        rounds: 2,
+        ..LinearizabilityConfig::default()
+    };
+    let base = api.serve().await;
+    let report = run_concurrent_protocol_checks_with_context(
+        &base,
+        4,
+        &[Spec::default().table()],
+        None,
+        &cfg,
+    )
+    .await;
+    assert_eq!(report.violated_count, 0, "{}", report.render_text());
+
+    let nobody = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let dead = format!("http://{}", nobody.local_addr().unwrap());
+    drop(nobody);
+    let report = run_concurrent_protocol_checks_with_context(
+        &dead,
+        4,
+        &[Spec::default().table()],
+        None,
+        &cfg,
+    )
+    .await;
+    assert_eq!(report.violated_count, 0, "{}", report.render_text());
+    assert!(!report.is_ok(), "nothing was checked");
+}
+
+#[tokio::test]
+async fn endpoints_beyond_the_limit_are_named() {
+    let spec = Spec {
+        collections: vec!["/a", "/b", "/c"],
+        ..Spec::default()
+    };
+    let api = Api {
+        collections: spec.collections.clone(),
+        ..Api::default()
+    };
+    let report = check(&api, &spec, |cfg| {
+        concurrently(cfg);
+        cfg.max_sequences = 2;
+    })
+    .await;
+    assert_clean(&report);
+    for code in ["U070", "U080", "U081", "U082"] {
+        assert!(
+            report
+                .findings
+                .iter()
+                .any(|f| f.code == code && f.message.contains("/c")),
+            "{code} has to name /c:\n{}",
+            report.render_text()
+        );
+    }
+}
+
+#[tokio::test]
+async fn sequential_bugs_are_found() {
+    let spec = Spec::default();
+    for (bug, code, rule) in [
+        (Bug::UpdatesDropped, "V075", "lost-update"),
+        (Bug::StaleReads, "V075", "lost-update"),
+        (Bug::DeleteKeepsItem, "V075", "use-after-free"),
+        (Bug::CasIgnoresIfMatch, "V074", "protocol-stale-if-match"),
+        (
+            Bug::IdempotencyIgnored,
+            "V074",
+            "protocol-idempotency-replay",
+        ),
+    ] {
+        let report = check(&Api::with(bug), &spec, |_| {}).await;
+        assert_finds(&report, code, rule);
+        let found = report.findings.iter().find(|f| f.rule == rule).unwrap();
+        assert!(
+            found.counterexample.as_ref().unwrap().self_verified,
+            "{bug:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_violation_that_does_not_return_is_not_called_reproduced() {
+    let report = check(
+        &Api::with(Bug::GhostAfterFirstDelete),
+        &Spec::default(),
+        |cfg| {
+            cfg.max_sequences = 1;
+        },
+    )
+    .await;
+    assert_finds(&report, "V075", "use-after-free");
+    let found = report
+        .findings
+        .iter()
+        .find(|f| f.rule == "use-after-free")
+        .unwrap();
+    let cx = found.counterexample.as_ref().unwrap();
+    assert!(!cx.self_verified);
+    assert_eq!(
+        cx.steps.last().unwrap().actual_note.as_deref(),
+        Some("HTTP 200")
+    );
+}
+
+#[tokio::test]
+async fn sandbox_never_touches_what_it_did_not_create() {
+    let precious = json!({ "id": "1", "name": "precious" });
+    let writes_to = |api: &Api, path: &str| {
+        api.log()
+            .into_iter()
+            .filter(|line| !line.starts_with("GET ") && line.ends_with(path))
+            .collect::<Vec<_>>()
+    };
+
+    let api = Api::default();
+    api.seed("/items/1", precious.clone());
+    let report = check(&api, &Spec::default(), concurrently).await;
+    assert_clean(&report);
+    assert_eq!(writes_to(&api, "/items/1"), Vec::<String>::new());
+    assert_eq!(api.state.lock().unwrap().rows["/items/1"].value, precious);
+    assert_eq!(api.row_count(), 1);
+
+    // Without a POST there is nothing of its own to write to.
+    let mut table = Arc::into_inner(Spec::default().table()).unwrap();
+    table.operations.retain(|op| op.method != "POST");
+    let cfg = DifferentialConfig {
+        target_url: api.serve().await,
+        mode: DiffMode::Sandbox,
+        concurrency: Some(4),
+        ..DifferentialConfig::default()
+    };
+    let before = api.log().len();
+    let registry = MockRegistry::with_world(Arc::default());
+    let report =
+        check_against_live(&registry, &[Arc::new(table)], &cfg, &CheckConfig::default()).await;
+    assert!(
+        api.log()[before..]
+            .iter()
+            .all(|line| line.starts_with("GET "))
+    );
+    assert!(report.findings.iter().any(|f| f.code == "U080"));
+
+    // A server that answers POST with an item that was there before.
+    let hits = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let seen = Arc::clone(&hits);
+    let router = Router::new().fallback(move |req: axum::extract::Request| {
+        let seen = Arc::clone(&seen);
+        async move {
+            let line = format!("{} {}", req.method(), req.uri());
+            seen.lock().unwrap().push(line);
+            let item = json!({ "id": "1", "name": "precious" });
+            if req.method() == "GET" && req.uri().path() == "/items" {
+                return answer(200, None, Some(&json!({ "items": [item] })));
+            }
+            answer(200, Some("\"v1\""), Some(&item))
+        }
+    });
+    let base = spawn_axum(router).await;
+    let cfg = DifferentialConfig {
+        target_url: base,
+        mode: DiffMode::Sandbox,
+        concurrency: Some(4),
+        ..DifferentialConfig::default()
+    };
+    check_against_live(
+        &registry,
+        &[Spec::default().table()],
+        &cfg,
+        &CheckConfig::default(),
+    )
+    .await;
+    let hits = hits.lock().unwrap();
+    assert!(
+        hits.iter()
+            .all(|line| line.starts_with("GET ") || line.starts_with("POST ")),
+        "{hits:?}"
+    );
+}
+
+#[tokio::test]
+async fn what_cannot_be_removed_is_listed() {
+    let api = Api::with(Bug::DeleteFails);
+    let report = check(&api, &Spec::default(), |cfg| cfg.max_sequences = 1).await;
+    let leak = report
+        .findings
+        .iter()
+        .find(|f| f.code == "V083")
+        .unwrap_or_else(|| panic!("{}", report.render_text()));
+    assert_eq!(leak.severity, DiagnosticSeverity::Warning);
+    for path in api.state.lock().unwrap().rows.keys() {
+        assert!(
+            leak.message.contains(path.as_str()),
+            "{path}: {}",
+            leak.message
+        );
+    }
+
+    let api = Api::default();
+    let spec = Spec {
+        without: vec!["delete"],
+        ..Spec::default()
+    };
+    let report = check(&api, &spec, |cfg| cfg.max_sequences = 1).await;
+    assert_clean(&report);
+    assert_finds(&report, "U083", "sandbox-cleanup-incomplete");
+    assert!(api.row_count() > 0);
+}
+
+#[tokio::test]
+async fn safe_mode_reads_items_whatever_the_parameter_is_called() {
+    for (id_field, item_param) in [("id", "id"), ("itemId", "item_id"), ("id", "whatever")] {
+        let api = Api {
+            id_field,
+            ..Api::default()
+        };
+        api.seed("/items/r1", json!({ id_field: "r1", "name": 5 }));
+        let spec = Spec {
+            item_param,
+            item_get: json!({
+                "description": "ok",
+                "content": { "application/json": { "schema": {
+                    "type": "object", "properties": { "name": { "type": "string" } }
+                } } }
+            }),
+            ..Spec::default()
+        };
+        let report = check(&api, &spec, |cfg| {
+            cfg.mode = DiffMode::Safe;
+            concurrently(cfg);
+        })
+        .await;
+        assert_finds(&report, "V071", "live-openapi-contract");
+        assert!(api.log().contains(&"GET /items/r1".to_string()));
+        assert!(
+            api.log().iter().all(|line| line.starts_with("GET ")),
+            "{:?}",
+            api.log()
+        );
+    }
+
+    let empty = Api::default();
+    let report = check(&empty, &Spec::default(), |cfg| cfg.mode = DiffMode::Safe).await;
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|f| f.code == "U070" && f.message.contains("GET /items/{id}")),
+        "{}",
+        report.render_text()
+    );
+}
+
+#[tokio::test]
+async fn nested_resources_are_tested_below_a_live_parent() {
+    let api = Api {
+        collections: vec!["/orgs"],
+        ..Api::with(Bug::NestedDeleteKeepsItem)
+    };
+    let spec = Spec {
+        collections: vec!["/orgs", "/orgs/{orgId}/projects"],
+        ..Spec::default()
+    };
+    let report = check(&api, &spec, |_| {}).await;
+    let found = report
+        .findings
+        .iter()
+        .find(|f| f.rule == "use-after-free")
+        .unwrap_or_else(|| panic!("{}", report.render_text()));
+    assert_eq!(found.subject, "/orgs/{orgId}/projects");
+}
+
+#[tokio::test]
+async fn a_run_that_creates_nothing_does_not_pass() {
+    let api = Api {
+        needs_auth: true,
+        ..Api::default()
+    };
+    let report = check(&api, &Spec::default(), |_| {}).await;
+    assert_eq!(api.row_count(), 0);
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|f| f.code == "U075" && f.message.contains("401")),
+        "{}",
+        report.render_text()
+    );
+}
+
+#[tokio::test]
+async fn object_level_authorization_covers_writes_and_needs_a_control() {
+    let tenants = |bug| Api {
+        needs_auth: true,
+        bug,
+        ..Api::default()
+    };
+    let spec = Spec::default();
+
+    let report = check(&tenants(None), &spec, as_tenants).await;
+    assert_clean(&report);
+
+    let report = check(&tenants(Some(Bug::TenantsMayWrite)), &spec, as_tenants).await;
+    let accused: Vec<&str> = report
+        .findings
+        .iter()
+        .filter(|f| f.code == "V077")
+        .map(|f| f.subject.as_str())
+        .collect();
+    assert_eq!(accused, ["PUT /items/{id}", "DELETE /items/{id}"]);
+
+    let report = check(&tenants(Some(Bug::TenantsMayRead)), &spec, as_tenants).await;
+    assert_finds(&report, "V077", "cross-tenant-bola");
+
+    let without_get = Spec {
+        without: vec!["get"],
+        ..Spec::default()
+    };
+    let report = check(&tenants(None), &without_get, as_tenants).await;
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|f| f.code == "U077" && f.message.contains("no GET")),
+        "{}",
+        report.render_text()
+    );
+
+    // `security: []` makes reading it by anyone intended.
+    let public = Api {
+        public_reads: true,
+        ..tenants(None)
+    };
+    let mut table = Arc::into_inner(spec.table()).unwrap();
+    for op in &mut table.operations {
+        if op.method == "GET" {
+            op.extensions.insert("security".to_string(), json!([]));
+        }
+    }
+    let mut cfg = DifferentialConfig {
+        target_url: public.serve().await,
+        mode: DiffMode::Sandbox,
+        ..DifferentialConfig::default()
+    };
+    as_tenants(&mut cfg);
+    let registry = MockRegistry::with_world(Arc::default());
+    let report =
+        check_against_live(&registry, &[Arc::new(table)], &cfg, &CheckConfig::default()).await;
+    assert_clean(&report);
+}
+
+#[tokio::test]
+async fn legal_reads_are_not_drift() {
+    let document = r#"
+openapi: "3.0.3"
+info: { title: t, version: "1" }
+paths:
+  /logo:
+    get:
+      responses:
+        "200":
+          description: ok
+          content: { image/png: { schema: { type: string, format: binary } } }
+  /clock:
+    get: { responses: { "200": { description: ok } } }
+  /me:
+    get:
+      responses:
+        "200":
+          description: ok
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [name]
+                properties:
+                  name: { type: string }
+                  nick: { type: string }
+                  bio: { type: string, nullable: true }
+"#;
+    let mock = r#"
+mocks:
+  - id: me
+    match: { methods: ["GET"], url: "exact:/me" }
+    response:
+      status: 200
+      headers: { content-type: application/json }
+      json: { name: x, nick: n, bio: hello }
+"#;
+    let ticks = Arc::new(AtomicU64::new(0));
+    let router = Router::new()
+        .route(
+            "/logo",
+            get(|| async { ([("content-type", "image/png")], vec![0x89u8, 0xff, 0xfe]) }),
+        )
+        .route(
+            "/clock",
+            get(move || {
+                let tick = ticks.fetch_add(1, Ordering::SeqCst);
+                async move {
+                    (
+                        [("etag", format!("\"t{tick}\""))],
+                        Json(json!({ "tick": tick })),
+                    )
+                }
+            }),
+        )
+        .route(
+            "/me",
+            get(|| async { Json(json!({ "name": "x", "bio": null })) }),
+        );
+    let registry = MockRegistry::with_world(Arc::default());
+    registry.load_yaml_str(mock).await.unwrap();
+    let cfg = DifferentialConfig {
+        target_url: spawn_axum(router).await,
+        ..DifferentialConfig::default()
+    };
+    let table = Arc::new(parse_openapi(document).unwrap().0);
+    let report = check_against_live(&registry, &[table], &cfg, &CheckConfig::default()).await;
+    assert_clean(&report);
 }

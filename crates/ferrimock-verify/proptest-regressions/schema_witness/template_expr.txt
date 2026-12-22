@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc f1391f4bbe98d03a8aab270fe03365150e15d7dab36a7d1ccaf11712f8e37115 # shrinks to expr = "query"
+cc 0675da405980064c92d8aca68669ff415771108bff328dac9e0eb2b61db31f1b # shrinks to expr = "-((body_json.s) | float) | default(value='\"')"
