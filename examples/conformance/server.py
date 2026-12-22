@@ -86,6 +86,9 @@ def fire(order, event, body):
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
+    # http.server sends the headers and the body apart, and Linux holds the second
+    # back for 40 ms.
+    disable_nagle_algorithm = True
 
     def reply(self, status, body):
         data = json.dumps(body).encode()

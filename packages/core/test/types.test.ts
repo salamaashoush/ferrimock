@@ -7,7 +7,7 @@ import { afterAll, expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
-import { dirname, join, relative } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 
@@ -60,7 +60,7 @@ function check(files: string[]): string[] {
     },
   });
   return ts.getPreEmitDiagnostics(program).flatMap((found) => {
-    const at = found.file && found.start !== undefined ? found.file.fileName : "";
+    const at = found.file && found.start !== undefined ? resolve(found.file.fileName) : "";
     // Node's own types are not installed; the sources that need them are not the subject.
     if (at.startsWith(root) && !at.startsWith(directory) && !at.endsWith(".d.ts")) return [];
     const line = found.file?.getLineAndCharacterOfPosition(found.start ?? 0).line ?? 0;
@@ -79,7 +79,7 @@ test("every TypeScript sample in the documentation compiles", async () => {
       const line = text.slice(0, sample.index).split("\n").length;
       const name = code.startsWith("// tests/fixtures.ts")
         ? "fixtures.ts"
-        : `${relative(root, page).replace(/[/.]/g, "_")}_${line}.ts`;
+        : `${relative(root, page).replace(/[\\/.]/g, "_")}_${line}.ts`;
       const path = join(directory, name);
       // Top-level \`await\` and separate scopes need a module.
       await writeFile(path, `${code}\nexport {};\n`);
