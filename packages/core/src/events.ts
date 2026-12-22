@@ -2,6 +2,8 @@
  * Typed event emitter for MSW-compatible lifecycle events.
  */
 
+import type { WebSocketConnectionEventData } from "@mswjs/interceptors/WebSocket";
+
 export interface LifecycleEventMap {
   "request:start": { request: Request; requestId: string };
   "request:match": { request: Request; requestId: string };
@@ -9,6 +11,7 @@ export interface LifecycleEventMap {
   "request:end": { request: Request; requestId: string };
   "response:mocked": { request: Request; requestId: string; response: Response };
   "response:bypass": { request: Request; requestId: string; response: Response };
+  "websocket:connection": { url: URL; connection: WebSocketConnectionEventData };
   unhandledException: { request: Request; requestId: string; error: Error };
 }
 

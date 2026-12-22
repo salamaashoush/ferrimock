@@ -18,6 +18,54 @@
       "types": "./dist/node.d.mts",
       "import": "./dist/node.mjs",
       "default": "./dist/node.mjs"
+    },
+    "./http": {
+      "development": "./src/entries/http.ts",
+      "types": "./dist/http.d.mts",
+      "import": "./dist/http.mjs",
+      "default": "./dist/http.mjs"
+    },
+    "./graphql": {
+      "development": "./src/entries/graphql.ts",
+      "types": "./dist/graphql.d.mts",
+      "import": "./dist/graphql.mjs",
+      "default": "./dist/graphql.mjs"
+    },
+    "./ws": {
+      "development": "./src/entries/ws.ts",
+      "types": "./dist/ws.d.mts",
+      "import": "./dist/ws.mjs",
+      "default": "./dist/ws.mjs"
+    },
+    "./sse": {
+      "development": "./src/entries/sse.ts",
+      "types": "./dist/sse.d.mts",
+      "import": "./dist/sse.mjs",
+      "default": "./dist/sse.mjs"
+    },
+    "./experimental": {
+      "development": "./src/entries/experimental.ts",
+      "types": "./dist/experimental.d.mts",
+      "import": "./dist/experimental.mjs",
+      "default": "./dist/experimental.mjs"
+    },
+    "./utils/delay": {
+      "development": "./src/entries/utils/delay.ts",
+      "types": "./dist/utils/delay.d.mts",
+      "import": "./dist/utils/delay.mjs",
+      "default": "./dist/utils/delay.mjs"
+    },
+    "./utils/bypass": {
+      "development": "./src/entries/utils/bypass.ts",
+      "types": "./dist/utils/bypass.d.mts",
+      "import": "./dist/utils/bypass.mjs",
+      "default": "./dist/utils/bypass.mjs"
+    },
+    "./utils/passthrough": {
+      "development": "./src/entries/utils/passthrough.ts",
+      "types": "./dist/utils/passthrough.d.mts",
+      "import": "./dist/utils/passthrough.mjs",
+      "default": "./dist/utils/passthrough.mjs"
     }
   },
   "files": [

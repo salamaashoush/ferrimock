@@ -15,6 +15,8 @@ Replace `msw` and `msw/node` with `ferrimock` and `ferrimock/node`:
 + import { http, graphql, HttpResponse, delay, passthrough, bypass } from 'ferrimock'
 ```
 
+Coming from MSW 3, every import path is the same, so replace `msw/` with `ferrimock/`: `ferrimock/http`, `ferrimock/graphql`, `ferrimock/ws`, `ferrimock/sse`, `ferrimock/utils/delay`, and so on. Handlers written for MSW 2 keep working: `graphql.query()` without a link and `onUnhandledRequest` are still there.
+
 ### 2. Side-by-Side MSW Conversion Table
 
 | MSW API / Concept | Ferrimock Equivalent | Notes |
@@ -22,6 +24,9 @@ Replace `msw` and `msw/node` with `ferrimock` and `ferrimock/node`:
 | `setupServer(...handlers)` from `msw/node` | `setupServer(...handlers)` from `ferrimock/node` | Patches `fetch`, `XMLHttpRequest`, `WebSocket` and, on Node, `http.ClientRequest` |
 | `http.get/post/put/delete/patch/head/options/all` | Identical (`http.*`) | Supports `:param`, `*`, `RegExp`, and absolute URLs |
 | `graphql.query/mutation/operation` & `graphql.link` | Identical (`graphql.*`) | Parsed with `async-graphql-parser` AST |
+| `graphql.link(url).subscription(name, resolver)` | Identical | Over WebSocket, `graphql-transport-ws` and the older `graphql-ws`. `publish`, `from`, `error`, `complete` and `passthrough` |
+| `TypedDocumentNode` in place of an operation name | Identical | For `query`, `mutation` and `subscription` |
+| `onUnhandledRequest`, or `onUnhandledFrame` in MSW 3 | Both | `HttpNetworkFrame` is exported from `ferrimock/experimental` |
 | `ws.link(url)` & `sse(url, resolver)` | Identical (`ws`, `sse`) | Works in Node/Bun and `@ferrimock/playwright` |
 | `HttpResponse.json/text/html/xml/arrayBuffer/formData/redirect` | Identical (`HttpResponse.*`) | Also accepts plain `Response` and live `ReadableStream` bodies |
 | `HttpResponse.error()` | Identical in Node/Bun; maps to `route.abort("failed")` in `@ferrimock/playwright` | Declarative YAML equivalent: `network_error: true` |
@@ -31,9 +36,26 @@ Replace `msw` and `msw/node` with `ferrimock` and `ferrimock/node`:
 | Manual `vi.fn()` / `jest.fn()` spies | `server.verify(id, expected)` & `server.coverage()` | Built-in call counting, coverage, and unmatched-request reporting |
 | No built-in static analysis | `server.check(options)` | [Formal verification](/verify/overview) of the mocks. Not to be confused with `server.verify`, which counts calls |
 | Static JS-only mocks | `server.loadMocks("./mocks")` & `server.loadMockFile("./session.har.zip", options)` | Mix JS handlers with YAML, JSON, HAR/HAR.zip, and OpenAPI/GraphQL/MCP specs |
-| Hand-rolled MCP / LLM mocks | First-class `mcp.*` (`McpResponse`) & `ai.*` (`AiResponse`) | Protocol-accurate MCP `2025-11-25` and OpenAI/Anthropic/Gemini streaming |
+| Hand-rolled MCP / LLM mocks | First-class `mcp.*` (`McpResponse`) & `ai.*` (`AiResponse`) | Protocol-accurate MCP (`2026-07-28` and earlier) and OpenAI/Anthropic/Gemini streaming |
 
 ### 3. Exact Code Conversions
+
+#### GraphQL Subscriptions
+
+```ts
+import { graphql } from "ferrimock/graphql";
+
+const api = graphql.link("https://api.example.com/graphql");
+
+const comments = api.subscription("OnCommentAdded", ({ subscription, finalize }) => {
+  const timer = setInterval(() => {
+    subscription.publish({ data: { commentAdded: { text: "Hello" } } });
+  }, 1000);
+  finalize(() => clearInterval(timer));
+});
+```
+
+Several subscriptions can share a connection, and each finds its own handler. One without a handler goes to the original server.
 
 #### Network Errors (`HttpResponse.error()` → Playwright `route.abort`)
 

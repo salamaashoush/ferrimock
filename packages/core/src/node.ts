@@ -33,6 +33,7 @@ import {
 } from "./interceptor.js";
 export type { HarLoadOptions, UrlMatchingMode };
 import type { LifecycleEvents } from "./events.js";
+import type { UnhandledFrameStrategy } from "./frames.js";
 import type { CheckOptions, CheckReport } from "./check.js";
 
 export type {
@@ -58,6 +59,8 @@ export type {
 
 export interface ListenOptions {
   onUnhandledRequest?: UnhandledRequestStrategy;
+  /** MSW 3's name for it, which covers WebSocket connections by what they are. */
+  onUnhandledFrame?: UnhandledFrameStrategy;
 }
 
 export interface SetupServerApi {
@@ -116,6 +119,7 @@ export function setupServer(...handlers: AnyHandler[]): SetupServerApi {
     listen(options?: ListenOptions): void {
       const applyOptions: ApplyOptions = {
         onUnhandledRequest: options?.onUnhandledRequest ?? "warn",
+        onUnhandledFrame: options?.onUnhandledFrame,
       };
       interceptor.apply(applyOptions);
     },

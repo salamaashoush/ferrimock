@@ -60,6 +60,7 @@ break a working setup.
 - **`match.url` takes `~regex`**, like every other field. A URL that started with `~` used to match nothing.
 - **`query`, `headers` and `captures` always exist in templates.** `{{ query.page | default(value=1) }}` failed on a request without a query.
 - **Overriding an operation of a `serve:` mount is no longer a `V002`.** It is reported as `V003` `overridden-operation`, for information.
+- **The API of MSW 3** is there beside that of MSW 2: `ferrimock/http` and the other paths, `onUnhandledFrame`, `graphql.link(url).subscription()`, and generated documents as operation names.
 - **TypeScript:** `import "ferrimock"` no longer brings syntax errors from the native module's types. `http` and `graphql` resolvers have their own types and take MSW's type parameters, so `http.get<{ id: string }>()` works.
 - **`response:mocked` is emitted for `node:http` requests** that were mocked. They were reported as `response:bypass`.
 - **`@ferrimock/playwright` handles WebSockets again.** Every connection threw.

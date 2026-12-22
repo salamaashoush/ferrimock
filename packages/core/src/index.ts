@@ -71,6 +71,19 @@ export type {
   StrictRequest,
 } from "./registration.js";
 
+export {
+  GraphQLSubscription,
+  PassthroughSubscription,
+} from "./graphql-subscription.js";
+export type {
+  GraphQLExecutionResult,
+  GraphQLOperationName,
+  GraphQLSubscriptionInfo,
+  GraphQLSubscriptionResolver,
+} from "./graphql-subscription.js";
+export { HttpNetworkFrame, WebSocketNetworkFrame } from "./frames.js";
+export type { NetworkFrame, UnhandledFrameStrategy } from "./frames.js";
+
 // First-class MCP (Model Context Protocol) handlers & McpResponse builders
 export { mcp, McpResponse } from "./mcp.js";
 export type {

@@ -21,6 +21,12 @@ import {
   type RequestHandlerOptions,
   type HandlerResponse,
 } from "@ferrimock/node";
+import {
+  type GraphQLOperationName,
+  type GraphQLSubscriptionResolver,
+  operationNameOf,
+  subscriptionHandler,
+} from "./graphql-subscription.js";
 import type { StrictResponse } from "./http-response.js";
 import {
   isPassthrough,
@@ -30,6 +36,7 @@ import {
   STREAM_ID_HEADER,
 } from "./msw-compat.js";
 import { isInterceptorActive, stashResponse } from "./stream-stash.js";
+import type { WebSocketHandler } from "./ws.js";
 
 // Keyed on globalThis: mock files may be loaded through a second module
 // graph (jiti), whose copy of this module must see the same window.
@@ -272,27 +279,33 @@ type GraphQLOptions = RequestHandlerOptions;
 
 interface GraphQLLink {
   query(
-    operationName: string | RegExp,
+    operationName: GraphQLOperationName,
     resolver: GraphQLResolver,
     options?: GraphQLOptions
   ): RequestHandler;
   mutation(
-    operationName: string | RegExp,
+    operationName: GraphQLOperationName,
     resolver: GraphQLResolver,
     options?: GraphQLOptions
   ): RequestHandler;
   operation(resolver: GraphQLResolver, options?: GraphQLOptions): RequestHandler;
+  /** A subscription over WebSocket, at the same address as the queries. */
+  subscription(
+    operationName: GraphQLOperationName,
+    resolver: GraphQLSubscriptionResolver,
+    options?: { once?: boolean }
+  ): WebSocketHandler;
 }
 
 interface GraphQLFactories {
   query(
-    operationName: string | RegExp,
+    operationName: GraphQLOperationName,
     resolver: GraphQLResolver,
     options?: GraphQLOptions,
     endpoint?: string
   ): RequestHandler;
   mutation(
-    operationName: string | RegExp,
+    operationName: GraphQLOperationName,
     resolver: GraphQLResolver,
     options?: GraphQLOptions,
     endpoint?: string
@@ -300,7 +313,12 @@ interface GraphQLFactories {
   operation(resolver: GraphQLResolver, options?: GraphQLOptions, endpoint?: string): RequestHandler;
 }
 
-const wrappedGraphql = wrapNamespace(nativeGraphql) as unknown as GraphQLFactories;
+const nativeFactories = wrapNamespace(nativeGraphql) as unknown as GraphQLFactories;
+const wrappedGraphql: GraphQLFactories = {
+  query: (operation, ...rest) => nativeFactories.query(operationNameOf(operation), ...rest),
+  mutation: (operation, ...rest) => nativeFactories.mutation(operationNameOf(operation), ...rest),
+  operation: nativeFactories.operation,
+};
 
 /**
  * `graphql.*` factories that also record into an open collection window,
@@ -319,6 +337,11 @@ export const graphql: GraphQLFactories & {
         wrappedGraphql.mutation(operationName, resolver, options, url),
       operation: (resolver, options) =>
         wrappedGraphql.operation(resolver, options, url),
+      subscription: (operationName, resolver, options) => {
+        const handler = subscriptionHandler(url, operationName, resolver, options);
+        registerCollected(handler);
+        return handler;
+      },
     };
   },
 };

@@ -8,6 +8,12 @@
  * or createHandler() to wire into their own interception systems.
  */
 
+import {
+  HttpNetworkFrame,
+  type NetworkFrame,
+  type UnhandledFrameStrategy,
+  WebSocketNetworkFrame,
+} from "./frames.js";
 import { FerrimockServer } from "@ferrimock/node";
 import type { RequestHandler } from "@ferrimock/node";
 import { ClientRequestInterceptor } from "@mswjs/interceptors/ClientRequest";
@@ -437,12 +443,15 @@ export type UnhandledRequestStrategy =
 
 export interface ApplyOptions {
   onUnhandledRequest?: UnhandledRequestStrategy;
+  /** The same for requests and WebSocket connections alike (MSW 3). Wins over `onUnhandledRequest`. */
+  onUnhandledFrame?: UnhandledFrameStrategy;
 }
 
 export class FerrimockInterceptor {
   private server: FerrimockServer;
   private applied = false;
   private onUnhandledRequest: UnhandledRequestStrategy = "bypass";
+  private onUnhandledFrame: UnhandledFrameStrategy | undefined;
   // Intercepts Node http/https ClientRequest (axios default adapter, got,
   // node-fetch v2, etc.). global fetch (undici) + XHR use the patches below.
   private clientRequest: ClientRequestInterceptor | null = null;
@@ -808,6 +817,7 @@ export class FerrimockInterceptor {
       throw new Error("Another FerrimockInterceptor is already active.");
     }
 
+    this.onUnhandledFrame = options?.onUnhandledFrame;
     if (options?.onUnhandledRequest) {
       this.onUnhandledRequest = options.onUnhandledRequest;
     }
@@ -1235,6 +1245,7 @@ export class FerrimockInterceptor {
       connection.client.url instanceof URL
         ? new URL(connection.client.url.href)
         : new URL(String(connection.client.url));
+    this.events.emit("websocket:connection", { url: clientUrl, connection });
     // Every match's listeners run against the same connection (MSW semantics).
     const matches = this.matchWebSocket(clientUrl);
     for (const { handler, params } of matches) {
@@ -1250,7 +1261,7 @@ export class FerrimockInterceptor {
       headers: { connection: "upgrade", upgrade: "websocket" },
     });
     try {
-      this.handleUnhandled(request);
+      this.handleUnhandled(request, new WebSocketNetworkFrame({ connection }));
     } catch (error) {
       const errorEvent = new Event("error");
       Object.defineProperty(errorEvent, "cause", {
@@ -1529,9 +1540,19 @@ export class FerrimockInterceptor {
   // ===== Unhandled request handling =====
 
   /** @internal */
-  handleUnhandled(request: Request): void {
-    const strategy = this.onUnhandledRequest;
+  handleUnhandled(request: Request, frame: NetworkFrame = new HttpNetworkFrame({ request })): void {
     const msg = `[ferrimock] Unhandled ${request.method} ${request.url}`;
+    if (typeof this.onUnhandledFrame === "function") {
+      this.onUnhandledFrame({
+        frame,
+        defaults: {
+          warn() { console.warn(msg); },
+          error() { throw new Error(msg); },
+        },
+      });
+      return;
+    }
+    const strategy = this.onUnhandledFrame ?? this.onUnhandledRequest;
 
     if (strategy === "bypass") return;
     if (strategy === "warn") {
