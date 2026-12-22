@@ -878,6 +878,7 @@ fn constraints_from_json(obj: &JsonMap<String, JsonValue>) -> Constraints {
         max_length,
         pattern,
         format,
+        allowed: Vec::new(),
     }
 }
 

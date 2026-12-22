@@ -26,7 +26,7 @@ use crate::spec::infer::openapi::document::{
     Operation, OperationTable, ParamIn, SchemaKind, SchemaRef,
 };
 use crate::spec::infer::openapi::entities::subresource_parent;
-use crate::spec::infer::openapi::schema::{Lens, value_spec_of};
+use crate::spec::infer::openapi::schema::{Lens, answer_spec_of, value_spec_of};
 use crate::spec::validate::ContractValidator;
 
 /// Query parameter names that page a list, when the profile names none.
@@ -139,20 +139,13 @@ fn bind_one(
         .and_then(|response| response.content_type.clone())
         .unwrap_or_else(|| LeanString::from("application/json"));
 
-    // Only the bottom rung needs the declared shape, and building one for every
+    // Only what the store cannot answer needs the declared shape, and building one for every
     // operation of a 500-operation document is wasted work.
-    let declared = matches!(plan, RootPlan::Unclassified)
+    let declared = matches!(plan, RootPlan::Unclassified | RootPlan::Viewer { .. })
         .then(|| {
             response
                 .and_then(|response| response.schema.as_ref())
-                .map(|schema| {
-                    Arc::new(value_spec_of(
-                        lens,
-                        schema,
-                        operation.id.as_str(),
-                        operation.id.as_str(),
-                    ))
-                })
+                .map(|schema| Arc::new(answer_spec_of(lens, schema, operation.id.as_str())))
         })
         .flatten();
 

@@ -804,10 +804,11 @@ components:
             grandparent.is_object(),
             "the depth cap must not change the field's type: {grandparent}"
         );
-        assert!(grandparent["id"].is_string());
-        assert!(
-            grandparent.get("name").is_none(),
-            "a mini representation carries the key and nothing else"
+        let held: Vec<&String> = grandparent.as_object().unwrap().keys().collect();
+        assert_eq!(
+            held,
+            ["id", "name"],
+            "a mini representation carries what `Folder` requires and nothing else"
         );
     }
 

@@ -342,6 +342,16 @@ fn lifecycle_rank(field: &str) -> Option<u8> {
     None
 }
 
+/// Whether a field says when something happened to its record.
+pub(crate) fn is_lifecycle_time(field: &str) -> bool {
+    let lowered = field.to_ascii_lowercase();
+    let reads_as_time = ["at", "on", "date", "time", "timestamp"]
+        .iter()
+        .any(|end| lowered.ends_with(end))
+        || matches!(lowered.as_str(), "created" | "updated" | "modified");
+    reads_as_time && lifecycle_rank(field).is_some()
+}
+
 /// How a timestamp is written, so only values that can trade places do.
 ///
 /// The reordering deals one field's value into another, so two fields have to
@@ -355,6 +365,7 @@ fn timestamp_shape(field: &FieldDef) -> Option<&'static str> {
         return None;
     };
     match scalar.semantic.as_ref()? {
+        FieldType::Timestamp { .. } if scalar.kind == ScalarKind::Int => Some("epoch"),
         FieldType::Timestamp { format } => Some(format.name()),
         FieldType::IsoDate { format } => Some(format.name()),
         _ => None,
@@ -375,7 +386,7 @@ fn order_lifecycle(fields: &[FieldDef], record: &mut JsonMap<String, JsonValue>)
             let rank = lifecycle_rank(field.name.as_str())?;
             record
                 .get(field.name.as_str())
-                .filter(|value| value.is_string())
+                .filter(|value| value.is_string() || value.is_i64())
                 .map(|_| (shape, rank, field.name.as_str()))
         })
         .collect();
@@ -397,15 +408,20 @@ fn order_lifecycle(fields: &[FieldDef], record: &mut JsonMap<String, JsonValue>)
         if group.len() < 2 {
             continue;
         }
-        let mut values: Vec<String> = group
+        let mut values: Vec<JsonValue> = group
             .iter()
-            .filter_map(|name| record.get(*name)?.as_str().map(ToString::to_string))
+            .filter_map(|name| record.get(*name).cloned())
             .collect();
         // A value nothing can read keeps its place rather than being dealt to
         // the front of the record.
-        values.sort_by_key(|value| fake_data::instant_of(value).unwrap_or(i64::MAX));
+        values.sort_by_key(|value| {
+            value
+                .as_i64()
+                .or_else(|| fake_data::instant_of(value.as_str()?))
+                .unwrap_or(i64::MAX)
+        });
         for (name, value) in group.iter().zip(values) {
-            record.insert((*name).to_string(), JsonValue::String(value));
+            record.insert((*name).to_string(), value);
         }
     }
 }
@@ -483,8 +499,27 @@ fn scalar_value(scalar: &Scalar, path: &str, seed: ValueSeed<'_>, derived: u64) 
     let value = scalar
         .semantic
         .as_ref()
+        .filter(|_| scalar.constraints.allowed.is_empty())
         .and_then(|semantic| semantic_value(semantic, scalar, path, seed, derived))
         .unwrap_or_else(|| kind_value(scalar, path, seed, derived));
+
+    let fits = |text: &str| {
+        let length = text.chars().count();
+        scalar
+            .constraints
+            .min_length
+            .is_none_or(|least| length >= least)
+            && scalar
+                .constraints
+                .max_length
+                .is_none_or(|most| length <= most)
+    };
+    let value = match value {
+        JsonValue::String(text) if !fits(&text) => {
+            JsonValue::String(bounded_string(&scalar.constraints, path))
+        }
+        value => value,
+    };
 
     // A declared pattern is the strictest thing the spec said, so a value that
     // does not satisfy it is wrong however realistic it reads. The realistic
@@ -547,6 +582,9 @@ fn semantic_value(
         FieldType::ApiEndpoint => JsonValue::String(fake_data::fake_api_endpoint()),
         // The world's clock, not a fresh draw: a record's timestamps are a
         // fact about when it arrived, and every field of it moves together.
+        FieldType::Timestamp { .. } if scalar.kind == ScalarKind::Int => {
+            JsonValue::from(moment(seed.arrived, derived, path).as_second())
+        }
         FieldType::Timestamp { format } => JsonValue::String(fake_data::write_timestamp(
             moment(seed.arrived, derived, path),
             *format,
@@ -592,6 +630,14 @@ fn semantic_value(
 
 fn kind_value(scalar: &Scalar, path: &str, seed: ValueSeed<'_>, derived: u64) -> JsonValue {
     let constraints = &scalar.constraints;
+    if !constraints.allowed.is_empty() {
+        let ranking = Ranking::of(constraints.allowed.len(), seed.per_field(path, "ranking"));
+        return constraints
+            .allowed
+            .get(ranking.pick(derived))
+            .cloned()
+            .unwrap_or(JsonValue::Null);
+    }
     match &scalar.kind {
         ScalarKind::Boolean => JsonValue::Bool(falls_within(
             lopsided_chance(seed.per_field(path, "flag")),

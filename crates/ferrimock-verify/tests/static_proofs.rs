@@ -2953,8 +2953,8 @@ mod contract_regressions {
         context.method = "PUT".to_string();
         context.path = format!("/users/{key}");
         context.captures.insert("id".to_string(), key.to_string());
-        context.body = Some("{\"code\": \"a\"}".to_string());
-        context.body_json = Some(json!({ "code": "a" }));
+        context.body = Some("{\"code\": \"a\", \"age\": 1}".to_string());
+        context.body_json = Some(json!({ "code": "a", "age": 1 }));
         let answer = handler(context).await.unwrap();
         assert_eq!(answer.status, Some(StatusCode::GONE));
     }

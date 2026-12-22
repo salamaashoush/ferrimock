@@ -746,6 +746,10 @@ impl<'a> BookLowering<'a> {
             conjuncts.push(opaque("oneOf", TypeMask::ALL, None));
         }
 
+        // `anyOf: [X], nullable: true` is X or null, as the validator reads it.
+        if node.nullable && !node.one_of.is_empty() {
+            return SchemaExpr::AnyOf(vec![SchemaExpr::Types(TypeMask::NULL), all_of(conjuncts)]);
+        }
         all_of(conjuncts)
     }
 

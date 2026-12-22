@@ -337,6 +337,29 @@ impl SchemaRef {
             SchemaRef::Inline(_) => None,
         }
     }
+
+    /// What a `oneOf: [X, null]` or a union of one is about: `X`.
+    #[must_use]
+    pub fn target(&self) -> &SchemaRef {
+        let mut reference = self;
+        while let SchemaRef::Inline(node) = reference
+            && let [only] = node.one_of.as_slice()
+            && node.kind.is_none()
+            && node.properties.is_empty()
+            && node.all_of.is_empty()
+        {
+            reference = only;
+        }
+        reference
+    }
+
+    /// `{ type: "null" }`, which only says that the others may be absent.
+    fn is_null(&self) -> bool {
+        matches!(self, SchemaRef::Inline(node) if node
+            .validation
+            .as_deref()
+            .is_some_and(|rules| rules.types == [JsonType::Null]))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -588,6 +611,16 @@ impl SchemaBook {
     #[must_use]
     pub fn effective(&self, reference: &SchemaRef) -> Option<Arc<SchemaNode>> {
         let node = self.resolve(reference)?;
+        let target = reference.target();
+        if !std::ptr::eq(target, reference) {
+            let held = self.effective(target)?;
+            if held.nullable || !node.nullable {
+                return Some(held);
+            }
+            let mut held = held.as_ref().clone();
+            held.nullable = true;
+            return Some(Arc::new(held));
+        }
         if node.all_of.is_empty() {
             return Some(node);
         }
@@ -598,6 +631,10 @@ impl SchemaBook {
     fn merge_composition(&self, node: &SchemaNode, open: &mut Vec<LeanString>) -> SchemaNode {
         let mut merged = node.clone();
         merged.all_of = Vec::new();
+        let mut required: Vec<LeanString> = node
+            .validation
+            .as_deref()
+            .map_or_default(|rules| rules.required.clone());
 
         for member in &node.all_of {
             if let SchemaRef::Named(name) = member {
@@ -629,16 +666,27 @@ impl SchemaBook {
             if merged.examples.is_empty() {
                 merged.examples = part.examples;
             }
+            merged.constraints = merged.constraints.or(part.constraints);
             for property in part.properties {
-                if merged.property(property.name.as_str()).is_none() {
-                    merged.properties.push(property);
+                match merged
+                    .properties
+                    .iter_mut()
+                    .find(|p| p.name == property.name)
+                {
+                    Some(known) => known.required |= property.required,
+                    None => merged.properties.push(property),
                 }
             }
+            required.extend(part.validation.into_iter().flat_map(|rules| rules.required));
             for (key, value) in part.extensions {
                 merged.extensions.entry(key).or_insert(value);
             }
         }
 
+        // One member often requires what another declares.
+        for property in &mut merged.properties {
+            property.required |= required.contains(&property.name);
+        }
         merged
     }
 }
@@ -911,6 +959,9 @@ fn read_schema(value: &JsonValue, location: &str, defects: &mut Vec<SpecDefect>)
     let strict_any_of = read_composition(object, "anyOf", location, defects);
     let mut one_of = strict_one_of.clone();
     one_of.extend(strict_any_of.iter().cloned());
+    let shapes = one_of.len();
+    one_of.retain(|member| !member.is_null());
+    nullable |= one_of.len() < shapes;
 
     let not = object
         .get("not")
@@ -1220,6 +1271,12 @@ fn read_constraints(object: &JsonMap<String, JsonValue>) -> Constraints {
         max_length: usize_of(object, "maxLength"),
         pattern: string_of(object, "pattern"),
         format: string_of(object, "format"),
+        allowed: object
+            .get("enum")
+            .and_then(JsonValue::as_array)
+            .filter(|values| values.iter().any(|v| v.is_number() || v.is_boolean()))
+            .cloned()
+            .unwrap_or_default(),
     }
 }
 

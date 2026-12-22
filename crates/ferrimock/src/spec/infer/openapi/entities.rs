@@ -195,7 +195,7 @@ fn entity_ref(
     reference: &SchemaRef,
     is_entity: &dyn Fn(&str) -> bool,
 ) -> Option<(LeanString, Vec<LeanString>)> {
-    if let Some(name) = reference.name()
+    if let Some(name) = reference.target().name()
         && is_entity(name.as_str())
     {
         return Some((name.clone(), Vec::new()));
@@ -208,7 +208,7 @@ fn entity_ref(
     let members: Vec<LeanString> = node
         .one_of
         .iter()
-        .filter_map(|member| member.name())
+        .filter_map(|member| member.target().name())
         .filter(|name| is_entity(name.as_str()))
         .cloned()
         .collect();
@@ -304,8 +304,19 @@ fn decide_entities(
             continue;
         };
 
-        let choice = if let Some(item) = sighting.items.first() {
-            let Some(field) = key_property(&node, &item.param, item.resource.as_deref()) else {
+        // `/subscriptions/{id}` says what identifies one; that customers'
+        // subscriptions are also at `/customers/{customer}/subscriptions/{id}`
+        // does not make the customer part of it.
+        let params = |item: &&ItemPath| {
+            item.segments
+                .iter()
+                .filter(|segment| matches!(segment, Segment::Param(_)))
+                .count()
+        };
+        let choice = if let Some(item) = sighting.items.iter().min_by_key(params) {
+            let Some(field) =
+                key_property(&table.schemas, &node, &item.param, item.resource.as_deref())
+            else {
                 skipped.push(Skipped {
                     schema: name.clone(),
                     reason: LeanString::from(format!(
@@ -397,8 +408,23 @@ fn composite_key(node: &SchemaNode, item: &ItemPath, last: LeanString) -> Compos
 /// `/folders/{folder_id}` is keyed by `Folder.id`, `/users/{login}` by
 /// `User.login`. The parameter names the property directly, or names it with
 /// the resource in front of it, or the schema simply has an `id`.
-fn key_property(node: &SchemaNode, param: &str, resource: Option<&str>) -> Option<LeanString> {
-    if let Some(property) = node.property(param) {
+fn key_property(
+    book: &SchemaBook,
+    node: &SchemaNode,
+    param: &str,
+    resource: Option<&str>,
+) -> Option<LeanString> {
+    // `/invoice_payments/{invoice_payment}` is not keyed by the object that an
+    // `InvoicePayment` holds under `payment`.
+    let addresses_one = |property: &&Property| {
+        book.effective(&property.schema).is_none_or(|held| {
+            !matches!(
+                held.effective_kind(),
+                SchemaKind::Object | SchemaKind::Array
+            )
+        })
+    };
+    if let Some(property) = node.property(param).filter(addresses_one) {
         return Some(property.name.clone());
     }
 
@@ -423,6 +449,7 @@ fn key_property(node: &SchemaNode, param: &str, resource: Option<&str>) -> Optio
     candidates.into_iter().find_map(|candidate| {
         node.properties
             .iter()
+            .filter(addresses_one)
             .find(|property| property.name.eq_ignore_ascii_case(&candidate))
             .map(|property| property.name.clone())
     })

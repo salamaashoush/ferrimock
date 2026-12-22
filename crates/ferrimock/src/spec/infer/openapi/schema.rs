@@ -15,7 +15,9 @@ use crate::core::world::model::{
 };
 use crate::profile::ConsolidationProfile;
 use crate::spec::infer::descriptions::{DescriptionHint, hint};
-use crate::spec::infer::semantics::{semantic_of, text_shape_of};
+use crate::spec::infer::semantics::{is_epoch, semantic_fits, semantic_of, text_shape_of};
+use crate::type_detector::{FieldType, TimestampFormat};
+use serde_json::Value as JsonValue;
 
 /// How deep value objects are inlined before the expansion stops.
 ///
@@ -41,7 +43,7 @@ impl Lens<'_> {
     /// The entity a reference points at, when it points at one.
     #[must_use]
     pub fn entity_of(&self, reference: &SchemaRef) -> Option<LeanString> {
-        let name = reference.name()?;
+        let name = reference.target().name()?;
         self.is_entity(name.as_str()).then(|| name.clone())
     }
 }
@@ -50,6 +52,9 @@ impl Lens<'_> {
 #[derive(Default)]
 struct Expansion {
     open: Vec<LeanString>,
+    /// Something below was cut off, and what stands in its place is not what
+    /// its schema asks for. Whoever may leave it out does.
+    cut: bool,
 }
 
 impl Expansion {
@@ -89,8 +94,10 @@ fn object_fields(
 ) -> Vec<FieldDef> {
     node.properties
         .iter()
-        .map(|property| {
-            let value = value_spec(lens, &property.schema, &property.name, owner, expansion);
+        .filter_map(|property| {
+            let before = std::mem::take(&mut expansion.cut);
+            let mut value = value_spec(lens, &property.schema, &property.name, owner, expansion);
+            let cut = std::mem::replace(&mut expansion.cut, before);
             // Two facts, not one: `required` says the key is there, the
             // schema's own `nullable` says the value may be null. A property
             // left out of `required` is allowed to be absent — which is not
@@ -101,12 +108,22 @@ fn object_fields(
                 .book
                 .resolve(&property.schema)
                 .is_some_and(|node| node.nullable);
+            if cut {
+                if !property.required {
+                    return None;
+                }
+                if nullable {
+                    value = constant(JsonValue::Null);
+                } else {
+                    expansion.cut = true;
+                }
+            }
             let field = FieldDef::new(property.name.as_str(), value, nullable);
-            if property.required {
+            Some(if property.required {
                 field
             } else {
                 field.optional()
-            }
+            })
         })
         .collect()
 }
@@ -155,7 +172,17 @@ fn value_spec(
                 .abstract_target(members),
             ));
         }
-        // Otherwise the first member is a truthful sample of one of the shapes.
+        // Otherwise a member is a truthful sample of one of the shapes, the
+        // first that can be written out whole.
+        let before = expansion.cut;
+        for member in &node.one_of {
+            expansion.cut = false;
+            let sample = value_spec(lens, member, field_name, owner, expansion);
+            if !expansion.cut {
+                expansion.cut = before;
+                return sample;
+            }
+        }
         if let Some(member) = node.one_of.first() {
             return value_spec(lens, member, field_name, owner, expansion);
         }
@@ -177,9 +204,19 @@ fn value_spec(
                     Provenance::new(Rule::SchemaRef, format!("{owner}.{field_name}")),
                 )))));
             }
-            ValueSpec::List(Box::new(value_spec(
-                lens, items, field_name, owner, expansion,
-            )))
+            let before = std::mem::take(&mut expansion.cut);
+            let element = value_spec(lens, items, field_name, owner, expansion);
+            let needs_one = node
+                .validation
+                .as_deref()
+                .and_then(|rules| rules.min_items)
+                .is_some_and(|least| least > 0);
+            if expansion.cut && !needs_one {
+                expansion.cut = before;
+                return constant(JsonValue::Array(Vec::new()));
+            }
+            expansion.cut |= before;
+            ValueSpec::List(Box::new(element))
         }
         SchemaKind::Object => {
             let name = reference
@@ -187,6 +224,7 @@ fn value_spec(
                 .cloned()
                 .unwrap_or_else(|| LeanString::from(format!("{owner}.{field_name}")));
             if expansion.would_cycle(&name) || expansion.open.len() >= MAX_EMBED_DEPTH {
+                expansion.cut |= node.properties.iter().any(|p| p.required);
                 return ValueSpec::Embedded(Vec::new());
             }
             expansion.open.push(name);
@@ -198,6 +236,31 @@ fn value_spec(
     }
 }
 
+fn constant(value: JsonValue) -> ValueSpec {
+    ValueSpec::Scalar(
+        Scalar::new(ScalarKind::Custom(LeanString::from("any")))
+            .with_semantic(FieldType::Constant(value)),
+    )
+}
+
+/// The shape of a whole answer, written out even where it is an entity.
+///
+/// What an answer is for is always in it: a list whose `data` a document
+/// forgot to require still has one.
+#[must_use]
+pub fn answer_spec_of(lens: &Lens<'_>, reference: &SchemaRef, operation: &str) -> ValueSpec {
+    let mut spec = match (lens.entity_of(reference), lens.book.effective(reference)) {
+        (Some(entity), Some(node)) => ValueSpec::Embedded(fields_of(lens, &node, entity.as_str())),
+        _ => value_spec_of(lens, reference, operation, operation),
+    };
+    if let ValueSpec::Embedded(fields) = &mut spec {
+        for field in fields {
+            field.required |= field.value.is_list();
+        }
+    }
+    spec
+}
+
 fn scalar_spec(
     lens: &Lens<'_>,
     node: &SchemaNode,
@@ -205,13 +268,19 @@ fn scalar_spec(
     field_name: &str,
     owner: &str,
 ) -> ValueSpec {
-    if !node.enum_values.is_empty() {
+    // Members that are not strings are kept as they are, in the constraints.
+    if !node.enum_values.is_empty() && node.constraints.allowed.is_empty() {
         return ValueSpec::Enum(node.enum_values.clone());
     }
 
     // The description is the only place a spec-only pipeline can learn a domain
     // vocabulary, so it is consulted before anything is guessed from the name.
-    let mined = node.description.as_deref().and_then(hint);
+    // What it finds is text, which only a string can hold.
+    let mined = node
+        .description
+        .as_deref()
+        .filter(|_| matches!(kind, SchemaKind::String | SchemaKind::Any))
+        .and_then(hint);
     match mined {
         Some(DescriptionHint::Constant(value)) => {
             return ValueSpec::Scalar(Scalar::new(ScalarKind::String).with_semantic(
@@ -232,7 +301,23 @@ fn scalar_spec(
     // whole point of a profile: `continuation` is a cursor at one company and
     // an ordinary string everywhere else.
     let declared_type = node.title.as_deref().unwrap_or_else(|| kind_name(kind));
-    if let Some((field_type, _)) = lens.profile.classify_field(field_name, &[]) {
+    let holds = scalar.kind.clone();
+    let fits = |field_type: &FieldType| semantic_fits(&holds, field_type);
+    let is_epoch = kind == SchemaKind::Integer
+        && is_epoch(
+            field_name,
+            node.format.as_deref(),
+            node.description.as_deref(),
+        );
+    if is_epoch {
+        scalar = scalar.with_semantic(FieldType::Timestamp {
+            format: TimestampFormat::Rfc3339Utc,
+        });
+    } else if let Some((field_type, _)) = lens
+        .profile
+        .classify_field(field_name, &[])
+        .filter(|(field_type, _)| fits(field_type))
+    {
         scalar = scalar.with_semantic(field_type);
     } else if let Some(field_type) = semantic_of(
         field_name,
@@ -240,7 +325,9 @@ fn scalar_spec(
         node.format.as_deref(),
         owner,
         &node.examples,
-    ) {
+    )
+    .filter(fits)
+    {
         scalar = scalar.with_semantic(field_type);
     } else if let Some(DescriptionHint::Semantic(field_type)) = mined {
         scalar = scalar.with_semantic(field_type);
@@ -553,5 +640,89 @@ components:
             name.semantic,
             Some(crate::type_detector::FieldType::Token)
         ));
+    }
+
+    fn answer(document: &str, path: &str) -> ValueSpec {
+        let table = parse_openapi(document).unwrap().0;
+        let entities = FxHashSet::default();
+        let lens = Lens {
+            book: &table.schemas,
+            entities: &entities,
+            profile: &DefaultProfile,
+        };
+        let operation = table.operations.iter().find(|op| op.path == path).unwrap();
+        answer_spec_of(
+            &lens,
+            operation.success().unwrap().schema.as_ref().unwrap(),
+            "op",
+        )
+    }
+
+    fn generated(document: &str) -> JsonValue {
+        use crate::core::world::store::values::{ValueSeed, generate};
+        generate(&answer(document, "/x"), "op", ValueSeed::new(7, "op", 3))
+    }
+
+    fn document(schema: &str, components: &str) -> String {
+        format!(
+            "openapi: 3.1.0\ninfo: {{ title: t, version: '1' }}\npaths:\n  /x:\n    get:\n      responses:\n        '200':\n          description: ok\n          content: {{ application/json: {{ schema: {schema} }} }}\ncomponents:\n  schemas:\n    {components}\n"
+        )
+    }
+
+    /// The name and the description are guesses, the type is not.
+    #[test]
+    fn a_declared_type_wins_over_what_a_name_suggests() {
+        let value = generated(&document(
+            "{ type: object, required: [id, speechiness, ssn_provided, priority, created_at, url_count], properties: { id: { type: integer }, speechiness: { type: number, description: 'Such as \"a\", \"b\".' }, ssn_provided: { type: boolean, description: 'One of `yes`, `no`.' }, priority: { type: integer, enum: [1, 5] }, created_at: { type: integer }, url_count: { type: integer } } }",
+            "Unused: { type: string }",
+        ));
+        assert!(value["id"].is_i64(), "{value}");
+        assert!(value["speechiness"].is_number(), "{value}");
+        assert!(value["ssn_provided"].is_boolean(), "{value}");
+        assert!([1, 5].iter().any(|n| value["priority"] == *n), "{value}");
+        assert!(
+            value["created_at"].as_i64().unwrap() > 1_000_000_000,
+            "{value}"
+        );
+        assert!(value["url_count"].is_i64(), "{value}");
+    }
+
+    #[test]
+    fn x_or_null_is_x() {
+        let value = generated(&document(
+            "{ type: object, required: [a, b], properties: { a: { oneOf: [{ $ref: '#/components/schemas/Size' }, { type: 'null' }] }, b: { anyOf: [{ $ref: '#/components/schemas/Size' }] } } }",
+            "Size: { type: object, required: [width], properties: { width: { type: integer } } }",
+        ));
+        assert!(value["b"]["width"].is_i64(), "{value}");
+        assert!(
+            value["a"].is_null() || value["a"]["width"].is_i64(),
+            "{value}"
+        );
+    }
+
+    #[test]
+    fn one_member_of_all_of_may_require_what_another_declares() {
+        let ValueSpec::Embedded(fields) = answer(
+            &document(
+                "{ allOf: [{ $ref: '#/components/schemas/Base' }, { required: [name] }] }",
+                "Base: { type: object, properties: { name: { type: string }, note: { type: string } } }",
+            ),
+            "/x",
+        ) else {
+            panic!("expected an object");
+        };
+        assert!(field(&fields, "name").required);
+        assert!(!field(&fields, "note").required);
+    }
+
+    /// Cutting a cycle with `{}` would break the `required` it was cut in.
+    #[test]
+    fn a_cycle_is_cut_where_its_schema_allows_it() {
+        let value = generated(&document(
+            "{ $ref: '#/components/schemas/Node' }",
+            "Node: { type: object, required: [name, children], properties: { name: { type: string }, next: { $ref: '#/components/schemas/Node' }, children: { type: array, items: { $ref: '#/components/schemas/Node' } } } }",
+        ));
+        assert_eq!(value["children"], serde_json::json!([]), "{value}");
+        assert!(value.get("next").is_none(), "{value}");
     }
 }

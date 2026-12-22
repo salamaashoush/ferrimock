@@ -880,6 +880,12 @@ impl ValidateCtx<'_> {
             return;
         }
 
+        // `nullable: true` beside `anyOf: [X]` is how documents write "X or
+        // null", whatever the branches say of null themselves.
+        if value.is_null() && node.nullable && self.version == OpenApiVersion::V30 {
+            return;
+        }
+
         // 2. const & enum (apply to any JSON type, including null)
         if let Some(rules) = rules {
             if let Some(expected_const) = &rules.const_value
@@ -1469,6 +1475,12 @@ impl ValidateCtx<'_> {
             let target_ref = SchemaRef::Named(name);
             self.validate_ref(&target_ref, value, pointer, depth + 1);
             return true;
+        }
+
+        // Without a mapping the value has to be a schema's name. Documents
+        // write what their API sends instead, which the branches can judge.
+        if disc.mapping.is_empty() {
+            return false;
         }
 
         let expected = expected_discriminator_values(disc, rules);

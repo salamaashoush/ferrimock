@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::core::world::algebra::{Mutation, Page, Selection};
 use crate::core::world::model::{
-    Cardinality, Carrier, EntityKey, EntityType, KeySource, ScalarKind, ValueSpec,
+    Cardinality, Carrier, EntityKey, EntityType, KeySource, Relation, ScalarKind, ValueSpec,
 };
 use crate::core::world::store::values::{self, ValueSeed, generate};
 use crate::core::world::store::{ConditionalWrite, EntityStore, Record, Written};
@@ -43,6 +43,10 @@ const EMBEDDED_LIST_LEN: usize = 3;
 /// parent carries a key rather than another folder. Without a cap, `parent`
 /// pointing at `Folder` never stops.
 const MAX_EXPAND_DEPTH: usize = 1;
+
+/// How far past that a chain of links is written out because each schema
+/// requires the next. A schema that requires itself has no finite instance.
+const MAX_REQUIRED_DEPTH: usize = 6;
 
 /// How much of an API is answered from the store, and how much is invented.
 #[derive(Debug, Default)]
@@ -179,10 +183,41 @@ pub(super) struct StoredReplay {
     body: Bytes,
 }
 
+/// Take the lists of `later`, and leave what is said about all pages alike.
+fn turn_page(value: &mut JsonValue, later: JsonValue) {
+    match (value, later) {
+        (JsonValue::Object(fields), JsonValue::Object(later)) => {
+            for (name, held) in later {
+                if held.is_array() && fields.contains_key(&name) {
+                    fields.insert(name, held);
+                }
+            }
+        }
+        (value @ JsonValue::Array(_), later) => *value = later,
+        _ => {}
+    }
+}
+
+/// Cut the list a value is, or holds, to the page that was asked for.
+fn shorten(value: &mut JsonValue, limit: usize) {
+    match value {
+        JsonValue::Array(items) => items.truncate(limit),
+        JsonValue::Object(fields) => {
+            for held in fields.values_mut() {
+                if let JsonValue::Array(items) = held {
+                    items.truncate(limit);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 /// Whether a request is described by a schema that answers are described by.
 ///
 /// `required` there is about the answer: documents reuse one `Note` for both,
-/// with an `id` and a `created_at` that no client sends.
+/// with an `id` and a `created_at` that no client sends. Which of its fields
+/// that excuses is for [`BoundOperation::fills_in`] to say.
 fn takes_what_it_answers(table: &OperationTable, operation: &Operation) -> bool {
     let Some(taken) = operation.request_body.as_ref().and_then(SchemaRef::name) else {
         return false;
@@ -273,7 +308,11 @@ impl BoundOperation {
             let mut errors = validator.validate_request_assuming(operation, ctx, unsaid);
             if lenient && !errors.is_empty() && takes_what_it_answers(validator.table(), operation)
             {
-                errors.retain(|e| e.keyword != "required" || e.location != ViolationLocation::Body);
+                errors.retain(|e| {
+                    e.keyword != "required"
+                        || e.location != ViolationLocation::Body
+                        || !self.fills_in(e.pointer.trim_start_matches('/'))
+                });
             }
             if !errors.is_empty() {
                 let record = ContractViolationRecord::new(
@@ -761,11 +800,12 @@ impl BoundOperation {
                 EnvelopeSlot::Total => JsonValue::from(page.total),
                 EnvelopeSlot::Limit => JsonValue::from(query.limit.unwrap_or(DEFAULT_PAGE_SIZE)),
                 EnvelopeSlot::Offset => JsonValue::from(query.skip),
-                EnvelopeSlot::Declared(spec) => generate(
-                    spec,
-                    name.as_str(),
-                    ValueSeed::new(store.seed(), self.id.as_str(), 0),
-                ),
+                EnvelopeSlot::Declared(spec) => {
+                    let seed = ValueSeed::new(store.seed(), self.id.as_str(), 0);
+                    let mut value = generate(spec, name.as_str(), seed);
+                    self.link(&store, spec, &mut value, 0, 1);
+                    value
+                }
             };
             wrapper.insert(name.to_string(), value);
         }
@@ -963,6 +1003,16 @@ impl BoundOperation {
                 Carrier::ForeignKey(_) | Carrier::Embedded | Carrier::Connection(_) => {}
             }
 
+            if depth > MAX_EXPAND_DEPTH {
+                if !field.required {
+                    fields.remove(field.name.as_str());
+                    continue;
+                }
+                if field.nullable {
+                    fields.insert(field.name.to_string(), JsonValue::Null);
+                    continue;
+                }
+            }
             if depth >= MAX_EXPAND_DEPTH {
                 // The schema said this field holds an object, so it holds one
                 // whatever the depth cap decides — carrying only the key, the
@@ -973,7 +1023,7 @@ impl BoundOperation {
                 let value = fields
                     .get(carrier.as_str())
                     .and_then(key_text)
-                    .map(|key| mini_representation(graph, relation, &key));
+                    .map(|key| self.brief(store, relation, &key, depth));
                 match (value, relation.cardinality) {
                     (Some(value), Cardinality::One) => {
                         fields.insert(field.name.to_string(), value);
@@ -1016,7 +1066,43 @@ impl BoundOperation {
             fields.insert(field.name.to_string(), value);
         }
 
+        let ordinal = path_ordinal(&key.to_string());
+        for field in &definition.fields {
+            if field.relation().is_none()
+                && let Some(value) = fields.get_mut(field.name.as_str())
+            {
+                self.link(store, &field.value, value, ordinal, depth + 1);
+            }
+        }
         JsonValue::Object(fields)
+    }
+
+    /// A linked record where the expansion stops: its key, and what else its
+    /// schema requires of it.
+    fn brief(
+        &self,
+        store: &Arc<EntityStore>,
+        relation: &Relation,
+        key: &str,
+        depth: usize,
+    ) -> JsonValue {
+        let graph = store.graph();
+        let target = relation.target.as_str();
+        let definition = graph.get(target);
+        let record = definition
+            .filter(|held| depth < MAX_REQUIRED_DEPTH && held.fields.iter().any(|f| f.required))
+            .and_then(|held| {
+                let record = store.get(target, &self.world.entity_key(target, key))?;
+                Some((held, record))
+            });
+        let Some((definition, mut record)) = record else {
+            return mini_representation(graph, relation, key);
+        };
+        record.fields.retain(|name, _| {
+            definition.key.iter().any(|part| part.field == *name)
+                || definition.field(name).is_some_and(|field| field.required)
+        });
+        self.expand_with(store, target, record, depth.max(MAX_EXPAND_DEPTH) + 1)
     }
 
     fn wrap_one(&self, entity: &LeanString, record: JsonValue) -> JsonValue {
@@ -1053,11 +1139,98 @@ impl BoundOperation {
         // Seeded by the path actually requested, so the same call answers the
         // same way twice and two different ones do not collide.
         let ordinal = path_ordinal(&ctx.path);
-        generate(
-            declared,
-            self.id.as_str(),
-            ValueSeed::new(self.world.seed(), self.id.as_str(), ordinal),
-        )
+        let from = |ordinal: u64| {
+            let seed = ValueSeed::new(self.world.seed(), self.id.as_str(), ordinal);
+            let mut value = generate(declared, self.id.as_str(), seed);
+            self.link(&self.world.store(), declared, &mut value, ordinal, 1);
+            value
+        };
+        let mut value = from(ordinal);
+        let query = self.query_of(ctx);
+        if query.skip > 0 {
+            let skipped = u64::try_from(query.skip).unwrap_or(u64::MAX);
+            turn_page(&mut value, from(ordinal.wrapping_add(skipped)));
+        }
+        if let Some(limit) = query.limit {
+            shorten(&mut value, limit);
+        }
+        value
+    }
+
+    /// Put records of the world where a generated value links to an entity.
+    fn link(
+        &self,
+        store: &Arc<EntityStore>,
+        spec: &ValueSpec,
+        value: &mut JsonValue,
+        ordinal: u64,
+        depth: usize,
+    ) {
+        match spec {
+            ValueSpec::Relation(relation) => {
+                let keys = store.keys(relation.target.as_str());
+                let count = u64::try_from(keys.len()).unwrap_or(u64::MAX);
+                let key = ordinal
+                    .checked_rem(count)
+                    .and_then(|at| keys.get(usize::try_from(at).ok()?));
+                if depth > MAX_EXPAND_DEPTH {
+                    if let Some(key) = key {
+                        *value = self.brief(store, relation, &key.to_string(), depth);
+                    }
+                } else if let Some(record) =
+                    key.and_then(|key| store.get(relation.target.as_str(), key))
+                {
+                    let entity = record.entity.clone();
+                    *value = self.expand_with(store, entity.as_str(), record, depth);
+                }
+            }
+            ValueSpec::List(inner) => {
+                if let JsonValue::Array(items) = value {
+                    for (at, item) in (ordinal..).zip(items) {
+                        self.link(store, inner, item, at, depth);
+                    }
+                }
+            }
+            ValueSpec::Embedded(fields) => {
+                let JsonValue::Object(object) = value else {
+                    return;
+                };
+                for field in fields {
+                    if let Some(held) = object.get_mut(field.name.as_str()) {
+                        self.link(store, &field.value, held, ordinal, depth);
+                    } else if field.relation().is_some() && field.required {
+                        let mut held = match (field.value.is_list(), depth > MAX_EXPAND_DEPTH) {
+                            (true, true) => JsonValue::Array(Vec::new()),
+                            (true, false) => JsonValue::Array(vec![JsonValue::Null]),
+                            (false, _) => JsonValue::Null,
+                        };
+                        self.link(store, &field.value, &mut held, ordinal, depth);
+                        object.insert(field.name.to_string(), held);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Whether a server gives a record this field rather than its client.
+    fn fills_in(&self, field: &str) -> bool {
+        const NAMES: [&str; 10] = [
+            "id", "status", "state", "url", "href", "self", "links", "etag", "version", "object",
+        ];
+        let store = self.world.store();
+        let is_key = self
+            .plan
+            .entity()
+            .and_then(|entity| store.graph().get(entity.as_str()))
+            .is_some_and(|held| held.key.iter().any(|part| part.field == field));
+        is_key
+            || values::is_lifecycle_time(field)
+            || NAMES
+                .iter()
+                .any(|name| field.trim_start_matches('_').eq_ignore_ascii_case(name))
+            || field.ends_with("_count")
+            || field.ends_with("Count")
     }
 
     /// Drop the records a lagging replica has not caught up to yet.
@@ -1225,11 +1398,15 @@ fn concrete_or(entity: &LeanString, members: &[LeanString]) -> Vec<LeanString> {
 }
 
 fn key_of(entity: &EntityType, fields: &JsonMap<String, JsonValue>) -> Option<EntityKey> {
-    let field = entity.key.as_single()?;
-    match fields.get(field.as_str())? {
-        JsonValue::String(value) => Some(EntityKey::single(value.as_str())),
-        other => Some(EntityKey::single(other.to_string())),
-    }
+    let parts = entity
+        .key
+        .iter()
+        .map(|part| match fields.get(part.field.as_str())? {
+            JsonValue::String(value) => Some(LeanString::from(value.as_str())),
+            other => Some(LeanString::from(other.to_string())),
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some(EntityKey::from_parts(parts))
 }
 
 fn sort_key(field: &str) -> String {

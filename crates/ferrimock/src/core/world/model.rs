@@ -574,9 +574,29 @@ pub struct Constraints {
     /// The spec's `format` (`uuid`, `date-time`, `email`, …), kept verbatim so
     /// nonstandard ones can still be mapped by a profile.
     pub format: Option<LeanString>,
+    /// The members of an enum that is not one of strings.
+    pub allowed: Vec<serde_json::Value>,
 }
 
 impl Constraints {
+    /// These, and `others` where these say nothing.
+    #[must_use]
+    pub fn or(self, others: Self) -> Self {
+        Self {
+            min: self.min.or(others.min),
+            max: self.max.or(others.max),
+            min_length: self.min_length.or(others.min_length),
+            max_length: self.max_length.or(others.max_length),
+            pattern: self.pattern.or(others.pattern),
+            format: self.format.or(others.format),
+            allowed: if self.allowed.is_empty() {
+                others.allowed
+            } else {
+                self.allowed
+            },
+        }
+    }
+
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.min.is_none()
@@ -585,6 +605,7 @@ impl Constraints {
             && self.max_length.is_none()
             && self.pattern.is_none()
             && self.format.is_none()
+            && self.allowed.is_empty()
     }
 }
 

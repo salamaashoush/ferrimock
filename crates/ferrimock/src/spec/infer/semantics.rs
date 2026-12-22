@@ -176,10 +176,34 @@ pub fn from_format(format: &str) -> Option<FieldType> {
             format: TimestampFormat::Rfc3339Utc,
         },
         "phone" | "phone-number" | "tel" => FieldType::PhoneNumber,
+        "currency" => FieldType::CurrencyCode,
         // `byte`, `binary` and `password` have no faithful scalar rendering,
         // so the declared kind answers instead of a wrong-shaped guess.
         _ => return None,
     })
+}
+
+/// Whether an integer holds a time, in seconds since 1970.
+///
+/// `created: 214` is a record from the first minutes of that year. The format
+/// says so where there is one, and otherwise the name or the description has
+/// to: `run_time` is a duration.
+#[must_use]
+pub fn is_epoch(field_name: &str, format: Option<&str>, description: Option<&str>) -> bool {
+    let format = format.map(str::to_ascii_lowercase);
+    if let Some(format) = format.as_deref()
+        && matches!(
+            format,
+            "unix-time" | "unixtime" | "unix-timestamp" | "timestamp" | "epoch"
+        )
+    {
+        return true;
+    }
+    description.is_some_and(|text| {
+        let text = text.to_ascii_lowercase();
+        text.contains("unix timestamp") || text.contains("unix epoch") || text.contains("unix time")
+    }) || (crate::core::world::store::values::is_lifecycle_time(field_name)
+        && field_name.to_ascii_lowercase().ends_with("at"))
 }
 
 /// A custom scalar's name is a declaration in its own right: a schema that
@@ -286,6 +310,21 @@ pub fn from_field_name(field_name: &str) -> Option<FieldType> {
     }
     if any(&["ip", "ipaddress", "clientip", "remoteaddr"]) {
         return Some(FieldType::IpAddress);
+    }
+    if any(&["currency", "currencycode"]) {
+        return Some(FieldType::CurrencyCode);
+    }
+    if any(&["country", "countrycode"]) {
+        return Some(FieldType::CountryCode);
+    }
+    if any(&["timezone"]) {
+        return Some(FieldType::Timezone);
+    }
+    if any(&["locale"]) {
+        return Some(FieldType::LocaleCode);
+    }
+    if any(&["postalcode", "zipcode", "zip"]) {
+        return Some(FieldType::PostalCode);
     }
     if any(&["filename", "file"]) || ends(&["filename"]) {
         return Some(FieldType::FileName);
