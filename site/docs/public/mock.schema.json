@@ -1,0 +1,3755 @@
+{
+  "type": "object",
+  "properties": {
+    "name": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "Collection metadata"
+    },
+    "description": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "enabled": {
+      "type": "boolean"
+    },
+    "vars": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": true,
+      "description": "Collection-level variables available in all mock templates as {{ vars.key }}\nThese shadow global vars and are shadowed by mock-level vars"
+    },
+    "mocks": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/MockConfig"
+      },
+      "description": "List of mock definitions"
+    },
+    "world": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/WorldConfig"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The entity world this collection contributes to.\n\nDeclares *entities*, not routes — the way `vars` declares values rather\nthan mocks. There is one world per process, so several collections may\nadd schemas to it but only one may set its seed."
+    },
+    "machines": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": {
+        "$ref": "#/$defs/MachineConfig"
+      },
+      "description": "Machines this collection declares, by name.\n\nBeside `mocks:` and `world:` rather than inside either, because a\nmachine is not an entity's idea: the same declaration is what a\n`world.states` entry names and what a route will read."
+    },
+    "chaos": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ChaosConfig"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Collection-level deterministic chaos & fault-injection profile.\nInherited by every mock in this collection unless overridden on the mock."
+    },
+    "invariants": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/InvariantConfig"
+      },
+      "description": "Declarative formal invariants verified over this collection's machines,\nroutes, and MCP interactions."
+    },
+    "conformance": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/ConformanceConfig"
+      },
+      "description": "How each machine maps onto a real API, by machine name. Read by\n`ferrimock check conform`; serving mocks ignores it."
+    }
+  },
+  "description": "Mock collection configuration (top-level structure)",
+  "title": "ferrimock mocks",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "MockConfig": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Unique identifier"
+        },
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Human-readable description of what this mock does"
+        },
+        "priority": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "Priority for matching (higher = matched first)"
+        },
+        "enabled": {
+          "type": "boolean",
+          "description": "Enabled flag"
+        },
+        "scope": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Optional scope for test isolation"
+        },
+        "vars": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": true,
+          "description": "Mock-level variables that shadow collection-level and global vars\nAccessible in templates as {{ vars.key }}"
+        },
+        "match": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MatchConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Flat match configuration (new syntax)"
+        },
+        "request": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RequestTransformConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Request transformations (implies passthrough/PatchUpstream mode)"
+        },
+        "response": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ResponseConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Response definition (FullMock)"
+        },
+        "patch": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ResponsePatchesConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Response patches applied to upstream responses (PatchUpstream mode)\nCannot be combined with a full mock response (body/template/json/file/template_file)"
+        },
+        "delay": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Delay before responding (e.g., \"100ms\", \"2s\", \"500us\")\nWorks in all modes: full mock, passthrough, and patch.\nWhen set alone (no response/patch/request), enables passthrough with delay."
+        },
+        "once": {
+          "type": "boolean",
+          "description": "Retire this mock after it matches once, so the next request for the\nsame thing falls through to the mock behind it. Chaining several of\nthese replays a recorded sequence in order: the endpoint answers\ndifferently each time, and the last mock (without `once`) answers from\nthen on."
+        },
+        "times": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0,
+          "description": "Retire this mock after it has matched `N` times (`times >= 1`).\nMutually exclusive with `once: true` unless `times == 1`."
+        },
+        "chaos": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ChaosConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Mock-level deterministic chaos & fault-injection profile.\nOverrides collection-level `chaos:` when specified."
+        },
+        "network_error": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "Simulate a dropped connection instead of answering: the connection\ncloses before a status line is written, so the caller sees a transport\nfailure (`fetch` raises `TypeError`, curl reports an empty reply).\nCombines with `delay` to fail slowly. Exclusive with `response`,\n`patch`, `sse` and `ws`."
+        },
+        "sse": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SseConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Server-Sent Events playback (streaming mock; `response` may only\ncarry extra headers)"
+        },
+        "ws": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WsConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "WebSocket behavior (streaming mock; `response` may only carry\nextra headers)"
+        },
+        "serve": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ServeConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Serve the entity world over a protocol at this mock's URL.\n\nThe sibling of `sse` and `ws`: not a response body, but a protocol\nbehavior bound to a matched URL. `match` says *where* the API answers,\n`serve` says *which schema* answers there — a schema file has no way to\nsay either. Exclusive with `response`, `patch`, `sse` and `ws`."
+        },
+        "when": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WhenConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Answer according to where a machine's instance is, without moving it.\n\nReading and moving are different things and are spelled differently: a\n`GET` that advances a lifecycle is a mock lying about a safe method."
+        },
+        "states": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": {
+            "$ref": "#/$defs/ResponseConfig"
+          },
+          "description": "One response per state, chosen by `when:`."
+        },
+        "fire": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FireConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Move a machine's instance before answering."
+        },
+        "on_conflict": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ResponseConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Custom response emitted when `fire:` is refused (missing edge or failing\nguard). Defaults to an HTTP 409 Conflict JSON envelope."
+        },
+        "return": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ResponseConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Response definition (FullMock)"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "description": "Single mock configuration"
+    },
+    "MatchConfig": {
+      "description": "Request matching configuration. Supports string shorthand ('GET /url') or structured object.",
+      "oneOf": [
+        {
+          "type": "string",
+          "description": "Ultra-flat syntax: 'METHOD /url' (e.g., 'GET /api/users')"
+        },
+        {
+          "type": "object",
+          "description": "Structured match configuration with method/url/headers/query/body/graphql fields, or HTTP method as key (e.g., GET: '/url')",
+          "properties": {
+            "method": {
+              "type": "string",
+              "description": "Single HTTP method"
+            },
+            "methods": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "Multiple HTTP methods"
+            },
+            "url": {
+              "type": "string",
+              "description": "Single URL pattern"
+            },
+            "urls": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "Multiple URL patterns"
+            },
+            "host": {
+              "type": "string",
+              "description": "Host / authority matcher (exact, *.wildcard, or ~regex)"
+            },
+            "headers": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              },
+              "description": "Header matching conditions"
+            },
+            "query": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              },
+              "description": "Query parameter matching"
+            },
+            "body": {
+              "type": "object",
+              "description": "Body matcher (key prefix: $ for JSONPath, ~ for regex, @ for contains)"
+            },
+            "graphql": {
+              "$ref": "#/$defs/GraphQLMatchConfig"
+            },
+            "mcp": {
+              "$ref": "#/$defs/McpMatchConfig"
+            },
+            "ai": {
+              "$ref": "#/$defs/AiMatchConfig"
+            },
+            "GET": {
+              "type": "string",
+              "description": "Method-as-key shortcut"
+            },
+            "POST": {
+              "type": "string",
+              "description": "Method-as-key shortcut"
+            },
+            "PUT": {
+              "type": "string",
+              "description": "Method-as-key shortcut"
+            },
+            "DELETE": {
+              "type": "string",
+              "description": "Method-as-key shortcut"
+            },
+            "PATCH": {
+              "type": "string",
+              "description": "Method-as-key shortcut"
+            },
+            "HEAD": {
+              "type": "string",
+              "description": "Method-as-key shortcut"
+            },
+            "OPTIONS": {
+              "type": "string",
+              "description": "Method-as-key shortcut"
+            }
+          },
+          "patternProperties": {
+            "^(get|post|put|delete|patch|head|options|trace|connect|TRACE|CONNECT)$": {
+              "type": "string"
+            }
+          }
+        }
+      ]
+    },
+    "GraphQLMatchConfig": {
+      "anyOf": [
+        {
+          "type": "string",
+          "description": "Simple string: operation name or type shorthand\n- \"GetUser\" → matches operation name\n- \"query\" → matches any query\n- \"mutation\" → matches any mutation\n- \"*\" → matches any GraphQL operation"
+        },
+        {
+          "type": "boolean",
+          "description": "Boolean value for introspection matching\n- true → matches any introspection query"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "operation": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Operation name"
+            },
+            "query": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Specific query operation name"
+            },
+            "mutation": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Specific mutation operation name"
+            },
+            "subscription": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Specific subscription operation name"
+            },
+            "introspection": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/IntrospectionMatchConfig"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Introspection matcher\n- true or \"true\" → match any introspection\n- \"schema\" → match __schema queries\n- \"type\" → match __type queries\n- \"typename\" → match __typename queries\n- \"*\" → match any introspection (same as true)"
+            },
+            "variables": {
+              "type": "object",
+              "additionalProperties": true,
+              "description": "Variable matchers (flat map for nested paths)\nExample: { \"id\": \"123\", \"input.role\": \"admin\" }"
+            }
+          },
+          "description": "Structured object with operation details"
+        }
+      ],
+      "description": "GraphQL matcher configuration"
+    },
+    "IntrospectionMatchConfig": {
+      "anyOf": [
+        {
+          "type": "boolean",
+          "description": "Boolean: true = match any introspection"
+        },
+        {
+          "type": "string",
+          "description": "String: \"schema\", \"type\", \"typename\", \"*\""
+        }
+      ],
+      "description": "Introspection match configuration"
+    },
+    "McpMatchConfig": {
+      "anyOf": [
+        {
+          "type": "string",
+          "description": "Shorthand string: `\"*\"`, an MCP method (`\"tools/call\"`), or a tool name (`\"deploy_service\"`)."
+        },
+        {
+          "$ref": "#/$defs/McpMatchStructured",
+          "description": "Structured MCP matcher."
+        }
+      ],
+      "description": "Declarative MCP request matcher under `match.mcp`.\n\nSupports either:\n- Simple string: `\"*\"` (any MCP request), `\"tools/call\"` / `\"resources/read\"` /\n  `\"prompts/get\"` / `\"initialize\"` / `\"ping\"` / `\"notifications/*\"` (method),\n  or a bare tool name like `\"deploy_service\"`.\n- Structured object: `{ method, tool, resource, prompt, arguments, params }`."
+    },
+    "McpMatchStructured": {
+      "type": "object",
+      "properties": {
+        "method": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "JSON-RPC method pattern (`\"tools/call\"`, `\"resources/*\"`, `\"~^tasks/\"`)."
+        },
+        "tool": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Tool name pattern (`\"deploy_service\"`, `\"deploy_*\"`, `\"~^db_\"`)."
+        },
+        "resource": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Resource URI or RFC 6570 URI template (`\"logs://service/{name}\"`)."
+        },
+        "prompt": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Prompt name pattern (`\"incident_brief\"`, `\"incident_*\"`)."
+        },
+        "arguments": {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "Exact / regex (`~...`) constraints on `params.arguments` (supports dot paths)."
+        },
+        "params": {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "Exact / regex (`~...`) constraints on `params` (supports dot paths)."
+        }
+      },
+      "description": "Structured MCP matcher fields (boxed inside [`McpMatchConfig::Structured`] to keep\n`MatchConfig` and `MockConfig` compact on the stack)."
+    },
+    "AiMatchConfig": {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AiProtocol"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Optional wire protocol filter (`openai_chat`, `openai_responses`, `anthropic`, `gemini`)."
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Model name matcher (exact, glob `*`/`?`, or `~regex`)."
+        },
+        "prompt": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Last user prompt matcher (case-insensitive substring, `=exact`, or `~regex`)."
+        },
+        "system": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "System / developer instruction matcher (case-insensitive substring, `=exact`, or `~regex`)."
+        },
+        "tool_result": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Tool/function result name or call-id matcher (exact, glob, or `~regex`)."
+        },
+        "has_tool_result": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "Whether the conversation carries at least one tool result (`true` / `false`)."
+        },
+        "stream": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "Whether the client requested streaming (`true` / `false`)."
+        }
+      },
+      "description": "Declarative AI / LLM request matcher under `match.ai`."
+    },
+    "AiProtocol": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "openai_chat",
+          "description": "OpenAI Chat Completions (`/v1/chat/completions`)."
+        },
+        {
+          "type": "string",
+          "const": "openai_responses",
+          "description": "OpenAI Responses API (`/v1/responses`)."
+        },
+        {
+          "type": "string",
+          "const": "anthropic",
+          "description": "Anthropic Messages API (`/v1/messages`)."
+        },
+        {
+          "type": "string",
+          "const": "gemini",
+          "description": "Google Gemini (`:generateContent` / `:streamGenerateContent`)."
+        }
+      ],
+      "description": "Supported AI/LLM wire protocols."
+    },
+    "RequestTransformConfig": {
+      "type": "object",
+      "properties": {
+        "delay": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Delay before forwarding to upstream (e.g., \"500ms\", \"2s\")"
+        },
+        "timeout": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Custom timeout for upstream request (e.g., \"30s\", \"5000ms\")"
+        },
+        "forward_to": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Override upstream host/URL (e.g., `https://staging.example.com`)"
+        },
+        "rewrite_path": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Rewrite request path (supports Tera templates with captures)"
+        },
+        "headers": {
+          "$ref": "#/$defs/HeaderPatchesConfig",
+          "description": "Header modifications (add/remove)"
+        },
+        "query": {
+          "$ref": "#/$defs/QueryPatchesConfig",
+          "description": "Query parameter modifications (add/remove)"
+        },
+        "body": {
+          "$ref": "#/$defs/BodyPatchesConfig",
+          "description": "Request body modifications"
+        },
+        "forwardTo": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Override upstream host/URL (e.g., `https://staging.example.com`)"
+        },
+        "rewritePath": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Rewrite request path (supports Tera templates with captures)"
+        }
+      },
+      "description": "Request transformation config (top-level `request` section in mock config)\n\nAll fields are optional. Any field being set implies passthrough (PatchUpstream) mode.\n\n# Example\n\n```yaml\nrequest:\n  delay: \"500ms\"\n  timeout: \"10s\"\n  forward_to: \"https://staging.example.com\"\n  rewrite_path: \"/v2/users/{{ captures.id }}\"\n  headers:\n    add:\n      x-trace-id: \"{{ fake_uuid() }}\"\n\n[request.headers]\nremove = [\"x-real-ip\"]\n\n[request.query.add]\ndebug = \"true\"\n\n[request.query]\nremove = [\"sensitive_key\"]\n\n[request.body.jsonpath]\n\"$.metadata.proxied\" = true\n```"
+    },
+    "HeaderPatchesConfig": {
+      "type": "object",
+      "properties": {
+        "add": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Headers to add"
+        },
+        "remove": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Headers to remove (list of header names)"
+        }
+      },
+      "description": "Header patch operations (add/remove headers)"
+    },
+    "QueryPatchesConfig": {
+      "type": "object",
+      "properties": {
+        "add": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Query parameters to add (overwrites existing key if present)"
+        },
+        "remove": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Query parameter names to remove"
+        }
+      },
+      "description": "Query parameter patch operations"
+    },
+    "BodyPatchesConfig": {
+      "type": "object",
+      "properties": {
+        "jsonpath": {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "JSONPath-style patches (e.g., \"$.field\" = \"value\")"
+        },
+        "regex": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RegexReplaceConfig"
+          },
+          "description": "Regex replacements"
+        },
+        "operations": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/JsonPatchConfig"
+          },
+          "description": "RFC 6902 JSON Patch operations"
+        }
+      },
+      "description": "Body patch operations (used for both request and response body modifications)"
+    },
+    "RegexReplaceConfig": {
+      "type": "object",
+      "properties": {
+        "pattern": {
+          "type": "string",
+          "description": "Regex pattern"
+        },
+        "replacement": {
+          "type": "string",
+          "description": "Replacement string"
+        }
+      },
+      "required": [
+        "pattern",
+        "replacement"
+      ],
+      "description": "Regex replacement configuration"
+    },
+    "JsonPatchConfig": {
+      "type": "object",
+      "properties": {
+        "op": {
+          "type": "string",
+          "description": "Operation: \"add\", \"remove\", \"replace\", \"copy\", \"move\", \"test\""
+        },
+        "path": {
+          "type": "string",
+          "description": "JSON Pointer path"
+        },
+        "value": {
+          "description": "Value for add/replace operations"
+        },
+        "from": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Source path for copy/move operations"
+        }
+      },
+      "required": [
+        "op",
+        "path"
+      ],
+      "description": "JSON Patch operation (RFC 6902)"
+    },
+    "ResponseConfig": {
+      "description": "Response configuration. Supports: bare string, status shortcuts, or structured object with explicit body type fields.",
+      "oneOf": [
+        {
+          "type": "string",
+          "description": "Static inline body string"
+        },
+        {
+          "type": "object",
+          "description": "Status code as key with body as value (e.g., {\"200\": \"body\"})",
+          "patternProperties": {
+            "^[1-5][0-9]{2}$": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "description": "Structured response with explicit body type fields. Only one of body, template, file, template_file, json may be set.",
+          "properties": {
+            "status": {
+              "type": "integer",
+              "minimum": 100,
+              "maximum": 599
+            },
+            "headers": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              }
+            },
+            "body": {
+              "description": "Static inline body (never templated). Can be a string, object, array, number, or boolean. Non-string values are automatically serialized to JSON.",
+              "oneOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "object"
+                },
+                {
+                  "type": "array"
+                },
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "boolean"
+                }
+              ]
+            },
+            "template": {
+              "type": "string",
+              "description": "Inline Tera template (always processed by template engine)"
+            },
+            "file": {
+              "type": "string",
+              "description": "Path to file for static body content"
+            },
+            "template_file": {
+              "type": "string",
+              "description": "Path to file containing a Tera template (alias: templateFile)"
+            },
+            "templateFile": {
+              "type": "string",
+              "description": "Alias for template_file"
+            },
+            "json": {
+              "description": "Structured JSON body (static, no template processing)"
+            },
+            "mcp": {
+              "$ref": "#/$defs/McpResponseConfig"
+            },
+            "ai": {
+              "$ref": "#/$defs/AiResponseConfig"
+            }
+          }
+        }
+      ]
+    },
+    "McpResponseConfig": {
+      "type": "object",
+      "properties": {
+        "text": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Shorthand text returned as tool `content: [{ \"type\": \"text\", \"text\": \"...\" }]` (supports templates)."
+        },
+        "content": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": true,
+          "description": "Explicit MCP content array for `tools/call` (supports templates in string values)."
+        },
+        "structured_content": {
+          "description": "Structured tool output (`structuredContent`, MCP 2025-06-18 / 2025-11-25; supports templates)."
+        },
+        "is_error": {
+          "type": "boolean",
+          "description": "Mark tool execution result with `isError: true`."
+        },
+        "resource_text": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Resource UTF-8 text content for `resources/read` overrides (supports templates)."
+        },
+        "resource_blob": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Resource base64 binary blob for `resources/read` overrides."
+        },
+        "mime_type": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Resource MIME type for `resources/read` overrides."
+        },
+        "uri": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Explicit resource URI (defaults to the requested `params.uri`)."
+        },
+        "messages": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": true,
+          "description": "Prompt messages for `prompts/get` overrides (supports templates)."
+        },
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Optional description (for `prompts/get` or dynamic catalog contribution)."
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Optional human title (for dynamic `tools/list` catalog contribution)."
+        },
+        "input_schema": {
+          "description": "Optional `inputSchema` for dynamic `tools/list` catalog contribution & strict validation."
+        },
+        "output_schema": {
+          "description": "Optional `outputSchema` for dynamic `tools/list` catalog contribution."
+        },
+        "raw_result": {
+          "description": "Raw JSON-RPC `result` object (escape hatch for custom MCP methods)."
+        },
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/McpRpcErrorConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Explicit JSON-RPC error payload."
+        },
+        "progress": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/McpProgressStepConfig"
+          },
+          "description": "Progress notifications emitted when client passes `_meta.progressToken`."
+        },
+        "logs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/McpLogConfig"
+          },
+          "description": "Log notifications (`notifications/message`) emitted during execution."
+        },
+        "elicitation": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/McpElicitationConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Optional server-initiated `elicitation/create` round-trip during execution."
+        },
+        "sampling": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/McpSamplingConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Optional server-initiated `sampling/createMessage` round-trip during execution."
+        },
+        "inputSchema": {
+          "description": "Optional `inputSchema` for dynamic `tools/list` catalog contribution & strict validation."
+        },
+        "isError": {
+          "type": "boolean",
+          "description": "Mark tool execution result with `isError: true`."
+        },
+        "mimeType": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Resource MIME type for `resources/read` overrides."
+        },
+        "outputSchema": {
+          "description": "Optional `outputSchema` for dynamic `tools/list` catalog contribution."
+        },
+        "progress_steps": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/McpProgressStepConfig"
+          },
+          "description": "Progress notifications emitted when client passes `_meta.progressToken`."
+        },
+        "rawResult": {
+          "description": "Raw JSON-RPC `result` object (escape hatch for custom MCP methods)."
+        },
+        "resourceBlob": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Resource base64 binary blob for `resources/read` overrides."
+        },
+        "resourceText": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Resource UTF-8 text content for `resources/read` overrides (supports templates)."
+        },
+        "structuredContent": {
+          "description": "Structured tool output (`structuredContent`, MCP 2025-06-18 / 2025-11-25; supports templates)."
+        },
+        "result": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Shorthand text returned as tool `content: [{ \"type\": \"text\", \"text\": \"...\" }]` (supports templates)."
+        }
+      },
+      "description": "Declarative MCP response under `response.mcp` (and per-state `states.<state>.mcp`)."
+    },
+    "McpRpcErrorConfig": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "integer",
+          "format": "int64",
+          "description": "JSON-RPC 2.0 error code (e.g. `-32602`, `-32002`, `-32000`)."
+        },
+        "message": {
+          "type": "string",
+          "description": "Human-readable error message (supports Tera templates)."
+        },
+        "data": {
+          "description": "Optional structured error data (supports Tera templates)."
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ],
+      "description": "Explicit JSON-RPC error returned by `response.mcp.error`."
+    },
+    "McpProgressStepConfig": {
+      "type": "object",
+      "properties": {
+        "progress": {
+          "type": "number",
+          "format": "double"
+        },
+        "total": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "message": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "delay": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DurationSpec"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "progress"
+      ],
+      "description": "One progress notification step emitted during `tools/call`."
+    },
+    "DurationSpec": {
+      "description": "Duration as a string (e.g. \"50ms\", \"2s\") or integer milliseconds",
+      "oneOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "integer",
+          "minimum": 0
+        }
+      ]
+    },
+    "McpLogConfig": {
+      "type": "object",
+      "properties": {
+        "level": {
+          "type": "string",
+          "default": "info"
+        },
+        "logger": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "data": true,
+        "delay": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DurationSpec"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "data"
+      ],
+      "description": "Log notification emitted via `notifications/message` during `tools/call`."
+    },
+    "McpElicitationConfig": {
+      "type": "object",
+      "properties": {
+        "message": {
+          "type": "string",
+          "description": "Human-readable prompt message shown to the client."
+        },
+        "requested_schema": {
+          "description": "JSON Schema for the requested client form input (`requestedSchema`).",
+          "default": {}
+        },
+        "timeout": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DurationSpec"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How long to wait for the client's JSON-RPC POST response (default 5s)."
+        },
+        "requestedSchema": {
+          "description": "JSON Schema for the requested client form input (`requestedSchema`).",
+          "default": {}
+        },
+        "schema": {
+          "description": "JSON Schema for the requested client form input (`requestedSchema`).",
+          "default": {}
+        }
+      },
+      "required": [
+        "message"
+      ],
+      "description": "Server-initiated `elicitation/create` request sent during `tools/call`."
+    },
+    "McpSamplingConfig": {
+      "type": "object",
+      "properties": {
+        "messages": {
+          "type": "array",
+          "items": true,
+          "description": "Sampling conversation messages.",
+          "default": []
+        },
+        "max_tokens": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "Maximum tokens requested from the client's model (default 128).",
+          "default": 128
+        },
+        "system_prompt": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Optional system prompt for sampling."
+        },
+        "timeout": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DurationSpec"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How long to wait for the client's JSON-RPC POST response (default 5s)."
+        },
+        "maxTokens": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "Maximum tokens requested from the client's model (default 128).",
+          "default": 128
+        },
+        "systemPrompt": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Optional system prompt for sampling."
+        }
+      },
+      "description": "Server-initiated `sampling/createMessage` request sent during `tools/call`."
+    },
+    "AiResponseConfig": {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AiProtocol"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Optional wire protocol (`openai_chat`, `openai_responses`, `anthropic`, `gemini`).\nWhen omitted, automatically inferred from the incoming request path & body (fallback: `openai_chat`)."
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Model name to report (supports Tera templates; defaults to request model or provider default)."
+        },
+        "stream": {
+          "$ref": "#/$defs/StreamMode",
+          "description": "Streaming behavior: `auto` (default), `true`, or `false`.",
+          "default": "auto"
+        },
+        "content": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Assistant response text (supports Tera templates)."
+        },
+        "tokens": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "description": "Explicit token list shorthand (overrides `cadence.chunk_by`)."
+        },
+        "reasoning": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Reasoning / thinking text (OpenAI `reasoning_content`, Anthropic `thinking`, Gemini `thought: true`)."
+        },
+        "thinking_signature": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Thinking signature for Anthropic extended thinking `signature_delta`."
+        },
+        "tool_calls": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AiToolCallConfig"
+          },
+          "description": "Tool / function calls to emit."
+        },
+        "finish_reason": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Explicit finish/stop reason override."
+        },
+        "usage": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AiUsageConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Token usage counts override."
+        },
+        "cadence": {
+          "$ref": "#/$defs/CadenceConfig",
+          "description": "Deterministic token streaming cadence.",
+          "default": {}
+        },
+        "rate_limit": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AiRateLimitConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Provider rate-limit headers."
+        },
+        "stateful": {
+          "type": "boolean",
+          "description": "Enable stateful `previous_response_id` tracking (`openai_responses`).",
+          "default": false
+        },
+        "strict_state": {
+          "type": "boolean",
+          "description": "When `stateful: true`, return 404 if `previous_response_id` is unknown.",
+          "default": false
+        },
+        "fault": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AiFaultConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Optional upfront or mid-stream fault injection."
+        },
+        "strict": {
+          "type": "boolean",
+          "description": "When `stateful: true`, return 404 if `previous_response_id` is unknown.",
+          "default": false
+        }
+      },
+      "description": "Declarative AI / LLM response under `response.ai`."
+    },
+    "StreamMode": {
+      "description": "Streaming mode: \"auto\" (follow request), true, or false",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "auto",
+            "true",
+            "false"
+          ]
+        },
+        {
+          "type": "boolean"
+        }
+      ]
+    },
+    "AiToolCallConfig": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Tool call identifier (`call_...` / `toolu_...` / `fc_...`). Auto-generated if omitted."
+        },
+        "name": {
+          "type": "string",
+          "description": "Function/tool name (supports Tera templates)."
+        },
+        "arguments": {
+          "description": "Tool arguments (JSON object or JSON string; strings are template-rendered).",
+          "default": {}
+        },
+        "argument_chunk_chars": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint",
+          "minimum": 0,
+          "description": "Number of characters per streamed argument delta chunk (default 16)."
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "description": "Simulated tool / function call emitted by an AI mock."
+    },
+    "AiUsageConfig": {
+      "type": "object",
+      "properties": {
+        "prompt_tokens": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "completion_tokens": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "reasoning_tokens": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "output_tokens": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "input_tokens": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "thoughts_tokens": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "description": "Token usage overrides for AI responses."
+    },
+    "CadenceConfig": {
+      "type": "object",
+      "properties": {
+        "ttft": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DurationSpec"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Time-to-first-token delay before the first streamed chunk."
+        },
+        "inter_token": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DurationSpec"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Fixed delay between subsequent tokens (takes precedence over `tokens_per_sec`)."
+        },
+        "tokens_per_sec": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double",
+          "description": "Target token generation rate (tokens per second)."
+        },
+        "jitter": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DurationSpec"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Maximum deterministic jitter added per token using SplitMix64."
+        },
+        "seed": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0,
+          "description": "Deterministic PRNG seed for jitter reproducibility."
+        },
+        "chunk_by": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ChunkByConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Token chunking strategy (`word`, `char`, `{ fixed_chars: N }`, `{ explicit: [...] }`)."
+        }
+      },
+      "description": "Deterministic token streaming cadence configuration."
+    },
+    "ChunkByConfig": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "word",
+          "description": "Split on word boundaries while preserving exact whitespace."
+        },
+        {
+          "type": "string",
+          "const": "char",
+          "description": "Emit one Unicode scalar character per chunk."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "fixed_chars": {
+              "type": "integer",
+              "format": "uint",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "fixed_chars"
+          ],
+          "additionalProperties": false,
+          "description": "Emit fixed-size chunks of N Unicode scalar characters."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "explicit": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "explicit"
+          ],
+          "additionalProperties": false,
+          "description": "Emit an explicit list of token strings verbatim."
+        }
+      ],
+      "description": "How response text is split into streamed tokens."
+    },
+    "AiRateLimitConfig": {
+      "type": "object",
+      "properties": {
+        "limit_requests": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "remaining_requests": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "reset_requests": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "limit_tokens": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "remaining_tokens": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "reset_tokens": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "request_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "description": "Rate-limit header overrides for AI provider responses."
+    },
+    "AiFaultConfig": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/AiFaultKind",
+          "description": "Fault category."
+        },
+        "rate": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double",
+          "description": "Optional trigger probability in `0.0..=1.0` (defaults to `1.0`, deterministic via SplitMix64)."
+        },
+        "status": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "minimum": 0,
+          "maximum": 65535,
+          "description": "Optional explicit HTTP status override for upfront errors."
+        },
+        "message": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Custom error message (supports templates)."
+        },
+        "code": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Provider-specific error code override."
+        },
+        "error_type": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Provider-specific error type override."
+        },
+        "retry_after": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0,
+          "description": "`Retry-After` header value in seconds (for 429 / 529 faults)."
+        },
+        "after_tokens": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint",
+          "minimum": 0,
+          "description": "If set, stream `after_tokens` content tokens normally before firing the fault mid-stream."
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "description": "Fault injection configuration for AI mocks."
+    },
+    "AiFaultKind": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "rate_limit",
+          "description": "Rate limit exceeded (429 + Retry-After)."
+        },
+        {
+          "type": "string",
+          "const": "context_length",
+          "description": "Context window exceeded (400)."
+        },
+        {
+          "type": "string",
+          "const": "overloaded",
+          "description": "Upstream overloaded (Anthropic 529 / Gemini 429 / OpenAI 503)."
+        },
+        {
+          "type": "string",
+          "const": "server_error",
+          "description": "Internal server error (500)."
+        },
+        {
+          "type": "string",
+          "const": "abort",
+          "description": "Abort the HTTP stream mid-flight with a transport error."
+        },
+        {
+          "type": "string",
+          "const": "mid_stream_error",
+          "description": "Emit a protocol-native mid-stream error event (e.g. `response.failed`, Anthropic `event: error`)."
+        }
+      ],
+      "description": "Fault kind for AI failure injection (upfront or mid-stream)."
+    },
+    "ResponsePatchesConfig": {
+      "type": "object",
+      "properties": {
+        "operations": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/JsonPatchConfig"
+          },
+          "description": "RFC 6902 JSON Patch operations"
+        },
+        "jsonpath": {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "JSONPath-style patches (simpler syntax)"
+        },
+        "regex": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RegexReplaceConfig"
+          },
+          "description": "Regex replacements"
+        },
+        "headers": {
+          "$ref": "#/$defs/HeaderPatchesConfig",
+          "description": "Header operations"
+        }
+      },
+      "description": "Patches applied to upstream response (passthrough mode only)\n\nUsed under `response.patches` in mock config files."
+    },
+    "ChaosConfig": {
+      "type": "object",
+      "properties": {
+        "seed": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0,
+          "description": "Deterministic PRNG seed (defaults to `0` when omitted)."
+        },
+        "latency": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LatencyConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Optional latency distribution applied before sending headers."
+        },
+        "faults": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FaultRuleConfig"
+          },
+          "description": "Ordered list of fault injection rules."
+        }
+      },
+      "description": "Top-level chaos profile configuration usable on collections, mocks, and `PUT /__ferrimock/chaos`."
+    },
+    "LatencyConfig": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "fixed"
+            },
+            "duration": {
+              "$ref": "#/$defs/DurationSpec2"
+            }
+          },
+          "required": [
+            "type",
+            "duration"
+          ],
+          "description": "Fixed deterministic delay."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "uniform"
+            },
+            "min": {
+              "$ref": "#/$defs/DurationSpec2"
+            },
+            "max": {
+              "$ref": "#/$defs/DurationSpec2"
+            }
+          },
+          "required": [
+            "type",
+            "min",
+            "max"
+          ],
+          "description": "Uniform delay sampled from `[min, max]`."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "normal"
+            },
+            "mean": {
+              "$ref": "#/$defs/DurationSpec2"
+            },
+            "stddev": {
+              "$ref": "#/$defs/DurationSpec2"
+            },
+            "max": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/DurationSpec2"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "type",
+            "mean",
+            "stddev"
+          ],
+          "description": "Normal (Gaussian) delay `N(mean, stddev^2)` clamped to `[0, max]`."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "log_normal"
+            },
+            "mean": {
+              "$ref": "#/$defs/DurationSpec2"
+            },
+            "stddev": {
+              "$ref": "#/$defs/DurationSpec2"
+            },
+            "max": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/DurationSpec2"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "type",
+            "mean",
+            "stddev"
+          ],
+          "description": "Log-normal delay with target mean and standard deviation, clamped to `[0, max]`."
+        }
+      ],
+      "description": "Declarative latency distribution configuration."
+    },
+    "DurationSpec2": {
+      "anyOf": [
+        {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "description": "Milliseconds as a plain integer."
+        },
+        {
+          "type": "string",
+          "description": "Human-readable duration string parsed by [`parse_duration`]."
+        }
+      ],
+      "description": "Duration expressed either as a human-readable string (`\"50ms\"`, `\"1.5s\"`, `\"500us\"`)\nor as an integer number of milliseconds (`50`)."
+    },
+    "FaultRuleConfig": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "tcp_reset"
+            },
+            "rate": {
+              "type": "number",
+              "format": "double",
+              "default": 1.0
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "description": "Drop the TCP connection before sending response headers."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "status"
+            },
+            "rate": {
+              "type": "number",
+              "format": "double",
+              "default": 1.0
+            },
+            "codes": {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "format": "uint16",
+                "minimum": 0,
+                "maximum": 65535
+              }
+            },
+            "headers": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              }
+            },
+            "body": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "type",
+            "codes"
+          ],
+          "description": "Short-circuit with an injected HTTP error status code."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "truncate_body"
+            },
+            "rate": {
+              "type": "number",
+              "format": "double",
+              "default": 1.0
+            },
+            "after_bytes": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint",
+              "minimum": 0
+            },
+            "ratio": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "format": "double"
+            },
+            "reset_after": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "description": "Emit only a prefix of the response body, optionally aborting the stream."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "corrupt_body"
+            },
+            "rate": {
+              "type": "number",
+              "format": "double",
+              "default": 1.0
+            },
+            "mode": {
+              "$ref": "#/$defs/CorruptMode"
+            }
+          },
+          "required": [
+            "type",
+            "mode"
+          ],
+          "description": "Deterministically corrupt the response body."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "throttle"
+            },
+            "rate": {
+              "type": "number",
+              "format": "double",
+              "default": 1.0
+            },
+            "bytes_per_sec": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "type",
+            "bytes_per_sec"
+          ],
+          "description": "Stream response body chunks paced to `bytes_per_sec`."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "stall"
+            },
+            "rate": {
+              "type": "number",
+              "format": "double",
+              "default": 1.0
+            },
+            "duration": {
+              "$ref": "#/$defs/DurationSpec2"
+            }
+          },
+          "required": [
+            "type",
+            "duration"
+          ],
+          "description": "Sleep `duration` before writing response headers."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "sse_abort"
+            },
+            "rate": {
+              "type": "number",
+              "format": "double",
+              "default": 1.0
+            },
+            "after_events": {
+              "type": "integer",
+              "format": "uint",
+              "minimum": 0
+            },
+            "error_payload": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "type",
+            "after_events"
+          ],
+          "description": "Abort an SSE stream cleanly after `after_events`, optionally emitting an error event."
+        }
+      ],
+      "description": "Declarative fault rule configuration.\n\nInternally tagged by `type` so YAML and JSON entries stay flat and readable:\n\n```yaml\nfaults:\n  - type: status\n    rate: 0.25\n    codes: [500, 502, 503]\n    body: '{\"error\": \"injected\"}'\n```"
+    },
+    "CorruptMode": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "invalid_json",
+          "description": "Deterministically corrupt the payload into invalid JSON."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "flip_bytes": {
+              "type": "integer",
+              "format": "uint",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "flip_bytes"
+          ],
+          "additionalProperties": false,
+          "description": "Deterministically XOR-flip the specified number of bytes in the payload."
+        }
+      ],
+      "description": "Strategy for deterministic response body corruption."
+    },
+    "SseConfig": {
+      "type": "object",
+      "properties": {
+        "retry": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0,
+          "description": "Initial `retry:` field (milliseconds)."
+        },
+        "keep_alive": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Comment-ping interval (duration string, e.g. \"15s\")."
+        },
+        "repeat": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SseRepeatConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How many times the event list plays: integer, `\"forever\"`, or `true`."
+        },
+        "close_after": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "Close the connection after playback (default true)."
+        },
+        "upstream": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Real SSE endpoint (http:// or https://) to relay instead of\nplaying back `events` — exclusive with every playback field."
+        },
+        "events": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SseEventConfig"
+          }
+        }
+      },
+      "description": "`sse:` block — ordered event playback with per-event delays."
+    },
+    "SseRepeatConfig": {
+      "description": "Playback repetition: integer count, \"forever\", or true",
+      "oneOf": [
+        {
+          "type": "integer",
+          "minimum": 1
+        },
+        {
+          "type": "string",
+          "enum": [
+            "forever"
+          ]
+        },
+        {
+          "type": "boolean"
+        }
+      ]
+    },
+    "SseEventConfig": {
+      "description": "SSE event: bare string (data-only) or full object",
+      "oneOf": [
+        {
+          "type": "string",
+          "description": "Data-only event"
+        },
+        {
+          "$ref": "#/$defs/SseEventFull"
+        }
+      ]
+    },
+    "SseEventFull": {
+      "type": "object",
+      "properties": {
+        "event": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Event name (`event:` field)."
+        },
+        "id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Event id (`id:` field)."
+        },
+        "retry": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0,
+          "description": "Per-event `retry:` field (milliseconds)."
+        },
+        "delay": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Sleep before emitting this event (duration string)."
+        },
+        "data": {
+          "description": "Static data; objects/arrays are serialized to compact JSON."
+        },
+        "data_template": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Tera template rendered per emission (mutually exclusive with `data`)."
+        }
+      }
+    },
+    "WsConfig": {
+      "type": "object",
+      "properties": {
+        "subprotocol": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Subprotocol negotiated on the 101 response."
+        },
+        "echo": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "Echo unmatched messages back to the client."
+        },
+        "upstream": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Real upstream WebSocket URL for passthrough (`forward` actions\nand unmatched-message forwarding)."
+        },
+        "on_connect": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/WsActionConfig"
+          }
+        },
+        "on_message": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/WsRuleConfig"
+          }
+        }
+      },
+      "description": "`ws:` block — connect-time actions plus first-match-wins message rules."
+    },
+    "WsActionConfig": {
+      "description": "WebSocket action",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "echo",
+            "forward"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "send": {
+              "description": "Payload; objects are JSON-stringified"
+            }
+          },
+          "required": [
+            "send"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "send_template": {
+              "type": "string",
+              "description": "Tera template; message available as {{ body }} / {{ body_json }}"
+            }
+          },
+          "required": [
+            "send_template"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "send_binary": {
+              "type": "string",
+              "description": "Base64-encoded binary frame"
+            }
+          },
+          "required": [
+            "send_binary"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "delay": {
+              "type": "string",
+              "description": "Duration, e.g. 100ms"
+            }
+          },
+          "required": [
+            "delay"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "close": {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "integer",
+                  "minimum": 1000,
+                  "maximum": 4999
+                },
+                "reason": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "required": [
+            "close"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "WsRuleConfig": {
+      "type": "object",
+      "properties": {
+        "match": {
+          "$ref": "#/$defs/WsMatchConfig"
+        },
+        "actions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/WsActionConfig"
+          }
+        }
+      },
+      "required": [
+        "match",
+        "actions"
+      ]
+    },
+    "WsMatchConfig": {
+      "type": "object",
+      "properties": {
+        "exact": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "regex": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "json_path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "equals": true,
+        "binary_base64": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Whole binary frame equals these base64-decoded bytes."
+        },
+        "binary_prefix_base64": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Binary frame starts with these base64-decoded bytes."
+        },
+        "any": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "description": "Message selector: exactly one of `exact` / `regex` / `json_path` /\n`binary_base64` / `binary_prefix_base64` / `any` must be set.\n\n`equals` refines `json_path`. `exact`/`regex`/`json_path` apply to\ntext frames only; the `binary_*` selectors are the byte-frame\ncounterparts and `any` matches both."
+    },
+    "ServeConfig": {
+      "anyOf": [
+        {
+          "type": "string",
+          "description": "`serve: graphql` — unambiguous while the world holds one schema of\nthat protocol."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "protocol": {
+              "type": "string"
+            },
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "behaviour": {
+              "$ref": "#/$defs/Behaviour",
+              "description": "Behaviour a real service has that a document does not describe —\nconditional requests, soft deletes, problem details, replica lag.\nOpt-in per mount, and forced off for replay."
+            },
+            "mcp": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/McpServeOptions"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Inline MCP protocol options when `protocol: mcp`."
+            }
+          },
+          "required": [
+            "protocol"
+          ],
+          "description": "`serve: { protocol: graphql, schema: schemas/filestore.graphql }` — required\nonce the world holds more than one."
+        }
+      ],
+      "description": "Which schema serves a mock's URL, and over which protocol."
+    },
+    "Behaviour": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "conditional": {
+          "type": "boolean",
+          "description": "`ETag` on a single record, `If-None-Match` answering 304, `If-Match`\nanswering 412.",
+          "default": false
+        },
+        "soft_delete": {
+          "type": "boolean",
+          "description": "A removed record answers 410 rather than 404, which is the difference\nbetween \"there is nothing here\" and \"there was, and it is gone\".",
+          "default": false
+        },
+        "problem_json": {
+          "type": "boolean",
+          "description": "Errors as `application/problem+json` (RFC 9457) rather than as this\nengine's own envelope.",
+          "default": false
+        },
+        "replica_lag": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0,
+          "description": "How many further writes a created record stays invisible to a list for.\n\nCounted in *writes*, not seconds. Wall-clock lag would make `keys()`,\n`count()` and every page total functions of the clock — two identical\nrequests answering differently — and a delta snapshot has nowhere to\nkeep a timer, so a rebuild would restart every one of them and could\nresurrect records that had already become visible.",
+          "default": 0
+        },
+        "idempotency": {
+          "type": "boolean",
+          "description": "Replay the answer an `Idempotency-Key` already got rather than acting\non the request twice.",
+          "default": false
+        },
+        "validate": {
+          "$ref": "#/$defs/ValidationMode",
+          "description": "OpenAPI contract validation mode (`off`, `strict`, `warn`, `request`, `response`).",
+          "default": "request"
+        }
+      },
+      "description": "What a mount asked the serve layer to do beyond answering."
+    },
+    "ValidationMode": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "off",
+          "description": "No contract validation."
+        },
+        {
+          "type": "string",
+          "const": "strict",
+          "description": "Reject invalid requests (`400`) and invalid responses (`500`) with\nRFC 9457 `application/problem+json`."
+        },
+        {
+          "type": "string",
+          "const": "warn",
+          "description": "Pass traffic through, attach `X-Ferrimock-Contract-Warnings`, and\nrecord violations for inspection."
+        },
+        {
+          "type": "string",
+          "const": "request",
+          "description": "Reject invalid requests (`400`); do not validate responses (default).\n\nThe default, because a client that sends what the real API refuses\nshould find out from the mock."
+        },
+        {
+          "type": "string",
+          "const": "response",
+          "description": "Reject invalid responses (`500`); do not validate requests."
+        }
+      ],
+      "description": "How strictly an OpenAPI-backed REST mount validates traffic against its\nspecification."
+    },
+    "McpServeOptions": {
+      "type": "object",
+      "properties": {
+        "server_name": {
+          "type": "string",
+          "description": "Server name reported in `initialize` `serverInfo.name`.",
+          "default": "ferrimock-mcp"
+        },
+        "server_version": {
+          "type": "string",
+          "description": "Server version reported in `initialize` `serverInfo.version`.",
+          "default": "1.0.0"
+        },
+        "protocol_version": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Default MCP protocol version (default `\"2025-11-25\"`)."
+        },
+        "instructions": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Optional server instructions returned in `initialize`."
+        },
+        "sessions": {
+          "$ref": "#/$defs/McpSessionsConfig",
+          "description": "Session lifecycle and resumability configuration.",
+          "default": {
+            "enabled": true,
+            "required": true,
+            "event_buffer_size": 256
+          }
+        },
+        "auth": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/McpAuthConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Optional OAuth 2.1 Protected Resource Metadata & Bearer auth enforcement."
+        },
+        "page_size": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint",
+          "minimum": 0,
+          "description": "Optional page size for cursor pagination on `tools/list`, `resources/list`, `prompts/list`."
+        },
+        "allowed_origins": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Origins a browser may call this server from, besides loopback ones\n(e.g. `\"https://app.example.com\"`, or `\"*\"` for any). Requests without\nan `Origin` header are never refused."
+        },
+        "tools": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/McpToolConfig"
+          },
+          "description": "Inline tools exposed by this MCP server (expanded to `<id>#tool:<name>` mocks)."
+        },
+        "resources": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/McpResourceConfig"
+          },
+          "description": "Inline static/templated resources exposed by this MCP server (expanded to `<id>#resource:<name>` mocks)."
+        },
+        "resource_templates": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/McpResourceTemplateConfig"
+          },
+          "description": "Resource URI templates exposed by `resources/templates/list`."
+        },
+        "prompts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/McpPromptConfig"
+          },
+          "description": "Inline prompts exposed by `prompts/list` and `prompts/get` (expanded to `<id>#prompt:<name>` mocks)."
+        }
+      },
+      "description": "Protocol-specific options under `serve: { protocol: mcp, mcp: { ... } }`."
+    },
+    "McpSessionsConfig": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Enable `Mcp-Session-Id` issuance and tracking (default `true`).",
+          "default": true
+        },
+        "required": {
+          "type": "boolean",
+          "description": "Require `Mcp-Session-Id` on all non-`initialize` requests (default `true`; missing -> 400).",
+          "default": true
+        },
+        "event_buffer_size": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0,
+          "description": "Capacity of the per-session event ring buffer for `Last-Event-ID` replay (default 256).",
+          "default": 256
+        }
+      },
+      "description": "Session lifecycle and resumability settings for an MCP server mount."
+    },
+    "McpAuthConfig": {
+      "type": "object",
+      "properties": {
+        "resource": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Protected resource identifier URL (RFC 9728 `resource`)."
+        },
+        "authorization_servers": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Authorization server issuer URLs (RFC 9728 `authorization_servers`)."
+        },
+        "scopes_supported": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Supported OAuth scopes (RFC 9728 `scopes_supported`)."
+        },
+        "bearer_methods_supported": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Supported bearer methods (default `[\"header\"]`).",
+          "default": [
+            "header"
+          ]
+        },
+        "resource_metadata_url": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Explicit `resource_metadata` URL advertised in `WWW-Authenticate: Bearer`."
+        },
+        "require_bearer": {
+          "type": "boolean",
+          "description": "Enforce `Authorization: Bearer <token>` on MCP requests (default `true`).",
+          "default": true
+        },
+        "valid_tokens": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Optional allow-list of valid bearer tokens (empty = accept any non-empty Bearer token)."
+        }
+      },
+      "description": "OAuth 2.1 Protected Resource Metadata (RFC 9728) & Bearer enforcement for MCP."
+    },
+    "McpToolConfig": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "input_schema": {
+          "default": {
+            "type": "object",
+            "properties": {}
+          }
+        },
+        "output_schema": true,
+        "annotations": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/McpToolAnnotationsConfig"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "execution": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/McpToolExecutionConfig"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "result": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Shorthand text returned as `[{ \"type\": \"text\", \"text\": \"...\" }]` (supports templates)."
+        },
+        "content": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": true,
+          "description": "Explicit MCP content array (supports templates in string values)."
+        },
+        "structured_content": {
+          "description": "Structured tool output (`structuredContent`, MCP 2025-06-18 / 2025-11-25; supports templates)."
+        },
+        "is_error": {
+          "type": "boolean",
+          "description": "Mark the tool execution result with `isError: true`."
+        },
+        "progress_steps": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/McpProgressStepConfig"
+          },
+          "description": "Progress notifications emitted when client passes `_meta.progressToken`."
+        },
+        "logs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/McpLogConfig"
+          },
+          "description": "Log notifications emitted during tool execution."
+        },
+        "elicitation": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/McpElicitationConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Optional server-initiated `elicitation/create` round-trip during execution."
+        },
+        "sampling": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/McpSamplingConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Optional server-initiated `sampling/createMessage` round-trip during execution."
+        },
+        "inputSchema": {
+          "default": {
+            "type": "object",
+            "properties": {}
+          }
+        },
+        "isError": {
+          "type": "boolean",
+          "description": "Mark the tool execution result with `isError: true`."
+        },
+        "outputSchema": true,
+        "progress": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/McpProgressStepConfig"
+          },
+          "description": "Progress notifications emitted when client passes `_meta.progressToken`."
+        },
+        "text": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Shorthand text returned as `[{ \"type\": \"text\", \"text\": \"...\" }]` (supports templates)."
+        },
+        "structuredContent": {
+          "description": "Structured tool output (`structuredContent`, MCP 2025-06-18 / 2025-11-25; supports templates)."
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "description": "An inline MCP tool definition exposed via `serve: { protocol: mcp, mcp: { tools: [...] } }`."
+    },
+    "McpToolAnnotationsConfig": {
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "read_only_hint": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "destructive_hint": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "idempotent_hint": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "open_world_hint": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "destructiveHint": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "idempotentHint": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "openWorldHint": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "readOnlyHint": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "description": "MCP 2025-11-25 tool behavioral annotations."
+    },
+    "McpToolExecutionConfig": {
+      "type": "object",
+      "properties": {
+        "task_support": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "taskSupport": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "description": "MCP 2025-11-25 tool execution hints (e.g. task support)."
+    },
+    "McpResourceConfig": {
+      "type": "object",
+      "properties": {
+        "uri": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "mime_type": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "text": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "UTF-8 text content (supports templates)."
+        },
+        "blob": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Base64-encoded binary blob content."
+        },
+        "mimeType": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "uri",
+        "name"
+      ],
+      "description": "An MCP resource exposed via `resources/list` and `resources/read`."
+    },
+    "McpResourceTemplateConfig": {
+      "type": "object",
+      "properties": {
+        "uri_template": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "mime_type": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "mimeType": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "uriTemplate": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "uri_template",
+        "name"
+      ],
+      "description": "An MCP resource URI template exposed via `resources/templates/list`."
+    },
+    "McpPromptConfig": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "arguments": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/McpPromptArgConfig"
+          }
+        },
+        "messages": {
+          "type": "array",
+          "items": true,
+          "description": "Prompt message array (`[{ role: \"user\", content: { type: \"text\", text: \"...\" } }]`).",
+          "default": []
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "description": "An MCP prompt exposed via `prompts/list` and `prompts/get`."
+    },
+    "McpPromptArgConfig": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "required": {
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "description": "Prompt argument metadata for `prompts/list`."
+    },
+    "WhenConfig": {
+      "type": "object",
+      "properties": {
+        "machine": {
+          "type": "string"
+        },
+        "key": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Which instance. A Tera expression when written as `{{ captures.id }}`,\na literal otherwise. Absent is the machine's single instance, which is\nwhat a rate limiter or a circuit breaker is."
+        }
+      },
+      "required": [
+        "machine"
+      ],
+      "description": "Which machine a mock reads, and which instance of it."
+    },
+    "FireConfig": {
+      "type": "object",
+      "properties": {
+        "machine": {
+          "type": "string"
+        },
+        "event": {
+          "type": "string"
+        },
+        "key": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "machine",
+        "event"
+      ],
+      "description": "A move a route makes."
+    },
+    "WorldConfig": {
+      "type": "object",
+      "properties": {
+        "schemas": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Schemas to read entities from, relative to the collection file.\n\nA `.graphql` beside the collection is picked up without being listed;\nanything with an ordinary extension has to be named here, because a\n`.yaml` is a mock collection and guessing between the two by sniffing\ncontent is the kind of magic that breaks silently."
+        },
+        "seed": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0,
+          "description": "Seed for the generated world. Defaults to the process seed (`--seed`)."
+        },
+        "count": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint",
+          "minimum": 0,
+          "description": "Instances per entity when the entity does not say."
+        },
+        "scale": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double",
+          "description": "Multiplies whatever the default count resolves to.\n\nA schema does not say how big its world should be, and the answer is\ndifferent for a unit test and for a screen someone is looking at. This\nis how a mount asks for a bigger one without naming every entity in it;\na count stated per entity is what the caller said and is left alone."
+        },
+        "counts": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": {
+            "type": "integer",
+            "format": "uint",
+            "minimum": 0
+          },
+          "description": "Per-entity instance counts."
+        },
+        "persistence": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Where to keep writes so the world outlives the process.\n\nThe file holds the delta — the writes laid over the seed — not the\nentities, because the entities are derived and a seed already\nreproduces them exactly. Relative to the collection file."
+        },
+        "lenient": {
+          "type": "boolean",
+          "description": "Repair malformed schemas rather than refusing them."
+        },
+        "cascade_delete": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "Whether removing a record also removes what points at it.\n\nOn, a `DELETE` takes the children with it, the way a database with\n`ON DELETE CASCADE` would. Off, a delete that would orphan children is\nrefused — which is what an API enforcing referential integrity does, and\nwhat a test asserting on that behaviour needs."
+        },
+        "fields": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": true,
+          "description": "What a field should hold, keyed by `Entity.field` or `*.field`.\n\nA schema types a field as `String` and stops; which string it is remains\na product decision. `*.field` reaches every entity that has it, and\n`Entity.field` beats it."
+        },
+        "scalars": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": true,
+          "description": "The same, keyed by a *kind* of value rather than a place: a GraphQL\ncustom scalar (`Money`) or an OpenAPI `format` (`date-time`)."
+        },
+        "viewer": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Which entity a request's credential is an instance of.\n\nA root field returning one instance with no way to say which — `viewer`,\n`me`, `currentUser` — is the one endpoint whose whole purpose is to be\ndifferent per caller, and a schema cannot say who the caller is."
+        },
+        "states": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": {
+            "$ref": "#/$defs/StatesConfig"
+          },
+          "description": "What a status field means, keyed by `Entity.field`.\n\nA sequence rather than a mapping, because the order *is* the lifecycle:\na record moves to a later state and never to an earlier one, and a YAML\nmapping does not promise to keep the order it was written in."
+        }
+      },
+      "description": "A collection's contribution to the entity world."
+    },
+    "StatesConfig": {
+      "anyOf": [
+        {
+          "type": "string",
+          "description": "`Order.status: order`, naming an entry under `machines:`."
+        },
+        {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/StateConfig"
+          },
+          "description": "The states written where they are used."
+        }
+      ],
+      "description": "What a `states:` entry says: a machine's name, or the states themselves."
+    },
+    "StateConfig": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "weight": {
+          "type": "number",
+          "format": "double",
+          "description": "How much of the population sits here.",
+          "default": 1.0
+        },
+        "empty": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Fields a record in this state does not have. An order that has not\nshipped has no `shipped_at`, and a payload carrying one is a\ncontradiction rather than an unlikely value."
+        },
+        "on": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": {
+            "$ref": "#/$defs/EdgeConfig"
+          },
+          "description": "The moves out of this state, by the event that causes them.\n\nNaming any of them turns the whole machine from an ordering into a\ngraph: `paid` reaching both `shipped` and `refunded` has no position to\nsort into, and an order can only ever say \"not backwards\". Naming none\nkeeps the ordering, which is what every `states:` block written before\nthis meant."
+        },
+        "after": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Moves that happen on their own, keyed by how long an instance sits here\nfirst: `{ \"5s\": done }`.\n\nA job that finishes after five seconds is closer to what a real one does\nthan a job that finishes after three polls, and a poll count is what a\nmock is reduced to without this."
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "description": "One state, and what being in it means for everything else."
+    },
+    "EdgeConfig": {
+      "anyOf": [
+        {
+          "type": "string",
+          "description": "`pay: paid`"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "target": {
+              "type": "string"
+            },
+            "guard": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "target"
+          ],
+          "description": "`pay: { target: paid, guard: has_stock }`"
+        }
+      ],
+      "description": "Where one event leads, and what has to hold for it to.\n\nA bare string is the target. The shaped form adds a guard, which is a\n*name* rather than a condition: whether it holds is answered outside the\nconfig, and the edge stays visible to anything counting edges either way."
+    },
+    "MachineConfig": {
+      "type": "object",
+      "properties": {
+        "states": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/StateConfig"
+          },
+          "description": "In order, because a machine that names no edge *is* its order."
+        },
+        "on": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": {
+            "$ref": "#/$defs/EdgeConfig"
+          },
+          "description": "Moves available from every state unless a state names the same event.\n\n`cancel` working from anywhere active is what nesting is usually reached\nfor, and this buys the concision without the transition resolution and\nentry/exit ordering that make coverage hard to answer."
+        },
+        "guards": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Declarative Tera boolean guard expressions keyed by guard name\n(e.g. `has_stock: \"body_json.qty <= 10\"`)."
+        }
+      },
+      "required": [
+        "states"
+      ],
+      "description": "A machine declared once and referred to by name.\n\nNamed because a lifecycle whose only identity was the field it hung off\ncould not be shared between two entities, and could not be reached at all\nby anything that is not a field."
+    },
+    "InvariantConfig": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Unique identifier for diagnostics and reports."
+        },
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Optional human-readable explanation of the invariant."
+        },
+        "severity": {
+          "$ref": "#/$defs/InvariantSeverity",
+          "description": "Violation severity (`error` by default, or `warning`)."
+        },
+        "machine": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Optional target state machine name."
+        },
+        "on": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Optional route pattern (e.g. `\"POST /api/orders/:id/refund\"`)."
+        },
+        "mcp": {
+          "type": "boolean",
+          "description": "Whether this invariant applies to MCP traffic."
+        },
+        "scope": {
+          "$ref": "#/$defs/InvariantScope",
+          "description": "Tracking scope (default, single key, or composite keys like `[\"origin\", \"path\"]`)."
+        },
+        "never": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Forbidden state/transition predicate (e.g. `\"state == 'cancelled' after state == 'shipped'\"`)."
+        },
+        "always": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Tera-style boolean invariant that must always hold."
+        },
+        "precedes": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PrecedesRule"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Event/state ordering constraint (`before` must precede `target`)."
+        },
+        "eventually": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EventuallyRule"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Liveness constraint (`trigger` must eventually lead to `target`)."
+        },
+        "terminal": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Declared terminal states for deadlock-freedom checks."
+        },
+        "after": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Anchor event/state for temporal constraints such as `forbid_until`."
+        },
+        "forbid_until": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ForbidUntilRule"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Forbid an event until `elapsed` has passed after `after`."
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "description": "A single declarative invariant attached to a mock collection."
+    },
+    "InvariantSeverity": {
+      "type": "string",
+      "enum": [
+        "error",
+        "warning"
+      ],
+      "description": "Severity of an invariant violation."
+    },
+    "InvariantScope": {
+      "anyOf": [
+        {
+          "type": "string",
+          "description": "Single scope key (e.g. `\"order_id\"` or `\"session\"`)."
+        },
+        {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Composite scope keys (e.g. `[\"origin\", \"path\"]`)."
+        },
+        {
+          "type": "null",
+          "description": "Default scope (inferred from machine key or global)."
+        }
+      ],
+      "description": "Scope over which an invariant is tracked (default / single key / composite keys)."
+    },
+    "PrecedesRule": {
+      "type": "object",
+      "properties": {
+        "before": {
+          "type": "string"
+        },
+        "target": {
+          "type": "string"
+        },
+        "within": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "before",
+        "target"
+      ],
+      "description": "Precedence constraint: `before` must occur before `target` (optionally within `within`)."
+    },
+    "EventuallyRule": {
+      "type": "object",
+      "properties": {
+        "trigger": {
+          "type": "string"
+        },
+        "target": {
+          "type": "string"
+        },
+        "within": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "trigger",
+        "target"
+      ],
+      "description": "Liveness constraint: once `trigger` holds, `target` must eventually occur\n(optionally within a bounded `within` window)."
+    },
+    "ForbidUntilRule": {
+      "type": "object",
+      "properties": {
+        "elapsed": {
+          "type": "string"
+        },
+        "event": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "elapsed",
+        "event"
+      ],
+      "description": "Temporal cool-down constraint: forbid `event` until `elapsed` has passed."
+    },
+    "ConformanceConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "create": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BoundRequest"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Starts a fresh instance in the machine's initial state."
+        },
+        "observe": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BoundRequest"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Reads an instance; `state:` says where its state is."
+        },
+        "events": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/BoundRequest"
+          },
+          "description": "The request that fires each event."
+        },
+        "delete": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BoundRequest"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Removes an instance once a test is done with it."
+        },
+        "refusal": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint16",
+            "minimum": 0,
+            "maximum": 65535
+          },
+          "description": "Statuses that mean \"not in this state\". Any 4xx when empty."
+        },
+        "settle": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "How long an accepted event may take to show, for APIs that apply it later."
+        },
+        "clock": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BoundRequest"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Moves the server's clock by `{ms}`, which makes `after:` timers testable."
+        },
+        "rules": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/DataRule"
+          },
+          "description": "Relations between values that have to hold across requests."
+        }
+      },
+      "description": "How to start, drive and look at one instance of a machine on a real server."
+    },
+    "BoundRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "GET": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "POST": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "PUT": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "PATCH": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "DELETE": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "json": true,
+        "headers": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "`create:` only. Where the response holds the instance's identifier."
+        },
+        "state": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "`observe:` only. Where the response holds the state."
+        },
+        "states": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/StateNames"
+          },
+          "description": "`observe:` only. What the server calls a state of the machine, when that\nis not its own name."
+        },
+        "vary": {
+          "type": "array",
+          "items": true,
+          "description": "`events:` only. Other bodies to try, merged into `json`. The server may\nrefuse them; `rules:` judge the ones it accepts."
+        }
+      },
+      "description": "One request, written as `POST: /orders/{id}/pay`.\n\n`{id}` is the instance, `{uuid}` a fresh identifier, and `{ms}` the wait\nasked of `clock:`. They work in the path, in headers and in JSON strings."
+    },
+    "StateNames": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      ],
+      "description": "One name or several."
+    },
+    "DataRule": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "on": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Events after which it has to hold. Every one when empty."
+        },
+        "that": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "that"
+      ],
+      "description": "A Tera expression over what the test saw.\n\nIn scope: `created` (the body that created the instance), `request` and\n`response` (the event's), `before` and `after` (the instance around it),\n`event` and `state`."
+    }
+  },
+  "$id": "https://salamaashoush.github.io/ferrimock/mock.schema.json"
+}

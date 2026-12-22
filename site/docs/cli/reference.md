@@ -64,6 +64,7 @@ Answers requests from mocks: HTTP, GraphQL, SSE, WebSocket, LLM and MCP on one p
 ```bash
 ferrimock serve --watch --log
 ferrimock serve mocks/orders.yaml --port 8080 --cors
+ferrimock serve api.openapi.yaml            # an API description works as it is
 ferrimock serve mocks/ops-mcp.yaml --stdio
 ```
 
@@ -610,6 +611,10 @@ ferrimock mcp list mocks/ops-mcp.yaml
 | `-f, --format <FORMAT>` | How to print the result: `text`, `json` (default: `text`) |
 
 ## Tool
+
+### `ferrimock schema`
+
+Prints the JSON Schema of mock files. Editors use the [published one](/guide/writing-mocks#in-your-editor).
 
 ### `ferrimock completions`
 

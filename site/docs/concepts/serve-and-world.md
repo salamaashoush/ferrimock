@@ -111,10 +111,10 @@ OpenAPI documents describe payload schemas, not distributed-systems edge cases. 
 
 ### OpenAPI `ContractValidator` Modes & `/__ferrimock/contract/violations`
 
-- `off` (default): No runtime schema validation.
+- `off`: No runtime schema validation.
 - `strict`: Rejects invalid incoming requests with `400 Bad Request` and invalid outgoing responses with `500 Internal Server Error`, formatted as RFC 9457 `application/problem+json`.
 - `warn`: Passes traffic through, attaches `X-Ferrimock-Contract-Warnings`, and records violations for inspection.
-- `request`: Rejects invalid incoming requests (`400`); skips response validation.
+- `request` (default): Rejects invalid incoming requests (`400`); skips response validation. Two things clients commonly leave out are accepted: the `Content-Type` header, and required fields where the document describes the request and the answer with the same schema, since `id` or `created_at` is then required of the answer. `strict` refuses both.
 - `response`: Rejects invalid outgoing responses (`500`); skips request validation.
 
 Inspect or clear recorded violations at runtime. These endpoints exist in a Rust server that mounts the management router (`api` feature), not in `ferrimock serve`.

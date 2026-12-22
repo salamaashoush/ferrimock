@@ -1,5 +1,6 @@
 //! Whether mock responses conform to the operation or tool they answer for.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use ferrimock::config::{MockCollectionConfig, ReturnConfig};
@@ -76,7 +77,46 @@ pub fn check_response_contracts(
             check_mcp_output(manifest, mock, max_states, &mut output);
         }
     }
+    say_once_per_mount(&mocks, &mut output.findings);
     output
+}
+
+/// A `serve:` mount answers every operation from its document. That is one fact
+/// about the mount, not one about each operation in each document.
+fn say_once_per_mount(mocks: &[Arc<MockDefinition>], findings: &mut Vec<CheckFinding>) {
+    let mut operations: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    findings.retain(|finding| {
+        let served = finding.rule == "opaque-handler"
+            && mocks
+                .iter()
+                .any(|m| m.id == finding.subject.as_str() && crate::lattice::is_served_part(m));
+        if let Some((mount, operation)) = finding.subject.split_once('#').filter(|_| served) {
+            let mount = operations.entry(mount.to_string()).or_default();
+            mount.insert(operation.to_string());
+        }
+        !served
+    });
+    for (mount, operations) in operations {
+        let file = mocks
+            .iter()
+            .find(|m| m.id.split_once('#').is_some_and(|(id, _)| id == mount))
+            .and_then(|m| m.source_file.clone());
+        let mut finding = unchecked(
+            "U001",
+            "served-from-document",
+            mount.clone(),
+            format!(
+                "`{mount}` makes up its answers from its document, for {} operation{}. That they fit it was not proved",
+                operations.len(),
+                if operations.len() == 1 { "" } else { "s" },
+            ),
+        );
+        finding.location = file;
+        finding.fix_hint = Some(
+            "`ferrimock check live` tests a running mock, and `behaviour: { validate: strict }` checks each answer as it is sent.".to_string(),
+        );
+        findings.push(finding);
+    }
 }
 
 fn at(mut finding: CheckFinding, mock: &MockDefinition) -> CheckFinding {
@@ -91,7 +131,7 @@ fn opaque_handler(mock: &MockDefinition, what: &str) -> CheckFinding {
             "opaque-handler",
             mock.id.to_string(),
             format!(
-                "cannot statically verify {what} for `{0}`: mock `{0}` uses an opaque closure handler",
+                "{what} of `{0}` was not checked: it is answered by code, which cannot be looked into",
                 mock.id
             ),
         ),

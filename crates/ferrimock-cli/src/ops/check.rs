@@ -624,7 +624,8 @@ pub async fn file_findings(path: &Path) -> Vec<CheckFinding> {
     };
     let mut findings = Vec::new();
     for result in &results {
-        let Some(file) = result.file_path.as_deref().filter(|f| !is_document(f)) else {
+        let described = |f: &Path| is_document(f) || crate::commands::described_api(f).is_some();
+        let Some(file) = result.file_path.as_deref().filter(|f| !described(f)) else {
             continue;
         };
         let place = |line: Option<usize>| match line {
@@ -670,8 +671,75 @@ pub async fn file_findings(path: &Path) -> Vec<CheckFinding> {
                 counterexample: None,
             })
         }));
+        if result.errors.is_empty() {
+            findings.extend(misspelled(file));
+        }
     }
     findings
+}
+
+/// Keys of a mock file that mean nothing, which loading it passes over.
+fn misspelled(file: &Path) -> Vec<CheckFinding> {
+    let extension = file.extension().and_then(|e| e.to_str());
+    let Ok(text) = std::fs::read_to_string(file) else {
+        return Vec::new();
+    };
+    let parsed: Option<serde_json::Value> = match extension {
+        Some("yaml" | "yml") => ferrimock::yaml::from_str(&text).ok(),
+        Some("json") => serde_json::from_str(&text).ok(),
+        _ => None,
+    };
+    let Some(parsed) = parsed else {
+        return Vec::new();
+    };
+    ferrimock::config::schema::unknown_keys(&parsed)
+        .into_iter()
+        .map(|unknown| {
+            let place = if unknown.path.is_empty() {
+                "a mock file".to_string()
+            } else {
+                format!("`{}`", unknown.path)
+            };
+            CheckFinding {
+                code: "V007".to_string(),
+                rule: "unknown-key".to_string(),
+                category: CheckCategory::Routing,
+                severity: DiagnosticSeverity::Error,
+                verdict: FindingVerdict::Violated,
+                subject: unknown
+                    .mock_id
+                    .clone()
+                    .unwrap_or_else(|| file.display().to_string()),
+                message: format!("`{}` is no key of {place}, so it does nothing", unknown.key),
+                location: Some(match line_of(&text, &unknown) {
+                    Some(line) => format!("{}:{line}", file.display()),
+                    None => file.display().to_string(),
+                }),
+                fix_hint: unknown
+                    .meant
+                    .map(|meant| format!("Did you mean `{meant}`?")),
+                counterexample: None,
+            }
+        })
+        .collect()
+}
+
+/// Line of an unknown key: the first one that has it, from its mock on.
+fn line_of(text: &str, unknown: &ferrimock::config::schema::UnknownKey) -> Option<usize> {
+    let has = |line: &str, word: &str| {
+        line.split(|c: char| !(c.is_alphanumeric() || "_-.".contains(c)))
+            .any(|part| part == word)
+    };
+    let start = unknown.mock_id.as_ref().map_or(0, |id| {
+        text.lines()
+            .position(|line| has(line, "id") && has(line, id))
+            .unwrap_or(0)
+    });
+    text.lines()
+        .enumerate()
+        .skip(start)
+        .find(|(_, line)| has(line, &unknown.key))
+        .map(|(i, _)| i + 1)
 }
 
 /// Code of a file that cannot be read.
@@ -947,7 +1015,13 @@ async fn load_registry_and_collections(
         candidate
     };
 
-    if target_path.is_file() {
+    if let Some(collection) = crate::commands::described_api(&target_path) {
+        collections.push(collection.clone());
+        registry
+            .load_collection(collection, &target_path)
+            .await
+            .map_err(|e| anyhow::anyhow!("Failed to load '{}': {e}", target_path.display()))?;
+    } else if target_path.is_file() {
         if is_openapi_document(&target_path)
             || is_mcp_document(&target_path)
             || is_graphql_document(&target_path)

@@ -15,6 +15,7 @@ Short names for `--accept`: `dead-mock` (`V002`), `unsat-matcher` (`V001`), `pri
 | `V003` | `conditionally-shadowed-mock` | `info` | Mock only answers once `times:`/`once:`, handler or scoped mocks before it step aside |
 | `V003` | `overridden-operation` | `info` | An operation of a `serve:` mount that your own mocks answer instead |
 | `V005` | `duplicate-id` | `warning` | Two mocks of a file have the same `id` |
+| `V007` | `unknown-key` | `error` | A key the format does not have, so it does nothing |
 | `V006` | `empty-mock` | `warning` | A script that registers nothing, or an empty `request:` |
 | `V004` | `equal-priority-ambiguity` | `warning` | Two mocks of equal priority both match a request, so file order decides |
 
@@ -114,6 +115,7 @@ See [Checking an Implementation](/verify/conformance).
 | `E002` | `input-not-loaded` | An input could not be loaded (always fails) |
 | `U100` | several | Part of a conformance run was not checked, see [Checking an Implementation](/verify/conformance) |
 | `U001` | `opaque-handler` | Mock uses an opaque Rust/JS closure handler whose body cannot be inspected statically |
+| `U001` | `served-from-document` | A `serve:` mount answers from its document at run time, so its answers are not read here; reported once for each mount |
 | `U002` | `witness-verification-mismatch` | The model and the real `MockMatcher` disagree about a request |
 | `U003` | `unchecked-matcher` | Unsupported regex feature, state budget exceeded, or cross-domain JSON + raw-byte regex |
 | `U004` | `unchecked-shadowing` | Neither reachable nor shadowed could be established |

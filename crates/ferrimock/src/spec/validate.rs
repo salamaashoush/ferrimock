@@ -506,6 +506,18 @@ impl ContractValidator {
         operation: &Operation,
         ctx: &RequestContext,
     ) -> Vec<ContractViolation> {
+        self.validate_request_assuming(operation, ctx, None)
+    }
+
+    /// [`validate_request`](Self::validate_request), reading a body that says
+    /// no `Content-Type` as `unsaid`.
+    #[must_use]
+    pub fn validate_request_assuming(
+        &self,
+        operation: &Operation,
+        ctx: &RequestContext,
+        unsaid: Option<&str>,
+    ) -> Vec<ContractViolation> {
         let mut errors = Vec::new();
 
         // 1. Parameters: path, query, header, cookie
@@ -535,7 +547,7 @@ impl ContractValidator {
             Some(bytes) => {
                 let declared = &operation.request_content_types;
                 if !declared.is_empty() {
-                    let actual_ct = header_ci(ctx, "content-type");
+                    let actual_ct = header_ci(ctx, "content-type").or(unsaid);
                     let matched_media = actual_ct.and_then(|ct| match_media_type(declared, ct));
 
                     let Some(media) = matched_media else {

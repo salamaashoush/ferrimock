@@ -34,6 +34,8 @@ pub mod patches;
 pub mod patterns;
 pub mod request_transform;
 pub mod response;
+#[cfg(feature = "schema")]
+pub mod schema;
 pub mod serve;
 pub mod streaming;
 pub mod template_formatter;

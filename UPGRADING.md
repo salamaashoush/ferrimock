@@ -44,6 +44,9 @@ break a working setup.
   | `self-update`, `manpage` | `update`, `man` |
 
   `mock reload` and `mock recordings` are gone. The `ferrimock_cli::ops` functions are unchanged; the clap types moved to `ferrimock_cli::cli` and `commands`.
+- **A misspelled key fails `check` (`V007`).** `delai: 2s` was ignored and passed. Serving still ignores it.
+- **`serve: rest` refuses invalid requests with `400`**, as the real API would. Set `behaviour: { validate: off }` on the mount to accept anything, as before. In Rust, `Behaviour::default()` has the same default, and `Behaviour::none()` still turns everything off.
+- **`serve`, `list`, `test` and `check` take an OpenAPI or GraphQL file** in place of a mock file. An OpenAPI file used to load as an empty collection.
 - **The CLI prints results and nothing else.** `test` exits with `1` when no mock answers, `new` does not overwrite a file, and `format` fails on a file it cannot read. Scripts that read the text of a report should use `-f json`: its first line is now `PASS  3 proved  (9ms)`. Routes are printed as written, `/users/:id`, also in the `404` explanation.
 - **Mocks are looked for in `mocks/collections` and then `mocks`**, by every command.
 - **Templates and guards read `captures` and `query` decoded.** `/users/a%20b` gives `captures.id == "a b"`, as JavaScript handlers always had it, and `+` in a query is a space. Remove `| urldecode` where you added it. `rewrite_path` still gets them as they were sent.

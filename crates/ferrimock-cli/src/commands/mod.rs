@@ -62,15 +62,43 @@ pub(crate) async fn shutdown_signal() {
     drop(interrupted.await);
 }
 
-/// Load a mock file, or every one in a directory.
+/// Load a mock file, an API description, or everything in a directory.
 pub(crate) async fn load_path(
     registry: &ferrimock::engine::MockRegistry,
     path: &Path,
 ) -> anyhow::Result<usize> {
-    let loaded = if path.is_file() {
+    let loaded = if let Some(collection) = described_api(path) {
+        registry.load_collection(collection, path).await
+    } else if path.is_file() {
         registry.load_collection_file(path).await
     } else {
         registry.load_from_directory(path).await
     };
     loaded.map_err(|e| anyhow::anyhow!("{e}"))
+}
+
+/// The mocks that serve `path`, if it describes an API rather than mocks.
+pub(crate) fn described_api(path: &Path) -> Option<ferrimock::config::MockCollectionConfig> {
+    if !path.is_file() {
+        return None;
+    }
+    let extension = path.extension()?.to_str()?;
+    let mount = if matches!(extension, "graphql" | "gql") {
+        serde_json::json!({ "id": "graphql", "match": { "POST": "/graphql" }, "serve": "graphql" })
+    } else {
+        let text = std::fs::read_to_string(path).ok()?;
+        let content: serde_json::Value = match extension {
+            "yaml" | "yml" => ferrimock::yaml::from_str(&text).ok()?,
+            "json" => serde_json::from_str(&text).ok()?,
+            _ => return None,
+        };
+        content.get("openapi")?;
+        serde_json::json!({ "id": "api", "match": { "url": "/" }, "serve": "rest" })
+    };
+    let schema = std::fs::canonicalize(path).ok()?;
+    serde_json::from_value(serde_json::json!({
+        "world": { "schemas": [schema] },
+        "mocks": [mount],
+    }))
+    .ok()
 }

@@ -97,7 +97,9 @@ impl schemars::JsonSchema for ResponseConfig {
         "ResponseConfig".into()
     }
 
-    fn json_schema(_schema_gen: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    fn json_schema(schema_gen: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        let mcp = schema_gen.subschema_for::<McpResponseConfig>();
+        let ai = schema_gen.subschema_for::<AiResponseConfig>();
         let value = serde_json::json!({
           "description": "Response configuration. Supports: bare string, status shortcuts, or structured object with explicit body type fields.",
           "oneOf": [
@@ -134,8 +136,8 @@ impl schemars::JsonSchema for ResponseConfig {
                 "template_file": { "type": "string", "description": "Path to file containing a Tera template (alias: templateFile)" },
                 "templateFile": { "type": "string", "description": "Alias for template_file" },
                 "json": { "description": "Structured JSON body (static, no template processing)" },
-                "mcp": { "description": "Declarative MCP protocol response (tool/resource/prompt/streaming)" },
-                "ai": { "description": "Declarative AI / LLM streaming/buffered protocol response" }
+                "mcp": mcp,
+                "ai": ai
               }
             }
           ]

@@ -159,9 +159,10 @@ fn every_yaml_sample_loads() {
         let output = ferrimock(&["check", "sample.yaml", "-f", "json"], directory.path());
         // What a sample breaks on purpose is reported under other codes.
         let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap_or_default();
-        let loads = report["findings"]
-            .as_array()
-            .is_some_and(|all| all.iter().all(|f| f["code"] != "E002"));
+        let loads = report["findings"].as_array().is_some_and(|all| {
+            all.iter()
+                .all(|f| f["code"] != "E002" && f["code"] != "V007")
+        });
         if !loads {
             broken.push(format!(
                 "{}\n{}{}",
@@ -329,6 +330,22 @@ fn row(argument: &Arg) -> String {
         }
     }
     format!("| `{name}` | {help} |\n")
+}
+
+/// Editors fetch the schema from the site. `UPDATE_DOCS=1` writes it.
+#[test]
+fn the_published_schema_is_the_one_the_binary_has() {
+    let file = root().join("site/docs/public/mock.schema.json");
+    let output = ferrimock(&["schema"], &root());
+    let wanted = String::from_utf8(output.stdout).unwrap();
+    if std::env::var_os("UPDATE_DOCS").is_some() {
+        std::fs::write(&file, &wanted).unwrap();
+        return;
+    }
+    assert!(
+        std::fs::read_to_string(&file).is_ok_and(|text| text == wanted),
+        "run `UPDATE_DOCS=1 cargo test -p ferrimock-cli --test docs`"
+    );
 }
 
 /// The generators page lists what `fake list` does, and every function on it

@@ -61,5 +61,11 @@ fn replay_gets_nothing_whatever_the_mount_asked_for() {
     };
     assert!(!asked.is_none());
     assert!(Behaviour::none().is_none());
-    assert_eq!(Behaviour::default(), Behaviour::none());
+    // A mount that asked for nothing refuses invalid requests, and that is all.
+    let unasked = Behaviour {
+        validate: crate::config::serve::ValidationMode::Off,
+        ..Behaviour::default()
+    };
+    assert!(Behaviour::default().validate.rejects_request());
+    assert_eq!(unasked, Behaviour::none());
 }

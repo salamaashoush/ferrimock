@@ -9,6 +9,10 @@ npm install -g @ferrimock/cli
 # or: cargo install ferrimock-cli --locked
 ```
 
+:::tip
+Have an OpenAPI or GraphQL file already? `ferrimock serve api.yaml` answers from it at once. The rest of this page is about writing mocks yourself.
+:::
+
 ## 2. Write a mock
 
 Create `mocks/users.yaml`:

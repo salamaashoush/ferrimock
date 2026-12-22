@@ -408,3 +408,53 @@ fn format_reads_stdin_and_fails_on_what_it_cannot_read() {
     assert!(output.status.success());
     assert!(String::from_utf8_lossy(&output.stdout).starts_with("mocks:\n"));
 }
+
+/// An API description is enough: no mock file has to be written first.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_openapi_document_is_served_as_it_is() {
+    let directory = tempfile::tempdir().unwrap();
+    let here = directory.path();
+    std::fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/docs/orders.openapi.yaml"),
+        here.join("shop.yaml"),
+    )
+    .unwrap();
+    let listed = text(&ferrimock(&["list", "shop.yaml"], here));
+    assert!(listed.contains("POST"), "{listed}");
+    let checked = ferrimock(&["check", "shop.yaml"], here);
+    assert!(checked.status.success(), "{}", text(&checked));
+
+    let port = free_port();
+    let server = Running::start(
+        &["serve", "shop.yaml", "--port", &port.to_string()],
+        here,
+        "s.log",
+    );
+    until(port, "/__mock/coverage", "api#").await;
+    let refused = reqwest::Client::new()
+        .post(format!("http://127.0.0.1:{port}/orders"))
+        .json(&serde_json::json!({ "total": "many" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(refused.status(), 400, "{}", refused.text().await.unwrap());
+    server.terminate();
+}
+
+#[test]
+fn a_misspelled_key_fails_the_check() {
+    let directory = tempfile::tempdir().unwrap();
+    std::fs::write(
+        directory.path().join("a.yaml"),
+        "mocks:\n  - id: other\n    match: GET /b\n    response: { body: delai }\n  - id: slow\n    match: GET /a\n    delai: 2s\n    response: { body: x }\n",
+    )
+    .unwrap();
+    let output = ferrimock(&["check", "a.yaml"], directory.path());
+    let said = text(&output);
+    assert!(!output.status.success(), "{said}");
+    assert!(
+        said.contains("a.yaml:7") && said.contains("Did you mean `delay`?"),
+        "{said}"
+    );
+}

@@ -21,8 +21,7 @@ use crate::types::MockDefinition;
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum ValidationMode {
-    /// No contract validation (default).
-    #[default]
+    /// No contract validation.
     Off,
     /// Reject invalid requests (`400`) and invalid responses (`500`) with
     /// RFC 9457 `application/problem+json`.
@@ -30,7 +29,11 @@ pub enum ValidationMode {
     /// Pass traffic through, attach `X-Ferrimock-Contract-Warnings`, and
     /// record violations for inspection.
     Warn,
-    /// Reject invalid requests (`400`); do not validate responses.
+    /// Reject invalid requests (`400`); do not validate responses (default).
+    ///
+    /// The default, because a client that sends what the real API refuses
+    /// should find out from the mock.
+    #[default]
     Request,
     /// Reject invalid responses (`500`); do not validate requests.
     Response,

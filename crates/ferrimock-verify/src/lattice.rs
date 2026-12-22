@@ -3656,7 +3656,7 @@ fn check_reachability(
 
 /// Whether `serve:` derived this mock from a document, one operation or tool at
 /// a time. Overriding those by hand is what their low priority is for.
-fn is_served_part(mock: &MockDefinition) -> bool {
+pub(crate) fn is_served_part(mock: &MockDefinition) -> bool {
     mock.priority == ferrimock::config::serve::SERVED_PRIORITY && mock.id.contains('#')
 }
 

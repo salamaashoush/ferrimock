@@ -59,7 +59,10 @@ impl schemars::JsonSchema for MatchConfig {
         "MatchConfig".into()
     }
 
-    fn json_schema(_gen: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    fn json_schema(schema_gen: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        let graphql = schema_gen.subschema_for::<GraphQLMatchConfig>();
+        let mcp = schema_gen.subschema_for::<McpMatchConfig>();
+        let ai = schema_gen.subschema_for::<AiMatchConfig>();
         let value = serde_json::json!({
           "description": "Request matching configuration. Supports string shorthand ('GET /url') or structured object.",
           "oneOf": [
@@ -79,14 +82,19 @@ impl schemars::JsonSchema for MatchConfig {
                 "headers": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Header matching conditions" },
                 "query": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Query parameter matching" },
                 "body": { "type": "object", "description": "Body matcher (key prefix: $ for JSONPath, ~ for regex, @ for contains)" },
-                "graphql": { "description": "GraphQL operation matcher" },
-                "mcp": { "description": "MCP JSON-RPC matcher (tool, resource, prompt, method, arguments, params)" },
-                "ai": { "description": "AI / LLM request matcher (protocol, model, prompt, system, tool_result, has_tool_result, stream)" },
+                "graphql": graphql,
+                "mcp": mcp,
+                "ai": ai,
                 "GET": { "type": "string", "description": "Method-as-key shortcut" },
                 "POST": { "type": "string", "description": "Method-as-key shortcut" },
                 "PUT": { "type": "string", "description": "Method-as-key shortcut" },
                 "DELETE": { "type": "string", "description": "Method-as-key shortcut" },
-                "PATCH": { "type": "string", "description": "Method-as-key shortcut" }
+                "PATCH": { "type": "string", "description": "Method-as-key shortcut" },
+                "HEAD": { "type": "string", "description": "Method-as-key shortcut" },
+                "OPTIONS": { "type": "string", "description": "Method-as-key shortcut" }
+              },
+              "patternProperties": {
+                "^(get|post|put|delete|patch|head|options|trace|connect|TRACE|CONNECT)$": { "type": "string" }
               }
             }
           ]

@@ -1204,8 +1204,8 @@ fn behaviour_deserializes_all_five_validation_modes() {
     }
 
     let default_behaviour: Behaviour = ferrimock::yaml::from_str("{}").unwrap();
-    assert_eq!(default_behaviour.validate, ValidationMode::Off);
-    assert!(default_behaviour.is_none());
+    assert_eq!(default_behaviour.validate, ValidationMode::Request);
+    assert!(Behaviour::none().is_none());
 }
 
 #[test]
@@ -1527,4 +1527,91 @@ async fn contract_violations_api_lists_and_clears_recorded_violations() {
     assert_eq!(after["violations"].as_array().unwrap().len(), 0);
 
     server.abort();
+}
+
+/// `Note` describes the answer, `NoteInput` only what a client sends.
+const NOTES_SPEC: &str = r##"
+openapi: 3.0.3
+info: { title: Notes, version: "1" }
+paths:
+  /notes:
+    post:
+      operationId: createNote
+      requestBody:
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/Note" }
+      responses:
+        "201":
+          description: created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Note" }
+  /drafts:
+    post:
+      operationId: createDraft
+      requestBody:
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/NoteInput" }
+      responses:
+        "201":
+          description: created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Note" }
+components:
+  schemas:
+    Note:
+      type: object
+      required: [id, title]
+      properties:
+        id: { type: string }
+        title: { type: string }
+    NoteInput:
+      type: object
+      required: [title]
+      properties:
+        title: { type: string }
+"##;
+
+#[test]
+fn the_default_refuses_wrong_requests_and_takes_ordinary_ones() {
+    let status = |mode: ValidationMode, path: &str, body: &str, content_type: Option<&str>| {
+        let world = Arc::new(World::new());
+        load_schema(NOTES_SPEC, Path::new("notes.openapi.yaml"), &world, false).unwrap();
+        let (table, _) = parse_openapi(NOTES_SPEC).unwrap();
+        let behaviour = Behaviour {
+            validate: mode,
+            ..Behaviour::default()
+        };
+        let backend = RestBackend::build_with(
+            &Arc::new(table),
+            &world,
+            &ferrimock::profile::DefaultProfile,
+            behaviour,
+        );
+        let mut ctx = json_request("POST", path, &json!({}));
+        ctx.body = Some(body.to_string());
+        ctx.headers.clear();
+        if let Some(content_type) = content_type {
+            ctx.headers
+                .insert("Content-Type".to_string(), content_type.to_string());
+        }
+        let operation = backend.operations.iter().find(|op| op.path == path);
+        operation.unwrap().answer(&ctx).status.unwrap().as_u16()
+    };
+    let json = Some("application/json");
+    let titled = r#"{"title":"a"}"#;
+    let default = Behaviour::default().validate;
+
+    assert_eq!(status(default, "/notes", titled, json), 201);
+    assert_eq!(status(default, "/notes", titled, None), 201);
+    assert_eq!(status(default, "/notes", r#"{"title":7}"#, json), 400);
+    assert_eq!(status(default, "/notes", "{", json), 400);
+    assert_eq!(status(default, "/notes", titled, Some("text/csv")), 400);
+    assert_eq!(status(default, "/drafts", "{}", json), 400);
+
+    assert_eq!(status(ValidationMode::Strict, "/notes", titled, json), 400);
+    assert_eq!(status(ValidationMode::Strict, "/drafts", titled, None), 400);
 }

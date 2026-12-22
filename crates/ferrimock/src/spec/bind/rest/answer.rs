@@ -20,9 +20,10 @@ use crate::core::world::store::values::{self, ValueSeed, generate};
 use crate::core::world::store::{ConditionalWrite, EntityStore, Record, Written};
 use crate::core::{EntityQuery, World};
 use crate::spec::bind::plan::RootPlan;
+use crate::spec::infer::openapi::document::{Operation, OperationTable, SchemaRef};
 use crate::spec::validate::{
     CONTRACT_WARNINGS_HEADER, ContractValidator, ContractViolationRecord, ValidationDirection,
-    format_warnings_header, record_violation,
+    ViolationLocation, format_warnings_header, record_violation,
 };
 use crate::types::{DynamicResponse, RequestContext};
 
@@ -178,6 +179,23 @@ pub(super) struct StoredReplay {
     body: Bytes,
 }
 
+/// Whether a request is described by a schema that answers are described by.
+///
+/// `required` there is about the answer: documents reuse one `Note` for both,
+/// with an `id` and a `created_at` that no client sends.
+fn takes_what_it_answers(table: &OperationTable, operation: &Operation) -> bool {
+    let Some(taken) = operation.request_body.as_ref().and_then(SchemaRef::name) else {
+        return false;
+    };
+    table.operations.iter().any(|other| {
+        other
+            .responses
+            .iter()
+            .filter_map(|response| response.schema.as_ref()?.name())
+            .any(|answered| answered == taken)
+    })
+}
+
 /// One operation, ready to answer.
 pub struct BoundOperation {
     pub id: LeanString,
@@ -248,7 +266,15 @@ impl BoundOperation {
             && let Some(validator) = &self.validator
             && let Some(operation) = validator.table().operations.get(self.operation_index)
         {
-            let errors = validator.validate_request(operation, ctx);
+            // Clients leave the header out all the time, and servers read the
+            // body anyway. Only `strict` and `warn` hold them to it.
+            let lenient = mode == crate::config::serve::ValidationMode::Request;
+            let unsaid = lenient.then_some("application/json");
+            let mut errors = validator.validate_request_assuming(operation, ctx, unsaid);
+            if lenient && !errors.is_empty() && takes_what_it_answers(validator.table(), operation)
+            {
+                errors.retain(|e| e.keyword != "required" || e.location != ViolationLocation::Body);
+            }
             if !errors.is_empty() {
                 let record = ContractViolationRecord::new(
                     self.id.as_str(),

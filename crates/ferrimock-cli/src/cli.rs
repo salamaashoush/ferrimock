@@ -58,6 +58,7 @@ const OVERVIEW: &str = "\
   \x1b[1;32mmcp\x1b[0m          Read what an MCP server or a collection offers
 
 \x1b[1;36mTool:\x1b[0m
+  \x1b[1;32mschema\x1b[0m       Print the JSON Schema of mock files, for editors
   \x1b[1;32mcompletions\x1b[0m  Print a shell completion script
   \x1b[1;32mman\x1b[0m          Print the manual page
   \x1b[1;32mupdate\x1b[0m       Update ferrimock
@@ -178,6 +179,14 @@ pub enum Command {
     World(Box<WorldCommand>),
     Mcp(Box<McpCommand>),
 
+    /// Print the JSON Schema of mock files, for editors
+    ///
+    /// Editors with a YAML language server complete and check a mock file that
+    /// starts with
+    ///   # yaml-language-server: $schema=https://salamaashoush.github.io/ferrimock/mock.schema.json
+    #[command(verbatim_doc_comment)]
+    Schema,
+
     /// Print a shell completion script
     ///
     /// Examples:
@@ -219,6 +228,10 @@ pub async fn execute(command: Command, seed: Option<u64>) -> Result<()> {
         Command::Fake(command) => Box::pin(commands::fake::execute(*command)).await,
         Command::World(command) => Box::pin(commands::world::execute(*command)).await,
         Command::Mcp(command) => Box::pin(commands::mcp::execute(*command)).await,
+        Command::Schema => {
+            let schema = ferrimock::config::schema::mock_schema();
+            print_all(format!("{}\n", serde_json::to_string_pretty(schema)?).as_bytes())
+        }
         Command::Completions { shell } => {
             let mut command = Cli::command();
             let mut script = Vec::new();

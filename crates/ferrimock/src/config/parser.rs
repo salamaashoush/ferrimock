@@ -1052,6 +1052,11 @@ pub struct MockConfig {
     pub on_conflict: Option<Box<ResponseConfig>>,
 }
 
+/// Left out when writing, so that `validate: off` is not.
+fn is_default_behaviour(behaviour: &Behaviour) -> bool {
+    *behaviour == Behaviour::default()
+}
+
 /// Which schema serves a mock's URL, and over which protocol.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -1069,7 +1074,7 @@ pub enum ServeConfig {
         /// Behaviour a real service has that a document does not describe —
         /// conditional requests, soft deletes, problem details, replica lag.
         /// Opt-in per mount, and forced off for replay.
-        #[serde(default, skip_serializing_if = "Behaviour::is_none")]
+        #[serde(default, skip_serializing_if = "is_default_behaviour")]
         behaviour: Behaviour,
         /// Inline MCP protocol options when `protocol: mcp`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1087,9 +1092,9 @@ impl ServeConfig {
 
     /// What this mount asked the serve layer to do beyond answering.
     #[must_use]
-    pub const fn behaviour(&self) -> Behaviour {
+    pub fn behaviour(&self) -> Behaviour {
         match self {
-            Self::Protocol(_) => Behaviour::none(),
+            Self::Protocol(_) => Behaviour::default(),
             Self::Explicit { behaviour, .. } => *behaviour,
         }
     }
