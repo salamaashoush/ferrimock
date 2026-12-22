@@ -94,30 +94,11 @@ fn build_tera_context(context: &RequestContext) -> Context {
     if !context.path.is_empty() {
         tera_context.insert("path", &context.path);
     }
-    if !context.captures.is_empty() {
-        // Repeatable-param captures carry a `__rp` key marker for the JS
-        // lanes; templates see the plain name with the joined segments.
-        if context
-            .captures
-            .keys()
-            .any(|k| crate::types::repeat_capture_name(k).is_some())
-        {
-            let normalized: FxHashMap<&str, &String> = context
-                .captures
-                .iter()
-                .map(|(k, v)| (crate::types::repeat_capture_name(k).unwrap_or(k), v))
-                .collect();
-            tera_context.insert("captures", &normalized);
-        } else {
-            tera_context.insert("captures", &context.captures);
-        }
-    }
-    if !context.query.is_empty() {
-        tera_context.insert("query", &context.query);
-    }
-    if !context.headers.is_empty() {
-        tera_context.insert("headers", &context.headers);
-    }
+    // Always there, if only as empty maps, so that `query.page | default(...)`
+    // works on a request without a query.
+    tera_context.insert("captures", &context.decoded_captures());
+    tera_context.insert("query", &context.decoded_query());
+    tera_context.insert("headers", &context.headers);
     if let Some(body) = &context.body {
         tera_context.insert("body", body);
     }
@@ -143,6 +124,28 @@ fn build_tera_context(context: &RequestContext) -> Context {
 /// unnamed templates share one. No-op unless a global seed is set.
 fn seed_scope(mock_id: Option<&str>) -> crate::fake_data::rng::SeedScope {
     crate::fake_data::rng::scope(mock_id.unwrap_or("<anonymous>"))
+}
+
+/// Render a template that makes up part of a URL.
+///
+/// What it takes from the request's own URL goes in as it was sent. Decoded, an
+/// id with a `%2F` in it would become two segments.
+pub fn render_url_template(template: &str, context: &RequestContext) -> crate::Result<String> {
+    let keep = |values: &FxHashMap<String, String>| {
+        values
+            .iter()
+            .map(|(name, value)| {
+                let value = value.replace('%', "%25").replace('+', "%2B");
+                (name.clone(), value)
+            })
+            .collect()
+    };
+    let context = RequestContext {
+        captures: keep(&context.captures),
+        query: keep(&context.query),
+        ..context.clone()
+    };
+    render_template(template, &context)
 }
 
 /// Render a template string with the given request context (uses thread-local engine)

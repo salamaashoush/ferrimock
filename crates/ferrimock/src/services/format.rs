@@ -192,11 +192,11 @@ fn format_json(content: &str) -> Result<String, crate::FerrimockError> {
 /// Format a YAML mock file (comment preservation deferred).
 fn format_yaml(content: &str) -> Result<String, crate::FerrimockError> {
     let config: MockCollectionConfig =
-        serde_yaml_ng::from_str(content).map_err(|e| crate::mp_err!("YAML parse error: {e}"))?;
-    let structural = serde_yaml_ng::to_string(&config)
-        .map_err(|e| crate::mp_err!("YAML serialize error: {e}"))?;
+        crate::yaml::from_str(content).map_err(|e| crate::mp_err!("YAML parse error: {e}"))?;
+    let structural =
+        crate::yaml::to_string(&config).map_err(|e| crate::mp_err!("YAML serialize error: {e}"))?;
 
-    let mut config_mut: MockCollectionConfig = serde_yaml_ng::from_str(&structural)
+    let mut config_mut: MockCollectionConfig = crate::yaml::from_str(&structural)
         .map_err(|e| crate::mp_err!("YAML re-parse error: {e}"))?;
     let mut changed = false;
     for mock in &mut config_mut.mocks {
@@ -219,7 +219,7 @@ fn format_yaml(content: &str) -> Result<String, crate::FerrimockError> {
     }
 
     let serialized = if changed {
-        serde_yaml_ng::to_string(&config_mut)
+        crate::yaml::to_string(&config_mut)
             .map_err(|e| crate::mp_err!("YAML re-serialize error: {e}"))?
     } else {
         structural
@@ -266,7 +266,7 @@ fn expand_json_body_values(value: &mut serde_json::Value) {
 fn expand_yaml_body_strings(yaml_str: &str) -> Result<String, crate::FerrimockError> {
     // The document is manipulated as JSON (`preserve_order` keeps key order)
     // and emitted through `json_yaml`, so no YAML DOM type is needed.
-    let mut value: serde_json::Value = serde_yaml_ng::from_str(yaml_str)
+    let mut value: serde_json::Value = crate::yaml::from_str(yaml_str)
         .map_err(|e| crate::mp_err!("YAML re-parse for body expansion: {e}"))?;
     expand_yaml_body_values(&mut value);
     sort_yaml_keys(&mut value);

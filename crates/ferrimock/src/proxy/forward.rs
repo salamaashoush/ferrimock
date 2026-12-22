@@ -86,11 +86,12 @@ pub async fn handle(
         Some(MockAction::FullMock(response)) => {
             if state.config.verbose {
                 tracing::info!(
-                    method = %parts.method,
-                    path = %path,
-                    status = response.status().as_u16(),
-                    "mocked"
-                );
+                target: crate::REQUEST_LOG,
+                                   method = %parts.method,
+                                   path = %path,
+                                   status = response.status().as_u16(),
+                                   "mocked"
+                               );
             }
             let (response_parts, bytes) = response.into_parts();
             http::Response::from_parts(response_parts, Body::from(bytes))
@@ -98,11 +99,12 @@ pub async fn handle(
         Some(MockAction::Streaming { mock, captures }) => {
             if state.config.verbose {
                 tracing::info!(
-                    method = %parts.method,
-                    path = %path,
-                    mock_id = %mock.id,
-                    "mocked (streaming)"
-                );
+                target: crate::REQUEST_LOG,
+                                   method = %parts.method,
+                                   path = %path,
+                                   mock_id = %mock.id,
+                                   "mocked (streaming)"
+                               );
             }
             drive_streaming_mock(
                 state,
@@ -472,13 +474,14 @@ async fn forward(
 
     if state.config.verbose {
         tracing::info!(
-            method = %parts.method,
-            path = %path,
-            status = response.status().as_u16(),
-            upstream = %route.target,
-            elapsed_ms = started.elapsed().as_millis(),
-            "forwarded"
-        );
+        target: crate::REQUEST_LOG,
+                   method = %parts.method,
+                   path = %path,
+                   status = response.status().as_u16(),
+                   upstream = %route.target,
+                   elapsed_ms = started.elapsed().as_millis(),
+                   "forwarded"
+               );
     }
 
     let (mut response_parts, body) = response.into_parts();
@@ -841,12 +844,34 @@ async fn patch_upstream(
         return unroutable(state, &parts.method, &path, effective_host.as_deref());
     };
 
-    let forwarded_path = plan.rewrite_path.as_deref().unwrap_or(&path);
-
     let mut upstream_headers = parts.headers.clone();
     headers::strip_hop_by_hop(&mut upstream_headers);
 
     let body_for_context = pending.bytes(state.config.max_buffered_request).await;
+    let rewritten = match &plan.rewrite_path {
+        Some(template) if template.contains("{{") || template.contains("{%") => {
+            let mut context = crate::types::RequestContext::from_request(
+                parts.method.as_str(),
+                &path,
+                query.as_deref(),
+                &parts.headers,
+                body_for_context.as_deref(),
+            );
+            context.captures.clone_from(&plan.captures);
+            context.vars.clone_from(&plan.vars);
+            match crate::template::render_url_template(template, &context) {
+                Ok(rendered) => Some(rendered),
+                Err(error) => {
+                    return error_response(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        &format!("rewrite_path of mock '{}' failed: {error}", plan.mock_id),
+                    );
+                }
+            }
+        }
+        other => other.clone(),
+    };
+    let forwarded_path = rewritten.as_deref().unwrap_or(&path);
     let (mut upstream_headers, patched_body, patched_query) =
         match crate::engine::RequestPatcher::new(plan.request_patches).apply(
             upstream_headers,
@@ -981,7 +1006,8 @@ fn unroutable(
 /// The upstream was reachable in configuration but not in fact.
 fn upstream_failure(state: &Arc<ProxyState>, error: &UpstreamError, path: &str) -> Response {
     if state.config.verbose {
-        tracing::warn!(path = %path, "{error}");
+        tracing::info!(
+ target: crate::REQUEST_LOG,path = %path, "{error}");
     }
     let body = serde_json::json!({
         "error": error.to_string(),

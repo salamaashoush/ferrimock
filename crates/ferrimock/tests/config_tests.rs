@@ -28,7 +28,7 @@ mocks:
       status: 200
 "#;
 
-    let config: MockCollectionConfig = serde_yaml_ng::from_str(yaml).unwrap();
+    let config: MockCollectionConfig = ferrimock::yaml::from_str(yaml).unwrap();
     assert_eq!(config.name, None);
     assert_eq!(config.description, None);
     assert!(config.enabled); // default_enabled
@@ -47,7 +47,7 @@ mocks:
       status: 200
 "#;
 
-    let config: MockCollectionConfig = serde_yaml_ng::from_str(yaml).unwrap();
+    let config: MockCollectionConfig = ferrimock::yaml::from_str(yaml).unwrap();
     assert!(!config.enabled);
 }
 
@@ -59,7 +59,7 @@ description: "No mocks"
 enabled: true
 "#;
 
-    let config: MockCollectionConfig = serde_yaml_ng::from_str(yaml).unwrap();
+    let config: MockCollectionConfig = ferrimock::yaml::from_str(yaml).unwrap();
     assert_eq!(config.mocks.len(), 0);
     assert_eq!(config.name, Some("Empty Collection".to_string()));
 }
@@ -276,6 +276,7 @@ async fn test_into_mock_definitions_empty() {
         machines: None,
         chaos: None,
         invariants: Vec::new(),
+        conformance: std::collections::BTreeMap::new(),
     };
 
     let result = config.into_mock_definitions().await;
@@ -343,6 +344,7 @@ async fn test_into_mock_definitions_with_dir() {
         machines: None,
         chaos: None,
         invariants: Vec::new(),
+        conformance: std::collections::BTreeMap::new(),
     };
 
     let result = config
@@ -460,7 +462,7 @@ response:
   status: 200
 "#;
 
-    let config: MockConfig = serde_yaml_ng::from_str(yaml).unwrap();
+    let config: MockConfig = ferrimock::yaml::from_str(yaml).unwrap();
     assert_eq!(config.scope, Some("test-suite".into()));
     assert_eq!(config.priority, 200);
     assert!(!config.enabled);
@@ -480,7 +482,7 @@ mocks:
       status: 201
 "#;
 
-    let config: MockCollectionConfig = serde_yaml_ng::from_str(yaml).unwrap();
+    let config: MockCollectionConfig = ferrimock::yaml::from_str(yaml).unwrap();
     let match_config = config.mocks[0].match_config.as_ref().unwrap();
     assert_eq!(match_config.method, Some("POST".to_string()));
     assert_eq!(match_config.url, Some("/api/users".to_string()));
@@ -496,7 +498,7 @@ mocks:
       status: 200
 "#;
 
-    let config: MockCollectionConfig = serde_yaml_ng::from_str(yaml).unwrap();
+    let config: MockCollectionConfig = ferrimock::yaml::from_str(yaml).unwrap();
     let match_config = config.mocks[0].match_config.as_ref().unwrap();
     assert_eq!(match_config.method, Some("GET".to_string()));
     assert_eq!(match_config.url, Some("/path/with/spaces".to_string()));
@@ -512,7 +514,7 @@ mocks:
       status: 200
 "#;
 
-    let result = serde_yaml_ng::from_str::<MockCollectionConfig>(yaml);
+    let result = ferrimock::yaml::from_str::<MockCollectionConfig>(yaml);
     assert!(result.is_err());
 }
 
@@ -526,7 +528,7 @@ mocks:
       status: 200
 "#;
 
-    let result = serde_yaml_ng::from_str::<MockCollectionConfig>(yaml);
+    let result = ferrimock::yaml::from_str::<MockCollectionConfig>(yaml);
     assert!(result.is_err());
     assert!(
         result
@@ -547,7 +549,7 @@ mocks:
       status: 200
 "#;
 
-    let config: MockCollectionConfig = serde_yaml_ng::from_str(yaml).unwrap();
+    let config: MockCollectionConfig = ferrimock::yaml::from_str(yaml).unwrap();
     let match_config = config.mocks[0].match_config.as_ref().unwrap();
     assert!(match_config.methods.iter().any(|value| value == "GET"));
     assert!(match_config.urls.iter().any(|value| value == "/api/health"));
@@ -566,7 +568,7 @@ mocks:
       status: 200
 "#;
 
-    let config: MockCollectionConfig = serde_yaml_ng::from_str(yaml).unwrap();
+    let config: MockCollectionConfig = ferrimock::yaml::from_str(yaml).unwrap();
     let match_config = config.mocks[0].match_config.as_ref().unwrap();
     assert_eq!(match_config.methods.len(), 3);
     assert!(match_config.methods.iter().any(|value| value == "GET"));
@@ -594,7 +596,7 @@ mocks:
       status: 200
 "#;
 
-    let config: MockCollectionConfig = serde_yaml_ng::from_str(yaml).unwrap();
+    let config: MockCollectionConfig = ferrimock::yaml::from_str(yaml).unwrap();
     let match_config = config.mocks[0].match_config.as_ref().unwrap();
     assert_eq!(match_config.methods.len(), 9);
 }
@@ -610,7 +612,7 @@ mocks:
       status: 200
 "#;
 
-    let config: MockCollectionConfig = serde_yaml_ng::from_str(yaml).unwrap();
+    let config: MockCollectionConfig = ferrimock::yaml::from_str(yaml).unwrap();
     let match_config = config.mocks[0].match_config.as_ref().unwrap();
     assert!(match_config.methods.iter().any(|value| value == "get"));
 }
@@ -628,7 +630,7 @@ mocks:
       status: 200
 "#;
 
-    let config: MockCollectionConfig = serde_yaml_ng::from_str(yaml).unwrap();
+    let config: MockCollectionConfig = ferrimock::yaml::from_str(yaml).unwrap();
     let match_config = config.mocks[0].match_config.as_ref().unwrap();
     assert_eq!(match_config.method, Some("GET".to_string()));
     assert_eq!(match_config.methods.len(), 2);
@@ -646,7 +648,7 @@ mocks:
       status: 200
 "#;
 
-    let config: MockCollectionConfig = serde_yaml_ng::from_str(yaml).unwrap();
+    let config: MockCollectionConfig = ferrimock::yaml::from_str(yaml).unwrap();
     let match_config = config.mocks[0].match_config.as_ref().unwrap();
     assert_eq!(match_config.url, Some("/test1".to_string()));
     assert_eq!(match_config.urls.len(), 2);
@@ -666,7 +668,7 @@ mocks:
       status: 200
 "#;
 
-    let config: MockCollectionConfig = serde_yaml_ng::from_str(yaml).unwrap();
+    let config: MockCollectionConfig = ferrimock::yaml::from_str(yaml).unwrap();
     let match_config = config.mocks[0].match_config.as_ref().unwrap();
     assert_eq!(match_config.headers.len(), 2);
 }
@@ -685,7 +687,7 @@ mocks:
       status: 200
 "#;
 
-    let config: MockCollectionConfig = serde_yaml_ng::from_str(yaml).unwrap();
+    let config: MockCollectionConfig = ferrimock::yaml::from_str(yaml).unwrap();
     let match_config = config.mocks[0].match_config.as_ref().unwrap();
     assert_eq!(match_config.query.len(), 2);
     assert_eq!(match_config.query.get("page"), Some(&"1".to_string()));
@@ -704,7 +706,7 @@ mocks:
       status: 200
 "#;
 
-    let config: MockCollectionConfig = serde_yaml_ng::from_str(yaml).unwrap();
+    let config: MockCollectionConfig = ferrimock::yaml::from_str(yaml).unwrap();
     let match_config = config.mocks[0].match_config.as_ref().unwrap();
     assert_eq!(match_config.body.len(), 1);
 }
@@ -717,7 +719,7 @@ fn test_match_config_serialization() {
         ..Default::default()
     };
 
-    let serialized = serde_yaml_ng::to_string(&match_config).unwrap();
+    let serialized = ferrimock::yaml::to_string(&match_config).unwrap();
     assert!(serialized.contains("method"));
     assert!(serialized.contains("url"));
 }
@@ -736,7 +738,7 @@ mocks:
     return: "{{ request.body }}"
 "#;
 
-    let config: MockCollectionConfig = serde_yaml_ng::from_str(yaml).unwrap();
+    let config: MockCollectionConfig = ferrimock::yaml::from_str(yaml).unwrap();
     let response_config = config.mocks[0].response_config.as_ref().unwrap();
     match response_config {
         ReturnConfig::Template(s) => assert!(s.contains("request.body")),
@@ -755,7 +757,7 @@ mocks:
       "200": "OK"
 "#;
 
-    let config: MockCollectionConfig = serde_yaml_ng::from_str(yaml).unwrap();
+    let config: MockCollectionConfig = ferrimock::yaml::from_str(yaml).unwrap();
     let response_config = config.mocks[0].response_config.as_ref().unwrap();
     match response_config {
         ReturnConfig::StatusShortcuts(shortcuts) => {
@@ -779,7 +781,7 @@ mocks:
       "404": "Not Found"
 "#;
 
-    let config: MockCollectionConfig = serde_yaml_ng::from_str(yaml).unwrap();
+    let config: MockCollectionConfig = ferrimock::yaml::from_str(yaml).unwrap();
     let response_config = config.mocks[0].response_config.as_ref().unwrap();
     match response_config {
         ReturnConfig::StatusShortcuts(shortcuts) => {
@@ -804,7 +806,7 @@ mocks:
       "599": "Network error"
 "#;
 
-    let config: MockCollectionConfig = serde_yaml_ng::from_str(yaml).unwrap();
+    let config: MockCollectionConfig = ferrimock::yaml::from_str(yaml).unwrap();
     let response_config = config.mocks[0].response_config.as_ref().unwrap();
     match response_config {
         ReturnConfig::StatusShortcuts(shortcuts) => {
@@ -827,7 +829,7 @@ mocks:
       status: 201
 "#;
 
-    let result = serde_yaml_ng::from_str::<MockCollectionConfig>(yaml);
+    let result = ferrimock::yaml::from_str::<MockCollectionConfig>(yaml);
     assert!(result.is_err());
     assert!(
         result
@@ -849,7 +851,7 @@ mocks:
       body: "test"
 "#;
 
-    let config: MockCollectionConfig = serde_yaml_ng::from_str(yaml).unwrap();
+    let config: MockCollectionConfig = ferrimock::yaml::from_str(yaml).unwrap();
     let response_config = config.mocks[0].response_config.as_ref().unwrap();
     match response_config {
         ReturnConfig::Structured { status, body, .. } => {
@@ -874,7 +876,7 @@ mocks:
         count: 42
 "#;
 
-    let config: MockCollectionConfig = serde_yaml_ng::from_str(yaml).unwrap();
+    let config: MockCollectionConfig = ferrimock::yaml::from_str(yaml).unwrap();
     let response_config = config.mocks[0].response_config.as_ref().unwrap();
     match response_config {
         ReturnConfig::Structured { json, .. } => {
@@ -901,7 +903,7 @@ mocks:
         x-custom: "value"
 "#;
 
-    let config: MockCollectionConfig = serde_yaml_ng::from_str(yaml).unwrap();
+    let config: MockCollectionConfig = ferrimock::yaml::from_str(yaml).unwrap();
     let response_config = config.mocks[0].response_config.as_ref().unwrap();
     match response_config {
         ReturnConfig::Structured { headers, .. } => {
@@ -927,7 +929,7 @@ mocks:
       status: 200
 "#;
 
-    let config: MockCollectionConfig = serde_yaml_ng::from_str(yaml).unwrap();
+    let config: MockCollectionConfig = ferrimock::yaml::from_str(yaml).unwrap();
     assert_eq!(config.mocks[0].delay.as_deref(), Some("100ms"));
 }
 
@@ -1025,7 +1027,7 @@ fn test_return_serialization() {
         ai: None,
     };
 
-    let serialized = serde_yaml_ng::to_string(&config).unwrap();
+    let serialized = ferrimock::yaml::to_string(&config).unwrap();
     assert!(serialized.contains("status"));
     assert!(serialized.contains("body"));
 }
@@ -1045,7 +1047,7 @@ mocks:
       file: "response.json"
 "#;
 
-    let config: MockCollectionConfig = serde_yaml_ng::from_str(yaml).unwrap();
+    let config: MockCollectionConfig = ferrimock::yaml::from_str(yaml).unwrap();
     let response_config = config.mocks[0].response_config.as_ref().unwrap();
     match response_config {
         ReturnConfig::Structured { file, .. } => {
@@ -1066,7 +1068,7 @@ mocks:
       template_file: "response.tpl"
 "#;
 
-    let config: MockCollectionConfig = serde_yaml_ng::from_str(yaml).unwrap();
+    let config: MockCollectionConfig = ferrimock::yaml::from_str(yaml).unwrap();
     let response_config = config.mocks[0].response_config.as_ref().unwrap();
     match response_config {
         ReturnConfig::Structured { template_file, .. } => {
@@ -1087,7 +1089,7 @@ mocks:
       template: "{{ request.body }}"
 "#;
 
-    let config: MockCollectionConfig = serde_yaml_ng::from_str(yaml).unwrap();
+    let config: MockCollectionConfig = ferrimock::yaml::from_str(yaml).unwrap();
     let response_config = config.mocks[0].response_config.as_ref().unwrap();
     match response_config {
         ReturnConfig::Structured { template, .. } => {
@@ -1108,7 +1110,7 @@ mocks:
       template: "{% if user %}hello{% endif %}"
 "#;
 
-    let config: MockCollectionConfig = serde_yaml_ng::from_str(yaml).unwrap();
+    let config: MockCollectionConfig = ferrimock::yaml::from_str(yaml).unwrap();
     let response_config = config.mocks[0].response_config.as_ref().unwrap();
     match response_config {
         ReturnConfig::Structured { template, .. } => {
@@ -1129,7 +1131,7 @@ mocks:
       json: "{{ dynamic_json }}"
 "#;
 
-    let config: MockCollectionConfig = serde_yaml_ng::from_str(yaml).unwrap();
+    let config: MockCollectionConfig = ferrimock::yaml::from_str(yaml).unwrap();
     let response_config = config.mocks[0].response_config.as_ref().unwrap();
     match response_config {
         ReturnConfig::Structured { json, .. } => {
@@ -1153,7 +1155,7 @@ mocks:
           count: 42
 "#;
 
-    let config: MockCollectionConfig = serde_yaml_ng::from_str(yaml).unwrap();
+    let config: MockCollectionConfig = ferrimock::yaml::from_str(yaml).unwrap();
     let response_config = config.mocks[0].response_config.as_ref().unwrap();
     match response_config {
         ReturnConfig::Structured { json, .. } => {
@@ -1180,7 +1182,7 @@ mocks:
       status: 200
 "#;
 
-    let config: MockCollectionConfig = serde_yaml_ng::from_str(yaml).unwrap();
+    let config: MockCollectionConfig = ferrimock::yaml::from_str(yaml).unwrap();
     let mock_def = config.into_mock_definitions().await.unwrap();
     let matcher = mock_def[0].request.body_matcher.as_ref().unwrap();
     assert!(matcher.matches(b"this text is here", None));
@@ -1200,7 +1202,7 @@ mocks:
       status: 200
 "#;
 
-    let config: MockCollectionConfig = serde_yaml_ng::from_str(yaml).unwrap();
+    let config: MockCollectionConfig = ferrimock::yaml::from_str(yaml).unwrap();
     let mock_def = config.into_mock_definitions().await.unwrap();
     let matcher = mock_def[0].request.body_matcher.as_ref().unwrap();
     // Should require all elements (BodyMatcher::All)
@@ -1222,7 +1224,7 @@ mocks:
       status: 200
 "#;
 
-    let config: MockCollectionConfig = serde_yaml_ng::from_str(yaml).unwrap();
+    let config: MockCollectionConfig = ferrimock::yaml::from_str(yaml).unwrap();
     let mock_def = config.into_mock_definitions().await.unwrap();
     let matcher = mock_def[0].request.body_matcher.as_ref().unwrap();
     assert!(matcher.matches(b"number 123 here", None));
@@ -1242,7 +1244,7 @@ mocks:
       status: 200
 "#;
 
-    let config: MockCollectionConfig = serde_yaml_ng::from_str(yaml).unwrap();
+    let config: MockCollectionConfig = ferrimock::yaml::from_str(yaml).unwrap();
     let mock_def = config.into_mock_definitions().await.unwrap();
     let matcher = mock_def[0].request.body_matcher.as_ref().unwrap();
     assert!(matcher.matches(b"number 456", None));
@@ -1261,7 +1263,7 @@ mocks:
       status: 200
 "#;
 
-    let config: MockCollectionConfig = serde_yaml_ng::from_str(yaml).unwrap();
+    let config: MockCollectionConfig = ferrimock::yaml::from_str(yaml).unwrap();
     let mock_def = config.into_mock_definitions().await.unwrap();
     let matcher = mock_def[0].request.body_matcher.as_ref().unwrap();
     assert!(matcher.matches(b"this is important", None));
@@ -1280,7 +1282,7 @@ mocks:
       status: 200
 "#;
 
-    let config: MockCollectionConfig = serde_yaml_ng::from_str(yaml).unwrap();
+    let config: MockCollectionConfig = ferrimock::yaml::from_str(yaml).unwrap();
     let mock_def = config.into_mock_definitions().await.unwrap();
     let matcher = mock_def[0].request.body_matcher.as_ref().unwrap();
     assert!(matcher.matches(br#"{"user": {"id": 42}}"#, None));
@@ -1303,7 +1305,7 @@ mocks:
       status: 200
 "#;
 
-    let config: MockCollectionConfig = serde_yaml_ng::from_str(yaml).unwrap();
+    let config: MockCollectionConfig = ferrimock::yaml::from_str(yaml).unwrap();
     let mock_def = config.into_mock_definitions().await.unwrap();
     let matcher = &mock_def[0].request.header_matchers[0];
 
@@ -1328,7 +1330,7 @@ mocks:
       status: 200
 "#;
 
-    let config: MockCollectionConfig = serde_yaml_ng::from_str(yaml).unwrap();
+    let config: MockCollectionConfig = ferrimock::yaml::from_str(yaml).unwrap();
     let mock_def = config.into_mock_definitions().await.unwrap();
     let matcher = &mock_def[0].request.header_matchers[0];
 
@@ -1353,7 +1355,7 @@ mocks:
       status: 200
 "#;
 
-    let config: MockCollectionConfig = serde_yaml_ng::from_str(yaml).unwrap();
+    let config: MockCollectionConfig = ferrimock::yaml::from_str(yaml).unwrap();
     let mock_def = config.into_mock_definitions().await.unwrap();
     let matcher = &mock_def[0].request.header_matchers[0];
 
@@ -1378,7 +1380,7 @@ mocks:
       status: 200
 "#;
 
-    let config: MockCollectionConfig = serde_yaml_ng::from_str(yaml).unwrap();
+    let config: MockCollectionConfig = ferrimock::yaml::from_str(yaml).unwrap();
     let mock_def = config.into_mock_definitions().await.unwrap();
     let matcher = &mock_def[0].request.header_matchers[0];
 
@@ -1396,7 +1398,7 @@ fn test_url_pattern_express_optional_param() {
 url_patterns: ["/api/users/:id?"]
 "#;
 
-    let config: RequestConfig = serde_yaml_ng::from_str(yaml).unwrap();
+    let config: RequestConfig = ferrimock::yaml::from_str(yaml).unwrap();
     let matcher = config.into_request_matcher().unwrap();
     assert_eq!(matcher.url_patterns.len(), 1);
 }
@@ -1407,7 +1409,7 @@ fn test_url_pattern_express_multiple_params() {
 url_patterns: ["/users/:user_id/posts/:post_id/comments/:comment_id"]
 "#;
 
-    let config: RequestConfig = serde_yaml_ng::from_str(yaml).unwrap();
+    let config: RequestConfig = ferrimock::yaml::from_str(yaml).unwrap();
     let matcher = config.into_request_matcher().unwrap();
     assert_eq!(matcher.url_patterns.len(), 1);
 }
@@ -1418,7 +1420,7 @@ fn test_url_pattern_express_with_wildcard() {
 url_patterns: ["/api/*/users/:id"]
 "#;
 
-    let config: RequestConfig = serde_yaml_ng::from_str(yaml).unwrap();
+    let config: RequestConfig = ferrimock::yaml::from_str(yaml).unwrap();
     let matcher = config.into_request_matcher().unwrap();
     assert_eq!(matcher.url_patterns.len(), 1);
 }
@@ -1429,7 +1431,7 @@ fn test_url_pattern_glob_double_star() {
 url_patterns: ["/api/**/files"]
 "#;
 
-    let config: RequestConfig = serde_yaml_ng::from_str(yaml).unwrap();
+    let config: RequestConfig = ferrimock::yaml::from_str(yaml).unwrap();
     let matcher = config.into_request_matcher().unwrap();
     assert_eq!(matcher.url_patterns.len(), 1);
 }
@@ -1440,7 +1442,7 @@ fn test_url_pattern_glob_single_star() {
 url_patterns: ["/api/*/data"]
 "#;
 
-    let config: RequestConfig = serde_yaml_ng::from_str(yaml).unwrap();
+    let config: RequestConfig = ferrimock::yaml::from_str(yaml).unwrap();
     let matcher = config.into_request_matcher().unwrap();
     assert_eq!(matcher.url_patterns.len(), 1);
 }
@@ -1451,7 +1453,7 @@ fn test_url_pattern_regex_digit() {
 url_patterns: ["^/api/v\\d+/users$"]
 "#;
 
-    let config: RequestConfig = serde_yaml_ng::from_str(yaml).unwrap();
+    let config: RequestConfig = ferrimock::yaml::from_str(yaml).unwrap();
     let matcher = config.into_request_matcher().unwrap();
     assert_eq!(matcher.url_patterns.len(), 1);
 }
@@ -1462,7 +1464,7 @@ fn test_url_pattern_regex_word() {
 url_patterns: ["/api/\\w+"]
 "#;
 
-    let config: RequestConfig = serde_yaml_ng::from_str(yaml).unwrap();
+    let config: RequestConfig = ferrimock::yaml::from_str(yaml).unwrap();
     let matcher = config.into_request_matcher().unwrap();
     assert_eq!(matcher.url_patterns.len(), 1);
 }
@@ -1473,7 +1475,7 @@ fn test_url_pattern_regex_whitespace() {
 url_patterns: ["/api/\\s+"]
 "#;
 
-    let config: RequestConfig = serde_yaml_ng::from_str(yaml).unwrap();
+    let config: RequestConfig = ferrimock::yaml::from_str(yaml).unwrap();
     let matcher = config.into_request_matcher().unwrap();
     assert_eq!(matcher.url_patterns.len(), 1);
 }
@@ -1484,7 +1486,7 @@ fn test_url_pattern_regex_bracket() {
 url_patterns: ["/api/[a-z]+"]
 "#;
 
-    let config: RequestConfig = serde_yaml_ng::from_str(yaml).unwrap();
+    let config: RequestConfig = ferrimock::yaml::from_str(yaml).unwrap();
     let matcher = config.into_request_matcher().unwrap();
     assert_eq!(matcher.url_patterns.len(), 1);
 }
@@ -1495,7 +1497,7 @@ fn test_url_pattern_regex_paren() {
 url_patterns: ["/api/(users|posts)"]
 "#;
 
-    let config: RequestConfig = serde_yaml_ng::from_str(yaml).unwrap();
+    let config: RequestConfig = ferrimock::yaml::from_str(yaml).unwrap();
     let matcher = config.into_request_matcher().unwrap();
     assert_eq!(matcher.url_patterns.len(), 1);
 }
@@ -1506,7 +1508,7 @@ fn test_url_pattern_regex_plus() {
 url_patterns: ["/api/.+"]
 "#;
 
-    let config: RequestConfig = serde_yaml_ng::from_str(yaml).unwrap();
+    let config: RequestConfig = ferrimock::yaml::from_str(yaml).unwrap();
     let matcher = config.into_request_matcher().unwrap();
     assert_eq!(matcher.url_patterns.len(), 1);
 }
@@ -1517,7 +1519,7 @@ fn test_url_pattern_regex_star() {
 url_patterns: ["/api/.*"]
 "#;
 
-    let config: RequestConfig = serde_yaml_ng::from_str(yaml).unwrap();
+    let config: RequestConfig = ferrimock::yaml::from_str(yaml).unwrap();
     let matcher = config.into_request_matcher().unwrap();
     assert_eq!(matcher.url_patterns.len(), 1);
 }
@@ -1528,7 +1530,7 @@ fn test_url_pattern_exact_simple() {
 url_patterns: ["/api/users"]
 "#;
 
-    let config: RequestConfig = serde_yaml_ng::from_str(yaml).unwrap();
+    let config: RequestConfig = ferrimock::yaml::from_str(yaml).unwrap();
     let matcher = config.into_request_matcher().unwrap();
     assert_eq!(matcher.url_patterns.len(), 1);
 }
@@ -1549,7 +1551,7 @@ mocks:
       status: 200
 "#;
 
-    let config: MockCollectionConfig = serde_yaml_ng::from_str(yaml).unwrap();
+    let config: MockCollectionConfig = ferrimock::yaml::from_str(yaml).unwrap();
     let mock_def = config.into_mock_definitions().await.unwrap();
     assert_eq!(
         mock_def[0].response.delay,
@@ -1569,7 +1571,7 @@ mocks:
       status: 200
 "#;
 
-    let config: MockCollectionConfig = serde_yaml_ng::from_str(yaml).unwrap();
+    let config: MockCollectionConfig = ferrimock::yaml::from_str(yaml).unwrap();
     let mock_def = config.into_mock_definitions().await.unwrap();
     assert_eq!(
         mock_def[0].response.delay,
@@ -1589,7 +1591,7 @@ mocks:
       status: 200
 "#;
 
-    let config: MockCollectionConfig = serde_yaml_ng::from_str(yaml).unwrap();
+    let config: MockCollectionConfig = ferrimock::yaml::from_str(yaml).unwrap();
     let mock_def = config.into_mock_definitions().await.unwrap();
     assert_eq!(
         mock_def[0].response.delay,
@@ -1609,7 +1611,7 @@ mocks:
       status: 200
 "#;
 
-    let config: MockCollectionConfig = serde_yaml_ng::from_str(yaml).unwrap();
+    let config: MockCollectionConfig = ferrimock::yaml::from_str(yaml).unwrap();
     let mock_def = config.into_mock_definitions().await.unwrap();
     assert_eq!(
         mock_def[0].response.delay,
@@ -1629,7 +1631,7 @@ mocks:
       status: 200
 "#;
 
-    let config: MockCollectionConfig = serde_yaml_ng::from_str(yaml).unwrap();
+    let config: MockCollectionConfig = ferrimock::yaml::from_str(yaml).unwrap();
     let result = config.into_mock_definitions().await;
     assert!(result.is_err());
 }
@@ -1646,7 +1648,7 @@ mocks:
       status: 200
 "#;
 
-    let config: MockCollectionConfig = serde_yaml_ng::from_str(yaml).unwrap();
+    let config: MockCollectionConfig = ferrimock::yaml::from_str(yaml).unwrap();
     let result = config.into_mock_definitions().await;
     assert!(result.is_err());
 }
@@ -1663,7 +1665,7 @@ mocks:
       status: 200
 "#;
 
-    let config: MockCollectionConfig = serde_yaml_ng::from_str(yaml).unwrap();
+    let config: MockCollectionConfig = ferrimock::yaml::from_str(yaml).unwrap();
     let result = config.into_mock_definitions().await;
     assert!(result.is_err());
 }
@@ -1680,7 +1682,7 @@ methods: ["CUSTOM"]
 url_patterns: ["/test"]
 "#;
 
-    let config: RequestConfig = serde_yaml_ng::from_str(yaml).unwrap();
+    let config: RequestConfig = ferrimock::yaml::from_str(yaml).unwrap();
     let result = config.into_request_matcher();
     // Custom methods are allowed, so this should succeed
     assert!(result.is_ok());
@@ -1755,7 +1757,7 @@ mocks:
       status: 0
 "#;
 
-    let config: MockCollectionConfig = serde_yaml_ng::from_str(yaml).unwrap();
+    let config: MockCollectionConfig = ferrimock::yaml::from_str(yaml).unwrap();
     let result = config.into_mock_definitions().await;
     assert!(result.is_err());
     assert!(
@@ -1777,7 +1779,7 @@ mocks:
       status: 1000
 "#;
 
-    let config: MockCollectionConfig = serde_yaml_ng::from_str(yaml).unwrap();
+    let config: MockCollectionConfig = ferrimock::yaml::from_str(yaml).unwrap();
     let result = config.into_mock_definitions().await;
     assert!(result.is_err());
     assert!(
@@ -1805,7 +1807,7 @@ mocks:
       template: "{{ unclosed"
 "#;
 
-    let config: MockCollectionConfig = serde_yaml_ng::from_str(yaml).unwrap();
+    let config: MockCollectionConfig = ferrimock::yaml::from_str(yaml).unwrap();
     let result = config.into_mock_definitions().await;
     // Config parsing succeeds - the template error will be caught by MockValidator
     assert!(result.is_ok());
@@ -1822,7 +1824,7 @@ mocks:
       template_file: "nonexistent.tpl"
 "#;
 
-    let config: MockCollectionConfig = serde_yaml_ng::from_str(yaml).unwrap();
+    let config: MockCollectionConfig = ferrimock::yaml::from_str(yaml).unwrap();
     let result = config.into_mock_definitions().await;
     assert!(result.is_err());
     assert!(
@@ -1853,7 +1855,7 @@ mocks:
         template_path.display().to_string().replace('\\', "/")
     );
 
-    let config: MockCollectionConfig = serde_yaml_ng::from_str(&yaml).unwrap();
+    let config: MockCollectionConfig = ferrimock::yaml::from_str(&yaml).unwrap();
     let result = config.into_mock_definitions().await;
     // Config parsing succeeds - the template error will be caught by MockValidator
     assert!(result.is_ok());
@@ -2011,7 +2013,7 @@ mocks:
       status: 200
 "#;
 
-    let config: MockCollectionConfig = serde_yaml_ng::from_str(yaml).unwrap();
+    let config: MockCollectionConfig = ferrimock::yaml::from_str(yaml).unwrap();
     assert_eq!(config.mocks.len(), 1);
 
     let mock = &config.mocks[0];
@@ -2056,7 +2058,7 @@ mocks:
       status: 200
 "#;
 
-    let config: MockCollectionConfig = serde_yaml_ng::from_str(yaml).unwrap();
+    let config: MockCollectionConfig = ferrimock::yaml::from_str(yaml).unwrap();
     let mock = &config.mocks[0];
     let request = mock
         .request
@@ -2097,7 +2099,7 @@ mocks:
       status: 200
 "#;
 
-    let config: MockCollectionConfig = serde_yaml_ng::from_str(yaml).unwrap();
+    let config: MockCollectionConfig = ferrimock::yaml::from_str(yaml).unwrap();
     let mock = &config.mocks[0];
     let request = mock
         .request
@@ -2123,7 +2125,7 @@ mocks:
       status: 200
 "#;
 
-    let config: MockCollectionConfig = serde_yaml_ng::from_str(yaml).unwrap();
+    let config: MockCollectionConfig = ferrimock::yaml::from_str(yaml).unwrap();
     let mock = &config.mocks[0];
     let request = mock
         .request
@@ -2151,7 +2153,7 @@ mocks:
       status: 200
 "#;
 
-    let config: MockCollectionConfig = serde_yaml_ng::from_str(yaml).unwrap();
+    let config: MockCollectionConfig = ferrimock::yaml::from_str(yaml).unwrap();
     let mock = &config.mocks[0];
     let request = mock
         .request
@@ -2351,4 +2353,136 @@ fn test_is_full_mock_method() {
         ai: None,
     };
     assert!(!empty_structured.is_full_mock());
+}
+
+async fn answer(yaml: &str, uri: &str) -> Option<(String, std::time::Duration)> {
+    let registry = ferrimock::engine::MockRegistry::isolated();
+    registry.load_yaml_str(yaml).await.unwrap();
+    let matcher = ferrimock::engine::MockMatcher::new(registry);
+    let start = std::time::Instant::now();
+    let (path, query) = uri
+        .split_once('?')
+        .map_or((uri, None), |(p, q)| (p, Some(q)));
+    let action = matcher
+        .try_match_parts(
+            &http::Method::GET,
+            path,
+            query,
+            &http::HeaderMap::new(),
+            None,
+        )
+        .await?;
+    let ferrimock::engine::MockAction::FullMock(response) = action else {
+        panic!("not a full mock");
+    };
+    let body = String::from_utf8(response.body().to_vec()).unwrap();
+    Some((body, start.elapsed()))
+}
+
+#[tokio::test]
+async fn a_delay_is_waited_for_once() {
+    for body in ["body: x", "json: { a: 1 }", "template: '{{ method }}'"] {
+        let yaml = format!(
+            "mocks:\n  - {{ id: slow, match: 'GET /slow', delay: 200ms, response: {{ {body} }} }}\n"
+        );
+        let (_, took) = answer(&yaml, "/slow").await.unwrap();
+        assert!(took.as_millis() >= 200, "{body}: {took:?}");
+        assert!(took.as_millis() < 390, "{body}: {took:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_url_can_be_a_regex_like_any_other_field() {
+    let yaml =
+        "mocks:\n  - { id: v, match: { GET: '~^/v[0-9]+/orders$' }, response: { body: ok } }\n";
+    assert!(answer(yaml, "/v2/orders").await.is_some());
+    assert!(answer(yaml, "/vx/orders").await.is_none());
+}
+
+#[tokio::test]
+async fn a_default_covers_a_request_without_a_query() {
+    let yaml = "mocks:\n  - { id: q, match: 'GET /q', response: { template: \"{{ query.q | default(value='none') }}\" } }\n";
+    assert_eq!(answer(yaml, "/q").await.unwrap().0, "none");
+    assert_eq!(answer(yaml, "/q?q=1").await.unwrap().0, "1");
+}
+
+/// `a"b c` and `é/+`, the way a client has to send them.
+#[tokio::test]
+async fn templates_read_the_url_decoded() {
+    for (template, expected) in [
+        // The fast path, and the same through Tera.
+        ("{{ captures.id }}|{{ query.q }}", "a b|x y+z"),
+        (
+            "{{ captures.id | upper }}|{{ query.q | upper }}",
+            "A B|X Y+Z",
+        ),
+        ("{{ captures.id | json_encode }}", "\"a b\""),
+    ] {
+        let yaml = format!(
+            "mocks:\n  - {{ id: t, match: 'GET /t/:id', response: {{ template: '{template}' }} }}\n"
+        );
+        let (body, _) = answer(&yaml, "/t/a%20b?q=x+y%2Bz").await.unwrap();
+        assert_eq!(body, expected, "{template}");
+    }
+    let yaml =
+        "mocks:\n  - { id: t, match: 'GET /t/:id', response: { template: '{{ captures.id }}' } }\n";
+    // Once, not twice; and what is not UTF-8 stays as it was sent.
+    assert_eq!(answer(yaml, "/t/100%2525").await.unwrap().0, "100%25");
+    assert_eq!(answer(yaml, "/t/%FF").await.unwrap().0, "%FF");
+}
+
+#[tokio::test]
+async fn a_machine_key_is_the_decoded_one() {
+    let yaml = "
+machines:
+  order:
+    guards: { mine: \"captures.id == 'a b' and query.who == 'me too'\" }
+    states:
+      - { name: draft, on: { pay: { target: paid, guard: mine } } }
+      - { name: paid }
+mocks:
+  - id: pay
+    match: 'GET /pay/:id'
+    fire: { machine: order, key: '{{ captures.id }}', event: pay }
+    response: { template: '{\"now\": {{ machine_state(machine=\"order\", key=\"a b\") | json_encode }}}' }
+";
+    assert_eq!(
+        answer(yaml, "/pay/a%20b?who=me+too").await.unwrap().0,
+        "{\"now\":\"paid\"}"
+    );
+}
+
+#[tokio::test]
+async fn a_query_matcher_reads_a_plus_as_a_space() {
+    let yaml = "mocks:\n  - { id: q, match: { GET: /q, query: { name: 'Ada Lovelace' } }, response: { body: ok } }\n";
+    for sent in ["Ada+Lovelace", "Ada%20Lovelace"] {
+        assert!(
+            answer(yaml, &format!("/q?name={sent}")).await.is_some(),
+            "{sent}"
+        );
+    }
+    assert!(answer(yaml, "/q?name=Ada%2BLovelace").await.is_none());
+}
+
+#[test]
+fn a_url_template_keeps_what_was_sent() {
+    let context = ferrimock::types::RequestContext::new()
+        .with_capture("id", "a%2Fb+c%20d")
+        .with_query("q", "x+y%26z");
+    let render = |t| ferrimock::template::render_url_template(t, &context).unwrap();
+    assert_eq!(render("/v2/{{ captures.id }}"), "/v2/a%2Fb+c%20d");
+    assert_eq!(render("/v2?q={{ query.q }}"), "/v2?q=x+y%26z");
+}
+
+#[test]
+fn url_patterns_read_as_they_are_written() {
+    for (written, shown) in [
+        ("/users", "/users"),
+        ("/users/:id/v1.2/:tab", "/users/:id/v1.2/:tab"),
+        ("~^/a/(b|c)$", "~^/a/(b|c)$"),
+        ("prefix:/api", "prefix:/api"),
+    ] {
+        let pattern = ferrimock::config::parse_url_pattern(written).unwrap();
+        assert_eq!(pattern.to_string(), shown);
+    }
 }

@@ -192,7 +192,7 @@ fn looks_like_mcp_content(source: &str) -> bool {
         };
         v
     } else {
-        let Ok(v) = serde_yaml_ng::from_str(trimmed) else {
+        let Ok(v) = crate::yaml::from_str(trimmed) else {
             return false;
         };
         v

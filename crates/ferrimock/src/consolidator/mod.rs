@@ -242,6 +242,7 @@ impl MockConsolidator {
             machines: None,
             chaos: None,
             invariants: Vec::new(),
+            conformance: std::collections::BTreeMap::new(),
         };
         self.consolidate(collection)
     }
@@ -330,6 +331,7 @@ impl MockConsolidator {
             machines: None,
             chaos: collection.chaos,
             invariants: collection.invariants,
+            conformance: collection.conformance,
         })
     }
 
@@ -777,7 +779,7 @@ impl MockConsolidator {
         let url = pattern::request_url(mock);
         let mut parameters: Vec<(String, String)> =
             url.split_once('?').map_or_default(|(_, query)| {
-                url::form_urlencoded::parse(query.as_bytes())
+                form_urlencoded::parse(query.as_bytes())
                     .map(|(name, value)| (name.into_owned(), value.into_owned()))
                     .collect()
             });

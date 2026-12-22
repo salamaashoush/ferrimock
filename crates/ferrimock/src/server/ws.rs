@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
 use axum::response::{IntoResponse, Response};
-use futures::{SinkExt, StreamExt};
+use futures_util::{SinkExt, StreamExt};
 use tokio::sync::mpsc;
 
 use crate::engine::matcher::MockMatch;
@@ -176,13 +176,13 @@ fn rule_matches(matcher: &WsMessageMatch, frame: &WsFrame) -> bool {
 
 /// The upstream half of a passthrough connection.
 pub(crate) struct Upstream {
-    sink: futures::stream::SplitSink<
+    sink: futures_util::stream::SplitSink<
         tokio_tungstenite::WebSocketStream<
             tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
         >,
         tokio_tungstenite::tungstenite::Message,
     >,
-    stream: futures::stream::SplitStream<
+    stream: futures_util::stream::SplitStream<
         tokio_tungstenite::WebSocketStream<
             tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
         >,

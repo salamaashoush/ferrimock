@@ -686,7 +686,7 @@ fn bench_concurrent_throughput(c: &mut Criterion) {
                     });
                     handles.push(handle);
                 }
-                futures::future::join_all(handles).await
+                futures_util::future::join_all(handles).await
             });
     });
 

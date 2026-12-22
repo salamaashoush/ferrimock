@@ -17,6 +17,7 @@
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use lean_string::LeanString;
 use parking_lot::{Mutex, MutexGuard, RwLock};
@@ -112,6 +113,17 @@ pub struct State {
     /// enough. A job that finishes after five seconds is closer to what a real
     /// one does than a job that finishes after three polls.
     pub after: Vec<Timer>,
+}
+
+impl State {
+    /// The timer that ends this state if no event does.
+    ///
+    /// The soonest, because a state naming two means the earlier one already
+    /// happened; the first declared when two are due together.
+    #[must_use]
+    pub fn next_timer(&self) -> Option<&Timer> {
+        self.after.iter().min_by_key(|timer| timer.after)
+    }
 }
 
 /// A move that needs no event, only time.
@@ -345,6 +357,21 @@ pub struct Seen {
     pub edges: FxHashSet<(LeanString, LeanString, LeanString)>,
 }
 
+/// Where a named guard gets its answer from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GuardSource {
+    /// A registered [`GuardFn`]: nothing but calling it says what it decides.
+    Callback,
+    /// A Tera boolean expression.
+    Expression(LeanString),
+    /// Nothing defines it, so the edge never opens.
+    Undefined,
+}
+
+/// How many timed moves one read of an instance takes at most, which is what
+/// stops a cycle of timers from spinning.
+pub const TIMER_CHAIN_CAP: usize = 32;
+
 const INSTANCE_LOCK_STRIPES: usize = 64;
 
 struct InstanceLockTable {
@@ -396,6 +423,8 @@ pub struct Machines {
     guards: RwLock<FxHashMap<(LeanString, LeanString), GuardFn>>,
     /// Declarative Tera boolean expression guards keyed by `(machine, guard_name)`.
     expr_guards: RwLock<FxHashMap<(LeanString, LeanString), LeanString>>,
+    /// Milliseconds to read instead of the wall clock.
+    clock: Option<Arc<AtomicU64>>,
 }
 
 impl std::fmt::Debug for Machines {
@@ -425,7 +454,24 @@ impl Machines {
             seen: RwLock::new(Seen::default()),
             guards: RwLock::new(FxHashMap::default()),
             expr_guards: RwLock::new(FxHashMap::default()),
+            clock: None,
         }
+    }
+
+    /// The same machines on a clock the caller moves, in milliseconds.
+    ///
+    /// Every timer and every `since` reads it, so a timed run can be replayed
+    /// exactly and without waiting.
+    #[must_use]
+    pub fn with_clock(mut self, clock: Arc<AtomicU64>) -> Self {
+        self.clock = Some(clock);
+        self
+    }
+
+    fn now(&self) -> u64 {
+        self.clock
+            .as_ref()
+            .map_or_else(now_millis, |clock| clock.load(Ordering::SeqCst))
     }
 
     /// Register a programmatic callback guard for `(machine, name)`.
@@ -455,12 +501,31 @@ impl Machines {
             .insert((machine.into(), name.into()), expr.into());
     }
 
-    /// Evaluate a named guard on `machine` for instance `key`.
+    /// What decides guard `name` on `machine`.
     ///
     /// Resolution order:
     /// 1. Programmatic [`GuardFn`] registered via [`Self::register_guard`].
     /// 2. Runtime declarative expression registered via [`Self::register_expr_guard`].
     /// 3. Declarative expression declared on the [`Machine`] itself (e.g. YAML `guards:`).
+    #[must_use]
+    pub fn guard_source(&self, machine: &str, name: &str) -> GuardSource {
+        let lookup = (LeanString::from(machine), LeanString::from(name));
+        if self.guards.read().contains_key(&lookup) {
+            return GuardSource::Callback;
+        }
+        let registered = self.expr_guards.read().get(&lookup).cloned();
+        registered
+            .or_else(|| {
+                self.declared
+                    .read()
+                    .get(machine)
+                    .and_then(|m| m.guard_expr(name).map(LeanString::from))
+            })
+            .map_or(GuardSource::Undefined, GuardSource::Expression)
+    }
+
+    /// Evaluate a named guard on `machine` for instance `key`, resolved the way
+    /// [`Self::guard_source`] says.
     ///
     /// Fails closed (`false`) if the guard is unregistered or if expression
     /// evaluation errors (for instance when `body_json` is missing).
@@ -479,14 +544,7 @@ impl Machines {
             return guard_fn(key, ctx);
         }
 
-        let expr = self.expr_guards.read().get(&lookup).cloned().or_else(|| {
-            self.declared
-                .read()
-                .get(machine)
-                .and_then(|m| m.guard_expr(name).map(LeanString::from))
-        });
-
-        let Some(expr) = expr else {
+        let GuardSource::Expression(expr) = self.guard_source(machine, name) else {
             return false;
         };
 
@@ -552,7 +610,7 @@ impl Machines {
     pub fn instance_snapshot(&self, machine: &str, key: &str) -> Option<InstanceSnapshot> {
         let declared = self.get(machine)?;
         let _guard = self.instance_locks.lock(machine, key);
-        let state = self.state_at_locked(&declared, machine, key, now_millis())?;
+        let state = self.state_at_locked(&declared, machine, key, self.now())?;
         let (_, since) = self.held(machine, key);
         let allowed_events = declared
             .edges_from(state.as_str())
@@ -611,7 +669,7 @@ impl Machines {
                 state: state.to_string(),
             })?;
         let _guard = self.instance_locks.lock(machine, key);
-        self.remember(machine, key, &target.name, now_millis());
+        self.remember(machine, key, &target.name, self.now());
         self.saw_state(machine, &target.name);
         Ok(())
     }
@@ -757,7 +815,7 @@ impl Machines {
     /// declaration is the truth and the store is a cache of where things got to.
     #[must_use]
     pub fn state_of(&self, machine: &str, key: &str) -> Option<LeanString> {
-        self.state_at(machine, key, now_millis())
+        self.state_at(machine, key, self.now())
     }
 
     /// [`Self::state_of`] against a stated clock.
@@ -779,10 +837,6 @@ impl Machines {
         key: &str,
         now: u64,
     ) -> Option<LeanString> {
-        /// A chain of timers can fire on one read; this stops a cycle of them
-        /// from spinning.
-        const CHAIN: usize = 32;
-
         let (held, arrived) = self.held(machine, key);
         let mut at = held
             .filter(|held| declared.get(held.as_str()).is_some())
@@ -795,17 +849,13 @@ impl Machines {
             now
         });
 
-        for _ in 0..CHAIN {
+        for _ in 0..TIMER_CHAIN_CAP {
             let waited = now.saturating_sub(since);
-            let Some(timer) = declared.get(at.as_str()).and_then(|state| {
-                state
-                    .after
-                    .iter()
-                    .filter(|timer| millis_of(timer.after) <= waited)
-                    // The soonest, because a state naming two means the earlier
-                    // one already happened.
-                    .min_by_key(|timer| timer.after)
-            }) else {
+            let Some(timer) = declared
+                .get(at.as_str())
+                .and_then(State::next_timer)
+                .filter(|timer| millis_of(timer.after) <= waited)
+            else {
                 break;
             };
             let to = timer.target.clone();
@@ -856,7 +906,7 @@ impl Machines {
             return Fired::NoSuchMachine;
         };
         let _guard = self.instance_locks.lock(machine, key);
-        let now = now_millis();
+        let now = self.now();
         let Some(from) = self.state_at_locked(&declared, machine, key, now) else {
             return Fired::NoSuchMachine;
         };
@@ -872,7 +922,7 @@ impl Machines {
             };
         }
         let to = edge.target.clone();
-        self.remember(machine, key, &to, now_millis());
+        self.remember(machine, key, &to, self.now());
         self.took(machine, &from, &edge.event);
         self.saw_state(machine, &to);
         Fired::Moved { from, to }
@@ -1009,21 +1059,8 @@ fn build_guard_context(key: &str, ctx: Option<&RequestContext>) -> tera::Context
     if !req.path.is_empty() {
         tera_ctx.insert("path", &req.path);
     }
-    if req
-        .captures
-        .keys()
-        .any(|k| crate::types::repeat_capture_name(k).is_some())
-    {
-        let normalized: FxHashMap<&str, &String> = req
-            .captures
-            .iter()
-            .map(|(k, v)| (crate::types::repeat_capture_name(k).unwrap_or(k), v))
-            .collect();
-        tera_ctx.insert("captures", &normalized);
-    } else {
-        tera_ctx.insert("captures", &req.captures);
-    }
-    tera_ctx.insert("query", &req.query);
+    tera_ctx.insert("captures", &req.decoded_captures());
+    tera_ctx.insert("query", &req.decoded_query());
     tera_ctx.insert("headers", &req.headers);
     if let Some(body) = &req.body {
         tera_ctx.insert("body", body);

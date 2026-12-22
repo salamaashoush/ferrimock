@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
-use futures::StreamExt;
+use futures_util::StreamExt;
 use tokio::sync::mpsc;
 
 use crate::streaming::{ConnectionGuard, SseUpstreamEvent, StreamingConnections};
@@ -189,13 +189,13 @@ pub fn declarative_response_with_chaos(
         _guard: guard,
     };
 
-    let stream = futures::stream::unfold(playback, move |mut pb| async move {
+    let stream = futures_util::stream::unfold(playback, move |mut pb| async move {
         if pb.done {
             if close_after || pb.chaos_abort.as_ref().is_some_and(|t| t.aborted) {
                 return None;
             }
             // Hold the connection open (keep-alive pings service it).
-            return futures::future::pending().await;
+            return futures_util::future::pending().await;
         }
 
         if !pb.sent_retry {
@@ -239,7 +239,7 @@ pub fn declarative_response_with_chaos(
                     if close_after {
                         return None;
                     }
-                    futures::future::pending::<()>().await;
+                    futures_util::future::pending::<()>().await;
                 }
                 continue;
             }
@@ -325,7 +325,7 @@ pub async fn upstream_response_with_chaos(
     let chaos_header = chaos_abort.as_ref().map(|a| a.chaos_header_value.clone());
     let abort_tracker = chaos_abort.map(SseAbortTracker::new);
     let (guard, kill) = tracker.register(mock.id.as_str());
-    let body_stream = futures::stream::unfold(
+    let body_stream = futures_util::stream::unfold(
         (evt_rx, guard, abort_tracker),
         |(mut rx, guard, mut abort_tracker)| async move {
             if let Some(ref mut abort) = abort_tracker {
@@ -513,7 +513,7 @@ pub fn handler_response_with_chaos(
     // Built on a raw streaming body (not Sse<S>) so SseSinkMsg::Error can
     // abort the connection mid-stream; frames are encoded manually with
     // MSW's wire shape (no space after the colon).
-    let body_stream = futures::stream::unfold(
+    let body_stream = futures_util::stream::unfold(
         (rx, guard, abort_tracker),
         |(mut rx, guard, mut abort_tracker)| async move {
             if let Some(ref mut abort) = abort_tracker {
@@ -680,7 +680,7 @@ pub async fn dynamic_stream_response_with_chaos(
         }) => {
             let abort_tracker = chaos_abort.map(SseAbortTracker::new);
             let (guard, kill) = tracker.register(mock.id.as_str());
-            let body_stream = futures::stream::unfold(
+            let body_stream = futures_util::stream::unfold(
                 (rx, guard, abort_tracker),
                 |(mut rx, guard, mut abort_tracker)| async move {
                     if let Some(ref mut abort) = abort_tracker {

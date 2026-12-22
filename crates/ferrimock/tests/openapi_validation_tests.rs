@@ -1198,12 +1198,12 @@ fn behaviour_deserializes_all_five_validation_modes() {
         ("validate: request", ValidationMode::Request),
         ("validate: response", ValidationMode::Response),
     ] {
-        let parsed: Behaviour = serde_yaml_ng::from_str(yaml).expect("valid behaviour yaml");
+        let parsed: Behaviour = ferrimock::yaml::from_str(yaml).expect("valid behaviour yaml");
         assert_eq!(parsed.validate, expected);
         assert_eq!(parsed.is_none(), expected == ValidationMode::Off);
     }
 
-    let default_behaviour: Behaviour = serde_yaml_ng::from_str("{}").unwrap();
+    let default_behaviour: Behaviour = ferrimock::yaml::from_str("{}").unwrap();
     assert_eq!(default_behaviour.validate, ValidationMode::Off);
     assert!(default_behaviour.is_none());
 }

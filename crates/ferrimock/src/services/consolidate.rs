@@ -150,7 +150,7 @@ pub async fn consolidate_with_request(
 
     let content = match request.format.as_str() {
         "json" => serde_json::to_string_pretty(&collection)?,
-        _ => serde_yaml_ng::to_string(&collection)?,
+        _ => crate::yaml::to_string(&collection)?,
     };
 
     let output_size = content.len() as u64;

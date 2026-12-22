@@ -59,8 +59,16 @@ fn request_context_from_state(state: &State<'_>) -> RequestContext {
     if let Ok(Some(path)) = state.get::<String>("path") {
         ctx.path = path;
     }
-    ctx.captures = string_map_from_state(state, "captures");
-    ctx.query = string_map_from_state(state, "query");
+    // A template sees them decoded, and a context holds them as they were sent.
+    let encoded = |values: FxHashMap<String, String>| {
+        let encode = |text: &str| urlencoding::encode(text).into_owned();
+        values
+            .iter()
+            .map(|(name, value)| (encode(name), encode(value)))
+            .collect()
+    };
+    ctx.captures = encoded(string_map_from_state(state, "captures"));
+    ctx.query = encoded(string_map_from_state(state, "query"));
     ctx.headers = string_map_from_state(state, "headers");
     if let Ok(Some(body)) = state.get::<String>("body") {
         ctx.body = Some(body);

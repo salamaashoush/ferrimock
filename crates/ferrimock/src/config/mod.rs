@@ -15,12 +15,17 @@
 
 pub mod ai;
 pub mod chaos;
+pub mod conformance;
+#[cfg(feature = "har")]
 pub mod har;
+#[cfg(feature = "har")]
 pub(crate) mod har_archive;
 pub mod invariants;
 pub mod mcp;
+#[cfg(feature = "har")]
 pub mod request_body_match;
 
+#[cfg(feature = "har")]
 pub use request_body_match::discriminate_by_request_body;
 pub mod json_yaml;
 pub mod matcher;
@@ -36,9 +41,11 @@ pub mod template_formatter;
 // Re-export commonly used types
 pub use ai::*;
 pub use chaos::{ChaosConfig, DurationSpec, FaultRuleConfig, LatencyConfig};
+pub use conformance::{BoundRequest, ConformanceConfig, DataRule, StateNames};
+#[cfg(feature = "har")]
 pub use har::{
     DomainFilter, HarLoadOptions, HarLoader, HeaderFilter, UrlMatchingMode, canonical_json,
-    canonical_json_hash, is_har_path, parse_har,
+    canonical_json_hash, parse_har,
 };
 pub use invariants::{
     EventuallyRule, ForbidUntilRule, InvariantConfig, InvariantScope, InvariantSeverity,
@@ -66,6 +73,29 @@ pub type ReturnConfig = ResponseConfig;
 /// Backward-compatibility alias: `PatchesConfig` was renamed to `ResponsePatchesConfig`
 pub type PatchesConfig = ResponsePatchesConfig;
 pub use template_formatter::format_body;
+
+/// What loading a recording says in a build without the `har` feature.
+#[cfg(not(feature = "har"))]
+pub(crate) fn har_is_off(path: &std::path::Path) -> crate::FerrimockError {
+    crate::mp_err!(
+        "{} is a HAR file, and ferrimock was built without the `har` feature",
+        path.display()
+    )
+}
+
+/// Return `true` when `path` names a HAR file or compressed HAR archive
+/// (`.har`, `.har.gz`, or `.har.zip`, matched ASCII case-insensitively).
+pub fn is_har_path(path: &std::path::Path) -> bool {
+    let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+        return false;
+    };
+    let lower = name.to_ascii_lowercase();
+    std::path::Path::new(&lower)
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("har"))
+        || lower.ends_with(".har.gz")
+        || lower.ends_with(".har.zip")
+}
 
 #[cfg(test)]
 #[allow(

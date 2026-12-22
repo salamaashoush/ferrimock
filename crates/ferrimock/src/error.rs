@@ -38,7 +38,7 @@ pub enum FerrimockError {
     Json(#[from] serde_json::Error),
     /// YAML (de)serialization failure.
     #[error(transparent)]
-    Yaml(#[from] serde_yaml_ng::Error),
+    Yaml(#[from] crate::yaml::Error),
 }
 
 impl FerrimockError {
@@ -88,7 +88,6 @@ from_display!(
     std::num::ParseFloatError,
 );
 
-#[cfg(feature = "patching")]
 from_display!(json_patch::PatchError);
 
 /// Result alias defaulting to [`FerrimockError`].

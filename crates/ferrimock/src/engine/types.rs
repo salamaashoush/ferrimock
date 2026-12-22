@@ -287,9 +287,14 @@ impl ResponseGeneratorExt for ResponseGenerator {
                 context.vars = vars.cloned();
                 handler(context).await
             }
-            _ => {
-                let body_bytes = self.generate().await?;
-                Ok(DynamicResponse::body_only(body_bytes))
+            // Read here rather than through `generate`, which would wait for the
+            // delay a second time.
+            BodySource::Inline(bytes) | BodySource::FileCached(bytes) => {
+                Ok(DynamicResponse::body_only(bytes.clone()))
+            }
+            BodySource::File(path) => {
+                let content = tokio::fs::read(path).await?;
+                Ok(DynamicResponse::body_only(bytes::Bytes::from(content)))
             }
         }
     }

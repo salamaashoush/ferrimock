@@ -42,7 +42,7 @@ impl McpManifest {
             serde_json::from_str(trimmed)
                 .map_err(|e| crate::mp_err!("Invalid MCP JSON manifest: {e}"))?
         } else {
-            serde_yaml_ng::from_str(trimmed)
+            crate::yaml::from_str(trimmed)
                 .map_err(|e| crate::mp_err!("Invalid MCP YAML manifest: {e}"))?
         };
         Self::from_value(&value)

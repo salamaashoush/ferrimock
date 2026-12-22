@@ -151,6 +151,7 @@ fn recorded_collection(interactions: &[RecordedInteraction]) -> MockCollectionCo
         machines: None,
         chaos: None,
         invariants: Vec::new(),
+        conformance: std::collections::BTreeMap::new(),
     }
 }
 
@@ -259,6 +260,7 @@ async fn run_through_har(recorded: Vec<Recorded>) -> (usize, FidelityReport) {
         machines: None,
         chaos: None,
         invariants: Vec::new(),
+        conformance: std::collections::BTreeMap::new(),
     };
 
     let fidelity = FidelityOptions {

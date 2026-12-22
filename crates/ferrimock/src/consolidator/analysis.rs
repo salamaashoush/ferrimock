@@ -10,7 +10,6 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use serde_json::Value as JsonValue;
 use smallvec::SmallVec;
 use std::sync::Arc;
-use url::form_urlencoded;
 
 use crate::profile::{ConsolidationProfile, PaginationDialect};
 

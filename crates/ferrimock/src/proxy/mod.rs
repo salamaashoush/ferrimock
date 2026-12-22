@@ -173,8 +173,32 @@ impl Drop for ProxyHandle {
 /// Fails when the address is already in use, when TLS material cannot be
 /// read, or when the upstream client cannot be built.
 pub async fn start(
+    config: ProxyConfig,
+    matcher: Option<crate::engine::MockMatcher>,
+) -> crate::Result<ProxyHandle> {
+    start_recording_into(config, matcher, None).await
+}
+
+/// Where a proxy writes what it forwards.
+#[derive(Debug, Clone)]
+pub struct RecordInto {
+    pub directory: std::path::PathBuf,
+    /// Name of the session, or one made from the time.
+    pub session: Option<String>,
+    pub format: crate::recorder::RecordingFormat,
+}
+
+/// [`start`], recording from the first request on.
+///
+/// [`ProxyState::start_recording`] on a proxy that already runs misses what
+/// arrived before the call.
+///
+/// # Errors
+/// Those of [`start`], and when the session file cannot be created.
+pub async fn start_recording_into(
     mut config: ProxyConfig,
     matcher: Option<crate::engine::MockMatcher>,
+    record: Option<RecordInto>,
 ) -> crate::Result<ProxyHandle> {
     config.compile();
 
@@ -195,6 +219,11 @@ pub async fn start(
     let local_addr = listener.local_addr()?;
 
     let state = Arc::new(ProxyState::new(config, matcher)?);
+    if let Some(into) = record {
+        state
+            .start_recording(into.directory, into.session, into.format)
+            .await?;
+    }
     let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
 
     let task = if forward_enabled {

@@ -295,7 +295,16 @@ pub struct ResponseSpec {
     pub schema: Option<SchemaRef>,
     /// All media types declared in this response's `content` map.
     pub content: Vec<MediaTypeSpec>,
+    pub headers: Vec<ResponseHeader>,
     pub links: Vec<SpecLink>,
+}
+
+/// An entry in a response's `headers` map.
+#[derive(Debug, Clone)]
+pub struct ResponseHeader {
+    pub name: LeanString,
+    pub required: bool,
+    pub schema: Option<SchemaRef>,
 }
 
 /// An entry in a response's `links` object: the document stating outright that
@@ -491,7 +500,21 @@ pub struct SchemaNode {
     pub one_of: Vec<SchemaRef>,
     /// Extended JSON Schema / OpenAPI 3.0 + 3.1 rules for strict contract validation.
     pub validation: Option<Box<ValidationRules>>,
+    /// Constraints the document wrote that no other field of this node carries
+    /// exactly, so a consumer that has to be exact can refuse instead of
+    /// reading their absence as "anything goes".
+    pub unmodelled: Vec<UnmodelledKeyword>,
     pub extensions: JsonMap<String, JsonValue>,
+}
+
+/// One JSON Schema constraint this reader saw but does not represent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnmodelledKeyword {
+    /// The keyword, such as `patternProperties`, or `$ref` when the target is
+    /// not a component of this document.
+    pub keyword: LeanString,
+    /// Everything the document wrote that the constraint depends on.
+    pub source: JsonValue,
 }
 
 impl SchemaNode {
@@ -594,6 +617,7 @@ impl SchemaBook {
                 open.pop();
             }
 
+            merged.unmodelled.extend(part.unmodelled);
             merged.kind = merged.kind.or(part.kind);
             merged.format = merged.format.or(part.format);
             merged.items = merged.items.or(part.items);
@@ -629,7 +653,7 @@ pub fn parse_openapi(source: &str) -> crate::Result<(OperationTable, Vec<SpecDef
         serde_json::from_str(source)
             .map_err(|e| crate::mp_err!("not a readable OpenAPI document: {e}"))?
     } else {
-        serde_yaml_ng::from_str(source)
+        crate::yaml::from_str(source)
             .map_err(|e| crate::mp_err!("not a readable OpenAPI document: {e}"))?
     };
 
@@ -794,7 +818,13 @@ fn read_schema_ref(
                 location: LeanString::from(location),
                 kind: DefectKind::ExternalRef(LeanString::from(pointer)),
             });
-            return None;
+            return Some(SchemaRef::Inline(Arc::new(SchemaNode {
+                unmodelled: vec![UnmodelledKeyword {
+                    keyword: LeanString::from("$ref"),
+                    source: value.clone(),
+                }],
+                ..SchemaNode::default()
+            })));
         };
         let has_validation_siblings = value.as_object().is_some_and(|obj| {
             obj.keys().any(|key| {
@@ -812,6 +842,9 @@ fn read_schema_ref(
             return Some(SchemaRef::Inline(Arc::new(node)));
         }
         return Some(SchemaRef::Named(LeanString::from(name)));
+    }
+    if value.as_bool() == Some(true) {
+        return Some(SchemaRef::Inline(Arc::new(SchemaNode::default())));
     }
     if !value.is_object() {
         return None;
@@ -957,8 +990,106 @@ fn read_schema(value: &JsonValue, location: &str, defects: &mut Vec<SpecDefect>)
         all_of,
         one_of,
         validation,
+        unmodelled: read_unmodelled(object),
         extensions: extensions_of(object),
     }
+}
+
+/// Object, array and conditional keywords whose meaning depends on their
+/// siblings: the whole schema is kept as their source.
+const CONTEXTUAL_KEYWORDS: [&str; 18] = [
+    "$dynamicRef",
+    "$recursiveRef",
+    "$id",
+    "unevaluatedProperties",
+    "unevaluatedItems",
+    "patternProperties",
+    "dependentRequired",
+    "dependentSchemas",
+    "dependencies",
+    "if",
+    "then",
+    "else",
+    "prefixItems",
+    "contains",
+    "minContains",
+    "maxContains",
+    "additionalItems",
+    "propertyNames",
+];
+
+fn read_unmodelled(object: &JsonMap<String, JsonValue>) -> Vec<UnmodelledKeyword> {
+    let mut found = Vec::new();
+    let mut push = |keyword: &str, source: JsonValue| {
+        found.push(UnmodelledKeyword {
+            keyword: LeanString::from(keyword),
+            source,
+        });
+    };
+
+    for keyword in CONTEXTUAL_KEYWORDS {
+        if object.contains_key(keyword) {
+            push(keyword, JsonValue::Object(object.clone()));
+        }
+    }
+
+    for keyword in [
+        "minimum",
+        "maximum",
+        "exclusiveMinimum",
+        "exclusiveMaximum",
+        "multipleOf",
+    ] {
+        if let Some(value @ JsonValue::Number(number)) = object.get(keyword)
+            && significant_digits(&number.to_string()) > MAX_EXACT_F64_DIGITS
+        {
+            push(keyword, value.clone());
+        }
+    }
+
+    let known_type = |name: &JsonValue| name.as_str().is_some_and(|n| json_type(n).is_some());
+    if let Some(declared) = object.get("type") {
+        let known = match declared {
+            JsonValue::Array(names) => names.iter().all(known_type),
+            name => known_type(name),
+        };
+        if !known {
+            push("type", declared.clone());
+        }
+    }
+
+    let is_schema = |value: &JsonValue| value.is_object() || value.as_bool() == Some(true);
+    if let Some(properties) = object.get("properties").and_then(JsonValue::as_object)
+        && !properties.values().all(is_schema)
+    {
+        push("properties", JsonValue::Object(object.clone()));
+    }
+    for keyword in ["items", "not"] {
+        if let Some(value) = object.get(keyword)
+            && !is_schema(value)
+            && !(keyword == "not" && value.is_boolean())
+        {
+            push(keyword, value.clone());
+        }
+    }
+    for keyword in ["allOf", "anyOf", "oneOf"] {
+        if let Some(members) = object.get(keyword).and_then(JsonValue::as_array)
+            && !members.iter().all(is_schema)
+        {
+            push(keyword, JsonValue::Array(members.clone()));
+        }
+    }
+    found
+}
+
+/// Every decimal of up to this many significant digits survives a round trip
+/// through `f64`.
+const MAX_EXACT_F64_DIGITS: usize = 15;
+
+fn significant_digits(number: &str) -> usize {
+    let mantissa = number.split(['e', 'E']).next().unwrap_or(number);
+    let digits: String = mantissa.chars().filter(char::is_ascii_digit).collect();
+    digits.trim_start_matches('0').trim_end_matches('0').len()
 }
 
 /// Read an inclusive/exclusive numeric bound pair supporting both OpenAPI 3.0
@@ -1109,6 +1240,12 @@ fn read_paths(
         let Some(item) = item.as_object() else {
             continue;
         };
+        if let Some(target) = item.get("$ref").and_then(JsonValue::as_str) {
+            defects.push(SpecDefect {
+                location: LeanString::from(path.as_str()),
+                kind: DefectKind::ExternalRef(LeanString::from(target)),
+            });
+        }
         let segments = parse_path(path);
 
         // Parameters declared on the path item apply to every operation under
@@ -1186,7 +1323,13 @@ fn read_paths(
                 request_body_required,
                 request_content_types,
                 responses: read_responses(operation, reader, &location, defects),
-                extensions: extensions_of(operation),
+                extensions: {
+                    let mut extensions = extensions_of(operation);
+                    if let Some(security) = operation.get("security").or(root.get("security")) {
+                        extensions.insert("security".to_string(), security.clone());
+                    }
+                    extensions
+                },
             });
         }
     }
@@ -1261,9 +1404,19 @@ fn read_parameters(
                         .and_then(JsonValue::as_bool)
                         .unwrap_or(false),
                 description: string_of(object, "description"),
-                schema: object.get("schema").and_then(|schema| {
-                    read_schema_ref(schema, &format!("{location}.{name}"), defects)
-                }),
+                schema: match (object.get("schema"), object.get("content")) {
+                    (Some(schema), _) => {
+                        read_schema_ref(schema, &format!("{location}.{name}"), defects)
+                    }
+                    (None, Some(content)) => Some(SchemaRef::Inline(Arc::new(SchemaNode {
+                        unmodelled: vec![UnmodelledKeyword {
+                            keyword: LeanString::from("content"),
+                            source: content.clone(),
+                        }],
+                        ..SchemaNode::default()
+                    }))),
+                    (None, None) => None,
+                },
             })
         })
         .collect()
@@ -1350,6 +1503,7 @@ fn read_responses(
                 content_type: preferred_name,
                 schema,
                 content,
+                headers: read_response_headers(response, reader, location, defects),
                 links: read_links(response),
             })
         })
@@ -1361,6 +1515,35 @@ fn read_responses(
         StatusPattern::Default => (2, 0),
     });
     specs
+}
+
+fn read_response_headers(
+    response: &JsonValue,
+    reader: &Reader<'_>,
+    location: &str,
+    defects: &mut Vec<SpecDefect>,
+) -> Vec<ResponseHeader> {
+    let Some(headers) = response.get("headers").and_then(JsonValue::as_object) else {
+        return Vec::new();
+    };
+    headers
+        .iter()
+        // The specification says a declared `Content-Type` header is ignored.
+        .filter(|(name, _)| !name.eq_ignore_ascii_case("content-type"))
+        .filter_map(|(name, header)| {
+            let header = reader.follow("headers", header, location, defects)?;
+            Some(ResponseHeader {
+                name: LeanString::from(name.as_str()),
+                required: header
+                    .get("required")
+                    .and_then(JsonValue::as_bool)
+                    .unwrap_or(false),
+                schema: header.get("schema").and_then(|schema| {
+                    read_schema_ref(schema, &format!("{location}.headers.{name}"), defects)
+                }),
+            })
+        })
+        .collect()
 }
 
 fn read_links(response: &JsonValue) -> Vec<SpecLink> {

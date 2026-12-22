@@ -488,6 +488,29 @@ components:
     }
 
     #[tokio::test]
+    async fn a_key_is_read_decoded() {
+        let (world, mocks) = mounted();
+        world
+            .create(
+                "Folder",
+                serde_json::json!({ "id": "a b/c", "name": "Spaced" }),
+            )
+            .unwrap();
+        let (status, body) = answer(
+            find(&mocks, "filestore-rest#getFolder"),
+            "GET",
+            "/2.0/folders/a%20b%2Fc",
+            Call {
+                captures: vec![("folder_id", "a%20b%2Fc")],
+                ..Call::default()
+            },
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["name"], "Spaced");
+    }
+
+    #[tokio::test]
     async fn a_key_nobody_stored_is_a_404_not_an_invented_record() {
         let (_world, mocks) = mounted();
         let (status, body) = answer(

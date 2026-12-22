@@ -26,7 +26,7 @@ pub fn parse_request(body: &[u8]) -> crate::Result<Request> {
 /// (`?query=...&operationName=...&variables=...&extensions=...`).
 pub fn json_from_query_str(query: &str) -> crate::Result<JsonValue> {
     let mut map = serde_json::Map::new();
-    for (key, value) in url::form_urlencoded::parse(query.as_bytes()) {
+    for (key, value) in form_urlencoded::parse(query.as_bytes()) {
         match key.as_ref() {
             "query" => {
                 map.insert("query".to_string(), JsonValue::String(value.into_owned()));

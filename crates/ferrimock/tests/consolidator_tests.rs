@@ -115,6 +115,7 @@ async fn test_pagination_pattern_detection() {
         machines: None,
         chaos: None,
         invariants: Vec::new(),
+        conformance: std::collections::BTreeMap::new(),
     };
 
     let mut consolidator = MockConsolidator::new();
@@ -203,6 +204,7 @@ async fn test_id_based_pattern_detection() {
         machines: None,
         chaos: None,
         invariants: Vec::new(),
+        conformance: std::collections::BTreeMap::new(),
     };
 
     let mut consolidator = MockConsolidator::new();
@@ -281,6 +283,7 @@ async fn test_uuid_pattern_detection() {
         machines: None,
         chaos: None,
         invariants: Vec::new(),
+        conformance: std::collections::BTreeMap::new(),
     };
 
     let mut consolidator = MockConsolidator::new();
@@ -337,6 +340,7 @@ async fn test_search_query_pattern() {
         machines: None,
         chaos: None,
         invariants: Vec::new(),
+        conformance: std::collections::BTreeMap::new(),
     };
 
     let mut consolidator = MockConsolidator::new();
@@ -375,6 +379,7 @@ async fn test_duplicate_removal() {
         machines: None,
         chaos: None,
         invariants: Vec::new(),
+        conformance: std::collections::BTreeMap::new(),
     };
 
     let mut consolidator = MockConsolidator::new();
@@ -421,6 +426,7 @@ async fn test_variable_response_template() {
         machines: None,
         chaos: None,
         invariants: Vec::new(),
+        conformance: std::collections::BTreeMap::new(),
     };
 
     let mut consolidator = MockConsolidator::new();
@@ -485,6 +491,7 @@ async fn test_mixed_patterns() {
         machines: None,
         chaos: None,
         invariants: Vec::new(),
+        conformance: std::collections::BTreeMap::new(),
     };
 
     let mut consolidator = MockConsolidator::new();
@@ -533,6 +540,7 @@ async fn test_no_consolidation_for_single_mock() {
         machines: None,
         chaos: None,
         invariants: Vec::new(),
+        conformance: std::collections::BTreeMap::new(),
     };
 
     let mut consolidator = MockConsolidator::new();
@@ -571,6 +579,7 @@ async fn test_min_pattern_threshold() {
         machines: None,
         chaos: None,
         invariants: Vec::new(),
+        conformance: std::collections::BTreeMap::new(),
     };
 
     // With threshold of 3, should NOT consolidate (only 2 mocks)
@@ -620,6 +629,7 @@ async fn test_disable_consolidation() {
         machines: None,
         chaos: None,
         invariants: Vec::new(),
+        conformance: std::collections::BTreeMap::new(),
     };
 
     let options = ConsolidatorOptions {
@@ -672,6 +682,7 @@ async fn test_consolidation_stats() {
         machines: None,
         chaos: None,
         invariants: Vec::new(),
+        conformance: std::collections::BTreeMap::new(),
     };
 
     let mut consolidator = MockConsolidator::new();
@@ -772,6 +783,7 @@ async fn test_complex_real_world_scenario() {
         machines: None,
         chaos: None,
         invariants: Vec::new(),
+        conformance: std::collections::BTreeMap::new(),
     };
 
     let mut consolidator = MockConsolidator::new();
@@ -833,6 +845,7 @@ async fn test_preserves_different_methods() {
         machines: None,
         chaos: None,
         invariants: Vec::new(),
+        conformance: std::collections::BTreeMap::new(),
     };
 
     let mut consolidator = MockConsolidator::new();
@@ -872,6 +885,7 @@ async fn test_path_normalization_via_grouping() {
         machines: None,
         chaos: None,
         invariants: Vec::new(),
+        conformance: std::collections::BTreeMap::new(),
     };
 
     let mut consolidator = MockConsolidator::new();
@@ -924,6 +938,7 @@ async fn test_cursor_based_pagination() {
         machines: None,
         chaos: None,
         invariants: Vec::new(),
+        conformance: std::collections::BTreeMap::new(),
     };
 
     let mut consolidator = MockConsolidator::new();
@@ -985,6 +1000,7 @@ async fn test_complex_query_params() {
         machines: None,
         chaos: None,
         invariants: Vec::new(),
+        conformance: std::collections::BTreeMap::new(),
     };
 
     let mut consolidator = MockConsolidator::new();
@@ -1072,6 +1088,7 @@ async fn test_download_url_file_type_detection() {
         machines: None,
         chaos: None,
         invariants: Vec::new(),
+        conformance: std::collections::BTreeMap::new(),
     };
 
     let mut consolidator = MockConsolidator::new();

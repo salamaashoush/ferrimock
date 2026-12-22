@@ -37,6 +37,8 @@ pub mod document;
 #[cfg(feature = "fake-media")]
 pub mod files;
 pub mod finance;
+#[cfg(feature = "fake-media")]
+mod font;
 pub mod identifiers;
 pub mod identity;
 pub mod internet;

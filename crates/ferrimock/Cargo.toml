@@ -14,33 +14,21 @@ keywords = ["mock", "http", "testing", "mcp", "openapi"]
 categories = ["development-tools::testing", "web-programming"]
 # Integration tests carry large fixtures consumers never need; benches and
 # examples are declared targets (removing them breaks the package verify
-# build) and assets/ must ship (rust-embed folder).
+# build) and assets/ must ship (the font is compiled in).
 exclude = ["tests/"]
 
 [features]
-default = ["engine", "fake-media", "mcp"]
+default = ["engine", "consolidator", "fake-media", "mcp"]
 
-# Core mock engine (types + config + matching + registry + templates + consolidator)
-# Embedders that do not need procedural image/PDF generation can pass
-# `default-features = false, features = ["engine"]` to skip image/lopdf/rayon
-# and the embedded 2 MB font.
-engine = [
-  "fake-data",
-  "type-detector",
-  "codegen",
-  "consolidator",
-  "har",
-  "patching",
-]
+# Matching, templates, state machines and YAML/JSON collections: what a host
+# needs to answer requests from mocks. Everything else is a feature of its own.
+engine = ["fake-data"]
 
-# Smart mock consolidation with pattern detection (enabled by `engine` by default)
-consolidator = ["type-detector", "codegen"]
+# HAR files and recordings: loading, converting, comparing, writing
+har = ["engine", "dep:har", "dep:url"]
 
-# HAR file parsing, loading, and export (enabled by `engine` by default)
-har = ["dep:har"]
-
-# RFC 6902 JSON Patch and response/request patching (enabled by `engine` by default)
-patching = ["dep:json-patch"]
+# Merging the requests of a recording into patterns, and widening suggestions
+consolidator = ["har", "codegen"]
 
 # Scalar/text/place/distribution fake data generators (pure Rust, no image/PDF deps).
 #
@@ -56,10 +44,8 @@ fake-data = [
 # Procedural PNG/JPEG image and multi-page PDF generators (+ embedded NotoSans font).
 fake-media = [
   "fake-data",
-  "dep:rust-embed",
-  "dep:ab_glyph",
+  "dep:swash",
   "dep:image",
-  "dep:imageproc",
   "dep:lopdf",
 ]
 
@@ -77,7 +63,7 @@ mcp = ["engine"]
 
 # Spec-driven virtual backends: a spec compiles to an entity graph, a seeded
 # store answers queries against it, and protocol bindings serve it.
-spec = ["engine", "graphql", "mcp", "dep:async-graphql", "dep:async-graphql-parser"]
+spec = ["engine", "graphql", "mcp", "dep:url", "dep:async-graphql", "dep:async-graphql-parser"]
 
 # File-watching hot reload for mock collections (enabled by `server` by default)
 hot-reload = ["dep:notify"]
@@ -88,6 +74,7 @@ upstream-relay = ["dep:reqwest"]
 # HTTP server with hot reload and graceful shutdown
 server = [
   "engine",
+  "consolidator",
   "mcp",
   "hot-reload",
   "upstream-relay",
@@ -137,7 +124,7 @@ scripting = [
 ]
 
 # Everything
-full = ["engine", "fake-media", "graphql", "mcp", "spec", "server", "api", "schema", "scripting", "proxy"]
+full = ["engine", "consolidator", "fake-media", "graphql", "mcp", "spec", "server", "api", "schema", "scripting", "proxy"]
 
 [dependencies]
 async-graphql = { workspace = true, optional = true }
@@ -145,13 +132,13 @@ async-graphql-parser = { workspace = true, optional = true }
 # ---- Always required (engine feature) ----
 # Async runtime (minimal features for library embedders; server/proxy add net/signal/rt-multi-thread)
 tokio = { version = "1", default-features = false, features = ["sync", "time", "fs", "io-util", "macros", "rt"] }
-futures = { workspace = true }
+futures-util = { workspace = true }
 
 # Serialization
 base64 = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-serde_yaml_ng = { workspace = true }
+serde-saphyr = { workspace = true }
 
 # Error handling and logging
 thiserror = { workspace = true }
@@ -165,18 +152,18 @@ dashmap = { workspace = true }
 flate2 = { workspace = true }
 globset = { workspace = true }
 har = { workspace = true, optional = true }
-json-patch = { workspace = true, optional = true }
+json-patch = { workspace = true }
 lean_string = { workspace = true }
 lru = { workspace = true }
 matchit = { workspace = true }
-nohash-hasher = { workspace = true }
 parking_lot = { workspace = true }
 regex = { workspace = true }
 regex-syntax = { workspace = true }
 rustc-hash = { workspace = true }
 sha2 = { workspace = true }
 smallvec = { workspace = true }
-url = { workspace = true }
+form_urlencoded = { workspace = true }
+url = { workspace = true, optional = true }
 urlencoding = { workspace = true }
 uuid = { workspace = true }
 
@@ -191,10 +178,8 @@ tera = { workspace = true }
 # Fake data (fake-data feature)
 fake = { workspace = true, optional = true }
 rand = { workspace = true, optional = true }
-rust-embed = { workspace = true, optional = true }
-ab_glyph = { workspace = true, optional = true }
+swash = { workspace = true, optional = true }
 image = { workspace = true, optional = true }
-imageproc = { workspace = true, optional = true }
 lopdf = { workspace = true, optional = true }
 
 # Server (server feature)
@@ -234,7 +219,8 @@ anyhow = { workspace = true }
 regex = { workspace = true }
 proptest = { workspace = true }
 criterion = { workspace = true, features = ["html_reports", "async_tokio"] }
-futures = { workspace = true }
+futures-util = { workspace = true }
+futures-executor = "0.3"
 smallvec = { workspace = true }
 tempfile = { workspace = true }
 serial_test = { workspace = true }

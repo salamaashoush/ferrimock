@@ -873,7 +873,7 @@ async fn mcp_record_consolidate_and_replay_cleanly() {
 
     // Serialize consolidated collection to YAML and load into a brand-new MockRegistry!
     let consolidated_yaml =
-        serde_yaml_ng::to_string(&consolidated).expect("serialize consolidated YAML");
+        ferrimock::yaml::to_string(&consolidated).expect("serialize consolidated YAML");
     let replay_registry = MockRegistry::isolated();
     replay_registry
         .load_yaml_str(&consolidated_yaml)

@@ -13,7 +13,7 @@
 //! with tokio-tungstenite, and drive declarative `ws:` behaviors.
 
 use ferrimock::services::serve::{ServeInput, start};
-use futures::{SinkExt, StreamExt};
+use futures_util::{SinkExt, StreamExt};
 use tokio_tungstenite::tungstenite::Message;
 
 async fn serve_yaml(yaml: &str) -> (ferrimock::services::serve::ServeHandle, String) {

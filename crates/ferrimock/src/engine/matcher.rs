@@ -536,6 +536,9 @@ impl MockMatcher {
                         let line = full_line.get_or_insert_with(|| format!("{}?{q}", req.path));
                         let mut last_seen = u32::MAX;
                         for pat_idx in regex_set.matches(line.as_str()) {
+                            if bucket.regex_path_only.get(pat_idx) == Some(&true) {
+                                continue;
+                            }
                             let Some(&idx) = bucket.regex_pattern_to_mock.get(pat_idx) else {
                                 continue;
                             };
@@ -963,7 +966,7 @@ impl MockMatcher {
                 .request
                 .url_patterns
                 .iter()
-                .any(|pattern| pattern.matches(&line))
+                .any(|pattern| pattern.matches_line(&line))
             {
                 return true;
             }
@@ -1091,7 +1094,7 @@ impl MockMatcher {
     pub(crate) fn extract_graphql_from_query(query: Option<&str>) -> Option<serde_json::Value> {
         let q = query.filter(|s| !s.is_empty())?;
         let mut map = serde_json::Map::new();
-        for (key, value) in url::form_urlencoded::parse(q.as_bytes()) {
+        for (key, value) in form_urlencoded::parse(q.as_bytes()) {
             match key.as_ref() {
                 "query" => {
                     map.insert(

@@ -16,9 +16,9 @@ use std::borrow::Cow;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use url::{Url, form_urlencoded};
+use url::Url;
 
-pub use super::har_archive::is_har_path;
+pub use super::is_har_path;
 use super::{GraphQLMatchConfig, MatchConfig, MockConfig, ResponseConfig};
 
 /// Parse HAR text robustly under `serde_json/arbitrary_precision`.
@@ -392,8 +392,13 @@ fn pin_query(query: &str) -> Option<FxHashMap<String, String>> {
     let mut pinned = FxHashMap::default();
     for pair in query.split('&').filter(|p| !p.is_empty()) {
         let (name, value) = pair.split_once('=')?;
-        let name = urlencoding::decode(name).ok()?.into_owned();
-        let value = urlencoding::decode(value).ok()?.into_owned();
+        let decode = |raw: &str| {
+            let spaced = raw.replace('+', " ");
+            urlencoding::decode(&spaced)
+                .ok()
+                .map(std::borrow::Cow::into_owned)
+        };
+        let (name, value) = (decode(name)?, decode(value)?);
         if pinned.insert(name, value).is_some() {
             return None;
         }

@@ -32,7 +32,7 @@ use ferrimock::types::{
     BodySource, GraphQLMatcher, GraphQLOperationType, IntrospectionMatcher, MockDefinition,
     RequestMatcher, ResponseGenerator, UrlPattern,
 };
-use futures::{SinkExt, StreamExt};
+use futures_util::{SinkExt, StreamExt};
 use http::{HeaderMap, Method, StatusCode};
 use rustc_hash::FxHashMap;
 use serde_json::{Value as JsonValue, json};
@@ -651,7 +651,7 @@ async fn graphql_apq_full_lifecycle_on_served_and_hand_written_mocks() {
 // ===========================================================================
 
 async fn next_ws_json(
-    rx: &mut futures::stream::SplitStream<
+    rx: &mut futures_util::stream::SplitStream<
         tokio_tungstenite::WebSocketStream<
             tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
         >,

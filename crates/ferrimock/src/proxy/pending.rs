@@ -8,7 +8,7 @@
 
 use axum::body::Body;
 use bytes::{Bytes, BytesMut};
-use futures::StreamExt;
+use futures_util::StreamExt;
 use http_body_util::BodyExt;
 
 /// A request body in one of the three states a proxy can leave it in.
@@ -92,7 +92,7 @@ impl PendingBody {
                 if prefix.is_empty() {
                     return rest;
                 }
-                let head = futures::stream::once(async move { Ok::<_, axum::Error>(prefix) });
+                let head = futures_util::stream::once(async move { Ok::<_, axum::Error>(prefix) });
                 Body::from_stream(head.chain(rest.into_data_stream()))
             }
         }
@@ -140,8 +140,8 @@ mod tests {
     #[test]
     fn a_buffered_body_hands_back_the_same_bytes_every_time() {
         let mut pending = PendingBody::Buffered(Bytes::from_static(b"payload"));
-        let first = futures::executor::block_on(pending.bytes(1024)).unwrap();
-        let second = futures::executor::block_on(pending.bytes(1024)).unwrap();
+        let first = futures_executor::block_on(pending.bytes(1024)).unwrap();
+        let second = futures_executor::block_on(pending.bytes(1024)).unwrap();
         assert_eq!(first, second);
         assert_eq!(first, Bytes::from_static(b"payload"));
     }

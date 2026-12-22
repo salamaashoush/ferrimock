@@ -49,7 +49,7 @@ impl Serialize for Yamlable<'_> {
 
 /// Serialize a JSON value as YAML.
 pub fn to_yaml(value: &Value) -> Result<String, crate::FerrimockError> {
-    serde_yaml_ng::to_string(&Yamlable(value))
+    crate::yaml::to_string(&Yamlable(value))
         .map_err(|e| crate::FerrimockError::Message(format!("YAML serialization failed: {e}")))
 }
 

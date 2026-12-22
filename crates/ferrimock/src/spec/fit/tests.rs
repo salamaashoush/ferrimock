@@ -217,7 +217,7 @@ fn the_output_is_a_world_block_a_collection_can_carry() {
     let written = to_yaml(&held);
 
     let carried: Carried =
-        serde_yaml_ng::from_str(&written).unwrap_or_else(|e| panic!("{e}: {written}"));
+        crate::yaml::from_str(&written).unwrap_or_else(|e| panic!("{e}: {written}"));
     assert_eq!(
         carried
             .world

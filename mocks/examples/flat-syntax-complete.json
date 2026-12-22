@@ -727,7 +727,7 @@
         "headers": {
           "content-type": "application/json"
         },
-        "template": "{\n  \"id\": \"{{ captures.id }}\",\n  \"name\": \"{{ fake_name() }}\",\n  \"email\": \"{{ fake_email() }}\",\n  \"role\": \"user\",\n  \"created_at\": \"{{ fake_iso_date() }}\",\n  \"profile\": {\n    \"avatar\": \"{{ fake_avatar_url() }}\",\n    \"bio\": \"{{ fake_sentence(words=10) }}\",\n    \"location\": {\n      \"city\": \"{{ fake_city() }}\",\n      \"country\": \"{{ fake_country() }}\"\n    }\n  },\n  \"stats\": {\n    \"login_count\": {{ fake_number(min=1, max=1000) }},\n    \"last_login\": \"{{ fake_iso_date() }}\"\n  }\n}"
+        "template": "{\n  \"id\": \"{{ captures.id }}\",\n  \"name\": \"{{ fake_name() }}\",\n  \"email\": \"{{ fake_email() }}\",\n  \"role\": \"user\",\n  \"created_at\": \"{{ fake_iso_date() }}\",\n  \"profile\": {\n    \"avatar\": \"{{ fake_avatar() }}\",\n    \"bio\": \"{{ fake_sentence(words=10) }}\",\n    \"location\": {\n      \"city\": \"{{ fake_city() }}\",\n      \"country\": \"{{ fake_country() }}\"\n    }\n  },\n  \"stats\": {\n    \"login_count\": {{ fake_number(min=1, max=1000) }},\n    \"last_login\": \"{{ fake_iso_date() }}\"\n  }\n}"
       }
     },
     {

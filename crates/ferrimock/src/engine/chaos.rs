@@ -591,3 +591,20 @@ mod tests {
         }
     }
 }
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    #[kani::proof]
+    fn a_truncated_body_is_never_longer_than_the_body() {
+        let total: usize = kani::any();
+        assert!(truncated_len(total, kani::any(), kani::any()) <= total);
+    }
+
+    #[kani::proof]
+    fn a_uniform_draw_stays_below_one() {
+        let draw = SplitMix64::new(kani::any()).next_f64();
+        assert!((0.0..1.0).contains(&draw));
+    }
+}

@@ -9,6 +9,7 @@
 pub mod identity;
 pub mod machine;
 mod persistence;
+pub(crate) mod prehashed;
 mod utils;
 pub mod world;
 

@@ -452,21 +452,21 @@ fn scalar_and_composite_generators() -> Vec<GeneratorInfo> {
             "text",
             "Multiple words",
             "lorem ipsum dolor",
-            "-w/--words",
+            "--words",
         ),
         generator_info(
             "sentence",
             "text",
             "Sentence",
             "Lorem ipsum dolor sit amet.",
-            "-w/--words",
+            "--words",
         ),
         generator_info(
             "paragraph",
             "text",
             "Paragraph",
             "Lorem ipsum dolor sit amet...",
-            "-w/--words (sentences)",
+            "--words (sentences)",
         ),
         generator_info("slug", "text", "URL-friendly slug", "lorem-ipsum-dolor", ""),
         generator_info(
@@ -474,7 +474,7 @@ fn scalar_and_composite_generators() -> Vec<GeneratorInfo> {
             "text",
             "Random alphanumeric string",
             "a1b2c3d4e5",
-            "-l/--length",
+            "--length",
         ),
         // Identifiers
         generator_info(

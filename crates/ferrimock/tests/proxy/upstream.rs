@@ -8,7 +8,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, dead_code)]
 
 use bytes::Bytes;
-use futures::{SinkExt, StreamExt};
+use futures_util::{SinkExt, StreamExt};
 use http_body_util::{BodyExt, Full, StreamBody, combinators::BoxBody};
 use hyper::body::{Frame, Incoming};
 use hyper::{Request, Response, StatusCode};
@@ -201,7 +201,7 @@ fn event_stream() -> Response<ServerBody> {
 
     // `futures` rather than `tokio-stream`: one fewer dev-dependency, and the
     // unfold is the whole adapter.
-    let stream = futures::stream::unfold(rx, |mut rx| async move {
+    let stream = futures_util::stream::unfold(rx, |mut rx| async move {
         rx.recv().await.map(|frame| (frame, rx))
     });
     Response::builder()

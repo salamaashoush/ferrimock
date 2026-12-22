@@ -362,7 +362,7 @@ mod tests {
             Ok::<_, std::io::Error>(Bytes::from("event: token\nid: 1\ndata: hel")),
             Ok(Bytes::from("lo\n\ndata: world\n\n")),
         ];
-        let body = axum::body::Body::from_stream(futures::stream::iter(chunks));
+        let body = axum::body::Body::from_stream(futures_util::stream::iter(chunks));
         let tee = SseTeeBody::new(
             body,
             4096,
@@ -394,7 +394,7 @@ mod tests {
         tx.send(Ok(Bytes::from("id: e1\ndata: first\n\n")))
             .await
             .unwrap();
-        let stream = futures::stream::unfold(rx, |mut rx| async move {
+        let stream = futures_util::stream::unfold(rx, |mut rx| async move {
             rx.recv().await.map(|item| (item, rx))
         });
         let mut tee = SseTeeBody::new(

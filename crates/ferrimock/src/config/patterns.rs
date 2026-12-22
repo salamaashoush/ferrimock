@@ -47,7 +47,11 @@ pub fn parse_url_pattern(pattern: &str) -> crate::Result<UrlPattern> {
     if let Some(url) = pattern.strip_prefix("suffix:") {
         return Ok(UrlPattern::suffix(url));
     }
-    if let Some(re) = pattern.strip_prefix("regex:") {
+    // `~` is how every other field of a matcher spells a regex.
+    if let Some(re) = pattern
+        .strip_prefix("regex:")
+        .or_else(|| pattern.strip_prefix('~'))
+    {
         return UrlPattern::regex(re)
             .map_err(|e| crate::mp_err!("Invalid regex pattern '{re}': {e}"));
     }

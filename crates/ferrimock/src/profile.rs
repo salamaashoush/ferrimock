@@ -382,14 +382,14 @@ impl DeclarativeProfile {
 
         let profile: Self = if trimmed.starts_with('{') {
             serde_json::from_str(trimmed).or_else(|json_err| {
-                serde_yaml_ng::from_str(trimmed).map_err(|yaml_err| {
+                crate::yaml::from_str(trimmed).map_err(|yaml_err| {
                     crate::mp_err!(
                         "Failed to parse declarative profile as JSON ({json_err}) or YAML ({yaml_err})"
                     )
                 })
             })?
         } else {
-            serde_yaml_ng::from_str(trimmed).or_else(|yaml_err| {
+            crate::yaml::from_str(trimmed).or_else(|yaml_err| {
                 serde_json::from_str(trimmed).map_err(|json_err| {
                     crate::mp_err!(
                         "Failed to parse declarative profile as YAML ({yaml_err}) or JSON ({json_err})"
@@ -568,10 +568,11 @@ impl ConsolidationProfile for DeclarativeConsolidationProfile {
         if self.download_hosts.is_empty() {
             return false;
         }
-        if let Ok(parsed) = url::Url::parse(url)
-            && let Some(host) = parsed.host_str()
-        {
-            let host_lower = host.to_ascii_lowercase();
+        let host = url
+            .parse::<http::Uri>()
+            .ok()
+            .and_then(|uri| uri.host().map(str::to_ascii_lowercase));
+        if let Some(host_lower) = host {
             return self.download_hosts.iter().any(|allowed| {
                 host_lower == *allowed || host_lower.ends_with(&format!(".{allowed}"))
             });

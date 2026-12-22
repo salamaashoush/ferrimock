@@ -272,6 +272,35 @@ impl RequestContext {
         captures
     }
 
+    /// `captures` as a template reads them: percent-decoded, and under their
+    /// plain name where the pattern repeats a segment.
+    #[must_use]
+    pub fn decoded_captures(&self) -> FxHashMap<String, String> {
+        self.captures
+            .iter()
+            .map(|(name, value)| {
+                (
+                    repeat_capture_name(name).unwrap_or(name).to_string(),
+                    decode_path_part(value).into_owned(),
+                )
+            })
+            .collect()
+    }
+
+    /// `query` as a template reads it: percent-decoded, with `+` as a space.
+    #[must_use]
+    pub fn decoded_query(&self) -> FxHashMap<String, String> {
+        self.query
+            .iter()
+            .map(|(name, value)| {
+                (
+                    decode_query_part(name).into_owned(),
+                    decode_query_part(value).into_owned(),
+                )
+            })
+            .collect()
+    }
+
     /// Extract query parameters from a query string
     pub fn extract_query_params(query: Option<&str>) -> FxHashMap<String, String> {
         let mut params = FxHashMap::default();
@@ -280,8 +309,8 @@ impl RequestContext {
             for pair in q.split('&') {
                 if let Some((key, value)) = pair.split_once('=') {
                     params.insert(
-                        urlencoding::decode(key).unwrap_or_default().to_string(),
-                        urlencoding::decode(value).unwrap_or_default().to_string(),
+                        decode_query_part(key).into_owned(),
+                        decode_query_part(value).into_owned(),
                     );
                 }
             }
@@ -849,6 +878,40 @@ pub enum UrlPattern {
     Glob(GlobMatcher),
 }
 
+/// The way one would write it in a mock.
+impl std::fmt::Display for UrlPattern {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Exact(text) => f.write_str(text),
+            Self::Prefix(text) => write!(f, "prefix:{text}"),
+            Self::Suffix(text) => write!(f, "suffix:{text}"),
+            Self::Glob(glob) => f.write_str(glob.glob().glob()),
+            Self::HrefRegex(regex) => write!(f, "~{regex}"),
+            Self::Regex(regex) => match route_of(regex.as_str()) {
+                Some(route) => f.write_str(&route),
+                None => write!(f, "~{regex}"),
+            },
+        }
+    }
+}
+
+/// `/users/:id` out of the expression it was compiled to.
+fn route_of(expression: &str) -> Option<String> {
+    let mut rest = expression.strip_prefix('^')?.strip_suffix('$')?;
+    let mut out = String::new();
+    while let Some((before, after)) = rest.split_once("(?P<") {
+        let (name, after) = after.split_once(">[^/]+)")?;
+        out.push_str(before);
+        out.push(':');
+        out.push_str(name);
+        rest = after;
+    }
+    out.push_str(rest);
+    let out = out.replace("\\.", ".").replace("\\-", "-");
+    let plain = |c: char| c.is_ascii_alphanumeric() || "/:._-~@%".contains(c);
+    out.chars().all(plain).then_some(out)
+}
+
 /// Regex group names must be identifiers, so positional `*` wildcards are
 /// compiled as `__wcN` and mapped back to MSW's numeric params keys
 /// (`"0"`, `"1"`, …) at extraction time.
@@ -884,7 +947,24 @@ pub enum MswParamValue {
 }
 
 fn decode_param(value: &str) -> String {
-    urlencoding::decode(value).map_or_else(|_| value.to_string(), std::borrow::Cow::into_owned)
+    decode_path_part(value).into_owned()
+}
+
+/// Undo percent-encoding. Text that is not UTF-8 once decoded stays as it was
+/// sent.
+pub(crate) fn decode_path_part(raw: &str) -> std::borrow::Cow<'_, str> {
+    urlencoding::decode(raw).unwrap_or(std::borrow::Cow::Borrowed(raw))
+}
+
+/// The same for a query, where `+` is a space as well.
+pub(crate) fn decode_query_part(raw: &str) -> std::borrow::Cow<'_, str> {
+    if raw.contains('+') {
+        let spaced = raw.replace('+', " ");
+        let decoded = decode_path_part(&spaced).into_owned();
+        decoded.into()
+    } else {
+        decode_path_part(raw)
+    }
 }
 
 /// Convert raw URL captures to MSW-shaped params for the JS lanes:
@@ -914,6 +994,28 @@ impl UrlPattern {
             UrlPattern::Regex(re) | UrlPattern::HrefRegex(re) => re.is_match(path),
             UrlPattern::Glob(g) => g.is_match(path),
         }
+    }
+
+    /// Whether the pattern is only ever tested against the path.
+    ///
+    /// Other patterns are tried on `path?query` as well. Captures are always
+    /// read from the path, so a regex that names some and says nothing about a
+    /// query describes a path: letting `[^/]+` run into the query would match
+    /// `/users/a?next=/profile` for `/users/:id/profile`, with no captures.
+    #[must_use]
+    pub fn matches_path_only(&self) -> bool {
+        match self {
+            UrlPattern::Regex(re) => {
+                re.capture_names().flatten().next().is_some() && !re.as_str().contains(r"\?")
+            }
+            _ => false,
+        }
+    }
+
+    /// Check if the pattern matches a whole `path?query` request line.
+    #[must_use]
+    pub fn matches_line(&self, line: &str) -> bool {
+        self.matches(line) && !self.matches_path_only()
     }
 
     /// Test an [`UrlPattern::HrefRegex`] against reconstructed hrefs.
@@ -1236,9 +1338,10 @@ impl QueryMatcher {
             let mut params = FxHashMap::default();
             for pair in q.split('&') {
                 if let Some((key, value)) = pair.split_once('=') {
-                    let decoded_key = urlencoding::decode(key).unwrap_or_default().to_string();
-                    let decoded_value = urlencoding::decode(value).unwrap_or_default().to_string();
-                    params.insert(decoded_key, decoded_value);
+                    params.insert(
+                        decode_query_part(key).into_owned(),
+                        decode_query_part(value).into_owned(),
+                    );
                 }
             }
             params

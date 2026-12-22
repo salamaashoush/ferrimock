@@ -2,7 +2,6 @@
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde_json::Value as JsonValue;
-use url::Url;
 
 use super::constants::{CURSOR_KEYS, LIMIT_KEYS, PAGE_KEYS};
 
@@ -476,6 +475,37 @@ impl PaginationUrlPattern {
     }
 }
 
+/// An absolute URL, as far as pagination cares about one.
+pub(super) struct PageUrl {
+    /// Everything before the query, with scheme and host in lower case.
+    pub base: String,
+    pub query: Vec<(String, String)>,
+}
+
+impl PageUrl {
+    pub fn parse(url: &str) -> Option<Self> {
+        let url = url.trim();
+        let url = url.split_once('#').map_or(url, |(before, _)| before);
+        let (address, query) = url.split_once('?').unwrap_or((url, ""));
+        let (scheme, rest) = address.split_once("://")?;
+        let (host, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+        let named = |c: char| c.is_ascii_alphanumeric() || "+-.".contains(c);
+        if scheme.is_empty() || !scheme.chars().all(named) {
+            return None;
+        }
+        if host.is_empty() || host.contains(char::is_whitespace) {
+            return None;
+        }
+        let path = if path.is_empty() { "/" } else { path };
+        Some(Self {
+            base: format!("{}://{}{path}", scheme.to_lowercase(), host.to_lowercase()),
+            query: form_urlencoded::parse(query.as_bytes())
+                .into_owned()
+                .collect(),
+        })
+    }
+}
+
 /// Analyzes a set of URL strings to find a pagination pattern.
 ///
 /// This function parses multiple URLs, compares their query parameters,
@@ -494,48 +524,26 @@ pub(super) fn analyze_pagination_pattern(values: &[&str]) -> Option<PaginationUr
     }
 
     // Parse all URLs - return None if any fail
-    let parsed_urls: Vec<Url> = values.iter().filter_map(|s| Url::parse(s).ok()).collect();
+    let parsed_urls: Vec<PageUrl> = values.iter().filter_map(|s| PageUrl::parse(s)).collect();
     if parsed_urls.len() != values.len() {
         return None;
     }
 
     // 1. Check for a common base URL (scheme + host + port + path must match)
     let first_url = parsed_urls.first()?;
-
-    // Build base URL with port if present
-    let host_with_port = if let Some(port) = first_url.port() {
-        format!("{}:{}", first_url.host_str()?, port)
-    } else {
-        first_url.host_str()?.to_string()
-    };
-
-    let base_url = format!(
-        "{}://{}{}",
-        first_url.scheme(),
-        host_with_port,
-        first_url.path()
-    );
-
-    // Verify all URLs share the same base
-    if !parsed_urls.iter().all(|u| {
-        let u_host_with_port = if let Some(port) = u.port() {
-            format!("{}:{}", u.host_str().unwrap_or_default(), port)
-        } else {
-            u.host_str().unwrap_or_default().to_string()
-        };
-        format!("{}://{}{}", u.scheme(), u_host_with_port, u.path()) == base_url
-    }) {
+    let base_url = first_url.base.clone();
+    if !parsed_urls.iter().all(|u| u.base == base_url) {
         return None;
     }
 
     // 2. Collect all query parameters from all URLs
     let mut param_values: FxHashMap<String, FxHashSet<String>> = FxHashMap::default();
     for url in &parsed_urls {
-        for (key, value) in url.query_pairs() {
+        for (key, value) in &url.query {
             param_values
-                .entry(key.to_string())
+                .entry(key.clone())
                 .or_default()
-                .insert(value.to_string());
+                .insert(value.clone());
         }
     }
 
@@ -559,9 +567,10 @@ pub(super) fn analyze_pagination_pattern(values: &[&str]) -> Option<PaginationUr
     if let Some(cursor_key) = CURSOR_KEYS.iter().find(|&k| dynamic_keys.contains(*k)) {
         // Cursor-based pagination detected
         let sample_cursor = first_url
-            .query_pairs()
+            .query
+            .iter()
             .find(|(k, _)| k == *cursor_key)
-            .map_or_default(|(_, v)| v.to_string());
+            .map_or_default(|(_, v)| v.clone());
 
         return Some(PaginationUrlPattern {
             base_url,
@@ -582,7 +591,8 @@ pub(super) fn analyze_pagination_pattern(values: &[&str]) -> Option<PaginationUr
         });
 
         let sample_page = first_url
-            .query_pairs()
+            .query
+            .iter()
             .find(|(k, _)| k == *page_key)
             .and_then(|(_, v)| v.parse::<u64>().ok())
             .unwrap_or(1);
@@ -595,7 +605,8 @@ pub(super) fn analyze_pagination_pattern(values: &[&str]) -> Option<PaginationUr
                 .and_then(|(_, v)| v.parse::<u64>().ok())
                 .or_else(|| {
                     first_url
-                        .query_pairs()
+                        .query
+                        .iter()
                         .find(|(k, _)| k == *lk)
                         .and_then(|(_, v)| v.parse::<u64>().ok())
                 })

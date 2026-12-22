@@ -652,6 +652,12 @@ pub struct McpServeOptions {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub page_size: Option<usize>,
 
+    /// Origins a browser may call this server from, besides loopback ones
+    /// (e.g. `"https://app.example.com"`, or `"*"` for any). Requests without
+    /// an `Origin` header are never refused.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed_origins: Vec<String>,
+
     /// Inline tools exposed by this MCP server (expanded to `<id>#tool:<name>` mocks).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tools: Vec<McpToolConfig>,
@@ -679,6 +685,7 @@ impl Default for McpServeOptions {
             sessions: McpSessionsConfig::default(),
             auth: None,
             page_size: None,
+            allowed_origins: Vec::new(),
             tools: Vec::new(),
             resources: Vec::new(),
             resource_templates: Vec::new(),

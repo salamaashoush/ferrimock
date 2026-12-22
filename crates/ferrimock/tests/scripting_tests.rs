@@ -1650,7 +1650,7 @@ http.post('/upload', ({ request }) => {
 #[cfg(feature = "server")]
 mod streaming_scripts {
     use ferrimock::services::serve::{ServeInput, start};
-    use futures::{SinkExt, StreamExt};
+    use futures_util::{SinkExt, StreamExt};
     use tokio_tungstenite::tungstenite::Message;
 
     async fn serve_script(source: &str) -> (ferrimock::services::serve::ServeHandle, String) {

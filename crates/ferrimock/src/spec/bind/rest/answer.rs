@@ -140,6 +140,13 @@ impl Pagination {
     }
 }
 
+/// A path parameter as the client meant it.
+fn path_param(ctx: &RequestContext, name: &str) -> Option<String> {
+    ctx.captures
+        .get(name)
+        .map(|raw| crate::types::decode_path_part(raw).into_owned())
+}
+
 /// A query value as the client meant it.
 ///
 /// `RequestContext` keeps the query string raw, because a matcher comparing
@@ -689,14 +696,14 @@ impl BoundOperation {
 
         let page = match &self.parent {
             Some(parent) => {
-                let Some(key) = ctx.captures.get(parent.param.as_str()) else {
+                let Some(key) = path_param(ctx, parent.param.as_str()) else {
                     return self.failure(
                         StatusCode::BAD_REQUEST,
                         &format!("`{}` is missing from the path", parent.param),
                     );
                 };
                 self.world
-                    .related(parent.entity.as_str(), key, parent.field.as_str(), &query)
+                    .related(parent.entity.as_str(), &key, parent.field.as_str(), &query)
             }
             None => self.world.list(entity.as_str(), &query),
         };
@@ -754,26 +761,19 @@ impl BoundOperation {
     ) -> Option<EntityKey> {
         let graph = store.graph();
         let Some(definition) = graph.get(entity) else {
-            return ctx
-                .captures
-                .get(key_arg.as_str())
-                .map(|key| EntityKey::single(key.as_str()));
+            return path_param(ctx, key_arg.as_str()).map(|key| EntityKey::single(key.as_str()));
         };
         if definition.key.len() <= 1 {
-            return ctx
-                .captures
-                .get(key_arg.as_str())
-                .map(|key| EntityKey::single(key.as_str()));
+            return path_param(ctx, key_arg.as_str()).map(|key| EntityKey::single(key.as_str()));
         }
 
         let mut parts = Vec::with_capacity(definition.key.len());
         for part in definition.key.iter() {
             let capture = match &part.source {
-                KeySource::PathParam(name) => ctx.captures.get(name.as_str()),
-                KeySource::Field(name) => ctx
-                    .captures
-                    .get(name.as_str())
-                    .or_else(|| ctx.captures.get(key_arg.as_str())),
+                KeySource::PathParam(name) => path_param(ctx, name.as_str()),
+                KeySource::Field(name) => {
+                    path_param(ctx, name.as_str()).or_else(|| path_param(ctx, key_arg.as_str()))
+                }
             }?;
             parts.push(LeanString::from(capture.as_str()));
         }

@@ -233,18 +233,6 @@ fn describe_host_matcher(matcher: &crate::types::HostMatcher) -> String {
     }
 }
 
-fn describe_url_pattern(pattern: &UrlPattern) -> String {
-    match pattern {
-        UrlPattern::Exact(s) => format!("exact {}", quote(s)),
-        UrlPattern::Prefix(s) => format!("prefix {}", quote(s)),
-        UrlPattern::Suffix(s) => format!("suffix {}", quote(s)),
-        UrlPattern::Regex(re) | UrlPattern::HrefRegex(re) => {
-            format!("regex {}", quote(re.as_str()))
-        }
-        UrlPattern::Glob(g) => format!("glob {}", quote(g.glob().glob())),
-    }
-}
-
 fn describe_header_pattern(pattern: &HeaderMatchPattern) -> String {
     match pattern {
         HeaderMatchPattern::Exact(value) => quote(value),
@@ -440,7 +428,7 @@ impl MockMatcher {
                 mock.request
                     .url_patterns
                     .iter()
-                    .map(describe_url_pattern)
+                    .map(ToString::to_string)
                     .collect::<Vec<_>>()
                     .join(" or ")
             },

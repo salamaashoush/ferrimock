@@ -1,6 +1,5 @@
 //! Mock collection configuration and format parsing
 
-use super::har::HarLoader;
 use super::matcher::MatchConfig;
 use super::request_transform::RequestTransformConfig;
 use super::response::{
@@ -65,6 +64,11 @@ pub struct MockCollectionConfig {
     /// routes, and MCP interactions.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub invariants: Vec<super::invariants::InvariantConfig>,
+
+    /// How each machine maps onto a real API, by machine name. Read by
+    /// `ferrimock check conform`; serving mocks ignores it.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub conformance: std::collections::BTreeMap<String, super::conformance::ConformanceConfig>,
 }
 
 /// A collection's contribution to the entity world.
@@ -579,8 +583,8 @@ impl MockCollectionConfig {
     }
 
     /// Parse from YAML string
-    pub fn from_yaml(content: &str) -> Result<Self, serde_yaml_ng::Error> {
-        serde_yaml_ng::from_str(content)
+    pub fn from_yaml(content: &str) -> Result<Self, crate::yaml::Error> {
+        crate::yaml::from_str(content)
     }
 
     /// Parse from file (supports JSON, YAML, HAR, `.har.gz`, `.har.zip` based on extension)
@@ -589,10 +593,15 @@ impl MockCollectionConfig {
     pub async fn from_file(path: impl Into<PathBuf>) -> Result<Self, crate::FerrimockError> {
         let path = path.into();
 
-        if super::har::is_har_path(&path) {
-            let raw = tokio::fs::read(&path).await?;
-            let content = super::har_archive::extract_har_json_from_bytes(&raw, Some(&path))?;
-            return Self::from_har(&content).await;
+        if super::is_har_path(&path) {
+            #[cfg(feature = "har")]
+            {
+                let raw = tokio::fs::read(&path).await?;
+                let content = super::har_archive::extract_har_json_from_bytes(&raw, Some(&path))?;
+                return Self::from_har(&content).await;
+            }
+            #[cfg(not(feature = "har"))]
+            return Err(super::har_is_off(&path));
         }
 
         let content = tokio::fs::read_to_string(&path).await?;
@@ -606,25 +615,25 @@ impl MockCollectionConfig {
         match extension {
             "json" => {
                 // Auto-detect HAR files by checking for "log" top-level key
+                #[cfg(feature = "har")]
                 if content.trim_start().starts_with(r#"{"log":"#) || content.contains(r#""log":"#) {
-                    Self::from_har(&content).await
-                } else {
-                    Ok(Self::from_json(&content)?)
+                    return Self::from_har(&content).await;
                 }
+                Ok(Self::from_json(&content)?)
             }
-            "har" => Self::from_har(&content).await,
             "yaml" | "yml" => Ok(Self::from_yaml(&content)?),
             _ => Err(crate::mp_err!("Unsupported file format: {extension}")),
         }
     }
 
+    #[cfg(feature = "har")]
     /// Parse from HAR (HTTP Archive) file content
     ///
     /// Converts HAR entries to static mocks with exact URL matching.
     /// Use consolidator afterwards for pattern detection and optimization.
     pub async fn from_har(content: &str) -> Result<Self, crate::FerrimockError> {
         let har = crate::config::har::parse_har(content)?;
-        let loader = HarLoader::new();
+        let loader = super::har::HarLoader::new();
         let mocks = loader.convert_har_to_mocks(har).await?;
 
         Ok(Self {
@@ -639,6 +648,7 @@ impl MockCollectionConfig {
             machines: None,
             chaos: None,
             invariants: Vec::new(),
+            conformance: std::collections::BTreeMap::new(),
         })
     }
 
@@ -872,6 +882,7 @@ impl Default for MockCollectionConfig {
             machines: None,
             chaos: None,
             invariants: Vec::new(),
+            conformance: std::collections::BTreeMap::new(),
         }
     }
 }
@@ -1957,8 +1968,7 @@ response:
   body: "{}"
 "#;
 
-        let config: MockConfig =
-            serde_yaml_ng::from_str(yaml).expect("Failed to parse YAML config");
+        let config: MockConfig = crate::yaml::from_str(yaml).expect("Failed to parse YAML config");
         assert_eq!(config.priority, 100);
     }
 
@@ -1972,8 +1982,7 @@ response:
   body: "{}"
 "#;
 
-        let config: MockConfig =
-            serde_yaml_ng::from_str(yaml).expect("Failed to parse YAML config");
+        let config: MockConfig = crate::yaml::from_str(yaml).expect("Failed to parse YAML config");
         assert!(config.enabled);
     }
 
@@ -2282,7 +2291,7 @@ mocks:
       body: "{}"
 "#;
 
-        let result = serde_yaml_ng::from_str::<MockCollectionConfig>(yaml);
+        let result = crate::yaml::from_str::<MockCollectionConfig>(yaml);
         assert!(result.is_err());
     }
 
@@ -2296,7 +2305,7 @@ mocks:
       body: "{}"
 "#;
 
-        let result = serde_yaml_ng::from_str::<MockCollectionConfig>(yaml);
+        let result = crate::yaml::from_str::<MockCollectionConfig>(yaml);
         assert!(result.is_err());
     }
 

@@ -17,7 +17,7 @@ use async_graphql::dynamic::{
     SubscriptionFieldFuture, TypeRef as DynTypeRef, Union,
 };
 use async_graphql::{Request, Response, Value as GqlValue};
-use futures::Stream;
+use futures_util::Stream;
 use lean_string::LeanString;
 use serde_json::{Map as JsonMap, Value as JsonValue};
 use std::pin::Pin;
@@ -948,7 +948,7 @@ fn subscription_field(
                 .and_then(|arg| argument_string(&ctx, arg));
             let rx = store.subscribe();
 
-            let stream = futures::stream::unfold(
+            let stream = futures_util::stream::unfold(
                 (rx, world, plan, shape, filter_id),
                 |(mut rx, world, plan, shape, filter_id)| async move {
                     loop {

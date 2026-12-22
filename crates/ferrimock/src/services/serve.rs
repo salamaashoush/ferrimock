@@ -120,7 +120,7 @@ pub async fn load_mocks(
             source: dir.to_string(),
         });
     } else if mock_file.is_none() {
-        // Default directory if neither --mocks nor --mock-file given
+        // Default directory if none was given
         let default_dir =
             std::env::var("MOCKS_DIR").unwrap_or_else(|_| "mocks/collections".to_string());
         let count = registry
@@ -428,7 +428,7 @@ async fn buffered_respond(
 pub fn network_error_response(mock_id: &str) -> axum::response::Response {
     use axum::response::IntoResponse;
 
-    let aborted = futures::stream::once(async {
+    let aborted = futures_util::stream::once(async {
         Err::<bytes::Bytes, std::io::Error>(std::io::Error::other(
             "ferrimock simulated network error",
         ))
@@ -449,7 +449,7 @@ pub fn network_error_response(mock_id: &str) -> axum::response::Response {
 /// Stream `prefix` bytes and then abort the connection with a `ConnectionReset` error
 /// so HTTP/1.1 clients observe a partial body followed by a broken stream.
 fn truncated_reset_body(prefix: bytes::Bytes) -> axum::body::Body {
-    let stream = futures::stream::unfold((Some(prefix), 0u8), |(mut pref, step)| async move {
+    let stream = futures_util::stream::unfold((Some(prefix), 0u8), |(mut pref, step)| async move {
         match step {
             0 => {
                 let chunk = pref.take().unwrap_or_default();
@@ -482,7 +482,7 @@ fn throttled_body(body: bytes::Bytes, bytes_per_sec: u64) -> axum::body::Body {
     let chunk_size = target_chunk.min((body.len() / 4).max(1)).max(1);
     let start = tokio::time::Instant::now();
 
-    let stream = futures::stream::unfold(
+    let stream = futures_util::stream::unfold(
         (body, 0usize, 0u64, start),
         move |(data, offset, mut sent, start)| async move {
             if offset >= data.len() {
@@ -755,7 +755,7 @@ async fn respond_single(
                                 );
                             }
                             if *method == http::Method::GET {
-                                let encoded: String = url::form_urlencoded::Serializer::new(
+                                let encoded: String = form_urlencoded::Serializer::new(
                                     query.unwrap_or_default().to_string(),
                                 )
                                 .append_pair("query", &resolved_q)

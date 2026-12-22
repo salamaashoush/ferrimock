@@ -34,10 +34,14 @@
 //! ```
 
 pub mod config;
+#[cfg(feature = "consolidator")]
 pub mod consolidate;
+#[cfg(feature = "har")]
 pub mod convert;
 pub mod create;
+#[cfg(feature = "har")]
 pub mod diff;
+#[cfg(feature = "har")]
 pub mod export;
 pub mod fake_data;
 #[cfg(feature = "fake-media")]

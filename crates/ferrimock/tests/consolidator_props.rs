@@ -392,6 +392,7 @@ fn recorded_collection(interactions: &[RecordedInteraction]) -> MockCollectionCo
         machines: None,
         chaos: None,
         invariants: Vec::new(),
+        conformance: std::collections::BTreeMap::new(),
     }
 }
 

@@ -27,6 +27,7 @@ unused_must_use = "deny"
 rust_2018_idioms = { level = "warn", priority = -1 }
 unit_bindings = "warn"
 unused_unsafe = "warn"
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }
 
 [workspace.lints.clippy]
 # Core quality gates - groups have lower priority so individual overrides work
@@ -127,13 +128,15 @@ multiple_crate_versions = "allow"
 
 [workspace.dependencies]
 # Async runtime
-futures = "0.3"
+futures-util = { version = "0.3", default-features = false, features = ["std", "async-await-macro", "sink"] }
 tokio = { version = "1", features = ["full"] }
 
 # Web framework
 axum = { version = "0.8", features = ["ws"] }
 axum-server = { version = "0.9", features = ["tls-rustls"] }
+# The version reqwest uses, so that there is one.
 tower-http = { version = "0.6", features = ["cors", "trace", "timeout"] }
+# The version axum uses, so that there is one.
 tokio-tungstenite = { version = "0.29", features = ["rustls-tls-webpki-roots"] }
 
 # Proxy. axum serves the connection; these are the pieces it has no opinion
@@ -170,7 +173,7 @@ pin-project-lite = "0.2"
 base64 = "0.23"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0", features = ["preserve_order", "raw_value"] }
-serde_yaml_ng = "0.10"
+serde-saphyr = { version = "3", default-features = false, features = ["deserialize", "serialize"] }
 
 # Error handling and logging
 anyhow = "1.0"
@@ -190,7 +193,6 @@ json-patch = "6.0"
 lean_string = { version = "0.8", features = ["serde"] }
 lru = "0.19"
 matchit = "0.9"
-nohash-hasher = "0.2"
 notify = "9.0"
 parking_lot = "0.13"
 regex = "1.13"
@@ -198,6 +200,7 @@ regex-syntax = "0.8"
 rustc-hash = "2.1"
 sha2 = "0.11"
 smallvec = { version = "1.16", features = ["serde", "union", "const_generics"] }
+form_urlencoded = "1"
 url = "2.5"
 urlencoding = "2.1.3"
 uuid = { version = "1.29", features = ["v4", "serde"] }
@@ -212,23 +215,16 @@ indicatif = "0.18"
 open = "5.4"
 
 # Fake data
-fake = { version = "5.1", features = ["derive", "http", "uuid"] }
+fake = "5.1"
 rand = "0.10"
 
 # Image/PDF generation
-ab_glyph = "0.2"
+swash = { version = "0.2", default-features = false, features = ["std", "scale", "render"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
-# Without default features: `image/default` drags the AVIF encoder in
-# (rav1e -> core2, unmaintained/yanked); drawing text needs only `text`.
-imageproc = { version = "0.27.0", default-features = false, features = ["rayon", "text"] }
 # default-features pull lopdf's datetime integrations (time/jiff/chrono
 # interop, currently broken against newer `time`); fake_pdf only writes
 # documents and needs none of them.
 lopdf = { version = "0.48", default-features = false }
-# No "compression" feature: it pulls include-flate -> proc-macro-error2,
-# which trips a future-incompat lint (E0365) with no fixed release. The
-# only embedded asset is one font; the size trade is acceptable.
-rust-embed = { version = "8.14" }
 
 # GraphQL execution (spec feature): dynamic schema built at runtime from a
 # parsed spec, plus the SDL parser (arrives transitively, pinned for clarity).
@@ -248,11 +244,12 @@ ferrijs-bundle = "0.12.1"
 ferrijs-fetch = "0.12.1"
 ferrijs-serde = "0.12.1"
 ferrijs-std = "0.12.1"
-# The same feature set ferrijs enables, so the workspace links one rquickjs.
-# `full-async` does NOT imply `parallel`; without it AsyncRuntime is !Send/!Sync
-# and HandlerFn closures (Send + Sync) cannot reach the VM.
+# What ferrijs enables, and not `full-async`, which adds chrono (unmaintained).
+# Without `parallel` AsyncRuntime is !Send/!Sync, and HandlerFn closures
+# (Send + Sync) cannot reach the VM.
 rquickjs = { version = "0.15", features = [
-  "full-async",
+  "std",
+  "futures",
   "parallel",
   "macro",
   "loader",

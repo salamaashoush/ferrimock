@@ -15,7 +15,7 @@ rustc-hash = "2"
 
 [dependencies.ferrimock]
 path = "../crates/ferrimock"
-features = ["engine"]
+features = ["consolidator"]
 
 # Detached from the parent workspace: fuzz targets build on nightly with
 # sanitizer flags the rest of the tree neither needs nor tolerates.

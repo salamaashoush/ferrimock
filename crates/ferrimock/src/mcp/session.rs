@@ -261,6 +261,7 @@ pub struct McpEndpointPolicy {
     pub sessions: McpSessionsConfig,
     pub auth: Option<McpAuthConfig>,
     pub page_size: Option<usize>,
+    pub allowed_origins: Vec<String>,
     pub validate_strict: bool,
     pub base_tools: Vec<McpToolDef>,
     pub base_resources: Vec<McpResourceDef>,
@@ -283,6 +284,7 @@ impl Default for McpEndpointPolicy {
             },
             auth: None,
             page_size: None,
+            allowed_origins: Vec::new(),
             validate_strict: false,
             base_tools: Vec::new(),
             base_resources: Vec::new(),
@@ -303,6 +305,7 @@ impl McpEndpointPolicy {
             sessions: opts.sessions.clone(),
             auth: opts.auth.clone(),
             page_size: opts.page_size,
+            allowed_origins: opts.allowed_origins.clone(),
             validate_strict,
             base_tools: opts.tools.iter().map(McpToolDef::from).collect(),
             base_resources: opts.resources.iter().map(McpResourceDef::from).collect(),
@@ -496,6 +499,17 @@ impl McpSessionStore {
             return Arc::clone(policy);
         }
         Arc::clone(&self.default_policy)
+    }
+
+    /// Whether an endpoint at `path` was mounted for exactly this host.
+    #[must_use]
+    pub fn is_mounted_for_host(&self, host: Option<&str>, path: &str) -> bool {
+        let key = McpEndpointKey::new(host, path);
+        key.host.is_some()
+            && self
+                .endpoints
+                .get(&key)
+                .is_some_and(|b| b.policy.read().is_some() || !b.contributions.is_empty())
     }
 
     /// Create and store a new MCP session under `(host, path)`.

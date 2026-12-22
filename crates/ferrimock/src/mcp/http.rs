@@ -50,6 +50,58 @@ const DEFAULT_SERVER_REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 // Shared HTTP protocol validation helpers
 // ---------------------------------------------------------------------------
 
+/// Refuse a browser origin the server does not know, with 403 as MCP requires.
+///
+/// `Origin` equal to `Host` proves nothing: a page that rebinds its own domain
+/// to this machine sends both. What it cannot do is reach an endpoint mounted
+/// for a fixed host, or claim a loopback origin.
+fn validate_origin(
+    sessions: &McpSessionStore,
+    policy: &McpEndpointPolicy,
+    mcp_path: &str,
+    ctx: &RequestContext,
+) -> Option<DynamicStreamOutcome> {
+    let origin = header_get_ci(&ctx.headers, "origin")?.trim();
+    let host = header_get_ci(&ctx.headers, "host");
+    let allowed = is_loopback_origin(origin)
+        || policy
+            .allowed_origins
+            .iter()
+            .any(|known| known == "*" || known.trim_end_matches('/').eq_ignore_ascii_case(origin))
+        || sessions.is_mounted_for_host(host, mcp_path);
+    if allowed {
+        return None;
+    }
+    let body = json!({
+        "jsonrpc": "2.0",
+        "error": {
+            "code": ERR_INVALID_REQUEST,
+            "message": format!("Origin not allowed: {origin}. Add it to `serve.mcp.allowed_origins`."),
+        }
+    });
+    Some(build_json_response(
+        StatusCode::FORBIDDEN,
+        FxHashMap::default(),
+        &body,
+    ))
+}
+
+fn is_loopback_origin(origin: &str) -> bool {
+    let Some((_, authority)) = origin.split_once("://") else {
+        return false;
+    };
+    let host = match authority.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or(""),
+        None => authority.split(':').next().unwrap_or(""),
+    };
+    let host = host.to_ascii_lowercase();
+    host == "localhost"
+        || host.ends_with(".localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+}
+
 fn validate_protocol_version(ctx: &RequestContext) -> Option<DynamicStreamOutcome> {
     let version = header_get_ci(&ctx.headers, "mcp-protocol-version")?;
     let trimmed = version.trim();
@@ -202,6 +254,10 @@ fn handle_lifecycle_request(
     let host = header_get_ci(&ctx.headers, "host");
     let mcp_path = dispatcher.mcp_path();
     let policy = dispatcher.sessions().policy_for(host, mcp_path);
+
+    if let Some(refused) = validate_origin(dispatcher.sessions(), &policy, mcp_path, ctx) {
+        return refused;
+    }
 
     if let Some(unauth) = check_bearer_auth(policy.auth.as_ref(), mcp_path, ctx) {
         return unauth;
@@ -547,6 +603,10 @@ impl McpInvocationDriver {
     async fn handle(&self, mut ctx: RequestContext) -> crate::Result<DynamicStreamOutcome> {
         let host = header_get_ci(&ctx.headers, "host").map(str::to_string);
         let policy = self.sessions.policy_for(host.as_deref(), &self.mcp_path);
+
+        if let Some(refused) = validate_origin(&self.sessions, &policy, &self.mcp_path, &ctx) {
+            return Ok(refused);
+        }
 
         // 1. OAuth 2.1 Bearer auth check
         if let Some(unauth) = check_bearer_auth(policy.auth.as_ref(), &self.mcp_path, &ctx) {

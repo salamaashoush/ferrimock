@@ -13,7 +13,7 @@ pub async fn load_session(path: impl AsRef<Path>) -> Result<RecordingSession> {
         return Ok(session);
     }
 
-    if let Ok(session) = serde_yaml_ng::from_str::<RecordingSession>(&content) {
+    if let Ok(session) = crate::yaml::from_str::<RecordingSession>(&content) {
         return Ok(session);
     }
 
@@ -39,7 +39,7 @@ pub async fn load_interactions(path: impl AsRef<Path>) -> Result<Vec<RecordedInt
     if let Ok(session) = serde_json::from_str::<RecordingSession>(&content) {
         return Ok(session.interactions);
     }
-    if let Ok(session) = serde_yaml_ng::from_str::<RecordingSession>(&content) {
+    if let Ok(session) = crate::yaml::from_str::<RecordingSession>(&content) {
         return Ok(session.interactions);
     }
 

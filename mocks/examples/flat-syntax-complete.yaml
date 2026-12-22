@@ -507,7 +507,7 @@ mocks:
         "role": "user",
         "created_at": "{{ fake_iso_date() }}",
         "profile": {
-          "avatar": "{{ fake_avatar_url() }}",
+          "avatar": "{{ fake_avatar() }}",
           "bio": "{{ fake_sentence(words=10) }}",
           "location": {
             "city": "{{ fake_city() }}",

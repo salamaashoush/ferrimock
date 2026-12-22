@@ -72,7 +72,7 @@ impl MockValidator {
         let config_result = match extension {
             Some("json") => serde_json::from_str::<MockCollectionConfig>(&content)
                 .map_err(|e| crate::mp_err!("JSON parse error: {e}")),
-            Some("yaml" | "yml") => serde_yaml_ng::from_str::<MockCollectionConfig>(&content)
+            Some("yaml" | "yml") => crate::yaml::from_str::<MockCollectionConfig>(&content)
                 .map_err(|e| crate::mp_err!("YAML parse error: {e}")),
             Some("js" | "mjs" | "ts" | "mts") => {
                 return self.validate_script_file(path).await;
@@ -126,7 +126,7 @@ impl MockValidator {
 
     /// Validate a script mock file (`.js`/`.mjs`/`.ts`/`.mts`) by
     /// bundling and evaluating it on the QuickJS engine — the same path
-    /// `mock serve` uses to load it. Errors carry source locations
+    /// `serve` uses to load it. Errors carry source locations
     /// remapped through the bundle's sourcemap.
     #[cfg(feature = "scripting")]
     async fn validate_script_file(&self, path: &Path) -> ValidationResult {
@@ -211,7 +211,7 @@ impl MockValidator {
         let config_result = match extension {
             "json" => serde_json::from_str::<MockCollectionConfig>(content)
                 .map_err(|e| crate::mp_err!("JSON parse error: {e}")),
-            "yaml" | "yml" => serde_yaml_ng::from_str::<MockCollectionConfig>(content)
+            "yaml" | "yml" => crate::yaml::from_str::<MockCollectionConfig>(content)
                 .map_err(|e| crate::mp_err!("YAML parse error: {e}")),
             _ => {
                 return ValidationResult {
@@ -1016,13 +1016,30 @@ impl MockValidator {
             }
         }
 
-        // Try to convert to mock definitions to catch any remaining errors
-        match config
-            .clone()
-            .into_mock_definitions_with_dir(config_dir, None)
-            .await
-        {
-            Ok(mock_defs) => {
+        // Try to convert to mock definitions to catch any remaining errors, on a
+        // registry of its own so that `serve:` finds the world it needs.
+        let registry = super::MockRegistry::isolated();
+        let source = file_path.clone().unwrap_or_else(|| {
+            config_dir
+                .unwrap_or_else(|| Path::new("."))
+                .join("collection")
+        });
+        let lowered = registry.preview_collection(config.clone(), &source).await;
+        for issue in registry.load_issues() {
+            errors.push(ValidationError {
+                mock_id: None,
+                error_type: ErrorType::ConversionError,
+                message: format!("{}: {}", issue.subject, issue.message),
+                snippet: None,
+                suggestion: None,
+                line_number: None,
+            });
+        }
+        match lowered {
+            Ok(mut mock_defs) => {
+                // What a `serve:` expands to answers for its document, not for
+                // this file.
+                mock_defs.retain(|def| config.mocks.iter().any(|mock| mock.id == def.id));
                 // Check for overlapping patterns (warnings only)
                 for i in 0..mock_defs.len() {
                     for j in (i + 1)..mock_defs.len() {
@@ -1036,7 +1053,11 @@ impl MockValidator {
                 warning_type: WarningType::OverlappingPatterns,
                 line_number: Self::find_line_number(file_content, &mock_defs[i].id),
                 snippet: None,
-                suggestion: Some("Assign different priorities to control which mock matches first".to_string()),
+                suggestion: Some(if mock_defs[i].priority == mock_defs[j].priority {
+                  "Assign different priorities to control which mock matches first".to_string()
+                } else {
+                  "The one with the higher priority answers first. Nothing to do if that is intended".to_string()
+                }),
               });
                         }
                     }
@@ -1145,7 +1166,7 @@ impl MockValidator {
         // A limited (`once` / `times`) mock that takes precedence over the
         // other is written to answer N times, retire, and hand off to whatever
         // stands behind it — that is an intentional sequence (including what
-        // `mock convert` builds from a recording). Conversely, an *unlimited*
+        // `import` builds from a recording). Conversely, an *unlimited*
         // mock with higher (or equal-earlier) precedence standing in front of a
         // limited mock permanently shadows it and MUST still be flagged.
         let higher_precedence = if mock1.priority >= mock2.priority {

@@ -9,6 +9,7 @@ use super::scope::{ScopeInfo, ScopeManager};
 use crate::core::PersistenceStore;
 use crate::engine::types::LeanString;
 use crate::engine::types::MockDefinition;
+#[cfg(feature = "har")]
 use crate::recorder::RecordedInteraction;
 use arc_swap::{ArcSwap, ArcSwapOption};
 use dashmap::DashMap;
@@ -48,6 +49,16 @@ fn is_mcp_document(path: &std::path::Path) -> bool {
         .is_some_and(|name| {
             name == "server.json" || MCP_SUFFIXES.iter().any(|suffix| name.ends_with(suffix))
         })
+}
+
+/// An input the registry was asked to load and could not.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoadIssue {
+    /// File path, or the name of the declaration inside it.
+    pub subject: String,
+    /// File the input came from, when known.
+    pub file: Option<String>,
+    pub message: String,
 }
 
 /// Options for [`MockRegistry::load_from_directory_with`].
@@ -128,6 +139,7 @@ pub struct MockRegistry {
     insertion_seq: Arc<DashMap<LeanString, u64>>,
     insertion_counter: Arc<AtomicU64>,
     /// Recorded interactions (request/response pairs)
+    #[cfg(feature = "har")]
     recordings: Arc<DashMap<String, RecordedInteraction>>,
     /// Scope manager for test isolation
     scope_manager: Arc<ScopeManager>,
@@ -186,6 +198,9 @@ pub struct MockRegistry {
     machines: Arc<crate::core::machine::Machines>,
     /// Declarative formal invariants loaded from collections or added programmatically.
     invariants: Arc<RwLock<Vec<crate::config::InvariantConfig>>>,
+    /// Inputs skipped by the loaders, which log and carry on so that one bad
+    /// file does not take a dev server down.
+    load_issues: Arc<RwLock<Vec<LoadIssue>>>,
     /// Live WS/SSE connections per mock id; removal paths close them so
     /// reloaded definitions never keep serving through stale handlers
     streaming_conns: Arc<crate::streaming::StreamingConnections>,
@@ -436,6 +451,7 @@ impl MockRegistry {
             mocks: Arc::new(DashMap::new()),
             insertion_seq: Arc::new(DashMap::new()),
             insertion_counter: Arc::new(AtomicU64::new(0)),
+            #[cfg(feature = "har")]
             recordings: Arc::new(DashMap::new()),
             scope_manager: Arc::new(ScopeManager::new()),
             enabled: Arc::new(AtomicBool::new(true)),
@@ -458,6 +474,7 @@ impl MockRegistry {
             world,
             machines,
             invariants: Arc::new(RwLock::new(Vec::new())),
+            load_issues: Arc::new(RwLock::new(Vec::new())),
             streaming_conns: Arc::new(crate::streaming::StreamingConnections::default()),
             #[cfg(feature = "graphql")]
             apq: Arc::new(crate::graphql::ApqStore::new()),
@@ -594,6 +611,8 @@ impl MockRegistry {
             return Err(crate::mp_err!("{} is not a directory", path.display()));
         }
 
+        self.load_issues.write().clear();
+
         // Read directory entries
         let mut entries = tokio::fs::read_dir(path)
             .await
@@ -647,13 +666,20 @@ impl MockRegistry {
                 directory = %path.display(),
                 "script mock files ignored; build with the `scripting` feature to load .js/.mjs mocks"
             );
+            for file in &script_files {
+                self.record_load_issue(
+                    file.display(),
+                    Some(file),
+                    &"built without the `scripting` feature",
+                );
+            }
             script_files.clear();
         }
 
         // Parse every collection before registering any of them: a `serve:`
         // mock resolves against the world, and the world is not complete until
         // every collection's `world:` block and every schema has been read.
-        let parsed_collections = futures::future::join_all(
+        let parsed_collections = futures_util::future::join_all(
             collection_files
                 .iter()
                 .map(crate::config::MockCollectionConfig::from_file),
@@ -672,6 +698,7 @@ impl MockRegistry {
                 Ok(_) => {}
                 Err(e) => {
                     tracing::warn!(file = %file.display(), error = %e, "failed to parse mock collection");
+                    self.record_load_issue(file.display(), Some(file), &e);
                 }
             }
         }
@@ -691,6 +718,7 @@ impl MockRegistry {
             }
             if let Err(e) = self.apply_collection_world(collection, file).await {
                 tracing::warn!(file = %file.display(), error = %e, "failed to build the world");
+                self.record_load_issue(file.display(), Some(file), &e);
             }
         }
 
@@ -702,6 +730,7 @@ impl MockRegistry {
                 }
                 Err(e) => {
                     tracing::warn!(file = %file.display(), error = %e, "failed to load schema");
+                    self.record_load_issue(file.display(), Some(file), &e);
                 }
             }
         }
@@ -712,7 +741,7 @@ impl MockRegistry {
             .any(|(_, collection)| collection.mocks.iter().any(|mock| mock.serve.is_some()));
 
         // Register phase: `serve:` can now resolve.
-        let collection_results = futures::future::join_all(collections.into_iter().map(
+        let collection_results = futures_util::future::join_all(collections.into_iter().map(
             |(file, collection)| async move {
                 let path = file.clone();
                 self.register_collection(collection, &path)
@@ -728,7 +757,7 @@ impl MockRegistry {
             .map(|path| self.load_har_file(path))
             .collect();
 
-        let har_results = futures::future::join_all(har_tasks).await;
+        let har_results = futures_util::future::join_all(har_tasks).await;
 
         // Sum up loaded counts and log errors for collection files
         let mut loaded_count = 0;
@@ -739,6 +768,7 @@ impl MockRegistry {
                 }
                 Err((file, e)) => {
                     tracing::warn!(file = %file.display(), error = %e, "failed to load mock collection");
+                    self.record_load_issue(file.display(), Some(&file), &e);
                 }
             }
         }
@@ -752,6 +782,7 @@ impl MockRegistry {
                 Err(e) => {
                     if let Some(file) = har_files.get(i) {
                         tracing::warn!(file = %file.display(), error = %e, "failed to load HAR file");
+                        self.record_load_issue(file.display(), Some(file), &e);
                     }
                 }
             }
@@ -776,7 +807,7 @@ impl MockRegistry {
                 .iter()
                 .map(|file| self.load_script_file(file, Some(path)))
                 .collect();
-            for (i, result) in futures::future::join_all(script_tasks)
+            for (i, result) in futures_util::future::join_all(script_tasks)
                 .await
                 .into_iter()
                 .enumerate()
@@ -788,6 +819,7 @@ impl MockRegistry {
                     Err(e) => {
                         if let Some(file) = script_files.get(i) {
                             tracing::warn!(file = %file.display(), error = %e, "failed to load script mocks");
+                            self.record_load_issue(file.display(), Some(file), &e);
                         }
                     }
                 }
@@ -813,6 +845,25 @@ impl MockRegistry {
         Ok(count)
     }
 
+    /// Inputs the loaders skipped since the last directory load began.
+    #[must_use]
+    pub fn load_issues(&self) -> Vec<LoadIssue> {
+        self.load_issues.read().clone()
+    }
+
+    fn record_load_issue(
+        &self,
+        subject: impl std::fmt::Display,
+        file: Option<&std::path::Path>,
+        error: &impl std::fmt::Display,
+    ) {
+        self.load_issues.write().push(LoadIssue {
+            subject: subject.to_string(),
+            file: file.map(|f| f.display().to_string()),
+            message: error.to_string(),
+        });
+    }
+
     /// The entity world this registry serves.
     ///
     /// Shared with templates, scripts and the HTTP API: a write through any
@@ -829,7 +880,7 @@ impl MockRegistry {
     #[cfg(feature = "spec")]
     pub async fn load_schema_file(&self, path: &std::path::Path) -> crate::Result<usize> {
         let loaded = crate::spec::load_schema_file(path, &self.world, false).await?;
-        Self::report_schema_load(path, &loaded);
+        self.report_schema_load(path, &loaded);
         Ok(loaded.entities)
     }
 
@@ -839,12 +890,13 @@ impl MockRegistry {
     /// schema an item path could not key is still worth knowing about — but
     /// neither is worth discovering from a wrong answer later.
     #[cfg(feature = "spec")]
-    fn report_schema_load(path: &std::path::Path, loaded: &crate::spec::source::SchemaLoad) {
+    fn report_schema_load(&self, path: &std::path::Path, loaded: &crate::spec::source::SchemaLoad) {
         for defect in &loaded.repaired {
             tracing::warn!(file = %path.display(), defect = %defect, "repaired a malformed schema");
         }
         for defect in &loaded.defects {
             tracing::warn!(file = %path.display(), defect = %defect, "could not read part of the document");
+            self.record_load_issue(path.display(), Some(path), defect);
         }
         for skipped in &loaded.skipped {
             tracing::warn!(file = %path.display(), skipped = %skipped, "a path addresses something the world cannot hold");
@@ -910,6 +962,7 @@ impl MockRegistry {
                 Ok(built) => self.machines.declare(name.as_str(), built),
                 Err(e) => {
                     tracing::warn!(machine = %name, error = %e, "machine not declared");
+                    self.record_load_issue(format_args!("machine {name}"), None, &e);
                 }
             }
         }
@@ -957,7 +1010,7 @@ impl MockRegistry {
             let resolved = config_dir.join(schema);
             let loaded =
                 crate::spec::load_schema_file(&resolved, &self.world, config.lenient).await?;
-            Self::report_schema_load(&resolved, &loaded);
+            self.report_schema_load(&resolved, &loaded);
         }
 
         // After the schemas, not before: a rule is judged against the world it
@@ -996,25 +1049,7 @@ impl MockRegistry {
         collection: crate::config::MockCollectionConfig,
         path: &std::path::Path,
     ) -> crate::Result<usize> {
-        // Extract the directory of the config file for resolving relative paths
-        let config_dir = path.parent();
-
-        // Read global vars for cascading
-        let global_vars = self.global_vars.read().clone();
-
-        let definitions = collection
-            .into_mock_definitions_with_context(crate::config::CollectionLowerContext {
-                config_dir,
-                global_vars: global_vars.as_ref(),
-                world: Some(&self.world),
-                #[cfg(feature = "mcp")]
-                mcp_sessions: Some(&self.mcp_sessions),
-                template_runtime: Some(self.template_runtime()),
-            })
-            .await
-            .map_err(|e| {
-                crate::mp_err!("Failed to convert mocks from {}: {}", path.display(), e)
-            })?;
+        let definitions = self.lower_collection(collection, path).await?;
 
         // Validate all templates after conversion
         for def in &definitions {
@@ -1032,13 +1067,57 @@ impl MockRegistry {
         Ok(count)
     }
 
+    /// The definitions `collection` stands for, without registering them. Its
+    /// machines and world are set up on the way, since `serve:` needs them.
+    pub(super) async fn preview_collection(
+        &self,
+        collection: crate::config::MockCollectionConfig,
+        path: &std::path::Path,
+    ) -> crate::Result<Vec<MockDefinition>> {
+        self.apply_collection_machines(&collection);
+        self.apply_collection_world(&collection, path).await?;
+        self.lower_collection(collection, path).await
+    }
+
+    async fn lower_collection(
+        &self,
+        collection: crate::config::MockCollectionConfig,
+        path: &std::path::Path,
+    ) -> crate::Result<Vec<MockDefinition>> {
+        // Extract the directory of the config file for resolving relative paths
+        let config_dir = path.parent();
+
+        // Read global vars for cascading
+        let global_vars = self.global_vars.read().clone();
+
+        collection
+            .into_mock_definitions_with_context(crate::config::CollectionLowerContext {
+                config_dir,
+                global_vars: global_vars.as_ref(),
+                world: Some(&self.world),
+                #[cfg(feature = "mcp")]
+                mcp_sessions: Some(&self.mcp_sessions),
+                template_runtime: Some(self.template_runtime()),
+            })
+            .await
+            .map_err(|e| crate::mp_err!("Failed to convert mocks from {}: {}", path.display(), e))
+    }
+
+    /// Without the `har` feature, a recording among the mocks is an error.
+    #[cfg(not(feature = "har"))]
+    async fn load_har_file(&self, path: impl AsRef<std::path::Path>) -> crate::Result<usize> {
+        std::future::ready(Err(crate::config::har_is_off(path.as_ref()))).await
+    }
+
     /// Load a single HAR file (`.har`, `.har.gz`, or `.har.zip`) with default options.
+    #[cfg(feature = "har")]
     pub async fn load_har_file(&self, path: impl AsRef<std::path::Path>) -> crate::Result<usize> {
         self.load_har_file_with_options(path, crate::config::HarLoadOptions::default())
             .await
     }
 
     /// Load a single HAR file (`.har`, `.har.gz`, or `.har.zip`) with explicit options.
+    #[cfg(feature = "har")]
     pub async fn load_har_file_with_options(
         &self,
         path: impl AsRef<std::path::Path>,
@@ -1071,6 +1150,7 @@ impl MockRegistry {
     }
 
     /// Load mocks from raw HAR bytes (plain JSON, `.har.gz`, or `.har.zip`) without touching disk.
+    #[cfg(feature = "har")]
     pub async fn load_har_bytes(
         &self,
         bytes: &[u8],
@@ -1167,6 +1247,7 @@ impl MockRegistry {
     }
 
     /// Load mocks from an in-memory HAR JSON string without touching disk.
+    #[cfg(feature = "har")]
     pub async fn load_har_str(
         &self,
         har: &str,
@@ -1720,21 +1801,25 @@ impl MockRegistry {
     // ===== Recording Methods =====
 
     /// Add a recorded interaction
+    #[cfg(feature = "har")]
     pub fn add_recording(&self, id: String, interaction: RecordedInteraction) {
         self.recordings.insert(id, interaction);
     }
 
     /// Get all recordings
+    #[cfg(feature = "har")]
     pub fn get_all_recordings(&self) -> Vec<RecordedInteraction> {
         self.recordings.iter().map(|r| r.value().clone()).collect()
     }
 
     /// Get count of recordings
+    #[cfg(feature = "har")]
     pub fn recordings_count(&self) -> usize {
         self.recordings.len()
     }
 
     /// Clear all recordings
+    #[cfg(feature = "har")]
     pub fn clear_recordings(&self) {
         self.recordings.clear();
     }
@@ -2355,6 +2440,7 @@ impl MockPack {
     }
 
     /// Parse a HAR archive in memory into a reusable [`MockPack`].
+    #[cfg(feature = "har")]
     pub async fn from_har(
         har: &str,
         options: crate::config::HarLoadOptions,

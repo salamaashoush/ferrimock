@@ -43,6 +43,6 @@ pub use machine::get_global_machines;
 pub use plugin::{TemplateFunction, register_template_function};
 pub use renderer::{
     ScopedTemplateRuntime, TemplateRuntime, render_patch_template, render_template,
-    render_template_with_hash, render_template_with_id, validate_template,
+    render_template_with_hash, render_template_with_id, render_url_template, validate_template,
 };
 pub use store::{get_global_persistence_store, set_global_persistence_store};

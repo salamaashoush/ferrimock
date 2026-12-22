@@ -211,7 +211,7 @@ async fn a_post_body_arrives_intact() {
 
 #[tokio::test]
 async fn an_event_stream_arrives_event_by_event_rather_than_all_at_once() {
-    use futures::StreamExt;
+    use futures_util::StreamExt;
 
     let upstream = upstream::start().await;
     let proxy = proxy_with(&[&format!("/={}", upstream.url())], None).await;
@@ -549,6 +549,37 @@ mocks:
 }
 
 #[tokio::test]
+async fn a_rewritten_path_keeps_the_encoding_of_what_it_takes_over() {
+    let upstream = upstream::start().await;
+    let registry = registry_from(
+        r"
+mocks:
+  - id: moved
+    match:
+      GET: /old/:id
+    request:
+      rewrite_path: '/echo/{{ captures.id }}'
+",
+    )
+    .await;
+    let proxy = proxy_with(
+        &[&format!("/={}", upstream.url())],
+        Some(MockMatcher::new(registry)),
+    )
+    .await;
+    client()
+        .get(format!("{}/old/a%2Fb%20c", proxy.url()))
+        .send()
+        .await
+        .unwrap();
+    let seen = upstream.seen.lock().unwrap().clone();
+    assert!(
+        seen.iter().any(|line| line.contains("/echo/a%2Fb%20c")),
+        "{seen:?}"
+    );
+}
+
+#[tokio::test]
 async fn a_request_body_is_not_read_when_no_mock_matches_on_one() {
     let upstream = upstream::start().await;
     let registry = registry_from(
@@ -589,7 +620,7 @@ mocks:
 
 #[tokio::test]
 async fn websocket_frames_relay_in_both_directions() {
-    use futures::{SinkExt, StreamExt};
+    use futures_util::{SinkExt, StreamExt};
     use tokio_tungstenite::tungstenite::Message;
 
     let upstream = upstream::start().await;
@@ -754,7 +785,7 @@ mocks:
 
 #[tokio::test]
 async fn recording_does_not_hold_back_the_response() {
-    use futures::StreamExt;
+    use futures_util::StreamExt;
 
     let upstream = upstream::start().await;
     let proxy = proxy_with(&[&format!("/={}", upstream.url())], None).await;
@@ -877,7 +908,7 @@ async fn an_upstream_that_will_not_answer_in_time_is_a_gateway_timeout() {
 
 #[tokio::test]
 async fn a_body_timeout_does_not_apply_to_a_stream_that_is_still_delivering() {
-    use futures::StreamExt;
+    use futures_util::StreamExt;
 
     let upstream = upstream::start().await;
     let mut config = ProxyConfig {

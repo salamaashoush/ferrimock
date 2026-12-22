@@ -338,6 +338,7 @@ async fn collection_from(
         machines: None,
         chaos: None,
         invariants: Vec::new(),
+        conformance: std::collections::BTreeMap::new(),
     })
 }
 
@@ -705,6 +706,7 @@ mod tests {
             machines: None,
             chaos: None,
             invariants: Vec::new(),
+            conformance: std::collections::BTreeMap::new(),
         }
     }
 

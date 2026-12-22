@@ -12,7 +12,7 @@ use ferrimock::engine::{MockMatcher, MockRegistry};
 
 async fn matcher_for(yaml: &str) -> MockMatcher {
     let collection: ferrimock::config::MockCollectionConfig =
-        serde_yaml_ng::from_str(yaml).expect("parse yaml");
+        ferrimock::yaml::from_str(yaml).expect("parse yaml");
     let registry = MockRegistry::new();
     for mock in collection.mocks {
         let def = mock.into_mock_definition().await.expect("lower mock");
@@ -28,7 +28,7 @@ async fn read_stream_until(
     response: axum::response::Response,
     predicate: impl Fn(&str) -> bool,
 ) -> String {
-    use futures::StreamExt;
+    use futures_util::StreamExt;
 
     let mut stream = response.into_body().into_data_stream();
     let mut text = String::new();
@@ -229,7 +229,7 @@ mocks:
       echo: true
 "#;
     let collection: ferrimock::config::MockCollectionConfig =
-        serde_yaml_ng::from_str(yaml).expect("parse");
+        ferrimock::yaml::from_str(yaml).expect("parse");
     let err = collection.mocks[0]
         .clone()
         .into_mock_definition()
@@ -246,7 +246,7 @@ mocks:
       events: ["a"]
 "#;
     let collection: ferrimock::config::MockCollectionConfig =
-        serde_yaml_ng::from_str(yaml).expect("parse");
+        ferrimock::yaml::from_str(yaml).expect("parse");
     let err = collection.mocks[0]
         .clone()
         .into_mock_definition()
@@ -444,7 +444,7 @@ mocks:
       events: ["a"]
 "#;
     let collection: ferrimock::config::MockCollectionConfig =
-        serde_yaml_ng::from_str(yaml).expect("parse");
+        ferrimock::yaml::from_str(yaml).expect("parse");
     let err = collection.mocks[0]
         .clone()
         .into_mock_definition()
@@ -460,7 +460,7 @@ mocks:
       upstream: ws://real.example.com/stream
 "#;
     let collection: ferrimock::config::MockCollectionConfig =
-        serde_yaml_ng::from_str(yaml).expect("parse");
+        ferrimock::yaml::from_str(yaml).expect("parse");
     let err = collection.mocks[0]
         .clone()
         .into_mock_definition()

@@ -13,7 +13,7 @@ use std::sync::Arc;
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
 use axum::response::sse::{Event, Sse};
 use axum::response::{IntoResponse, Response};
-use futures::StreamExt;
+use futures_util::StreamExt;
 use rustc_hash::FxHashMap;
 use serde_json::Value as JsonValue;
 use tokio::sync::mpsc;
@@ -337,7 +337,7 @@ pub fn sse_response(
         }
     });
 
-    let event_stream = futures::stream::unfold((rx, guard), |(mut rx, guard)| async move {
+    let event_stream = futures_util::stream::unfold((rx, guard), |(mut rx, guard)| async move {
         rx.recv()
             .await
             .map(|event| (Ok::<Event, Infallible>(event), (rx, guard)))

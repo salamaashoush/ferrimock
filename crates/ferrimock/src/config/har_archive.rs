@@ -39,20 +39,6 @@ const ZIP64_EOCD_MIN_LEN: usize = 56;
 const METHOD_STORED: u16 = 0;
 const METHOD_DEFLATE: u16 = 8;
 
-/// Return `true` when `path` names a HAR file or compressed HAR archive
-/// (`.har`, `.har.gz`, or `.har.zip`, matched ASCII case-insensitively).
-pub fn is_har_path(path: &Path) -> bool {
-    let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
-        return false;
-    };
-    let lower = name.to_ascii_lowercase();
-    Path::new(&lower)
-        .extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("har"))
-        || lower.ends_with(".har.gz")
-        || lower.ends_with(".har.zip")
-}
-
 /// Extract the HAR JSON text from raw bytes that may be plain JSON, gzip, or a
 /// PKZIP archive (such as Playwright's `.har.zip` format with `_file` sidecar bodies).
 pub fn extract_har_json_from_bytes(bytes: &[u8], path_hint: Option<&Path>) -> Result<String> {

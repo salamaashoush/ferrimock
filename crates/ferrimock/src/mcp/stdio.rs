@@ -57,7 +57,7 @@ impl Default for StdioServeOptions {
 /// backed by `matcher`.
 ///
 /// Generic over `R` and `W` so integration tests can drive full bidirectional
-/// sessions in-memory via `tokio::io::duplex` while `ferrimock mcp serve --stdio`
+/// sessions in-memory via `tokio::io::duplex` while `ferrimock serve --stdio`
 /// passes `tokio::io::BufReader::new(tokio::io::stdin())` and `tokio::io::stdout()`.
 pub async fn serve_stdio<R, W>(
     matcher: MockMatcher,

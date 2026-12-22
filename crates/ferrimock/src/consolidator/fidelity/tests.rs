@@ -100,6 +100,7 @@ fn recorded_collection(interactions: &[RecordedInteraction]) -> MockCollectionCo
         machines: None,
         chaos: None,
         invariants: Vec::new(),
+        conformance: std::collections::BTreeMap::new(),
     }
 }
 
@@ -265,6 +266,7 @@ async fn a_request_nothing_answers_is_reported_unmatched() {
         machines: None,
         chaos: None,
         invariants: Vec::new(),
+        conformance: std::collections::BTreeMap::new(),
     };
 
     let report = verify(
@@ -908,6 +910,7 @@ async fn examples_are_capped_but_counts_are_not() {
         machines: None,
         chaos: None,
         invariants: Vec::new(),
+        conformance: std::collections::BTreeMap::new(),
     };
 
     let report = verify(

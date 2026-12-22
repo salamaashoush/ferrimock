@@ -461,7 +461,7 @@ mod tests {
             ..crate::config::MockConfig::default()
         };
         let error = expand(
-            futures::executor::block_on(mock.into_mock_definition_with_dir(None)).unwrap(),
+            futures_executor::block_on(mock.into_mock_definition_with_dir(None)).unwrap(),
             &ServeConfig::Protocol("soap".to_string()),
             &world,
         )

@@ -6,7 +6,7 @@
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::response::{IntoResponse, Response};
-use futures::{SinkExt, StreamExt};
+use futures_util::{SinkExt, StreamExt};
 use http::{HeaderMap, Request, StatusCode, header};
 use std::sync::Arc;
 use tokio_tungstenite::tungstenite;
@@ -86,10 +86,11 @@ pub async fn handle(
         if let Some(mock_match) = ws_match {
             if state.config.verbose {
                 tracing::info!(
-                    path = %path,
-                    mock_id = %mock_match.mock.id,
-                    "mocked (websocket)"
-                );
+                target: crate::REQUEST_LOG,
+                                   path = %path,
+                                   mock_id = %mock_match.mock.id,
+                                   "mocked (websocket)"
+                               );
             }
             let (mut parts, body) = request.into_parts();
             let upgrade = match WebSocketUpgrade::from_request_parts(&mut parts, &()).await {
@@ -195,8 +196,8 @@ pub async fn handle(
 /// half-open connection until its keepalive notices.
 async fn relay<U>(client: WebSocket, upstream: U)
 where
-    U: futures::Stream<Item = Result<tungstenite::Message, tungstenite::Error>>
-        + futures::Sink<tungstenite::Message, Error = tungstenite::Error>
+    U: futures_util::Stream<Item = Result<tungstenite::Message, tungstenite::Error>>
+        + futures_util::Sink<tungstenite::Message, Error = tungstenite::Error>
         + Send
         + 'static,
 {

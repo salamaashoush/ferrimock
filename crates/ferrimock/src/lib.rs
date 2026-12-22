@@ -23,20 +23,22 @@
 //!
 //! | Feature | Default | Description |
 //! |---------|---------|-------------|
-//! | `engine` | yes | Core mock engine (types, config, matching, registry, templates, consolidator, scalar fake data) |
-//! | `fake-data` | yes (via `engine`) | Scalar/text/place/distribution fake data generators (no image/PDF deps) |
-//! | `fake-media` | yes | Procedural PNG/JPEG image and multi-page PDF generation (+ embedded font) |
-//! | `type-detector` | yes (via `engine`) | Semantic type detection from field names and JSON values |
-//! | `codegen` | yes (via `engine`) | Template code generation from detected types |
-//! | `graphql` | no | GraphQL schema introspection and mock generation |
-//! | `mcp` | yes | First-class MCP Streamable HTTP protocol kernel (sessions, OAuth 2.1, manifests) |
-//! | `spec` | no | Spec-driven virtual backends (OpenAPI + GraphQL + MCP Entity World) |
+//! | `engine` | yes | Matching, templates with scalar fake data, state machines, YAML/JSON collections |
+//! | `har` | yes (via `consolidator`) | HAR files and recordings: load, convert, compare, write |
+//! | `consolidator` | yes | Merging recorded requests into patterns, and suggestions for unmatched ones |
+//! | `fake-media` | yes | PNG/JPEG images and PDF documents (embeds a font) |
+//! | `mcp` | yes | MCP Streamable HTTP protocol kernel (sessions, OAuth 2.1, manifests) |
+//! | `graphql` | no | GraphQL schema introspection |
+//! | `spec` | no | Backends derived from OpenAPI, GraphQL and MCP documents |
 //! | `server` | no | HTTP server with hot reload and graceful shutdown |
 //! | `api` | no | Mock management HTTP API (axum router) |
 //! | `proxy` | no | Streaming reverse proxy (mocks first, upstream fallback) |
-//! | `schema` | no | JSON schema generation for config validation |
+//! | `schema` | no | JSON schema of the mock format |
 //! | `scripting` | no | JS/TS-scripted mock handlers on the embedded QuickJS (`ferrijs`) runtime |
-//! | `full` | no | Enable everything |
+//! | `full` | no | Everything |
+//!
+//! To answer requests from mocks and nothing else, take
+//! `default-features = false, features = ["engine"]`.
 
 // `load_from_directory` joins futures over an `async fn` that itself returns
 // `impl Future`, and proving that chain `Send` walks a layer per combinator.
@@ -56,6 +58,9 @@
 pub mod error;
 pub use error::{FerrimockError, Result};
 
+/// Reading and writing YAML
+pub mod yaml;
+
 /// Thread-safe persistence store for stateful mocking
 #[cfg(feature = "engine")]
 pub mod core;
@@ -69,7 +74,7 @@ pub mod types;
 pub mod config;
 
 /// HTTP request/response recording for mock generation
-#[cfg(feature = "engine")]
+#[cfg(feature = "har")]
 pub mod recorder;
 
 /// Template rendering engine with fake data integration
@@ -81,7 +86,7 @@ pub mod template;
 pub mod profile;
 
 /// Smart mock consolidation with pattern detection (90%+ reduction)
-#[cfg(all(feature = "engine", feature = "consolidator"))]
+#[cfg(feature = "consolidator")]
 pub mod consolidator;
 
 /// Core mock engine: registry, matcher, validation, scopes
@@ -141,6 +146,9 @@ pub mod server;
 #[cfg(feature = "api")]
 pub mod api;
 
+/// Tracing target of the line a server writes per request.
+pub const REQUEST_LOG: &str = "ferrimock::requests";
+
 /// Reverse proxy: mocks first, upstream for everything else
 #[cfg(feature = "proxy")]
 pub mod proxy;
@@ -173,6 +181,7 @@ pub mod prelude {
     pub use crate::template::render_template;
 
     // Recording
+    #[cfg(feature = "har")]
     pub use crate::recorder::MockRecorder;
 
     // Persistence

@@ -992,3 +992,91 @@ mocks:
         "expected Criterion::Mcp near-miss diagnostic, got: {summary}"
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_foreign_origin_is_refused_unless_it_is_known() {
+    let server = start_server_from_yaml(
+        r#"
+mocks:
+  - id: open
+    match: { url: /mcp }
+    serve:
+      protocol: mcp
+      mcp:
+        allowed_origins: ["https://app.example.com"]
+        sessions: { enabled: true, required: false }
+        tools:
+          - { name: ping_tool, description: d, inputSchema: { type: object } }
+  - id: pinned
+    match: { url: "https://mcp.example.com/pinned" }
+    serve:
+      protocol: mcp
+      mcp:
+        sessions: { enabled: true, required: false }
+"#,
+    )
+    .await;
+    let client = reqwest::Client::new();
+    let status = async |path: &str, method: &str, host: Option<&str>, origin: Option<&str>| {
+        let mut request = client
+            .post(format!("{}{path}", server.base_url))
+            .header("accept", "application/json, text/event-stream")
+            .json(&json!({
+                "jsonrpc": "2.0", "id": 1, "method": method,
+                "params": {
+                    "name": "ping_tool", "arguments": {},
+                    "protocolVersion": "2025-11-25", "capabilities": {},
+                    "clientInfo": { "name": "t", "version": "1" }
+                }
+            }));
+        if let Some(host) = host {
+            request = request.header("host", host);
+        }
+        if let Some(origin) = origin {
+            request = request.header("origin", origin);
+        }
+        request.send().await.expect("send").status().as_u16()
+    };
+    for method in ["initialize", "tools/call"] {
+        for allowed in [
+            None,
+            Some("http://localhost:5173"),
+            Some("http://127.0.0.1:9"),
+            Some("http://[::1]:3000"),
+            Some("https://app.example.com"),
+        ] {
+            assert_eq!(
+                status("/mcp", method, None, allowed).await,
+                200,
+                "{allowed:?}"
+            );
+        }
+        for refused in [
+            "https://evil.example",
+            "null",
+            "http://localhost.evil.example",
+            "http://127.0.0.1.evil.example",
+        ] {
+            assert_eq!(
+                status("/mcp", method, None, Some(refused)).await,
+                403,
+                "{refused}"
+            );
+        }
+        // A rebound page sends its own domain as both `Host` and `Origin`.
+        let rebound = status(
+            "/mcp",
+            method,
+            Some("evil.example"),
+            Some("http://evil.example"),
+        );
+        assert_eq!(rebound.await, 403);
+    }
+    let pinned = status(
+        "/pinned",
+        "initialize",
+        Some("mcp.example.com"),
+        Some("https://shop.example"),
+    );
+    assert_eq!(pinned.await, 200);
+}

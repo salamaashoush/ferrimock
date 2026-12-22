@@ -23,7 +23,7 @@ use ferrimock::proxy::{
 use ferrimock::recorder::RecordingFormat;
 use ferrimock::services::serve::{self, ServeInput};
 use ferrimock::streaming::SseFrameParser;
-use futures::{SinkExt, StreamExt};
+use futures_util::{SinkExt, StreamExt};
 use http_body_util::{Full, StreamBody, combinators::BoxBody};
 use hyper::body::{Frame, Incoming};
 use hyper::{Request, Response, StatusCode};
@@ -116,7 +116,7 @@ async fn start_sse4_upstream() -> (
                                 tokio::time::sleep(Duration::from_millis(20)).await;
                             }
                         });
-                        let stream = futures::stream::unfold(rx, |mut rx| async move {
+                        let stream = futures_util::stream::unfold(rx, |mut rx| async move {
                             rx.recv().await.map(|frame| (frame, rx))
                         });
                         let resp = Response::builder()

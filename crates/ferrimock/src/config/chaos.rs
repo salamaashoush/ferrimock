@@ -366,7 +366,7 @@ faults:
     after_events: 2
     error_payload: '{"error":"cut"}'
 "#;
-        let parsed: ChaosConfig = serde_yaml_ng::from_str(yaml).expect("parse yaml");
+        let parsed: ChaosConfig = crate::yaml::from_str(yaml).expect("parse yaml");
         let json_str = serde_json::to_string(&parsed).expect("to json");
         let roundtrip: ChaosConfig = serde_json::from_str(&json_str).expect("from json");
         assert_eq!(parsed, roundtrip);

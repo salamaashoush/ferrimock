@@ -1,12 +1,11 @@
 //! Semantic analysis based on field names and context
 
 use serde_json::Value as JsonValue;
-use url::Url;
 
 use super::checkers::{calculate_email_confidence, calculate_url_confidence};
 use super::constants::*;
 use super::types::{
-    DateFormat, FieldType, PaginationScheme, PaginationUrlPattern, TimestampFormat,
+    DateFormat, FieldType, PageUrl, PaginationScheme, PaginationUrlPattern, TimestampFormat,
     analyze_pagination_pattern,
 };
 
@@ -703,26 +702,18 @@ pub fn detect_from_semantic_context(
             if contains_any_field_pattern(field_name, &["next", "prev", "page", "link"]) {
                 // Create a simple pattern from the first URL
                 if let Some(first_url) = strs.first()
-                    && let Ok(parsed) = Url::parse(first_url)
+                    && let Some(parsed) = PageUrl::parse(first_url)
                 {
-                    // Include port if present
-                    let host_with_port = if let Some(port) = parsed.port() {
-                        format!("{}:{}", parsed.host_str().unwrap_or("example.com"), port)
-                    } else {
-                        parsed.host_str().unwrap_or("example.com").to_string()
-                    };
-                    let base_url =
-                        format!("{}://{}{}", parsed.scheme(), host_with_port, parsed.path());
                     let static_params: Vec<(String, String)> = parsed
-                        .query_pairs()
+                        .query
+                        .into_iter()
                         .filter(|(k, _)| {
-                            !PAGE_KEYS.contains(&k.as_ref()) && !LIMIT_KEYS.contains(&k.as_ref())
+                            !PAGE_KEYS.contains(&k.as_str()) && !LIMIT_KEYS.contains(&k.as_str())
                         })
-                        .map(|(k, v)| (k.to_string(), v.to_string()))
                         .collect();
 
                     let fallback_pattern = PaginationUrlPattern {
-                        base_url,
+                        base_url: parsed.base,
                         static_params,
                         pagination_scheme: PaginationScheme::PageBased {
                             page_key: "page".to_string(),

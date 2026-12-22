@@ -649,7 +649,7 @@ async fn test_yaml_serialization_format() {
     println!("=== Generated YAML ===\n{yaml_content}\n=== End YAML ===");
 
     // Verify it's valid YAML and can be parsed back
-    let parsed: ferrimock::config::MockCollectionConfig = serde_yaml_ng::from_str(&yaml_content)
+    let parsed: ferrimock::config::MockCollectionConfig = ferrimock::yaml::from_str(&yaml_content)
         .expect("Generated YAML should be valid and parseable");
 
     assert!(parsed.name.is_some(), "Should have collection name");
@@ -775,7 +775,7 @@ async fn test_yaml_format_recording() {
     );
 
     // Verify YAML can be parsed
-    let parsed: serde_json::Value = serde_yaml_ng::from_str(&content).unwrap();
+    let parsed: serde_json::Value = ferrimock::yaml::from_str(&content).unwrap();
     assert!(
         parsed.get("name").is_some(),
         "Parsed YAML should have name field"
@@ -847,7 +847,7 @@ async fn test_yaml_streaming_format() {
 
     // Verify it can be parsed back
     let parsed: ferrimock::config::MockCollectionConfig =
-        serde_yaml_ng::from_str(&content).expect("Streamed YAML should be valid and parseable");
+        ferrimock::yaml::from_str(&content).expect("Streamed YAML should be valid and parseable");
     assert_eq!(parsed.mocks.len(), 3, "Should parse 3 mocks");
 }
 
@@ -1160,7 +1160,7 @@ async fn test_yaml_streaming_format_multiple() {
     );
 
     // Verify YAML can be parsed
-    let parsed: serde_json::Value = serde_yaml_ng::from_str(&content).unwrap();
+    let parsed: serde_json::Value = ferrimock::yaml::from_str(&content).unwrap();
     assert!(
         parsed.get("name").is_some(),
         "Parsed YAML should have name field"
@@ -2945,7 +2945,7 @@ async fn test_yaml_with_complex_data() {
     let file_path = recorder.save(RecordingFormat::Yaml).await.unwrap();
     let content = tokio::fs::read_to_string(&file_path).await.unwrap();
 
-    let parsed: serde_json::Value = serde_yaml_ng::from_str(&content).unwrap();
+    let parsed: serde_json::Value = ferrimock::yaml::from_str(&content).unwrap();
     assert!(parsed.get("name").is_some());
     assert!(parsed.get("mocks").is_some());
 
@@ -2984,7 +2984,7 @@ async fn test_yaml_with_multiline_body() {
     assert!(file_path.exists());
 
     let content = tokio::fs::read_to_string(&file_path).await.unwrap();
-    let parsed: serde_json::Value = serde_yaml_ng::from_str(&content).unwrap();
+    let parsed: serde_json::Value = ferrimock::yaml::from_str(&content).unwrap();
     assert!(parsed.get("name").is_some());
 }
 
@@ -3025,7 +3025,7 @@ async fn test_finalize_and_consolidate_with_yaml() -> Result<()> {
     assert_eq!(result.stats.original_count, 3);
 
     let content = tokio::fs::read_to_string(&result.path).await?;
-    let _collection: ferrimock::config::MockCollectionConfig = serde_yaml_ng::from_str(&content)?;
+    let _collection: ferrimock::config::MockCollectionConfig = ferrimock::yaml::from_str(&content)?;
 
     Ok(())
 }
@@ -3065,7 +3065,7 @@ async fn test_finalize_and_consolidate_with_yaml_items() -> Result<()> {
 
     assert_eq!(result.stats.original_count, 3);
     let content = tokio::fs::read_to_string(&result.path).await?;
-    let _collection: ferrimock::config::MockCollectionConfig = serde_yaml_ng::from_str(&content)?;
+    let _collection: ferrimock::config::MockCollectionConfig = ferrimock::yaml::from_str(&content)?;
 
     Ok(())
 }

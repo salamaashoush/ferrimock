@@ -1,7 +1,7 @@
 //! Template engine implementation with caching
 
+use crate::core::prehashed::BuildPrehashed;
 use lru::LruCache;
-use nohash_hasher::BuildNoHashHasher;
 use rustc_hash::FxHasher;
 use std::cell::RefCell;
 use std::hash::{Hash, Hasher};
@@ -68,7 +68,7 @@ pub struct TemplateEngine {
     /// Registered functions, no templates. Cloned per compile.
     prototype: Tera,
     /// Compiled templates keyed by template hash (nohash for pre-hashed u64 keys)
-    template_cache: LruCache<u64, Tera, BuildNoHashHasher<u64>>,
+    template_cache: LruCache<u64, Tera, BuildPrehashed>,
 }
 
 impl TemplateEngine {
@@ -76,7 +76,7 @@ impl TemplateEngine {
     pub(super) fn new() -> Self {
         Self {
             prototype: new_prototype(),
-            template_cache: LruCache::with_hasher(CACHE_CAPACITY_NZ, BuildNoHashHasher::default()),
+            template_cache: LruCache::with_hasher(CACHE_CAPACITY_NZ, BuildPrehashed::default()),
         }
     }
 

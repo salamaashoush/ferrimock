@@ -27,12 +27,12 @@
 
 #![allow(clippy::rc_buffer)]
 
+use crate::core::prehashed::BuildPrehashed;
 use crate::types::{
     BodyMatcher, HostMatcher, HostScope, LeanString, MockDefinition, UrlPattern, normalize_host,
 };
 use http::header::{HeaderName, HeaderValue};
 use http::{HeaderMap, Method};
-use nohash_hasher::BuildNoHashHasher;
 use rustc_hash::{FxHashMap, FxHasher};
 use smallvec::SmallVec;
 #[allow(clippy::disallowed_types)]
@@ -100,10 +100,10 @@ pub struct CompiledMock {
 pub struct MethodBucket {
     /// Exact `(host_key, path)` -> candidate indices sorted by precedence.
     #[allow(clippy::disallowed_types)]
-    pub exact_path: HashMap<u64, SmallVec<[u32; 2]>, BuildNoHashHasher<u64>>,
+    pub exact_path: HashMap<u64, SmallVec<[u32; 2]>, BuildPrehashed>,
     /// Exact `(host_key, path, query)` -> candidate indices sorted by precedence.
     #[allow(clippy::disallowed_types)]
-    pub exact_line: HashMap<u64, SmallVec<[u32; 2]>, BuildNoHashHasher<u64>>,
+    pub exact_line: HashMap<u64, SmallVec<[u32; 2]>, BuildPrehashed>,
     /// Radix router for host-agnostic parameterized routes (`/users/{id}`).
     pub radix_any_host: Option<matchit::Router<SmallVec<[u32; 2]>>>,
     /// Radix routers partitioned by normalized exact host.
@@ -114,6 +114,8 @@ pub struct MethodBucket {
     pub regex_set: Option<regex::RegexSet>,
     /// Pattern index -> precedence index in `all_sorted` (ascending precedence order).
     pub regex_pattern_to_mock: Vec<u32>,
+    /// Patterns of `regex_set` that must not be tried on `path?query`.
+    pub regex_path_only: Vec<bool>,
     /// Lowest precedence rank in `regex_set` (`u32::MAX` if empty).
     pub min_regex_precedence: u32,
     /// Compiled `GlobSet` for pure-glob Tier 3 mocks.
@@ -138,14 +140,15 @@ impl Default for MethodBucket {
     fn default() -> Self {
         Self {
             #[allow(clippy::disallowed_types)]
-            exact_path: HashMap::with_hasher(BuildNoHashHasher::default()),
+            exact_path: HashMap::with_hasher(BuildPrehashed::default()),
             #[allow(clippy::disallowed_types)]
-            exact_line: HashMap::with_hasher(BuildNoHashHasher::default()),
+            exact_line: HashMap::with_hasher(BuildPrehashed::default()),
             radix_any_host: None,
             radix_by_host: FxHashMap::default(),
             min_radix_precedence: u32::MAX,
             regex_set: None,
             regex_pattern_to_mock: Vec::new(),
+            regex_path_only: Vec::new(),
             min_regex_precedence: u32::MAX,
             glob_set: None,
             glob_pattern_to_mock: Vec::new(),
@@ -401,8 +404,9 @@ impl RoutingSnapshot {
             });
         }
 
-        // Build matchit::Router instances for each bucket; any conflicting route
-        // gracefully falls back into `bucket.dynamic` (re-sorted by precedence).
+        // Build matchit::Router instances for each bucket. A route that conflicts
+        // with another, or shares paths with one of a different shape, goes into
+        // `bucket.dynamic` instead (re-sorted by precedence).
         for (slot, bucket) in buckets.iter_mut().enumerate() {
             let mut overflow_dynamic = false;
 
@@ -414,9 +418,10 @@ impl RoutingSnapshot {
                 // Deterministic insertion order (lowest precedence first)
                 let mut entries: Vec<(String, SmallVec<[u32; 2]>)> = any_map.drain().collect();
                 entries.sort_by_key(|(_, idxs)| idxs.first().copied().unwrap_or(u32::MAX));
-                for (route, idxs) in entries {
+                let overlaps = overlapping_routes(entries.iter().map(|(route, _)| route.as_str()));
+                for ((route, idxs), overlaps) in entries.into_iter().zip(overlaps) {
                     let first = idxs.first().copied().unwrap_or(u32::MAX);
-                    if router.insert(route, idxs.clone()).is_ok() {
+                    if !overlaps && router.insert(route, idxs.clone()).is_ok() {
                         bucket.min_radix_precedence = bucket.min_radix_precedence.min(first);
                         inserted_any = true;
                     } else {
@@ -435,9 +440,11 @@ impl RoutingSnapshot {
                     let mut inserted_any = false;
                     let mut entries: Vec<(String, SmallVec<[u32; 2]>)> = routes.drain().collect();
                     entries.sort_by_key(|(_, idxs)| idxs.first().copied().unwrap_or(u32::MAX));
-                    for (route, idxs) in entries {
+                    let overlaps =
+                        overlapping_routes(entries.iter().map(|(route, _)| route.as_str()));
+                    for ((route, idxs), overlaps) in entries.into_iter().zip(overlaps) {
                         let first = idxs.first().copied().unwrap_or(u32::MAX);
-                        if router.insert(route, idxs.clone()).is_ok() {
+                        if !overlaps && router.insert(route, idxs.clone()).is_ok() {
                             bucket.min_radix_precedence = bucket.min_radix_precedence.min(first);
                             inserted_any = true;
                         } else {
@@ -461,6 +468,7 @@ impl RoutingSnapshot {
                 let raw_dynamic = std::mem::take(&mut bucket.dynamic);
                 let mut regex_sources: Vec<&str> = Vec::new();
                 let mut regex_to_mock: Vec<u32> = Vec::new();
+                let mut regex_path_only: Vec<bool> = Vec::new();
                 let mut glob_builder = globset::GlobSetBuilder::new();
                 let mut glob_to_mock: Vec<u32> = Vec::new();
                 let mut other_dynamic: Vec<u32> = Vec::new();
@@ -477,6 +485,7 @@ impl RoutingSnapshot {
                             if let UrlPattern::Regex(re) = p {
                                 regex_sources.push(re.as_str());
                                 regex_to_mock.push(idx);
+                                regex_path_only.push(p.matches_path_only());
                             }
                         }
                     } else if !patterns.is_empty()
@@ -498,6 +507,7 @@ impl RoutingSnapshot {
                         bucket.min_regex_precedence =
                             regex_to_mock.first().copied().unwrap_or(u32::MAX);
                         bucket.regex_pattern_to_mock = regex_to_mock;
+                        bucket.regex_path_only = regex_path_only;
                         bucket.regex_set = Some(set);
                     } else {
                         other_dynamic.extend(regex_to_mock);
@@ -600,6 +610,74 @@ fn classify_url_placement(
     }
 
     Placement::Dynamic
+}
+
+#[derive(Default)]
+struct ShapeNode<'a> {
+    literals: FxHashMap<&'a str, usize>,
+    param: Option<usize>,
+    ends_route: bool,
+}
+
+/// For each `matchit` route, whether some path also matches a route of another
+/// shape in the list (`/a/{x}/c` and `/a/b/{y}` share `/a/b/c`).
+///
+/// `matchit` answers with one route, the one with the earlier literal. Which
+/// mock wins is decided by priority, so such routes cannot live in a router.
+fn overlapping_routes<'a>(routes: impl Iterator<Item = &'a str>) -> Vec<bool> {
+    let shapes: Vec<Vec<Option<&str>>> = routes
+        .map(|route| {
+            route
+                .split('/')
+                .map(|segment| (!segment.starts_with('{')).then_some(segment))
+                .collect()
+        })
+        .collect();
+    let mut nodes = vec![ShapeNode::default()];
+    for shape in &shapes {
+        let mut at = 0usize;
+        for segment in shape {
+            let fresh = nodes.len();
+            let Some(node) = nodes.get_mut(at) else {
+                break;
+            };
+            at = match segment {
+                Some(literal) => *node.literals.entry(literal).or_insert(fresh),
+                None => *node.param.get_or_insert(fresh),
+            };
+            if at == fresh {
+                nodes.push(ShapeNode::default());
+            }
+        }
+        if let Some(node) = nodes.get_mut(at) {
+            node.ends_route = true;
+        }
+    }
+    shapes
+        .iter()
+        .map(|shape| {
+            let mut stack = vec![(0usize, shape.as_slice(), false)];
+            while let Some((at, rest, differs)) = stack.pop() {
+                let Some(node) = nodes.get(at) else {
+                    continue;
+                };
+                let Some((segment, rest)) = rest.split_first() else {
+                    if node.ends_route && differs {
+                        return true;
+                    }
+                    continue;
+                };
+                if let Some(literal) = segment {
+                    stack.extend(node.param.map(|next| (next, rest, true)));
+                    stack.extend(node.literals.get(literal).map(|&n| (n, rest, differs)));
+                } else {
+                    stack.extend(node.param.map(|next| (next, rest, differs)));
+                    stack.extend(node.literals.values().map(|&next| (next, rest, true)));
+                }
+            }
+            false
+        })
+        .collect()
 }
 
 /// Convert a simple anchored single-segment parameter regex into a `matchit` route.

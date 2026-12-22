@@ -621,6 +621,7 @@ async fn test_validate_config_directly() {
         machines: None,
         chaos: None,
         invariants: Vec::new(),
+        conformance: std::collections::BTreeMap::new(),
     };
 
     let validator = MockValidator::new();
@@ -1357,6 +1358,7 @@ async fn test_validate_config_directly_with_errors() {
         machines: None,
         chaos: None,
         invariants: Vec::new(),
+        conformance: std::collections::BTreeMap::new(),
     };
 
     let validator = MockValidator::new();
@@ -1477,6 +1479,7 @@ async fn test_validate_config_with_warnings() {
         machines: None,
         chaos: None,
         invariants: Vec::new(),
+        conformance: std::collections::BTreeMap::new(),
     };
 
     let validator = MockValidator::new();

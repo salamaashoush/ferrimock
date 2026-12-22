@@ -12,9 +12,9 @@
 //! plugins transparently falls back to the cached Tera engine.
 
 use super::fake_data::{Args, Generator};
+use crate::core::prehashed::BuildPrehashed;
 use http::HeaderMap;
 use lru::LruCache;
-use nohash_hasher::BuildNoHashHasher;
 use rustc_hash::FxHashMap;
 use serde_json::Value;
 use std::cell::RefCell;
@@ -82,8 +82,8 @@ pub enum FastRenderOutcome {
 }
 
 thread_local! {
-    static FAST_CACHE: RefCell<LruCache<u64, CompiledPlan, BuildNoHashHasher<u64>>> = RefCell::new(
-        LruCache::with_hasher(FAST_CACHE_CAPACITY_NZ, BuildNoHashHasher::default())
+    static FAST_CACHE: RefCell<LruCache<u64, CompiledPlan, BuildPrehashed>> = RefCell::new(
+        LruCache::with_hasher(FAST_CACHE_CAPACITY_NZ, BuildPrehashed::default())
     );
 }
 
@@ -407,10 +407,9 @@ fn parse_literal_kwargs(raw: &str) -> Option<Args> {
 fn find_query_param<'a>(query: Option<&'a str>, target: &str) -> Option<std::borrow::Cow<'a, str>> {
     let q = query?;
     for pair in q.split('&') {
-        let mut parts = pair.splitn(2, '=');
-        let key = parts.next()?;
-        if key == target {
-            return Some(std::borrow::Cow::Borrowed(parts.next().unwrap_or_default()));
+        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+        if crate::types::decode_query_part(key) == target {
+            return Some(crate::types::decode_query_part(value));
         }
     }
     None
@@ -508,7 +507,7 @@ pub fn try_render_fast(
                                 may_be_envelope,
                             };
                         };
-                        out.push_str(v);
+                        out.push_str(&crate::types::decode_path_part(v));
                     }
                     TemplateSegment::Query(key) => {
                         let Some(v) = find_query_param(query, key) else {

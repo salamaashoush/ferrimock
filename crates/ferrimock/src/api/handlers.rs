@@ -43,6 +43,7 @@ pub async fn create_mock(
         machines: None,
         chaos: None,
         invariants: Vec::new(),
+        conformance: std::collections::BTreeMap::new(),
     };
 
     let validation_result = Box::pin(validator.validate_config(&mock_collection, None)).await;
@@ -117,6 +118,7 @@ pub async fn update_mock(
         machines: None,
         chaos: None,
         invariants: Vec::new(),
+        conformance: std::collections::BTreeMap::new(),
     };
 
     let validation_result = Box::pin(validator.validate_config(&mock_collection, None)).await;

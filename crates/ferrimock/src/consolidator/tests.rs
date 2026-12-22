@@ -88,6 +88,7 @@ async fn test_consolidation_creates_valid_mocks() {
         machines: None,
         chaos: None,
         invariants: Vec::new(),
+        conformance: std::collections::BTreeMap::new(),
     };
 
     let mut consolidator = MockConsolidator::new();
@@ -188,6 +189,7 @@ async fn test_consolidation_uses_modern_url_format() {
         machines: None,
         chaos: None,
         invariants: Vec::new(),
+        conformance: std::collections::BTreeMap::new(),
     };
 
     let mut consolidator = MockConsolidator::new();
@@ -255,6 +257,7 @@ async fn test_consolidation_generates_concise_output() {
         machines: None,
         chaos: None,
         invariants: Vec::new(),
+        conformance: std::collections::BTreeMap::new(),
     };
 
     // Serialize original collection
@@ -324,6 +327,7 @@ async fn test_template_generation_for_varying_fields() {
         machines: None,
         chaos: None,
         invariants: Vec::new(),
+        conformance: std::collections::BTreeMap::new(),
     };
 
     let mut consolidator = MockConsolidator::new();
@@ -385,6 +389,7 @@ async fn test_duplicate_removal() {
         machines: None,
         chaos: None,
         invariants: Vec::new(),
+        conformance: std::collections::BTreeMap::new(),
     };
 
     let mut consolidator = MockConsolidator::new();
@@ -426,6 +431,7 @@ async fn test_express_style_pattern_generation() {
         machines: None,
         chaos: None,
         invariants: Vec::new(),
+        conformance: std::collections::BTreeMap::new(),
     };
 
     let mut consolidator = MockConsolidator::new();
@@ -500,6 +506,7 @@ async fn test_uuid_pattern_generation() {
         machines: None,
         chaos: None,
         invariants: Vec::new(),
+        conformance: std::collections::BTreeMap::new(),
     };
 
     let mut consolidator = MockConsolidator::new();
@@ -561,6 +568,7 @@ async fn test_consolidation_with_disabled_templates() {
         machines: None,
         chaos: None,
         invariants: Vec::new(),
+        conformance: std::collections::BTreeMap::new(),
     };
 
     let options = ConsolidatorOptions {
@@ -613,6 +621,7 @@ async fn test_consolidation_preserves_mock_properties() {
         machines: None,
         chaos: None,
         invariants: Vec::new(),
+        conformance: std::collections::BTreeMap::new(),
     };
 
     let mut consolidator = MockConsolidator::new();
@@ -653,6 +662,7 @@ async fn test_consolidation_statistics_accuracy() {
         machines: None,
         chaos: None,
         invariants: Vec::new(),
+        conformance: std::collections::BTreeMap::new(),
     };
 
     let mut consolidator = MockConsolidator::new();
@@ -692,6 +702,7 @@ async fn test_min_pattern_threshold() {
         machines: None,
         chaos: None,
         invariants: Vec::new(),
+        conformance: std::collections::BTreeMap::new(),
     };
 
     let mut consolidator = MockConsolidator::new();
@@ -741,6 +752,7 @@ async fn a_merged_template_is_not_outranked_by_a_recording_it_was_built_from() {
         machines: None,
         chaos: None,
         invariants: Vec::new(),
+        conformance: std::collections::BTreeMap::new(),
     };
 
     let mut consolidator = MockConsolidator::new();
@@ -806,6 +818,7 @@ async fn a_merged_mock_answers_with_the_id_it_matched_on() {
         machines: None,
         chaos: None,
         invariants: Vec::new(),
+        conformance: std::collections::BTreeMap::new(),
     };
 
     let mut consolidator = MockConsolidator::new();
@@ -878,6 +891,7 @@ async fn a_scorer_decides_ahead_of_the_size_threshold() {
         machines: None,
         chaos: None,
         invariants: Vec::new(),
+        conformance: std::collections::BTreeMap::new(),
     };
 
     let consolidate = |mocks, scorer: Option<Arc<dyn MergeScorer>>| {
@@ -933,6 +947,7 @@ async fn a_scorer_that_declines_leaves_the_size_threshold_in_charge() {
         machines: None,
         chaos: None,
         invariants: Vec::new(),
+        conformance: std::collections::BTreeMap::new(),
     };
 
     let mut consolidator = MockConsolidator::with_options(ConsolidatorOptions {
@@ -980,6 +995,7 @@ async fn test_non_json_responses_not_templated() {
         machines: None,
         chaos: None,
         invariants: Vec::new(),
+        conformance: std::collections::BTreeMap::new(),
     };
 
     let mut consolidator = MockConsolidator::new();
@@ -1088,6 +1104,7 @@ async fn test_priority_aware_grouping() {
         machines: None,
         chaos: None,
         invariants: Vec::new(),
+        conformance: std::collections::BTreeMap::new(),
     };
 
     let mut consolidator = MockConsolidator::new();
@@ -1125,6 +1142,7 @@ async fn test_enabled_state_grouping() {
         machines: None,
         chaos: None,
         invariants: Vec::new(),
+        conformance: std::collections::BTreeMap::new(),
     };
 
     let mut consolidator = MockConsolidator::new();
@@ -1354,6 +1372,7 @@ async fn test_consolidation_groups_by_priority() {
         machines: None,
         chaos: None,
         invariants: Vec::new(),
+        conformance: std::collections::BTreeMap::new(),
     };
 
     let mut consolidator = MockConsolidator::new();
@@ -1404,6 +1423,7 @@ async fn test_consolidation_empty_collection() {
         machines: None,
         chaos: None,
         invariants: Vec::new(),
+        conformance: std::collections::BTreeMap::new(),
     };
 
     let mut consolidator = MockConsolidator::new();
@@ -1432,6 +1452,7 @@ async fn test_consolidation_single_mock() {
         machines: None,
         chaos: None,
         invariants: Vec::new(),
+        conformance: std::collections::BTreeMap::new(),
     };
 
     let mut consolidator = MockConsolidator::new();
@@ -1462,6 +1483,7 @@ async fn test_consolidation_mixed_content_types() {
         machines: None,
         chaos: None,
         invariants: Vec::new(),
+        conformance: std::collections::BTreeMap::new(),
     };
 
     let mut consolidator = MockConsolidator::new();
@@ -1509,6 +1531,7 @@ async fn test_consolidation_special_characters_in_body() {
         machines: None,
         chaos: None,
         invariants: Vec::new(),
+        conformance: std::collections::BTreeMap::new(),
     };
 
     let mut consolidator = MockConsolidator::new();
@@ -1569,6 +1592,7 @@ async fn test_consolidation_output_is_valid_json() {
         machines: None,
         chaos: None,
         invariants: Vec::new(),
+        conformance: std::collections::BTreeMap::new(),
     };
 
     let mut consolidator = MockConsolidator::new();
@@ -1607,6 +1631,7 @@ async fn test_consolidation_different_methods_not_grouped() {
         machines: None,
         chaos: None,
         invariants: Vec::new(),
+        conformance: std::collections::BTreeMap::new(),
     };
 
     let mut consolidator = MockConsolidator::new();
@@ -1637,6 +1662,7 @@ async fn test_consolidation_preserves_collection_metadata() {
         machines: None,
         chaos: None,
         invariants: Vec::new(),
+        conformance: std::collections::BTreeMap::new(),
     };
 
     let mut consolidator = MockConsolidator::new();
@@ -2181,6 +2207,7 @@ mod generalizing {
             machines: None,
             chaos: None,
             invariants: Vec::new(),
+            conformance: std::collections::BTreeMap::new(),
         };
         MockConsolidator::with_options(ConsolidatorOptions {
             generalize: true,

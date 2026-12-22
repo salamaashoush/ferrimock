@@ -266,6 +266,14 @@ fn naive_linear_match(
                 break;
             }
         }
+        if !matched_url && let Some(q) = query {
+            let line = format!("{path}?{q}");
+            matched_url = mock
+                .request
+                .url_patterns
+                .iter()
+                .any(|pat| pat.matches_line(&line));
+        }
         if !matched_url {
             continue;
         }
@@ -329,6 +337,78 @@ fn arb_request() -> impl Strategy<
             1 => Just(Some("staging".to_string())),
         ],
     )
+}
+
+/// `/a/:x/c` and `/a/b/:y` share `/a/b/c`; priority decides who answers, not
+/// which route has the earlier literal.
+#[test]
+fn overlapping_parameter_routes_follow_precedence() {
+    const ROUTES: [&str; 8] = [
+        "/a/:x/c",
+        "/a/b/:y",
+        "/:q/b/c",
+        "/a/:x/:z",
+        "/a/b/:x",
+        "/:a/:b/:c",
+        "/a/:y",
+        "/:p/b",
+    ];
+    const PATHS: [&str; 7] = [
+        "/a/b/c", "/a/b/d", "/z/b/c", "/a/z/c", "/a/b", "/z/b", "/a/b/",
+    ];
+    const LEVELS: [[u32; 3]; 5] = [
+        [100, 100, 100],
+        [200, 100, 100],
+        [100, 200, 100],
+        [100, 100, 200],
+        [100, 200, 300],
+    ];
+    let matcher = |route: &str| RequestMatcher {
+        methods: smallvec::smallvec![Method::GET],
+        url_patterns: smallvec::smallvec![
+            UrlPattern::regex(&convert_express_to_regex(route)).unwrap()
+        ],
+        ..RequestMatcher::default()
+    };
+    for combination in 0..512usize {
+        let routes = [combination % 8, combination / 8 % 8, combination / 64].map(|i| ROUTES[i]);
+        for priorities in LEVELS {
+            let registry = MockRegistry::isolated();
+            for (index, (route, priority)) in routes.iter().zip(priorities).enumerate() {
+                registry.add_mock(MockDefinition {
+                    id: format!("m{index}").into(),
+                    priority,
+                    request: matcher(route),
+                    response: ResponseGenerator::new(StatusCode::OK, BodySource::inline("{}")),
+                    enabled: true,
+                    once: false,
+                    times: None,
+                    chaos: None,
+                    source_file: None,
+                    scope: None,
+                    request_transforms: None,
+                    vars: None,
+                    streaming: None,
+                });
+            }
+            let sorted = registry.get_enabled_mocks();
+            let engine = MockMatcher::new(registry);
+            for path in PATHS {
+                for query in [None, Some("next=/c")] {
+                    let headers = HeaderMap::new();
+                    let got = engine
+                        .find_match(&Method::GET, path, query, &headers, None)
+                        .map(|hit| hit.mock.id.to_string());
+                    let want = naive_linear_match(&sorted, &Method::GET, path, query, &headers)
+                        .map(|(id, _)| id);
+                    assert_eq!(
+                        got, want,
+                        "{path}?{query:?} with {routes:?} at {priorities:?}"
+                    );
+                }
+            }
+        }
+    }
 }
 
 proptest! {
@@ -2014,7 +2094,7 @@ invariants:
     );
 
     // YAML round-trip preserves all invariants identically.
-    let reserialized = serde_yaml_ng::to_string(&parsed).unwrap();
+    let reserialized = ferrimock::yaml::to_string(&parsed).unwrap();
     let reparsed = MockCollectionConfig::from_yaml(&reserialized).unwrap();
     assert_eq!(reparsed.invariants, parsed.invariants);
 

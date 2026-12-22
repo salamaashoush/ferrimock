@@ -4,12 +4,8 @@ use super::rng::rng;
 use image::Rgba;
 use rand::RngExt;
 use rand::seq::IndexedRandom;
-use rust_embed::Embed;
 
-/// Embedded font assets
-#[derive(Embed)]
-#[folder = "assets/"]
-struct EmbeddedAssets;
+use super::font::Font;
 
 /// The PDF document model lives in [`super::document`]; these aliases keep the
 /// paths callers already import.
@@ -168,9 +164,7 @@ pub fn fake_image_with_text(
     text_color: Option<&str>,
     font_size: Option<f32>,
 ) -> String {
-    use ab_glyph::{FontRef, PxScale};
     use image::ImageBuffer;
-    use imageproc::drawing::draw_text_mut;
 
     let width = width.unwrap_or(400);
     let height = height.unwrap_or(300);
@@ -182,32 +176,23 @@ pub fn fake_image_with_text(
     // Create image with background color
     let mut img = ImageBuffer::from_pixel(width, height, bg_color);
 
-    // Load embedded font
-    let Some(asset) = EmbeddedAssets::get("NotoSans-Regular.ttf") else {
-        return String::new();
-    };
-    let font_data = asset.data.into_owned();
-    let Ok(font) = FontRef::try_from_slice(&font_data) else {
+    let Some(font) = Font::embedded() else {
         return String::new();
     };
 
     // Calculate text position (centered)
-    let scale = PxScale::from(font_size);
-    let text_width = text.len() as f32 * font_size * 0.6;
+    let text_width = font.width(text, font_size);
     let x = ((width as f32 - text_width) / 2.0).max(10.0) as i32;
     let y = ((height as f32 - font_size) / 2.0).max(10.0) as i32;
 
     // Draw text
-    draw_text_mut(&mut img, text_color, x, y, scale, &font, text);
+    font.draw(&mut img, text_color, x, y, font_size, text);
 
     // Add image dimensions label at bottom
     let dim_text = format!("{width}x{height}");
-    let dim_scale = PxScale::from(14.0);
     let dim_x = 10;
     let dim_y = height as i32 - 25;
-    draw_text_mut(
-        &mut img, text_color, dim_x, dim_y, dim_scale, &font, &dim_text,
-    );
+    font.draw(&mut img, text_color, dim_x, dim_y, 14.0, &dim_text);
 
     // Encode to PNG
     let mut buffer = Vec::new();
@@ -1427,28 +1412,16 @@ pub fn fake_image_blueprint(width: Option<u32>, height: Option<u32>) -> String {
 
 /// Draw `text` centred horizontally with its top at `top`, in the embedded font.
 fn draw_centred_text(img: &mut image::RgbaImage, text: &str, top: f64, size: f32) {
-    use ab_glyph::{Font, FontRef, PxScale, ScaleFont as _};
-
-    let Some(asset) = EmbeddedAssets::get("NotoSans-Regular.ttf") else {
+    let Some(font) = Font::embedded() else {
         return;
     };
-    let Ok(font) = FontRef::try_from_slice(asset.data.as_ref()) else {
-        return;
-    };
-    let scale = PxScale::from(size);
-    let scaled = font.as_scaled(scale);
-    let width: f32 = text
-        .chars()
-        .map(|c| scaled.h_advance(font.glyph_id(c)))
-        .sum();
-    let x = (img.width() as f32 - width) / 2.0;
-    imageproc::drawing::draw_text_mut(
+    let x = (img.width() as f32 - font.width(text, size)) / 2.0;
+    font.draw(
         img,
         Rgba([20, 20, 20, 255]),
         x as i32,
         top as i32,
-        scale,
-        &font,
+        size,
         text,
     );
 }
@@ -1589,27 +1562,6 @@ mod tests {
         let rgb = random_color_rgb();
         // Just verify it returns a valid array (u8 values are always 0-255)
         assert_eq!(rgb.len(), 3);
-    }
-
-    #[test]
-    fn test_embedded_font_loads() {
-        use ab_glyph::FontRef;
-
-        let font_data = EmbeddedAssets::get("NotoSans-Regular.ttf")
-            .expect("NotoSans-Regular.ttf not found in embedded assets");
-        let font_bytes = font_data.data.into_owned();
-        assert!(
-            font_bytes.len() > 100_000,
-            "Font file should be at least 100KB, got {} bytes",
-            font_bytes.len()
-        );
-
-        let font = FontRef::try_from_slice(&font_bytes);
-        assert!(
-            font.is_ok(),
-            "FontRef::try_from_slice should succeed on embedded font, got: {:?}",
-            font.err()
-        );
     }
 
     #[test]
