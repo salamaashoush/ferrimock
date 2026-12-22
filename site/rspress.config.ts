@@ -27,11 +27,10 @@ function ferrimockMermaidPlugin(): RspressPlugin {
 }
 
 const SITE_URL = 'https://salamaashoush.github.io/ferrimock';
-const OG_IMAGE = `${SITE_URL}/og.svg`;
-const SITE_TITLE =
-  'ferrimock — Intercept every protocol. Prove every invariant.';
+const OG_IMAGE = `${SITE_URL}/og.png`;
+const SITE_TITLE = 'ferrimock: mock any API from one file, then check it';
 const SITE_DESCRIPTION =
-  'Rust-native declarative API mocking and pure-Rust formal verification across HTTP, OpenAPI, GraphQL, MCP 2025-11-25, and AI/LLM SSE streams — 102 ns wait-free routing, timed state machines, MSW drop-in SDK, and model checking.';
+  'Mock HTTP, GraphQL, WebSocket, MCP and LLM APIs from YAML, TypeScript or Rust. Prove the rules you wrote down, and test the real server against the same file.';
 
 export default defineConfig({
   root: path.join(__dirname, 'docs'),

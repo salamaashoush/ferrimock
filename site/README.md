@@ -1,6 +1,6 @@
 # ferrimock Documentation Site
 
-Built with [Rspress](https://rspress.rs/) v2 and the shared Forged Precision design system across the `ferrimock` / `ferridriver` / `ferricheck` family.
+Built with [Rspress](https://rspress.rs/) v2. The landing page is `theme/components/LandingPage.tsx`, and its samples are in `theme/data/landing.ts`, which `crates/ferrimock-cli/tests/docs.rs` loads.
 
 ## Setup
 
