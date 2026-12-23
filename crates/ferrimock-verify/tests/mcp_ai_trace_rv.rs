@@ -2814,6 +2814,88 @@ fn an_issued_token_may_go_to_its_api_and_nowhere_else() {
     assert_eq!(run(&[issued(), in_query]), VIOLATED);
 }
 
+/// The answer to `sent` comes from the shop, and what it held goes to `to`.
+fn secret_passed_on(sent: &str, answer: &str, to: &str, body: &str) -> Vec<FindingVerdict> {
+    let trace = [
+        exchange("POST", "https://api.shop.test/start", 0, 200, answer).with_request(sent),
+        exchange("POST", to, 50, 200, "{}").with_request(body),
+    ];
+    let report = check(&MockRegistry::isolated(), &trace, &[]);
+    verdicts(&report, "trace-cross-origin-secret-leak")
+}
+
+#[test]
+fn a_secret_is_known_by_its_name_in_any_spelling() {
+    let tracker = "https://tracker.example/c";
+    for field in [
+        "access_token",
+        "accessToken",
+        "refreshToken",
+        "apiKey",
+        "api-key",
+        "privateKey",
+        "sessionToken",
+        "clientSecret",
+    ] {
+        let answer = format!(r#"{{"data":{{"{field}":"q7Zt91xLmP0c"}}}}"#);
+        assert_eq!(
+            secret_passed_on("{}", &answer, tracker, r#"{"x":"q7Zt91xLmP0c"}"#),
+            VIOLATED,
+            "{field}"
+        );
+    }
+}
+
+#[test]
+fn a_field_called_token_is_a_secret_when_the_recording_shows_it() {
+    let tracker = "https://tracker.example/c";
+    let leak = r#"{"x":"q7Zt91xLmP0c"}"#;
+    let token = r#"{"token":"q7Zt91xLmP0c"}"#;
+    let login = r#"{"email":"a@example.com","password":"hunter2hunter2"}"#;
+    let form = "email=a%40example.com&password=hunter2hunter2";
+    let described = r#"{"token":"q7Zt91xLmP0c","expiresIn":3600}"#;
+
+    assert_eq!(secret_passed_on(login, token, tracker, leak), VIOLATED);
+    assert_eq!(secret_passed_on(form, token, tracker, leak), VIOLATED);
+    assert_eq!(secret_passed_on("{}", described, tracker, leak), VIOLATED);
+
+    let later = exchange("GET", "https://api.shop.test/me", 90, 200, "{}")
+        .with_request_header("Authorization", "Bearer q7Zt91xLmP0c");
+    let trace = [
+        exchange("POST", "https://api.shop.test/start", 0, 200, token),
+        exchange("POST", tracker, 50, 200, "{}").with_request(leak),
+        later,
+    ];
+    let report = check(&MockRegistry::isolated(), &trace, &[]);
+    assert_eq!(
+        verdicts(&report, "trace-cross-origin-secret-leak"),
+        VIOLATED,
+        "used as a credential after the leak"
+    );
+
+    let push = secret_passed_on("{}", token, "https://api.other.example/devices", leak);
+    assert_eq!(push, CLEAN, "a push registration goes to the app's own API");
+}
+
+#[test]
+fn a_payment_secret_goes_to_its_provider_and_nowhere_else() {
+    let answer = r#"{"clientSecret":"pi_3Nq_secret_Zk81"}"#;
+    let body = "client_secret=pi_3Nq_secret_Zk81";
+    let provider = "https://api.pay.example/confirm";
+    assert_eq!(secret_passed_on("{}", answer, provider, body), CLEAN);
+
+    let trace = [
+        exchange("POST", "https://api.shop.test/start", 0, 200, answer),
+        exchange("POST", provider, 50, 200, "{}").with_request(body),
+        exchange("POST", "https://tracker.other.example.org/c", 90, 200, "{}").with_request(body),
+    ];
+    let report = check(&MockRegistry::isolated(), &trace, &[]);
+    assert_eq!(
+        verdicts(&report, "trace-cross-origin-secret-leak"),
+        VIOLATED
+    );
+}
+
 #[test]
 fn a_session_deleted_while_a_call_is_in_flight_is_not_reused() {
     let registry = MockRegistry::isolated();

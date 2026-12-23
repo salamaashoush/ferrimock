@@ -1135,25 +1135,52 @@ struct TaintedSecret {
     source_request: ConcreteRequest,
     /// Origins this secret is meant for.
     homes: BTreeSet<String>,
-    /// Handed to the client by an authorization server, to be used elsewhere.
-    issued: bool,
+    purpose: Purpose,
 }
 
-const SENSITIVE_JSON_KEYS: [&str; 13] = [
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Purpose {
+    Private,
+    /// Handed to the client by an authorization server, to be presented to an API.
+    Issued,
+    /// Handed to the client to be sent on to one other service.
+    HandedOn,
+}
+
+/// As [`normalized_key`] writes them, so `accessToken` is `access_token`.
+const SENSITIVE_JSON_KEYS: [&str; 10] = [
     "password",
     "passwd",
     "secret",
-    "api_key",
     "apikey",
-    "access_token",
-    "refresh_token",
-    "private_key",
+    "refreshtoken",
+    "privatekey",
     "ssn",
-    "credit_card",
-    "card_number",
-    "bearer_token",
-    "client_secret",
+    "creditcard",
+    "cardnumber",
+    "clientsecret",
 ];
+
+/// What a login answers with, to be presented to an API.
+const ISSUED_TOKEN_KEYS: [&str; 6] = [
+    "accesstoken",
+    "idtoken",
+    "authtoken",
+    "sessiontoken",
+    "bearertoken",
+    "jwt",
+];
+
+fn normalized_key(key: &str) -> String {
+    key.to_ascii_lowercase().replace(['_', '-'], "")
+}
+
+fn is_credential_header(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "authorization" | "cookie" | "x-api-key" | "api-key" | "x-auth-token"
+    )
+}
 
 fn secret_token_regexes() -> &'static [(&'static str, Regex)] {
     static RE: OnceLock<Vec<(&'static str, Regex)>> = OnceLock::new();
@@ -1182,6 +1209,12 @@ fn monitor_cross_origin_secret_leaks(
     let mut tainted: Vec<TaintedSecret> = Vec::new();
     let mut leaked_pairs: FxHashSet<(String, String)> = FxHashSet::default();
     let mut compared = false;
+    let presented: Vec<&str> = events
+        .iter()
+        .flat_map(|event| &event.req_headers)
+        .filter(|(name, _)| is_credential_header(name))
+        .map(|(_, value)| value.as_str())
+        .collect();
 
     for event in events.iter().filter(|e| !e.origin.is_empty()) {
         let everything = build_outbound_search_surface(event, |_| true);
@@ -1196,9 +1229,8 @@ fn monitor_cross_origin_secret_leaks(
             let elsewhere = build_outbound_search_surface(event, |header| {
                 !matches!(header, "authorization" | "cookie")
             });
-            if detect_secret_in_surface(secret, &elsewhere).is_none()
-                && is_intended_use(secret, event)
-            {
+            let as_credential = detect_secret_in_surface(secret, &elsewhere).is_none();
+            if is_intended_use(secret, event, as_credential) {
                 secret.homes.insert(event.origin.clone());
                 continue;
             }
@@ -1264,7 +1296,7 @@ fn monitor_cross_origin_secret_leaks(
                 }),
             });
         }
-        harvest_secrets_from_event(event, &mut tainted);
+        harvest_secrets_from_event(event, &presented, &mut tainted);
     }
 
     if leaked_pairs.is_empty() && compared {
@@ -1272,14 +1304,19 @@ fn monitor_cross_origin_secret_leaks(
     }
 }
 
-/// Whether a credential header carries this secret where it is meant to go: a
-/// token to the first API it is presented to, and anything within one site.
-fn is_intended_use(secret: &TaintedSecret, event: &TraceEvent) -> bool {
+/// Whether this secret is where it is meant to go: in a credential header, a
+/// token at the first API it is presented to, and anything within one site.
+fn is_intended_use(secret: &TaintedSecret, event: &TraceEvent, as_credential: bool) -> bool {
     let same_site = secret
         .homes
         .iter()
         .any(|home| same_site(home, &event.origin));
-    same_site || (secret.issued && secret.homes.len() == 1)
+    let first_use = secret.homes.len() == 1;
+    match secret.purpose {
+        Purpose::Private => as_credential && same_site,
+        Purpose::Issued => as_credential && (same_site || first_use),
+        Purpose::HandedOn => same_site || first_use,
+    }
 }
 
 /// Approximates a registrable domain by the last two labels, or three under a
@@ -1343,8 +1380,12 @@ fn detect_secret_in_surface(secret: &TaintedSecret, haystack: &str) -> Option<&'
     None
 }
 
-fn harvest_secrets_from_event(event: &TraceEvent, out: &mut Vec<TaintedSecret>) {
-    let mut add = |raw: &str, label: &str, issued: bool| {
+fn harvest_secrets_from_event(
+    event: &TraceEvent,
+    presented: &[&str],
+    out: &mut Vec<TaintedSecret>,
+) {
+    let mut add = |raw: &str, label: &str, purpose: Purpose| {
         let trimmed = raw.trim();
         if trimmed.len() < 6 || out.iter().any(|s| s.raw == trimmed) {
             return;
@@ -1368,19 +1409,18 @@ fn harvest_secrets_from_event(event: &TraceEvent, out: &mut Vec<TaintedSecret>) 
             source_timestamp_ms: event.timestamp_ms,
             source_request: event.to_concrete_request(),
             homes: std::iter::once(event.origin.clone()).collect(),
-            issued,
+            purpose,
         });
     };
 
-    for field in ["access_token", "id_token"] {
-        if let Some(token) = event
-            .resp_json
-            .as_ref()
-            .and_then(|v| v.get(field))
-            .and_then(Value::as_str)
-        {
-            add(token, &format!("JSON field `{field}`"), true);
-        }
+    let logged_in = sends_a_password(event);
+    if let Some(json) = &event.resp_json {
+        let is_credential = |object: &serde_json::Map<String, Value>, token: &str| {
+            logged_in
+                || describes_a_token(object)
+                || (token.len() >= 8 && presented.iter().any(|value| value.contains(token)))
+        };
+        collect_sensitive_json_fields(json, &is_credential, &mut add, 0);
     }
 
     for (k, v) in &event.req_headers {
@@ -1392,11 +1432,11 @@ fn harvest_secrets_from_event(event: &TraceEvent, out: &mut Vec<TaintedSecret>) 
                 .or_else(|| v.strip_prefix("Basic "))
                 .unwrap_or(v);
             if token.len() >= 8 {
-                add(token, "Authorization credential", false);
+                add(token, "Authorization credential", Purpose::Private);
             }
         } else if matches!(lower.as_str(), "x-api-key" | "api-key" | "x-auth-token") && v.len() >= 8
         {
-            add(v, "API key header", false);
+            add(v, "API key header", Purpose::Private);
         } else if lower == "cookie" {
             for pair in v.split(';') {
                 if let Some((cname, cval)) = pair.trim().split_once('=') {
@@ -1406,7 +1446,7 @@ fn harvest_secrets_from_event(event: &TraceEvent, out: &mut Vec<TaintedSecret>) 
                         .into_iter()
                         .any(|mark| cname_lower.contains(mark));
                     if (is_session_cookie && cval_trimmed.len() >= 8) || cval_trimmed.len() >= 16 {
-                        add(cval_trimmed, "Cookie session token", false);
+                        add(cval_trimmed, "Cookie session token", Purpose::Private);
                     }
                 }
             }
@@ -1419,7 +1459,7 @@ fn harvest_secrets_from_event(event: &TraceEvent, out: &mut Vec<TaintedSecret>) 
             && let Some((_, cval)) = first_part.trim().split_once('=')
             && cval.trim().len() >= 8
         {
-            add(cval.trim(), "Set-Cookie session token", false);
+            add(cval.trim(), "Set-Cookie session token", Purpose::Private);
         }
     }
 
@@ -1428,35 +1468,83 @@ fn harvest_secrets_from_event(event: &TraceEvent, out: &mut Vec<TaintedSecret>) 
     for text in headers.map(|(_, v)| v).chain(bodies) {
         for (label, re) in secret_token_regexes() {
             for m in re.find_iter(text) {
-                add(m.as_str(), label, false);
+                add(m.as_str(), label, Purpose::Private);
             }
         }
     }
 
-    for json in [&event.req_json, &event.resp_json].into_iter().flatten() {
-        collect_sensitive_json_fields(json, &mut |raw, label| add(raw, label, false), 0);
+    if let Some(json) = &event.req_json {
+        let mut keep = |raw: &str, label: &str, _: Purpose| add(raw, label, Purpose::Private);
+        let is_credential = |_: &serde_json::Map<String, Value>, token: &str| {
+            token.len() >= 8 && presented.iter().any(|value| value.contains(token))
+        };
+        collect_sensitive_json_fields(json, &is_credential, &mut keep, 0);
     }
 }
 
-fn collect_sensitive_json_fields(val: &Value, add: &mut impl FnMut(&str, &str), depth: usize) {
+/// A login, whose answer holds a credential whatever it is called.
+fn sends_a_password(event: &TraceEvent) -> bool {
+    let is_password = |key: &str| {
+        matches!(
+            normalized_key(key).as_str(),
+            "password" | "passwd" | "clientsecret"
+        )
+    };
+    match (&event.req_json, &event.req_body) {
+        (Some(json), _) => json
+            .as_object()
+            .is_some_and(|map| map.keys().any(|key| is_password(key))),
+        (None, Some(form)) => {
+            url::form_urlencoded::parse(form.as_bytes()).any(|(key, _)| is_password(&key))
+        }
+        (None, None) => false,
+    }
+}
+
+fn describes_a_token(object: &serde_json::Map<String, Value>) -> bool {
+    object.keys().any(|key| {
+        matches!(
+            normalized_key(key).as_str(),
+            "tokentype" | "expiresin" | "refreshtoken"
+        )
+    })
+}
+
+/// `is_credential` decides about a field that is only called `token`: it may as
+/// well be a push registration or a cursor, which are sent on by design.
+fn collect_sensitive_json_fields(
+    val: &Value,
+    is_credential: &dyn Fn(&serde_json::Map<String, Value>, &str) -> bool,
+    add: &mut dyn FnMut(&str, &str, Purpose),
+    depth: usize,
+) {
     if depth > 16 {
         return;
     }
     match val {
         Value::Object(map) => {
             for (k, v) in map {
-                let lower = k.to_ascii_lowercase();
-                if SENSITIVE_JSON_KEYS.contains(&lower.as_str())
-                    && let Some(s) = v.as_str()
-                {
-                    add(s, &format!("JSON field `{k}`"));
+                if let Some(raw) = v.as_str() {
+                    let key = normalized_key(k);
+                    let purpose = match key.as_str() {
+                        "token" => is_credential(map, raw).then_some(Purpose::Issued),
+                        // `pi_1_secret_2`: a payment page gets it to send it to
+                        // the provider.
+                        "clientsecret" if raw.contains("_secret_") => Some(Purpose::HandedOn),
+                        key if ISSUED_TOKEN_KEYS.contains(&key) => Some(Purpose::Issued),
+                        key if SENSITIVE_JSON_KEYS.contains(&key) => Some(Purpose::Private),
+                        _ => None,
+                    };
+                    if let Some(purpose) = purpose {
+                        add(raw, &format!("JSON field `{k}`"), purpose);
+                    }
                 }
-                collect_sensitive_json_fields(v, add, depth + 1);
+                collect_sensitive_json_fields(v, is_credential, add, depth + 1);
             }
         }
         Value::Array(arr) => {
             for item in arr {
-                collect_sensitive_json_fields(item, add, depth + 1);
+                collect_sensitive_json_fields(item, is_credential, add, depth + 1);
             }
         }
         _ => {}
