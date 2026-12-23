@@ -1,11 +1,4 @@
-export type CodeLanguage =
-  | 'yaml'
-  | 'typescript'
-  | 'rust'
-  | 'bash'
-  | 'json'
-  | 'toml'
-  | 'graphql';
+import type { CodeLanguage } from '../data/landingData';
 
 interface Token {
   type:
