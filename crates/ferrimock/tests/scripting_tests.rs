@@ -2290,7 +2290,8 @@ mod worlds {
     use ferrijs::{RunOptions, Runtime};
     use ferrimock::engine::{MockAction, MockMatcher, MockRegistry};
     use ferrimock::scripting::{
-        FerrimockExtension, bind_world, drain_registered_mocks, world_object,
+        FerrimockExtension, bind_world, clear_registered_mocks, drain_registered_mocks,
+        machine_object, world_object,
     };
 
     use http::{HeaderMap, Method};
@@ -2434,5 +2435,106 @@ JSON.stringify([world.count('Cart'), alice.world.count('Cart'), bob.world.count(
         run.result.expect("script");
         assert_eq!(registries[0].world().entities(), ["Tab"]);
         assert!(registries[1].world().is_empty());
+    }
+
+    /// A realm that is used again must not keep the records of the last test,
+    /// unless somebody chose them.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn clearing_lets_the_next_registry_bring_its_world() {
+        let rt = Runtime::builder()
+            .extension(FerrimockExtension)
+            .build()
+            .await
+            .expect("runtime");
+        let vm = rt.handle();
+        let registries = [(); 3].map(|()| MockRegistry::isolated());
+        let held = registries.clone();
+        let run = rt
+            .run(
+                RunOptions::default(),
+                Box::new(move |ctx| {
+                    Box::pin(async move {
+                        let define = |name: &str| {
+                            ctx.eval::<(), _>(format!(
+                                "world.define({{ {name}: {{ id: 'string' }} }});"
+                            ))
+                            .expect("define");
+                        };
+                        let fill = |registry| {
+                            drain_registered_mocks(&ctx, vm.clone(), registry).expect("drain");
+                        };
+                        fill(&held[0]);
+                        define("First");
+                        clear_registered_mocks(&ctx).expect("clear");
+                        fill(&held[1]);
+                        define("Second");
+                        bind_world(&ctx, Arc::clone(held[2].world()));
+                        clear_registered_mocks(&ctx).expect("clear");
+                        fill(&held[0]);
+                        define("Chosen");
+                        Ok::<(), ferrijs::ScriptError>(())
+                    })
+                }),
+            )
+            .await;
+        run.result.expect("script");
+        let known = registries.map(|registry| registry.world().entities());
+        assert_eq!(known[0], ["First"]);
+        assert_eq!(known[1], ["Second"]);
+        assert_eq!(known[2], ["Chosen"]);
+    }
+
+    /// Two contexts with a machine of the same name, each with a guard of its own.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn one_realm_can_drive_the_machines_of_several_registries() {
+        let registries = [MockRegistry::isolated(), MockRegistry::isolated()];
+        for registry in &registries {
+            registry
+                .load_yaml_str(
+                    "
+machines:
+  door:
+    states:
+      - { name: shut, on: { open: { target: wide, guard: may } } }
+      - { name: wide }
+",
+                )
+                .await
+                .expect("load");
+        }
+        let rt = Runtime::builder()
+            .extension(FerrimockExtension)
+            .build()
+            .await
+            .expect("runtime");
+        let held = registries.clone();
+        let run = rt
+            .run(
+                RunOptions::default(),
+                Box::new(move |ctx| {
+                    Box::pin(async move {
+                        let done = (|| -> rquickjs::Result<String> {
+                            for (name, registry) in ["alice", "bob"].into_iter().zip(&held) {
+                                let machines = Arc::clone(registry.machines());
+                                ctx.globals().set(name, machine_object(&ctx, machines)?)?;
+                            }
+                            ctx.eval(
+                                "
+alice.guard('door', 'may', () => true);
+bob.guard('door', 'may', () => false);
+const fired = [alice, bob].map((machine) => machine.fire('door', 'open').ok);
+JSON.stringify([fired, alice.state('door'), bob.state('door')])",
+                            )
+                        })();
+                        done.map_err(|e| ferrijs::ScriptError::internal(e.to_string()))
+                    })
+                }),
+            )
+            .await;
+        let seen: Value = serde_json::from_str(&run.result.expect("script")).expect("json");
+        assert_eq!(seen, json!([[true, false], "wide", "shut"]));
+        let states = registries.map(|registry| registry.machines().state_of("door", ""));
+        assert_eq!(states[0].as_deref(), Some("wide"));
+        assert_eq!(states[1].as_deref(), Some("shut"));
     }
 }

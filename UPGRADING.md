@@ -6,7 +6,7 @@ break a working setup.
 
 ## 0.13.0 to 0.14.0
 
-- **Rust: scripts use the records and state machines of their registry.** `world` and `machine` in the script files of a `MockRegistry::with_world()` or `isolated()` registry worked on those of the process, unlike its templates and routes. `MockRegistry::new()` still shares them with the process. An embedder can bind a realm with `scripting::bind_world`, and give out a `scripting::world_object` for each of several worlds.
+- **Rust: scripts use the records and state machines of their registry.** `world` and `machine` in the script files of a `MockRegistry::with_world()` or `isolated()` registry worked on those of the process, unlike its templates and routes. `MockRegistry::new()` still shares them with the process. An embedder can bind a realm with `scripting::bind_world`, and give out a `scripting::world_object` and a `machine_object` for each of several registries. `clear_registered_mocks` also lets go of the world of the last registry.
 
 ## 0.12.0 to 0.13.0
 

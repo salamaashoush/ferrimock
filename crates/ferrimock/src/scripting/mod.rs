@@ -65,6 +65,17 @@ pub fn world_object<'js>(
     bindings::world::world_object(ctx, world)
 }
 
+/// A `machine` object that works on `machines`, whatever the realm is bound to.
+///
+/// The counterpart of [`world_object`]. Guards set on it are for these machines
+/// only.
+pub fn machine_object<'js>(
+    ctx: &Ctx<'js>,
+    machines: Arc<crate::core::machine::Machines>,
+) -> rquickjs::Result<Object<'js>> {
+    bindings::machine::machine_object(ctx, machines)
+}
+
 /// Drain every `http.*` / `graphql.*` handler registered in `ctx` (by a script
 /// running in an embedder's own [`ferrijs::Runtime`] with [`FerrimockExtension`])
 /// and install them as live [`MockDefinition`]s in `registry`.
@@ -81,7 +92,7 @@ pub fn drain_registered_mocks(
     registry: &MockRegistry,
 ) -> Result<usize> {
     bind_machines(ctx, Arc::clone(registry.machines()));
-    bindings::world::bind_world_once(ctx, registry.world());
+    bindings::world::bind_registry_world(ctx, registry.world());
     let specs = with_slots(ctx, HandlerSlots::drain_specs)
         .map_err(|e| FerrimockError::Script(format!("failed to drain registered mocks: {e}")))?;
 
@@ -94,10 +105,14 @@ pub fn drain_registered_mocks(
     Ok(count)
 }
 
-/// Drop all pending mock specs and persisted JS handler functions stored in
-/// `ctx` by [`FerrimockExtension`]. Call between tests when reusing a single
-/// [`ferrijs::Runtime`] so old handler closures are released.
+/// Drop the pending mock specs and the JS handlers that [`FerrimockExtension`]
+/// keeps in `ctx`.
+///
+/// Call it between tests that share a [`ferrijs::Runtime`], so that old handler
+/// closures are released. The next registry that is filled then gives the realm
+/// its world, unless [`bind_world`] chose one.
 pub fn clear_registered_mocks(ctx: &Ctx<'_>) -> Result<()> {
+    bindings::world::release_registry_world(ctx);
     with_slots(ctx, |slots| {
         *slots = HandlerSlots::default();
     })

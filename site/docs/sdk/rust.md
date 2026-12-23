@@ -331,23 +331,26 @@ fn reset_script_mocks(ctx: &rquickjs::Ctx<'_>) -> ferrimock::Result<()> {
 
 From version 0.14. `world` in a script is the records of a registry: `drain_registered_mocks` binds the realm to the world of the first registry it fills, and `bind_world(ctx, world)` does it before a script runs. Use `MockRegistry::isolated()`, or two of them share the world of the process.
 
-A realm has one global `world`. If it serves several registries, such as one for each browser context, put a `world` of its own on the object that stands for each:
+`clear_registered_mocks` lets go of the registry's world, so that the next test in a reused realm gets its own. A world you chose with `bind_world` stays.
+
+A realm has one global `world` and one `machine`. If it serves several registries, such as one for each browser context, put objects of their own on what stands for each:
 
 ```rust
 use ferrimock::engine::MockRegistry;
-use ferrimock::scripting::world_object;
+use ferrimock::scripting::{machine_object, world_object};
 
 fn describe_context<'js>(
     ctx: &rquickjs::Ctx<'js>,
     context: &rquickjs::Object<'js>,
     registry: &MockRegistry,
 ) -> rquickjs::Result<()> {
-    // context.world.define(...), context.world.list("User")
-    context.set("world", world_object(ctx, registry.world().clone())?)
+    // context.world.list("User"), context.machine.state("order", "42")
+    context.set("world", world_object(ctx, registry.world().clone())?)?;
+    context.set("machine", machine_object(ctx, registry.machines().clone())?)
 }
 ```
 
-`world.define` needs the `spec` feature beside `scripting`.
+A guard set with `context.machine.guard(...)` is for the machines of that context only. `world.define` needs the `spec` feature beside `scripting`.
 
 ## Clap-Free CLI Embedding (`ferrimock_cli::ops`)
 

@@ -763,8 +763,11 @@ one of the process. Whatever a registry runs works on that world:
   `machine` in the realm of each file
 - the scripts of an embedder through `bind_world`, or `drain_registered_mocks`,
   which binds the world of the first registry it fills and keeps it. Someone with
-  several worlds in one realm hands out `world_object`s, because a realm has one
-  global `world` and handlers of different registries may run at the same time
+  several registries in one realm hands out a `world_object` and a
+  `machine_object` for each, because a realm has one global of each name and
+  handlers of different registries may run at the same time. Guards written in
+  JavaScript belong to the machines they were set on. The global `machine` follows
+  the registry that was drained last
 
 In Node there is one world for a process.
 

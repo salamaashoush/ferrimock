@@ -22,7 +22,13 @@ use std::sync::Arc;
 use crate::core::{EntityQuery, World};
 
 /// The world a realm was bound to.
-struct RealmWorldUd(RefCell<Arc<World>>);
+struct RealmWorldUd(RefCell<Option<Bound>>);
+
+struct Bound {
+    world: Arc<World>,
+    /// Somebody chose it, rather than a registry that happened to be filled.
+    chosen: bool,
+}
 
 // SAFETY: holds only `'static` `Arc<World>` data, so re-stating the unused
 // `'js` lifetime is sound.
@@ -34,19 +40,53 @@ unsafe impl rquickjs::JsLifetime<'_> for RealmWorldUd {
 /// Have the global `world` of this realm be `world`, and no longer the one of
 /// the process.
 pub fn bind_world(ctx: &Ctx<'_>, world: Arc<World>) {
-    if let Some(ud) = ctx.userdata::<RealmWorldUd>() {
-        *ud.0.borrow_mut() = world;
-        return;
-    }
-    let _ = ctx.store_userdata(RealmWorldUd(RefCell::new(world)));
+    set_bound(
+        ctx,
+        Some(Bound {
+            world,
+            chosen: true,
+        }),
+    );
 }
 
-/// [`bind_world`], unless the realm has one. A script that fills the registries
-/// of several browser contexts must not see its records change underneath it.
-pub fn bind_world_once(ctx: &Ctx<'_>, world: &Arc<World>) {
-    if ctx.userdata::<RealmWorldUd>().is_none() {
-        bind_world(ctx, Arc::clone(world));
+/// Bind the world of a registry, unless the realm has one. A script that fills
+/// the registries of several browser contexts must not see its records change
+/// underneath it.
+pub fn bind_registry_world(ctx: &Ctx<'_>, world: &Arc<World>) {
+    if bound(ctx).is_none() {
+        set_bound(
+            ctx,
+            Some(Bound {
+                world: Arc::clone(world),
+                chosen: false,
+            }),
+        );
     }
+}
+
+/// Let go of the world of a registry, so that the next test in a realm gets the
+/// one of its own.
+pub fn release_registry_world(ctx: &Ctx<'_>) {
+    let chosen = ctx
+        .userdata::<RealmWorldUd>()
+        .is_none_or(|ud| ud.0.borrow().as_ref().is_none_or(|bound| bound.chosen));
+    if !chosen {
+        set_bound(ctx, None);
+    }
+}
+
+fn bound(ctx: &Ctx<'_>) -> Option<Arc<World>> {
+    let held = ctx.userdata::<RealmWorldUd>()?;
+    let bound = held.0.borrow();
+    bound.as_ref().map(|bound| Arc::clone(&bound.world))
+}
+
+fn set_bound(ctx: &Ctx<'_>, bound: Option<Bound>) {
+    if let Some(held) = ctx.userdata::<RealmWorldUd>() {
+        *held.0.borrow_mut() = bound;
+        return;
+    }
+    let _ = ctx.store_userdata(RealmWorldUd(RefCell::new(bound)));
 }
 
 /// How `world.update` and `world.replace` change a record.
@@ -64,11 +104,7 @@ impl Source {
     fn world(&self, ctx: &Ctx<'_>) -> Arc<World> {
         match self {
             Self::One(world) => Arc::clone(world),
-            Self::Realm => ctx
-                .userdata::<RealmWorldUd>()
-                .map_or_else(crate::template::current_world, |ud| {
-                    Arc::clone(&ud.0.borrow())
-                }),
+            Self::Realm => bound(ctx).unwrap_or_else(crate::template::current_world),
         }
     }
 }
