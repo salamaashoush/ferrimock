@@ -20,19 +20,22 @@ if ! cargo +nightly fuzz --version >/dev/null 2>&1; then
   exit 1
 fi
 
-targets=(consolidate normalize_path response_envelope)
+mapfile -t targets < <(cargo +nightly fuzz list)
 if [[ -n "$ONLY_TARGET" ]]; then
   targets=("$ONLY_TARGET")
 fi
 
+scripts/fuzz-seeds.py
+
 for target in "${targets[@]}"; do
   echo "==> fuzzing $target"
+  # `-a` keeps the assertions, which are what most of the targets are about.
   if [[ "$SECONDS_PER_TARGET" == "0" ]]; then
-    cargo +nightly fuzz run "$target"
+    cargo +nightly fuzz run -a "$target"
   else
     # `-runs` is not a time bound, so cap wall clock instead: a target that
     # finds nothing in the budget has earned its pass for this run.
-    cargo +nightly fuzz run "$target" -- -max_total_time="$SECONDS_PER_TARGET"
+    cargo +nightly fuzz run -a "$target" -- -max_total_time="$SECONDS_PER_TARGET" -timeout=30
   fi
 done
 

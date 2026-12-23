@@ -12,10 +12,17 @@ libfuzzer-sys = "0.4"
 arbitrary = { version = "1", features = ["derive"] }
 serde_json = "1"
 rustc-hash = "2"
+regex = "1"
+globset = "0.4"
+http = "1"
+tokio = { version = "1", features = ["rt", "time", "test-util"] }
 
 [dependencies.ferrimock]
 path = "../crates/ferrimock"
-features = ["consolidator"]
+features = ["consolidator", "spec"]
+
+[dependencies.ferrimock-verify]
+path = "../crates/ferrimock-verify"
 
 # Detached from the parent workspace: fuzz targets build on nightly with
 # sanitizer flags the rest of the tree neither needs nor tolerates.
@@ -42,6 +49,41 @@ bench = false
 [[bin]]
 name = "response_envelope"
 path = "fuzz_targets/response_envelope.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pattern_language"
+path = "fuzz_targets/pattern_language.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "mock_file"
+path = "fuzz_targets/mock_file.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "api_document"
+path = "fuzz_targets/api_document.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "recording"
+path = "fuzz_targets/recording.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "protocol_message"
+path = "fuzz_targets/protocol_message.rs"
 test = false
 doc = false
 bench = false

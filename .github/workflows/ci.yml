@@ -275,6 +275,20 @@ jobs:
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
       - name: Check the certificate proofs
         run: lean -DwarningAsError=true crates/ferrimock-verify/proofs/Certificates.lean
+      - name: Install Verus
+        env:
+          VERSION: 0.2026.12.20.7c69201
+          SHA256: eadaef1792343e7bb8c220d63411d228d898085f5a66bca79e15754cf443b365
+        run: |
+          curl -sSfL "https://github.com/verus-lang/verus/releases/download/release/$VERSION/verus-$VERSION-x86-linux.zip" -o "$RUNNER_TEMP/verus.zip"
+          echo "$SHA256  $RUNNER_TEMP/verus.zip" | sha256sum -c -
+          unzip -q "$RUNNER_TEMP/verus.zip" -d "$RUNNER_TEMP"
+          rustup toolchain install 1.100.1 --profile minimal
+          echo "VERUS=$RUNNER_TEMP/verus-x86-linux/verus" >> "$GITHUB_ENV"
+      - name: Prove the kernel
+        run: scripts/verify-kernel.sh
+      - name: Check that a broken kernel is not proved
+        run: scripts/verify-kernel-mutants.py
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
@@ -283,6 +297,37 @@ jobs:
         run: cargo test --release -p ferrimock-verify --tests
         env:
           PROPTEST_CASES: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '20000' || '1000' }}
+
+  # The targets are outside the workspace, so nothing else notices when they no
+  # longer compile.
+  fuzz:
+    name: Fuzz
+    needs: [basics]
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@nightly
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: fuzz
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Compile the targets
+        run: cargo +nightly check --manifest-path fuzz/Cargo.toml --bins
+      - name: Run them
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        run: |
+          cargo +nightly install --locked cargo-fuzz
+          scripts/fuzz.sh 240
+      - name: Keep what they found
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-artifacts
+          path: fuzz/artifacts
+          if-no-files-found: ignore
 
   kani:
     name: Kani
@@ -489,6 +534,7 @@ jobs:
       - test-napi
       - browser
       - verifier-soundness
+      - fuzz
       - kani
       - features
       - msrv

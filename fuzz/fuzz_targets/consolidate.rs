@@ -106,18 +106,14 @@ impl FuzzCollection {
             .enumerate()
             .map(|(index, mock)| MockConfig {
                 id: format!("fuzz-{index}").as_str().into(),
-                description: None,
                 priority: u32::from(mock.priority),
                 enabled: mock.enabled,
                 once: mock.once,
-                scope: None,
-                vars: None,
                 match_config: Some(MatchConfig {
                     methods: vec![mock.method.as_str().to_string()],
                     urls: vec![mock.url],
                     ..Default::default()
                 }),
-                request: None,
                 response_config: Some(ReturnConfig::Structured {
                     status: Some(mock.status),
                     headers: FxHashMap::default(),
@@ -126,21 +122,16 @@ impl FuzzCollection {
                     file: None,
                     template_file: None,
                     json: Box::new(JsonValue::Null),
+                    ai: None,
+                    mcp: None,
                 }),
-                patch: None,
-                delay: None,
-                network_error: None,
-                sse: None,
-                ws: None,
+                ..MockConfig::default()
             })
             .collect();
 
         MockCollectionConfig {
-            name: None,
-            description: None,
-            enabled: true,
-            vars: None,
             mocks,
+            ..MockCollectionConfig::default()
         }
     }
 }
