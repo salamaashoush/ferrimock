@@ -149,7 +149,13 @@ impl CheckReport {
     #[must_use]
     pub fn reconfigured(self, config: &CheckConfig, filter_categories: bool) -> Self {
         let keep = |category: CheckCategory| !filter_categories || config.includes(category);
-        Self::from_outcome(
+        // The run that decided nothing knows best what it was missing.
+        let undecided = self
+            .findings
+            .iter()
+            .find(|f| f.rule == "nothing-verified")
+            .cloned();
+        let mut report = Self::from_outcome(
             CheckOutcome {
                 findings: self
                     .findings
@@ -166,7 +172,21 @@ impl CheckReport {
                 elapsed_ms: self.elapsed_ms,
             },
             config,
-        )
+        );
+        if let Some(undecided) = undecided {
+            report.explain_undecided(&undecided.message, undecided.fix_hint.as_deref());
+        }
+        report
+    }
+
+    /// Say why a run decided nothing, if that is how it ended.
+    pub(crate) fn explain_undecided(&mut self, message: &str, hint: Option<&str>) {
+        for finding in &mut self.findings {
+            if finding.rule == "nothing-verified" {
+                finding.message = message.to_string();
+                finding.fix_hint = hint.map(str::to_string);
+            }
+        }
     }
 
     /// Combine with the outcome of a check that ran on its own.

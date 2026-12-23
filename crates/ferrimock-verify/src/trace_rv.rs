@@ -473,7 +473,7 @@ pub fn check_har_trace(
     let mut findings: Vec<CheckFinding> = Vec::new();
     let mut sampled_ok = 0usize;
     let finish = |findings: Vec<CheckFinding>, sampled_ok: usize| {
-        CheckReport::from_outcome(
+        let mut report = CheckReport::from_outcome(
             CheckOutcome {
                 findings,
                 sampled_ok_count: sampled_ok,
@@ -481,7 +481,14 @@ pub fn check_har_trace(
                 ..CheckOutcome::default()
             },
             config,
-        )
+        );
+        report.explain_undecided(
+            "nothing in this recording could be checked",
+            Some(
+                "Say what it has to follow: an OpenAPI document, or a mock file with `machines:` or `invariants:` that the recording exercises.",
+            ),
+        );
+        report
     };
 
     let recording = match read_har(har_json) {

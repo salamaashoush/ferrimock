@@ -1145,6 +1145,41 @@ async fn input_that_was_not_verified_never_passes() {
     }
 }
 
+/// Somebody with a recording is not helped by being asked for more mocks.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_recording_without_rules_says_what_to_add() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let har = dir.path().join("session.har");
+    std::fs::write(
+        &har,
+        r#"{"log":{"version":"1.2","creator":{"name":"t","version":"1"},"entries":[{
+            "startedDateTime":"2026-12-18T16:00:01.000Z","time":1,"cache":{},
+            "timings":{"send":0,"wait":1,"receive":0},
+            "request":{"method":"GET","url":"https://api.example.com/x","httpVersion":"HTTP/1.1",
+                "headers":[],"queryString":[],"cookies":[],"headersSize":-1,"bodySize":-1},
+            "response":{"status":200,"statusText":"OK","httpVersion":"HTTP/1.1","headers":[],
+                "cookies":[],"redirectURL":"","headersSize":-1,"bodySize":-1,
+                "content":{"size":2,"mimeType":"application/json","text":"{}"}}}]}}"#,
+    )
+    .expect("write");
+    let mocks = tempfile::tempdir().expect("tempdir");
+    let report = run_check(&CheckOptions {
+        path: Some(mocks.path().to_path_buf()),
+        trace: Some(har),
+        ..CheckOptions::default()
+    })
+    .await
+    .expect("run");
+    let undecided = report
+        .findings
+        .iter()
+        .find(|f| f.code == "E001")
+        .unwrap_or_else(|| panic!("{}", report.render_text()));
+    let hint = undecided.fix_hint.as_deref().unwrap_or_default();
+    assert!(hint.contains("OpenAPI"), "{hint}");
+    assert!(hint.contains("`machines:`"), "{hint}");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn deny_unchecked_fails_on_what_the_default_only_reports() {
     let dir = tempfile::tempdir().expect("tempdir");
