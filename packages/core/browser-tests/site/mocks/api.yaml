@@ -1,0 +1,19 @@
+mocks:
+  - id: from-yaml
+    match: { GET: "/api/greeting/:name" }
+    response:
+      template: |
+        { "hello": {{ captures.name | json_encode }} }
+  - id: from-file
+    match: GET /api/file
+    response: { file: ./responses/file.json, headers: { content-type: application/json } }
+  - id: slow
+    match: GET /api/slow
+    delay: 60ms
+    response: { json: { slow: true } }
+  - id: broken
+    match: GET /api/broken
+    network_error: true
+  - id: cookie
+    match: GET /api/login
+    response: { headers: { set-cookie: "session=yaml" }, json: {} }

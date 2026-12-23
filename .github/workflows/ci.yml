@@ -230,6 +230,32 @@ jobs:
         run: node packages/core/verify-node-http.mjs
 
   # ---------------------------------------------------------------------------
+  # The WebAssembly engine and setupWorker, in the three browser engines
+  # ---------------------------------------------------------------------------
+  browser:
+    name: Browsers
+    needs: [basics]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/wasm
+      - run: cargo clippy -p ferrimock-wasm --target wasm32-unknown-unknown -- --deny warnings
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.5.0"
+      - run: bun install
+      - name: Build the package
+        working-directory: packages/core
+        run: bun run build
+      - name: Install browsers
+        working-directory: packages/playwright
+        run: bunx playwright install --with-deps --only-shell chromium firefox webkit
+      - run: bun test ./packages/core/browser-tests/
+
+  # ---------------------------------------------------------------------------
   # Verifier soundness: the certificate checks are proved in Lean, and every
   # verdict is compared with the real runtime over generated inputs
   # ---------------------------------------------------------------------------
@@ -368,21 +394,21 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Restore criterion baseline
-        uses: actions/cache@v4
-        with:
-          path: target/criterion
-          key: criterion-baseline-${{ github.run_id }}
-          restore-keys: criterion-baseline-
-      - name: Run matcher benches
+      # Both on this machine: the next run may get another processor, and a
+      # stored number would then compare the machines.
+      - name: Benchmark the last release, then this commit
         run: |
-          cargo bench --bench mock_performance -p ferrimock -- \
-            'simple_exact_match|complex_match|pattern_matching_scale|miss_at_scale' \
-            2>&1 | tee bench.log
+          set -o pipefail
+          filter='simple_exact_match|complex_match|pattern_matching_scale|miss_at_scale'
+          export CARGO_TARGET_DIR="$PWD/target"
+          git worktree add ../release "$(git describe --tags --abbrev=0 --match 'v*' HEAD^)"
+          (cd ../release && cargo bench --bench mock_performance -p ferrimock -- "$filter" --save-baseline release)
+          cargo bench --bench mock_performance -p ferrimock -- "$filter" --baseline release 2>&1 | tee bench.log
       - name: Fail on regressions
         run: |
           python3 - <<'EOF'
@@ -461,6 +487,7 @@ jobs:
       - basics
       - test-rust
       - test-napi
+      - browser
       - verifier-soundness
       - kani
       - features

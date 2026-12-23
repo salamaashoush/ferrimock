@@ -249,12 +249,28 @@ jobs:
         run: bun test ./packages/core/test/ ./crates/ferrimock-napi/test/ ./packages/playwright/test/
 
   # ---------------------------------------------------------------------------
+  # The engine for browsers, which is part of the ferrimock npm package
+  # ---------------------------------------------------------------------------
+  build-wasm:
+    name: Browser engine
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/wasm
+      - uses: actions/upload-artifact@v4
+        with:
+          name: browser-engine
+          path: packages/core/wasm/
+          if-no-files-found: error
+
+  # ---------------------------------------------------------------------------
   # Publish to crates.io
   # ---------------------------------------------------------------------------
   publish-crates:
     name: Publish to crates.io
     # Publishing is irreversible - every build and test must be green first.
-    needs: [create-release, test-rust, test-napi, build-cli, build-napi]
+    needs: [create-release, test-rust, test-napi, build-cli, build-napi, build-wasm]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -303,7 +319,7 @@ jobs:
   # ---------------------------------------------------------------------------
   publish-npm:
     name: Publish to npm
-    needs: [create-release, test-rust, build-cli, build-napi, test-napi]
+    needs: [create-release, test-rust, build-cli, build-napi, build-wasm, test-napi]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -322,11 +338,19 @@ jobs:
           registry-url: "https://registry.npmjs.org"
       - run: bun install
 
+      - name: Download the browser engine
+        uses: actions/download-artifact@v4
+        with:
+          name: browser-engine
+          path: packages/core/wasm/
+
       # ferrimock and @ferrimock/playwright ship dist/ - publishing
       # without the build would produce tarballs whose entry points do
       # not exist.
       - name: Build JS packages
-        run: bun run build
+        run: |
+          bun run build
+          test -f packages/core/dist/browser/index.mjs
 
       - name: Download all native modules
         uses: actions/download-artifact@v4
