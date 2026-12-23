@@ -148,3 +148,69 @@ fn unicode_classes_stay_small() {
         }
     }
 }
+
+/// Every word of up to four letters, against the engine that runs the patterns.
+#[test]
+fn anchored_alternatives_mean_what_the_regex_engine_says() {
+    let letters = ["a", "b", "\r", "\n"];
+    let mut words = vec![String::new()];
+    let mut layer = words.clone();
+    for _ in 0..4 {
+        layer = layer
+            .iter()
+            .flat_map(|w| letters.map(|c| format!("{w}{c}")))
+            .collect();
+        words.extend(layer.iter().cloned());
+    }
+    let pairs = |anchors: &[&str]| {
+        let mut all = vec![String::new()];
+        for a in anchors {
+            all.push((*a).to_string());
+            all.extend(anchors.iter().map(|b| format!("{a}{b}")));
+        }
+        all
+    };
+    let starts = pairs(&["^", "(?m:^)", "(?mR:^)"]);
+    let ends = pairs(&["$", "(?m:$)", "(?mR:$)"]);
+    let cores = [
+        "", "a", "b", r"\n", r"\r", r"a\n", r"\n?a", r"\r\n", "[^a]", r"\r?",
+    ];
+    let mut wrong = Vec::new();
+    let mut compared = 0;
+    for start in &starts {
+        for end in &ends {
+            for core in cores {
+                for pattern in [
+                    format!("{start}{core}{end}"),
+                    format!("{start}{core}|(?:a{end})|^b$"),
+                ] {
+                    let runtime = regex::Regex::new(&pattern).unwrap();
+                    let Ok(model) = Sfa::from_regex(&pattern, 4096) else {
+                        continue;
+                    };
+                    compared += 1;
+                    let differs = |w: &&String| model.accepts(w) != runtime.is_match(w);
+                    if let Some(word) = words.iter().find(differs) {
+                        wrong.push(format!("{pattern:?} on {word:?}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(compared > 2_500, "only {compared} patterns were compared");
+    assert!(
+        wrong.is_empty(),
+        "{} differ: {:#?}",
+        wrong.len(),
+        &wrong[..wrong.len().min(12)]
+    );
+}
+
+#[test]
+fn a_long_list_of_alternatives_stays_small() {
+    let list: Vec<String> = (0..200).map(|n| format!("/item{n}")).collect();
+    let model = Sfa::from_regex(&list.join("|"), 16_384).unwrap();
+    assert!(model.state_count() < 2_000, "{}", model.state_count());
+    assert!(model.accepts("/a/item150/b"));
+    assert!(!model.accepts("/a/items"));
+}

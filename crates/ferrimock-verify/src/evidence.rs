@@ -7,6 +7,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::kernel;
 use crate::sfa::{EmptinessCertificate, Sfa};
 use crate::verdict::{CheckCategory, ConcreteRequest};
 
@@ -120,7 +121,8 @@ impl Proof {
     /// Prove a safety claim over a transition system from a candidate invariant.
     ///
     /// `successors` returns `None` when the successors of a state cannot all be
-    /// determined, which refuses the proof.
+    /// determined, which refuses the proof. Both functions have to give the same
+    /// answer each time.
     #[must_use]
     pub fn by_inductive_invariant<S: Eq + std::hash::Hash>(
         category: CheckCategory,
@@ -128,24 +130,17 @@ impl Proof {
         claim: impl Into<String>,
         initial: &S,
         invariant: &rustc_hash::FxHashSet<S>,
-        mut successors: impl FnMut(&S) -> Option<Vec<S>>,
-        mut is_bad: impl FnMut(&S) -> bool,
+        successors: impl Fn(&S) -> Option<Vec<S>>,
+        is_bad: impl Fn(&S) -> bool,
     ) -> Option<Self> {
-        if !invariant.contains(initial) {
-            return None;
-        }
-        let mut transitions = 0usize;
-        for state in invariant {
-            if is_bad(state) {
-                return None;
-            }
-            for next in successors(state)? {
-                transitions += 1;
-                if !invariant.contains(&next) {
-                    return None;
-                }
-            }
-        }
+        let states: Vec<&S> = invariant.iter().collect();
+        let transitions = kernel::never_bad(
+            initial,
+            &states,
+            |state| invariant.contains(state),
+            successors,
+            is_bad,
+        )?;
         Some(Self::new(
             category,
             subject,

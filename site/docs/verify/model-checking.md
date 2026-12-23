@@ -55,6 +55,7 @@ These run without any `invariants:`:
 | `V035` | `unsatisfiable-guard` | `error` | No request can open a guard |
 | `V036` | `tautological-guard` | `info` | A guard that holds for every request whose body has the objects it reads from |
 | `U030` | `opaque-handler-*`, `reachability-unconfirmed`, `deadlock-unconfirmed`, `state-handler-unconfirmed`, `missing-state-handler`, `trace-only-invariant`, `scoped-invariant-unchecked`, `ambiguous-invariant-machine` | `info` | Something above that was not decided |
+| `U030` | `unfired-event` | `warning` | A transition whose event no mock fires. Proofs do not cover it |
 | `U034` | `undecided-invariant`, `client-dependent-liveness`, `vacuous-invariant`, `ambiguous-name` | `warning` | An invariant that was not decided, or that nothing on the machine ever puts to the test |
 | `U035` | `opaque-guard` | `info` | A guard that was not decided |
 

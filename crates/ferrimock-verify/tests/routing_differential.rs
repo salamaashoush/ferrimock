@@ -696,3 +696,85 @@ proptest! {
         }
     }
 }
+
+/// Every pattern of up to three parts, on every short request line, as the
+/// engine reads and matches it.
+#[test]
+fn every_short_url_pattern_means_the_same_to_the_model_and_the_matcher() {
+    const PARTS: [&str; 20] = [
+        "/", "a", "b", "*", "**", ":id", "{id}", "?", ".", "|", "(", ")", "[ab]", "$", "^", r"\d",
+        "+", "%20", "1", "-",
+    ];
+    let combine = |letters: &[&str], longest: usize| {
+        let mut all = vec![String::new()];
+        let mut layer = all.clone();
+        for _ in 0..longest {
+            layer = layer
+                .iter()
+                .flat_map(|start| letters.iter().map(move |l| format!("{start}{l}")))
+                .collect();
+            all.extend(layer.iter().cloned());
+        }
+        all
+    };
+    let paths: Vec<String> = combine(&["a", "b", "/", ".", "1"], 3)
+        .into_iter()
+        .map(|rest| format!("/{rest}"))
+        .collect();
+    let texts: Vec<String> = ["/", "", "/a/"]
+        .iter()
+        .flat_map(|start| {
+            combine(&PARTS, 3)
+                .into_iter()
+                .map(move |rest| format!("{start}{rest}"))
+        })
+        .collect();
+    let compared = std::sync::atomic::AtomicUsize::new(0);
+    let disagreement = |text: &String| -> Option<String> {
+        let pattern = ferrimock::config::parse_url_pattern(text).ok()?;
+        let model = Sfa::from_url_pattern(&pattern, 4096)
+            .and_then(|m| m.matching_request_lines(!pattern.matches_path_only(), 4096))
+            .ok()?;
+        compared.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let registry = MockRegistry::isolated();
+        registry.add_mock(mock("m", 100, get(vec![pattern])));
+        let matcher = MockMatcher::new(registry);
+        let headers = HeaderMap::new();
+        paths.iter().find_map(|path| {
+            [None, Some("a"), Some("b=1")].iter().find_map(|query| {
+                let line = query.map_or_else(|| path.clone(), |q| format!("{path}?{q}"));
+                let matched = matcher
+                    .find_match(&Method::GET, path, *query, &headers, None)
+                    .is_some();
+                (model.accepts(&line) != matched)
+                    .then(|| format!("{text:?} on {line:?}: the engine says {matched}"))
+            })
+        })
+    };
+    let threads = std::thread::available_parallelism().map_or(4, std::num::NonZero::get);
+    let wrong = std::sync::Mutex::new(Vec::new());
+    std::thread::scope(|scope| {
+        for n in 0..threads {
+            let (texts, disagreement, wrong) = (&texts, &disagreement, &wrong);
+            scope.spawn(move || {
+                for found in texts
+                    .iter()
+                    .skip(n)
+                    .step_by(threads)
+                    .filter_map(disagreement)
+                {
+                    wrong.lock().unwrap().push(found);
+                }
+            });
+        }
+    });
+    let wrong = wrong.into_inner().unwrap();
+    let compared = compared.into_inner();
+    assert!(compared > 10_000, "only {compared} patterns were compared");
+    assert!(
+        wrong.is_empty(),
+        "{} of {compared} differ: {:#?}",
+        wrong.len(),
+        &wrong[..wrong.len().min(30)]
+    );
+}

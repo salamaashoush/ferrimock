@@ -15,7 +15,7 @@ Both are explained in [Checking an Implementation](/verify/conformance), and bot
 - **A proof needs evidence.** What `check` calls proved carries evidence that is checked a second time. What was only tried on samples says so, and what could not be decided is listed, with the reason. `--strict` fails on it.
 - **A run that checked nothing fails**, and so does one that could not read a file.
 - **A misspelled key fails** as `V007`, with its line and the key you probably meant.
-- **The verifier is verified.** Its verdicts are compared with the running engine on generated inputs, the certificate checks are proved in Lean, and Kani checks the Rust code.
+- **The verifier is verified.** Its verdicts are compared with the running engine on generated inputs, the reasoning behind its certificates is proved in Lean, and Kani checks the Rust code of the one that routing proofs rest on, for small automata.
 
 [Overview](/verify/overview), [every code](/verify/codes)
 

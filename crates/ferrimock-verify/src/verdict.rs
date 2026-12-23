@@ -83,6 +83,10 @@ pub enum UncheckedReason {
     #[error("witness self-verification mismatch: {detail}")]
     WitnessVerificationMismatch { detail: String },
 
+    /// The proved check of a result did not agree with whatever computed it.
+    #[error("{what} could not be confirmed; this is a mistake in ferrimock")]
+    ResultNotConfirmed { what: &'static str },
+
     /// Combinatorial subtraction or search budget was exhausted.
     #[error("verification budget exhausted: {detail}")]
     BudgetExhausted { detail: String },

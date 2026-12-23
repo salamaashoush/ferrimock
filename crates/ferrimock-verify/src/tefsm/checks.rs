@@ -231,6 +231,7 @@ pub(super) fn check_reachability(survey: &Survey<'_>, lab: &mut Lab, output: &mu
     if !machine.is_drawn {
         return;
     }
+    output.findings.extend(unfired_events(machine));
     for (state, reach) in survey.reach.iter().enumerate().skip(1) {
         match reach {
             Reach::Reached(found) => {
@@ -284,6 +285,47 @@ pub(super) fn check_reachability(survey: &Survey<'_>, lab: &mut Lab, output: &mu
             }
         }
     }
+}
+
+/// Events that no mock fires. The search never takes them, so a proof about the
+/// machine would read as if it covered them.
+fn unfired_events(machine: &CompiledMachine) -> Vec<CheckFinding> {
+    let mut moves: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+    for from in &machine.states {
+        for edge in &from.edges {
+            if machine.source_of(&edge.event) == EventSource::Nobody {
+                moves.entry(&edge.event).or_default().push(format!(
+                    "{} --{}--> {}",
+                    from.name,
+                    edge.event,
+                    machine.state_name(edge.target)
+                ));
+            }
+        }
+    }
+    moves
+        .into_iter()
+        .map(|(event, moves)| {
+            let mut found = finding(
+                "U030",
+                "unfired-event",
+                CheckCategory::Machine,
+                DiagnosticSeverity::Warning,
+                FindingVerdict::Unchecked,
+                format!("{}.{event}", machine.name),
+                format!(
+                    "no mock fires `{event}` ({}), so nothing proved about machine `{}` covers it",
+                    moves.join(", "),
+                    machine.name
+                ),
+            );
+            found.fix_hint = Some(format!(
+                "add a mock with `fire: {{ machine: {}, event: {event} }}`, or remove the event",
+                machine.name
+            ));
+            found
+        })
+        .collect()
 }
 
 fn why_unreachable(survey: &Survey<'_>, state: usize) -> String {

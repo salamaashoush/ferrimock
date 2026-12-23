@@ -10,6 +10,7 @@ pub mod ai_oracle;
 pub mod conformance;
 pub mod differential;
 pub mod evidence;
+mod kernel;
 pub mod lattice;
 pub mod linearizability;
 pub mod mcp_oracle;

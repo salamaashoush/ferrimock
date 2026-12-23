@@ -2187,3 +2187,76 @@ async fn every_yaml_example_in_the_docs_loads_and_checks_out() {
         assert!(!out.proofs.is_empty());
     }
 }
+
+/// The rule holds for every request that can be sent, and the way around it that
+/// nothing can take yet is not passed over in silence.
+#[tokio::test]
+async fn an_event_that_no_mock_fires_is_reported() {
+    let file = |extra: &str| {
+        format!(
+            r#"
+machines:
+  order:
+    states:
+      - {{ name: draft, on: {{ pay: paid, express: shipped }} }}
+      - {{ name: paid, on: {{ ship: shipped }} }}
+      - {{ name: shipped }}
+invariants:
+  - id: pay-before-ship
+    machine: order
+    precedes: {{ before: paid, target: shipped }}
+mocks:
+  - id: pay
+    match: POST /orders/:id/pay
+    fire: {{ machine: order, key: "{{{{ captures.id }}}}", event: pay }}
+    response: {{ json: {{}} }}
+  - id: ship
+    match: POST /orders/:id/ship
+    fire: {{ machine: order, key: "{{{{ captures.id }}}}", event: ship }}
+    response: {{ json: {{}} }}
+{extra}"#
+        )
+    };
+    let check = async |yaml: String| {
+        let registry = MockRegistry::isolated();
+        registry.load_yaml_str(&yaml).await.unwrap();
+        check_machines_and_invariants(&registry, &[], &CheckConfig::default())
+    };
+
+    let quiet = check(file("")).await;
+    let finding = quiet
+        .findings
+        .iter()
+        .find(|f| f.rule == "unfired-event")
+        .expect("the unused transition is reported");
+    assert_eq!(finding.subject, "order.express");
+    assert_eq!(finding.severity, DiagnosticSeverity::Warning);
+    assert_eq!(finding.verdict, FindingVerdict::Unchecked);
+    assert!(
+        finding.message.contains("draft --express--> shipped"),
+        "{}",
+        finding.message
+    );
+    assert!(
+        quiet
+            .proofs
+            .iter()
+            .any(|p| p.subject() == "pay-before-ship")
+    );
+
+    let fired = check(file(
+        r#"  - id: express
+    match: POST /orders/:id/express
+    fire: { machine: order, key: "{{ captures.id }}", event: express }
+    response: { json: {} }
+"#,
+    ))
+    .await;
+    assert!(!fired.findings.iter().any(|f| f.rule == "unfired-event"));
+    assert!(
+        fired
+            .findings
+            .iter()
+            .any(|f| { f.subject == "pay-before-ship" && f.verdict == FindingVerdict::Violated })
+    );
+}

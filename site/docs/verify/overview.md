@@ -174,8 +174,29 @@ A `Proof` cannot be constructed directly. It takes evidence, and the evidence is
 | `exhaustive` | A finite set has a property | Evaluating every element |
 | `derivation` | One schema is contained in another | A chain of named rules, each sound on its own |
 
-That the second and third checks are sufficient is proved in [Lean](https://lean-lang.org) (`crates/ferrimock-verify/proofs/Certificates.lean`). [Kani](https://model-checking.github.io/kani/) checks the Rust code of the second one for every automaton of up to three states.
+### The part that is itself proved
 
-The rest is ordinary Rust and not formally verified: turning mocks into a model, building automata, applying the derivation rules. It is compared with the real engine on generated input in every pull request, and at greater depth every night. `report.proofs` lists each proof with its evidence and assumptions.
+The checks behind the second and third row are one small file, `crates/ferrimock-verify/src/kernel.rs`. From version 0.14, [Verus](https://github.com/verus-lang/verus) proves that Rust code correct, for inputs of any size and without assumptions:
+
+- If it says that an automaton accepts nothing, there is no word that the automaton accepts.
+- If it confirms the automaton of a pattern, that accepts exactly the words of the nondeterministic one it was made from.
+- If it confirms a combination of two automata, or a smaller version of one, that accepts exactly the words it should.
+- If it says that a state machine never meets a bad state, no run of the machine does.
+
+What builds automata and searches machines is much larger, and it is not proved. It does not have to be: its results only count once the kernel has confirmed them. A mistake there leads to `unchecked`, not to a false `proved`.
+
+`scripts/verify-kernel.sh` runs the proof. `scripts/verify-kernel-mutants.py` breaks the kernel in 41 places, one at a time, and the proof has to fail each time. Both run for every pull request. The reasoning is also written down in [Lean](https://lean-lang.org), in `proofs/Certificates.lean`.
+
+### The part that is tested
+
+These steps are ordinary Rust, and a mistake in one of them could still make a proof wrong:
+
+- reading your mocks and turning them into a model
+- translating patterns into nondeterministic automata
+- the rules of `derivation`, and what counts as a step of a state machine
+
+The Rust compiler, its standard library, and Verus with its solver are taken as they are.
+
+They are compared with the real engine in every pull request: every URL pattern of up to three parts on every short request line, and generated mocks, machines and schemas. Every night this goes deeper, and [fuzzers](https://github.com/salamaashoush/ferrimock/tree/main/fuzz) run as well. `report.proofs` lists each proof with its evidence and assumptions.
 
 There is no SMT solver. What would need one is reported as `unchecked`.

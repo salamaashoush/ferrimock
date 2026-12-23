@@ -128,7 +128,7 @@ See [Checking an Implementation](/verify/conformance).
 | `U011` | `unchecked-response-contract` | A response could not be checked against its contract |
 | `U012` | `unchecked-world` | A `world:` rule could not be checked |
 | `U015` | `script-not-checked` | Node only: a script mock file in a checked directory, which an offline check does not load |
-| `U030` | `opaque-handler-machine-reachability`, `opaque-handler-machine-deadlock`, `reachability-unconfirmed`, `deadlock-unconfirmed`, `state-handler-unconfirmed`, `trace-only-invariant`, `scoped-invariant-unchecked`, `ambiguous-invariant-machine` | Something about a machine or invariant needs a recording, or a handler hides it |
+| `U030` | `opaque-handler-machine-reachability`, `opaque-handler-machine-deadlock`, `reachability-unconfirmed`, `deadlock-unconfirmed`, `state-handler-unconfirmed`, `unfired-event`, `trace-only-invariant`, `scoped-invariant-unchecked`, `ambiguous-invariant-machine` | Something about a machine or invariant needs a recording, a handler hides it, or no mock fires the event |
 | `U034` | `undecided-invariant`, `client-dependent-liveness`, `vacuous-invariant`, `ambiguous-name` | An invariant that was not decided, or that nothing puts to the test |
 | `U035` | `opaque-guard` | Tera guard expression uses dynamic/unsupported construct outside the decidable AST fragment |
 | `U060` | `trace-openapi-unmatched`, `trace-openapi-body-not-recorded`, `trace-har-timestamps`, `trace-har-opaque-body` | Recorded traffic that could not be checked |

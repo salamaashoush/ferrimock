@@ -21,6 +21,7 @@ use regex_syntax::hir::{Class, Hir, HirKind, Look};
 use regex_syntax::utf8::Utf8Sequences;
 use rustc_hash::FxHashMap;
 
+use crate::kernel::{self, Combine, Graph, Table};
 use crate::verdict::UncheckedReason;
 
 /// Default maximum number of DFA states allowed in any single automaton operation.
@@ -573,6 +574,20 @@ enum AnchorKind {
     Text,
     LineLF,
     LineCRLF,
+    /// Both of these at once: only a `\n` that no `\r` precedes ends the line.
+    LineLFAndCRLF,
+}
+
+impl AnchorKind {
+    /// Two anchors in the same place, which both have to hold.
+    fn and(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::None, kind) | (kind, Self::None) => kind,
+            (Self::Text, _) | (_, Self::Text) => Self::Text,
+            (a, b) if a == b => a,
+            _ => Self::LineLFAndCRLF,
+        }
+    }
 }
 
 fn leading_anchor(hir: &Hir) -> Option<AnchorKind> {
@@ -611,125 +626,122 @@ fn is_word_boundary(look: Look) -> bool {
     )
 }
 
+/// One alternative of a pattern, without the anchors around it.
+struct Alternative {
+    start: AnchorKind,
+    end: AnchorKind,
+    core: RegAst,
+}
+
+/// Any text that has `hir` somewhere in it.
+///
+/// Alternatives with the same anchors share the text around them. With text of
+/// its own around each, the automaton would double in size with every one.
 fn lower_hir_unanchored(hir: &Hir) -> Result<RegAst, UncheckedReason> {
-    match hir.kind() {
-        HirKind::Capture(cap) => lower_hir_unanchored(&cap.sub),
+    let mut alternatives = Vec::new();
+    split_alternatives(hir, &mut alternatives)?;
+    let mut groups: Vec<(AnchorKind, AnchorKind, Vec<RegAst>)> = Vec::new();
+    for Alternative { start, end, core } in alternatives {
+        match groups.iter_mut().find(|(s, e, _)| (*s, *e) == (start, end)) {
+            Some((_, _, cores)) => cores.push(core),
+            None => groups.push((start, end, vec![core])),
+        }
+    }
+    Ok(RegAst::Alt(
+        groups
+            .into_iter()
+            .map(|(start, end, cores)| with_text_around(start, &RegAst::Alt(cores), end))
+            .collect(),
+    ))
+}
+
+fn split_alternatives(hir: &Hir, out: &mut Vec<Alternative>) -> Result<(), UncheckedReason> {
+    let (mut start, mut end) = (AnchorKind::None, AnchorKind::None);
+    let core = match hir.kind() {
+        HirKind::Capture(cap) => return split_alternatives(&cap.sub, out),
         HirKind::Alternation(branches) => {
-            let mut lowered = Vec::with_capacity(branches.len());
-            for b in branches {
-                lowered.push(lower_hir_unanchored(b)?);
-            }
-            Ok(RegAst::Alt(lowered))
+            return branches.iter().try_for_each(|b| split_alternatives(b, out));
         }
         HirKind::Concat(parts) => {
             let mut slice = parts.as_slice();
-            let mut start_anchor = AnchorKind::None;
-            let mut end_anchor = AnchorKind::None;
-
-            while let Some(first) = slice.first() {
-                if let Some(kind) = leading_anchor(first) {
-                    if kind == AnchorKind::Text || start_anchor == AnchorKind::None {
-                        start_anchor = kind;
-                    }
-                    slice = slice.get(1..).unwrap_or(&[]);
-                } else {
-                    break;
-                }
+            while let Some((kind, rest)) = slice
+                .split_first()
+                .and_then(|(first, rest)| Some((leading_anchor(first)?, rest)))
+            {
+                start = start.and(kind);
+                slice = rest;
             }
-            while let Some(last) = slice.last() {
-                if let Some(kind) = trailing_anchor(last) {
-                    if kind == AnchorKind::Text || end_anchor == AnchorKind::None {
-                        end_anchor = kind;
-                    }
-                    slice = slice.get(..slice.len().saturating_sub(1)).unwrap_or(&[]);
-                } else {
-                    break;
-                }
+            while let Some((kind, rest)) = slice
+                .split_last()
+                .and_then(|(last, rest)| Some((trailing_anchor(last)?, rest)))
+            {
+                end = end.and(kind);
+                slice = rest;
             }
-
-            let mut seq = Vec::new();
-            match start_anchor {
-                AnchorKind::Text => {}
-                AnchorKind::LineLF => {
-                    seq.push(RegAst::Alt(vec![
-                        RegAst::Epsilon,
-                        RegAst::Concat(vec![
-                            RegAst::any_utf8_star(),
-                            RegAst::CharSet(ByteSet::single(b'\n')),
-                        ]),
-                    ]));
-                }
-                AnchorKind::LineCRLF => {
-                    seq.push(RegAst::Alt(vec![
-                        RegAst::Epsilon,
-                        RegAst::Concat(vec![RegAst::any_utf8_star(), RegAst::literal("\r\n")]),
-                        RegAst::Concat(vec![
-                            RegAst::any_utf8_star(),
-                            RegAst::CharSet(ByteSet::single(b'\n')),
-                        ]),
-                        RegAst::Concat(vec![
-                            RegAst::any_utf8_star(),
-                            RegAst::CharSet(ByteSet::single(b'\r')),
-                        ]),
-                    ]));
-                }
-                AnchorKind::None => {
-                    seq.push(RegAst::any_utf8_star());
-                }
-            }
-
-            for part in slice {
-                seq.push(lower_hir_anchored(part)?);
-            }
-
-            match end_anchor {
-                AnchorKind::Text => {}
-                AnchorKind::LineLF => {
-                    seq.push(RegAst::Alt(vec![
-                        RegAst::Epsilon,
-                        RegAst::Concat(vec![
-                            RegAst::CharSet(ByteSet::single(b'\n')),
-                            RegAst::any_utf8_star(),
-                        ]),
-                    ]));
-                }
-                AnchorKind::LineCRLF => {
-                    seq.push(RegAst::Alt(vec![
-                        RegAst::Epsilon,
-                        RegAst::Concat(vec![RegAst::literal("\r\n"), RegAst::any_utf8_star()]),
-                        RegAst::Concat(vec![
-                            RegAst::CharSet(ByteSet::single(b'\n')),
-                            RegAst::any_utf8_star(),
-                        ]),
-                        RegAst::Concat(vec![
-                            RegAst::CharSet(ByteSet::single(b'\r')),
-                            RegAst::any_utf8_star(),
-                        ]),
-                    ]));
-                }
-                AnchorKind::None => {
-                    seq.push(RegAst::any_utf8_star());
-                }
-            }
-
-            Ok(RegAst::Concat(seq))
+            RegAst::Concat(
+                slice
+                    .iter()
+                    .map(lower_hir_anchored)
+                    .collect::<Result<_, _>>()?,
+            )
         }
-        HirKind::Look(look) => {
-            if is_word_boundary(*look) {
-                return Err(UncheckedReason::UnsupportedRegexFeature("word-boundary"));
-            }
-            // Standalone `^` or `$` matches any string
-            Ok(RegAst::any_utf8_star())
+        HirKind::Look(look) if is_word_boundary(*look) => {
+            return Err(UncheckedReason::UnsupportedRegexFeature("word-boundary"));
         }
-        _ => {
-            let core = lower_hir_anchored(hir)?;
-            Ok(RegAst::Concat(vec![
-                RegAst::any_utf8_star(),
-                core,
-                RegAst::any_utf8_star(),
-            ]))
+        // Every text has a start and an end.
+        HirKind::Look(_) => RegAst::Epsilon,
+        _ => lower_hir_anchored(hir)?,
+    };
+    out.push(Alternative { start, end, core });
+    Ok(())
+}
+
+/// Every text with a match of `core` between these two anchors.
+fn with_text_around(start: AnchorKind, core: &RegAst, end: AnchorKind) -> RegAst {
+    let any = RegAst::any_utf8_star;
+    let up_to = |line_end: &str| RegAst::Concat(vec![any(), RegAst::literal(line_end)]);
+    let from = |line_end: &str| RegAst::Concat(vec![RegAst::literal(line_end), any()]);
+    let maybe = |text: RegAst| RegAst::Alt(vec![RegAst::Epsilon, text]);
+    let without = |text: RegAst, those: RegAst| RegAst::Diff(Box::new(text), Box::new(those));
+
+    // With `R`, a line ends at `\r`, at `\n` or at `\r\n`, but never between the
+    // two. The second entry says that this is still to be ruled out.
+    let lead_ins = match start {
+        AnchorKind::Text => vec![(RegAst::Epsilon, false)],
+        // Every line starts after a `\n`, whatever came before that.
+        AnchorKind::LineLF | AnchorKind::LineLFAndCRLF => vec![(maybe(up_to("\n")), false)],
+        AnchorKind::LineCRLF => vec![(maybe(up_to("\n")), false), (up_to("\r"), true)],
+        AnchorKind::None => vec![(any(), false)],
+    };
+    let lead_outs = match end {
+        AnchorKind::Text => vec![(RegAst::Epsilon, false)],
+        AnchorKind::LineLF => vec![(maybe(from("\n")), false)],
+        AnchorKind::LineCRLF => vec![(maybe(from("\r")), false), (from("\n"), true)],
+        AnchorKind::LineLFAndCRLF => vec![(RegAst::Epsilon, false), (from("\n"), true)],
+        AnchorKind::None => vec![(any(), false)],
+    };
+    let mut texts = Vec::new();
+    for (before, ends_in_cr) in &lead_ins {
+        for (after, starts_with_lf) in &lead_outs {
+            let (before, core, after) = (before.clone(), core.clone(), after.clone());
+            texts.push(RegAst::Concat(match (ends_in_cr, starts_with_lf) {
+                (false, false) => vec![before, core, after],
+                (true, false) => {
+                    let rest = RegAst::Concat(vec![core, after]);
+                    vec![before, without(rest, from("\n"))]
+                }
+                (false, true) => {
+                    let rest = RegAst::Concat(vec![before, core]);
+                    vec![without(rest, up_to("\r")), after]
+                }
+                (true, true) => {
+                    let split = RegAst::Alt(vec![RegAst::Epsilon, from("\n"), up_to("\r")]);
+                    vec![before, without(core, split), after]
+                }
+            }));
         }
     }
+    RegAst::Alt(texts)
 }
 
 fn lower_hir_anchored_top(hir: &Hir) -> Result<RegAst, UncheckedReason> {
@@ -1148,24 +1160,7 @@ impl EmptinessCertificate {
     /// input no word can then reach an accepting state.
     #[must_use]
     pub fn validates(&self, sfa: &Sfa) -> bool {
-        let classes = sfa.partition.len();
-        if self.closed.len() != sfa.num_states
-            || sfa.accept.len() != sfa.num_states
-            || sfa.transitions.len() != sfa.num_states * classes
-            || self.closed.get(sfa.start) != Some(&true)
-        {
-            return false;
-        }
-        self.closed.iter().enumerate().all(|(state, &member)| {
-            !member
-                || (sfa.accept.get(state) == Some(&false)
-                    && sfa
-                        .transitions
-                        .get(state * classes..(state + 1) * classes)
-                        .is_some_and(|row| {
-                            row.iter().all(|&next| self.closed.get(next) == Some(&true))
-                        }))
-        })
+        kernel::accepts_nothing(sfa.table(), &self.closed)
     }
 
     #[must_use]
@@ -1175,6 +1170,16 @@ impl EmptinessCertificate {
 }
 
 impl Sfa {
+    fn table(&self) -> Table<'_> {
+        Table {
+            classes: self.partition.len(),
+            class_of: &self.partition.byte_to_class,
+            start: self.start,
+            accept: &self.accept,
+            next: &self.transitions,
+        }
+    }
+
     /// Certificate that this language is empty, or `None` when it is not.
     #[must_use]
     pub fn emptiness_certificate(&self) -> Option<EmptinessCertificate> {
@@ -1420,6 +1425,8 @@ impl Sfa {
         Self::determinize(&nfa, nfa_start, nfa_accept, partition, max_states)
     }
 
+    /// The deterministic form of `nfa`, returned only when
+    /// `kernel::accepts_the_words_of` confirms it.
     fn determinize(
         nfa: &Nfa,
         nfa_start: usize,
@@ -1437,6 +1444,8 @@ impl Sfa {
         let mut transitions: Vec<usize> = Vec::new();
 
         state_map.insert(start_set.clone(), 0);
+        // What each state stands for, for the check at the end.
+        let mut sets = vec![start_set.clone()];
         accept.push(start_set.binary_search(&nfa_accept).is_ok());
         transitions.resize(num_classes, 0);
         worklist.push_back((0, start_set));
@@ -1467,6 +1476,7 @@ impl Sfa {
                         return Err(UncheckedReason::AutomatonStateLimit { limit: max_states });
                     }
                     state_map.insert(next_set.clone(), id);
+                    sets.push(next_set.clone());
                     accept.push(next_set.binary_search(&nfa_accept).is_ok());
                     transitions.resize((id + 1) * num_classes, 0);
                     worklist.push_back((id, next_set));
@@ -1487,6 +1497,17 @@ impl Sfa {
             accept,
             transitions,
         };
+        let graph = Graph {
+            start: nfa_start,
+            accept: nfa_accept,
+            free: &nfa.eps,
+            moves: &nfa.trans,
+        };
+        if !kernel::accepts_the_words_of(dfa.table(), graph, &sets) {
+            return Err(UncheckedReason::ResultNotConfirmed {
+                what: "the automaton of a pattern",
+            });
+        }
         if dfa.num_states > 16 {
             Ok(dfa.minimize())
         } else {
@@ -1506,19 +1527,10 @@ impl Sfa {
         self.partition.len()
     }
 
-    /// Simulate the DFA on a UTF-8 string in $O(|s|)$ time.
+    /// Whether `input` is in the language.
     #[must_use]
     pub fn accepts(&self, input: &str) -> bool {
-        let num_classes = self.partition.len();
-        let mut state = self.start;
-        for &b in input.as_bytes() {
-            let cid = self.partition.class_of(b);
-            let Some(&next) = self.transitions.get(state * num_classes + cid) else {
-                return false;
-            };
-            state = next;
-        }
-        self.accept.get(state).copied().unwrap_or(false)
+        kernel::accepts(self.table(), input.as_bytes()).unwrap_or(false)
     }
 
     /// Exact emptiness check: returns `true` iff $L(\text{self}) = \emptyset$.
@@ -1719,23 +1731,30 @@ impl Sfa {
 
     /// Exact complement over valid UTF-8 strings: $\Sigma_{\text{UTF-8}}^* \setminus L(\text{self})$.
     pub fn complement(&self, max_states: usize) -> Result<Self, UncheckedReason> {
-        let mut flipped = self.clone();
-        for a in &mut flipped.accept {
-            *a = !*a;
-        }
-        // Intersect with cached valid UTF-8 DFA so complement never accepts invalid byte sequences.
-        flipped.intersect(Self::all_utf8_ref(), max_states)
+        // Words that are not UTF-8 belong to neither language.
+        self.product(Self::all_utf8_ref(), Combine::OnlySecond, max_states)
     }
 
     /// Hopcroft DFA state minimization with minterm column compaction.
     ///
     /// Computes the unique minimal total DFA recognizing the exact same language
     /// $L(\text{self})$, and merges minterm classes with identical transition columns.
+    ///
+    /// Returned only when `kernel::accepts_the_same` confirms it, or this
+    /// automaton is returned as it is.
     #[must_use]
     pub fn minimize(&self) -> Self {
+        let (small, image) = self.merge_equal_states();
+        let confirmed = kernel::accepts_the_same(self.table(), small.table(), &image);
+        debug_assert!(confirmed, "a minimised automaton differs from its source");
+        if confirmed { small } else { self.clone() }
+    }
+
+    /// The smallest automaton, and the state of it that each state here became.
+    fn merge_equal_states(&self) -> (Self, Vec<usize>) {
         let num_classes = self.partition.len();
         if self.num_states <= 1 || num_classes == 0 {
-            return self.clone();
+            return (self.clone(), (0..self.num_states).collect());
         }
 
         // 1. Reachability pass from `self.start`.
@@ -1762,6 +1781,13 @@ impl Sfa {
             }
         }
 
+        let image_of = |new_state: &dyn Fn(usize) -> usize| -> Vec<usize> {
+            old_to_reach
+                .iter()
+                .map(|reached| reached.map_or(usize::MAX, new_state))
+                .collect()
+        };
+
         let r_count = reachable.len();
         let mut accepting = Vec::new();
         let mut non_accepting = Vec::new();
@@ -1774,16 +1800,17 @@ impl Sfa {
         }
 
         if accepting.is_empty() {
-            return Self::empty();
+            return (Self::empty(), image_of(&|_| 0));
         }
         if non_accepting.is_empty() {
-            return Self {
+            let everything = Self {
                 partition: MintermPartition::trivial(),
                 num_states: 1,
                 start: 0,
                 accept: vec![true],
                 transitions: vec![0],
             };
+            return (everything, image_of(&|_| 0));
         }
 
         // 2. Build compact transition table + inverse adjacency over reachable states.
@@ -1982,7 +2009,14 @@ impl Sfa {
             }
         }
 
-        Self {
+        let image = image_of(&|reached| {
+            state_block
+                .get(reached)
+                .and_then(|&block| block_to_new.get(block))
+                .copied()
+                .unwrap_or(usize::MAX)
+        });
+        let small = Self {
             partition: MintermPartition {
                 classes: merged_classes,
                 byte_to_class: Box::new(byte_to_class),
@@ -1991,22 +2025,23 @@ impl Sfa {
             start: 0,
             accept: new_accept,
             transitions: compact_transitions,
-        }
+        };
+        (small, image)
     }
 
     /// Exact intersection: $L(\text{self}) \cap L(\text{other})$.
     pub fn intersect(&self, other: &Self, max_states: usize) -> Result<Self, UncheckedReason> {
-        self.product(other, |a, b| a && b, max_states)
+        self.product(other, Combine::Both, max_states)
     }
 
     /// Exact union: $L(\text{self}) \cup L(\text{other})$.
     pub fn union(&self, other: &Self, max_states: usize) -> Result<Self, UncheckedReason> {
-        self.product(other, |a, b| a || b, max_states)
+        self.product(other, Combine::Either, max_states)
     }
 
     /// Exact set difference: $L(\text{self}) \setminus L(\text{other})$.
     pub fn difference(&self, other: &Self, max_states: usize) -> Result<Self, UncheckedReason> {
-        self.product(other, |a, b| a && !b, max_states)
+        self.product(other, Combine::OnlyFirst, max_states)
     }
 
     /// Exact language inclusion: $L(\text{self}) \subseteq L(\text{other}) \iff L(\text{self}) \setminus L(\text{other}) = \emptyset$.
@@ -2019,15 +2054,14 @@ impl Sfa {
         Ok(self.complement(max_states)?.is_empty())
     }
 
-    fn product<F>(
+    /// The automaton for both languages together. What the search below builds is
+    /// returned only when `kernel::combines` confirms it.
+    fn product(
         &self,
         other: &Self,
-        combine_accept: F,
+        how: Combine,
         max_states: usize,
-    ) -> Result<Self, UncheckedReason>
-    where
-        F: Fn(bool, bool) -> bool,
-    {
+    ) -> Result<Self, UncheckedReason> {
         // Refine the combined minterm partition so every combined class maps to a unique
         // class in `self` and a unique class in `other`.
         let mut combined_preds = Vec::with_capacity(self.partition.len() + other.partition.len());
@@ -2054,11 +2088,13 @@ impl Sfa {
         let mut transitions = Vec::new();
 
         let start_pair = (self.start, other.start);
-        let start_acc = combine_accept(
+        let start_acc = kernel::combine(
+            how,
             self.accept.get(self.start).copied().unwrap_or(false),
             other.accept.get(other.start).copied().unwrap_or(false),
         );
         pair_to_id.insert(start_pair, 0);
+        let mut pairs = vec![start_pair];
         accept.push(start_acc);
         transitions.resize(num_classes, 0);
         worklist.push_back((0, start_pair.0, start_pair.1));
@@ -2086,11 +2122,13 @@ impl Sfa {
                     if id >= max_states {
                         return Err(UncheckedReason::AutomatonStateLimit { limit: max_states });
                     }
-                    let acc = combine_accept(
+                    let acc = kernel::combine(
+                        how,
                         self.accept.get(na).copied().unwrap_or(false),
                         other.accept.get(nb).copied().unwrap_or(false),
                     );
                     pair_to_id.insert(next_pair, id);
+                    pairs.push(next_pair);
                     accept.push(acc);
                     transitions.resize((id + 1) * num_classes, 0);
                     worklist.push_back((id, na, nb));
@@ -2111,6 +2149,11 @@ impl Sfa {
             accept,
             transitions,
         };
+        if !kernel::combines(dfa.table(), self.table(), other.table(), how, &pairs) {
+            return Err(UncheckedReason::ResultNotConfirmed {
+                what: "a combination of two automata",
+            });
+        }
         if dfa.num_states > 16 {
             Ok(dfa.minimize())
         } else {
@@ -2731,10 +2774,6 @@ pub fn extract_named_capture_patterns(regex_str: &str) -> BTreeMap<String, Strin
 mod kani_proofs {
     use super::*;
 
-    const STATES: usize = 3;
-    const CLASSES: usize = 2;
-    const WORD: usize = 4;
-
     fn any_set() -> ByteSet {
         ByteSet(kani::any())
     }
@@ -2761,37 +2800,6 @@ mod kani_proofs {
         match a.first_byte() {
             Some(first) => assert!(a.contains(first) && (!a.contains(x) || first <= x)),
             None => assert!(!a.contains(x)),
-        }
-    }
-
-    /// Whatever the certificate and whatever the automaton, corrupt ones
-    /// included: validation does not panic, and success means no word of the
-    /// bounded length is accepted.
-    #[kani::proof]
-    #[kani::unwind(7)]
-    fn a_validated_certificate_excludes_every_short_word() {
-        let partition = MintermPartition {
-            classes: vec![ByteSet::single(b'a'), ByteSet::single(b'a').complement()],
-            byte_to_class: Box::new([0; 256]),
-        };
-        let sfa = Sfa {
-            partition,
-            num_states: STATES,
-            start: kani::any(),
-            accept: kani::any::<[bool; STATES]>().to_vec(),
-            transitions: kani::any::<[usize; STATES * CLASSES]>().to_vec(),
-        };
-        let certificate = EmptinessCertificate {
-            closed: kani::any::<[bool; STATES]>().to_vec(),
-        };
-        if certificate.validates(&sfa) {
-            let word: [bool; WORD] = kani::any();
-            let mut state = sfa.start;
-            for class in word {
-                assert!(!sfa.accept[state]);
-                state = sfa.transitions[state * CLASSES + usize::from(class)];
-            }
-            assert!(!sfa.accept[state]);
         }
     }
 }

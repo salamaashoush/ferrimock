@@ -8,6 +8,9 @@ break a working setup.
 
 - **Rust: scripts use the records and state machines of their registry.** `world` and `machine` in the script files of a `MockRegistry::with_world()` or `isolated()` registry worked on those of the process, unlike its templates and routes. `MockRegistry::new()` still shares them with the process. An embedder can bind a realm with `scripting::bind_world`, and give out a `scripting::world_object` and a `machine_object` for each of several registries. `clear_registered_mocks` also lets go of the world of the last registry.
 - **`check trace` finds more leaked secrets.** `V062` knew `access_token` but not `accessToken`, and never a field called `token`. A recording that passed can fail now.
+- **`check` reports events that no mock fires** as `U030 unfired-event`, because what is proved about a machine does not cover them. With `--strict` that fails the run.
+- **More patterns are decided.** A pattern with ten or more alternatives, such as `/a|/b|...`, used to be `unchecked`. With the flags `(?mR)`, `^` and `$` were taken to match between `\r` and `\n`.
+- **Rust: `Proof::by_inductive_invariant` takes `Fn`** where it took `FnMut`, and `UncheckedReason` has a new variant, `ResultNotConfirmed`.
 
 ## 0.12.0 to 0.13.0
 

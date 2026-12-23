@@ -115,9 +115,16 @@ Monorepo with Cargo workspace (3 Rust crates) + bun workspaces (3 JS packages).
 - `sfa`/`lattice` - routing. Languages are over whole request lines, because the
   matcher tests patterns against the path and against `path?query`. Globs are
   lowered from `globset`'s own regex; do not hand-parse them
-- `proofs/Certificates.lean` proves the certificate checks sufficient. The
-  `*_differential` and `*_bruteforce` tests hold the rest to the runtime;
-  `PROPTEST_CASES` sets their depth
+- `kernel` is proved with Verus, on the code that ships: its proofs are the lines
+  that start with `//@`. Whatever builds an automaton or searches a machine hands
+  its result to the kernel, and an unconfirmed result is `ResultNotConfirmed`,
+  never a proof. After a change there run `scripts/verify-kernel.sh` and
+  `scripts/verify-kernel-mutants.py`, and add a mutant for a new check. Never use
+  `assume`, `admit` or `external_body`; the script refuses them
+- `proofs/Certificates.lean` has the same reasoning in Lean. The `*_differential`
+  and `*_bruteforce` tests hold the rest to the runtime; `PROPTEST_CASES` sets
+  their depth. A comparison has to be able to fail: plant a mistake and see that
+  it is found before you trust a clean run
 - `conformance` - `check conform` and `check learn`. `suite` holds the complete
   test suite, and `V105` may only be reported when all of it ran. A live run is
   `bounded_ok` or `sampled_ok`, never a proof. Every request after the creation
