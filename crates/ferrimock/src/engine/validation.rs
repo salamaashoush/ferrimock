@@ -130,7 +130,10 @@ impl MockValidator {
     /// remapped through the bundle's sourcemap.
     #[cfg(feature = "scripting")]
     async fn validate_script_file(&self, path: &Path) -> ValidationResult {
-        let host = crate::scripting::ScriptHost::new();
+        // What a script defines while it is checked is nobody else's business.
+        let host = crate::scripting::ScriptHost::with_runtime(
+            crate::engine::MockRegistry::isolated().template_runtime(),
+        );
         match host.load_file(path, None).await {
             Ok(defs) => {
                 let warnings = if defs.is_empty() {

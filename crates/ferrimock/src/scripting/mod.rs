@@ -48,12 +48,30 @@ pub fn bind_machines(ctx: &Ctx<'_>, machines: Arc<crate::core::machine::Machines
     bindings::machine::bind_machines(ctx, machines);
 }
 
+/// Have the global `world` of an embedder's QuickJS context be `world` instead of
+/// the one of the process. Bind it before a script runs.
+pub fn bind_world(ctx: &Ctx<'_>, world: Arc<crate::core::World>) {
+    bindings::world::bind_world(ctx, world);
+}
+
+/// A `world` object that reads and writes `world`, whatever the realm is bound to.
+///
+/// For an embedder with several worlds in one realm: put it on the object that
+/// stands for one of them, such as a browser context.
+pub fn world_object<'js>(
+    ctx: &Ctx<'js>,
+    world: Arc<crate::core::World>,
+) -> rquickjs::Result<Object<'js>> {
+    bindings::world::world_object(ctx, world)
+}
+
 /// Drain every `http.*` / `graphql.*` handler registered in `ctx` (by a script
 /// running in an embedder's own [`ferrijs::Runtime`] with [`FerrimockExtension`])
 /// and install them as live [`MockDefinition`]s in `registry`.
 ///
 /// Also binds `registry.machines()` to `ctx` so `machine.*` calls in that VM
-/// share the registry's state machines.
+/// share the registry's state machines, and `registry.world()` unless the realm
+/// has a world already ([`bind_world`]).
 ///
 /// Returns the number of mocks added to `registry`.
 #[allow(clippy::needless_pass_by_value)]
@@ -63,6 +81,7 @@ pub fn drain_registered_mocks(
     registry: &MockRegistry,
 ) -> Result<usize> {
     bind_machines(ctx, Arc::clone(registry.machines()));
+    bindings::world::bind_world_once(ctx, registry.world());
     let specs = with_slots(ctx, HandlerSlots::drain_specs)
         .map_err(|e| FerrimockError::Script(format!("failed to drain registered mocks: {e}")))?;
 

@@ -14,6 +14,7 @@ use dashmap::DashMap;
 
 use ferrijs_bundle::CompiledModule;
 
+use crate::template::TemplateRuntime;
 use crate::types::MockDefinition;
 use crate::{FerrimockError, Result, handler};
 
@@ -37,12 +38,24 @@ struct LoadedScript {
 #[derive(Default)]
 pub struct ScriptHost {
     config: parking_lot::RwLock<ScriptEngineConfig>,
+    /// The registry's state that `world` and `machine` work on; those of the
+    /// process where there is none.
+    runtime: Option<TemplateRuntime>,
     scripts: DashMap<PathBuf, LoadedScript>,
 }
 
 impl ScriptHost {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// A host whose scripts work on `runtime`, as the templates of a registry do.
+    #[must_use]
+    pub fn with_runtime(runtime: TemplateRuntime) -> Self {
+        Self {
+            runtime: Some(runtime),
+            ..Self::default()
+        }
     }
 
     /// Replace the engine config used for subsequently (re)loaded files.
@@ -72,6 +85,9 @@ impl ScriptHost {
 
         let config = self.config.read().clone();
         let engine = Arc::new(ScriptEngine::new(config).await?);
+        if let Some(runtime) = &self.runtime {
+            engine.bind(runtime.clone()).await?;
+        }
         // An unchanged source tree skips both oxc transpilation and the QuickJS
         // compile through the bytecode disk cache.
         let module_name = canonical.to_string_lossy().into_owned();

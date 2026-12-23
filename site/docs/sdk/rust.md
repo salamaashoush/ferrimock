@@ -312,7 +312,7 @@ use ferrimock::scripting::{
 
 // 1. Register `FerrimockExtension` when building your `ferrijs::Runtime`.
 // 2. After evaluating user JS that calls `http.get(...)`, `mcp.tool(...)`, or `ai.openai.chat(...)`:
-//    drain registered handlers into your `MockRegistry` (also binds `registry.machines()` to `ctx`).
+//    drain registered handlers into your `MockRegistry` (also binds `machine` and `world` of `ctx` to the registry).
 fn attach_script_mocks(
     ctx: &rquickjs::Ctx<'_>,
     vm: ferrijs::VmHandle,
@@ -326,6 +326,28 @@ fn reset_script_mocks(ctx: &rquickjs::Ctx<'_>) -> ferrimock::Result<()> {
     clear_registered_mocks(ctx)
 }
 ```
+
+### One world for each browser context
+
+From version 0.14. `world` in a script is the records of a registry: `drain_registered_mocks` binds the realm to the world of the first registry it fills, and `bind_world(ctx, world)` does it before a script runs. Use `MockRegistry::isolated()`, or two of them share the world of the process.
+
+A realm has one global `world`. If it serves several registries, such as one for each browser context, put a `world` of its own on the object that stands for each:
+
+```rust
+use ferrimock::engine::MockRegistry;
+use ferrimock::scripting::world_object;
+
+fn describe_context<'js>(
+    ctx: &rquickjs::Ctx<'js>,
+    context: &rquickjs::Object<'js>,
+    registry: &MockRegistry,
+) -> rquickjs::Result<()> {
+    // context.world.define(...), context.world.list("User")
+    context.set("world", world_object(ctx, registry.world().clone())?)
+}
+```
+
+`world.define` needs the `spec` feature beside `scripting`.
 
 ## Clap-Free CLI Embedding (`ferrimock_cli::ops`)
 

@@ -2283,3 +2283,156 @@ http.get('/books', async () => {
     assert_eq!(body["title"], "Notes");
     assert!(body["writer"].as_str().unwrap().contains('@'), "{body}");
 }
+
+#[cfg(feature = "spec")]
+mod worlds {
+    use super::write_mock;
+    use ferrijs::{RunOptions, Runtime};
+    use ferrimock::engine::{MockAction, MockMatcher, MockRegistry};
+    use ferrimock::scripting::{
+        FerrimockExtension, bind_world, drain_registered_mocks, world_object,
+    };
+
+    use http::{HeaderMap, Method};
+    use serde_json::{Value, json};
+    use std::sync::Arc;
+
+    async fn body(matcher: &MockMatcher, method: Method, path: &str) -> Value {
+        let headers = HeaderMap::new();
+        let Some(MockAction::FullMock(response)) = matcher
+            .try_match_parts(&method, path, None, &headers, None)
+            .await
+        else {
+            panic!("{path} was not answered");
+        };
+        serde_json::from_slice(response.body())
+            .unwrap_or_else(|e| panic!("{path}: {e}: {:?}", response.body()))
+    }
+
+    /// Two registries of one process, as two tests or two servers have them.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_script_works_on_the_records_of_its_registry() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        write_mock(
+            dir.path(),
+            "notes.mjs",
+            "
+world.define({ Note: { id: 'string', text: 'string' } }, { counts: { Note: 3 } });
+http.post('/notes', () => HttpResponse.json(world.create('Note', { text: 'mine' })));
+http.get('/notes', () => HttpResponse.json(world.count('Note')));
+",
+        );
+        write_mock(
+            dir.path(),
+            "seen.yaml",
+            "mocks: [{ id: seen, match: GET /seen, response: { template: '{{ entity_count(type=\"Note\") }}' } }]",
+        );
+        let mut matchers = Vec::new();
+        for _ in 0..2 {
+            let registry = MockRegistry::isolated();
+            registry
+                .load_from_directory(dir.path())
+                .await
+                .expect("load");
+            matchers.push(MockMatcher::new(registry));
+        }
+        let (one, other) = (&matchers[0], &matchers[1]);
+        assert_eq!(body(one, Method::POST, "/notes").await["text"], "mine");
+        assert_eq!(body(one, Method::GET, "/notes").await, 4);
+        assert_eq!(body(one, Method::GET, "/seen").await, 4, "templates agree");
+        assert_eq!(body(other, Method::GET, "/notes").await, 3);
+        assert_eq!(body(other, Method::GET, "/seen").await, 3);
+        assert_eq!(
+            ferrimock::core::global_world().count("Note"),
+            0,
+            "the world of the process is left alone"
+        );
+    }
+
+    /// A test runner has one realm, and a registry for each browser context.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn one_realm_can_serve_several_worlds() {
+        let rt = Runtime::builder()
+            .extension(FerrimockExtension)
+            .build()
+            .await
+            .expect("runtime");
+        let vm = rt.handle();
+        let registries = [MockRegistry::isolated(), MockRegistry::isolated()];
+        let held = registries.clone();
+        let run = rt
+            .run(
+                RunOptions::default(),
+                Box::new(move |ctx| {
+                    Box::pin(async move {
+                        let done = (|| -> rquickjs::Result<String> {
+                            let realm = Arc::new(ferrimock::core::World::new());
+                            bind_world(&ctx, realm);
+                            for (name, registry) in ["alice", "bob"].into_iter().zip(&held) {
+                                let context = rquickjs::Object::new(ctx.clone())?;
+                                context
+                                    .set("world", world_object(&ctx, Arc::clone(registry.world()))?)?;
+                                ctx.globals().set(name, context)?;
+                            }
+                            ctx.eval::<(), _>(
+                                "
+const types = { Cart: { id: 'string', of: 'string' } };
+for (const context of [alice, bob]) context.world.define(types, { counts: { Cart: 1 } });
+world.define(types, { counts: { Cart: 5 } });
+http.get('/cart', () => HttpResponse.json(alice.world.count('Cart')));
+",
+                            )?;
+                            drain_registered_mocks(&ctx, vm.clone(), &held[0]).expect("drain");
+                            ctx.eval::<(), _>(
+                                "http.get('/cart', () => HttpResponse.json(bob.world.count('Cart')));",
+                            )?;
+                            drain_registered_mocks(&ctx, vm.clone(), &held[1]).expect("drain");
+                            ctx.eval(
+                                "alice.world.create('Cart', { of: 'alice' });
+JSON.stringify([world.count('Cart'), alice.world.count('Cart'), bob.world.count('Cart')])",
+                            )
+                        })();
+                        done.map_err(|e| ferrijs::ScriptError::internal(e.to_string()))
+                    })
+                }),
+            )
+            .await;
+        let counts: Value = serde_json::from_str(&run.result.expect("script")).expect("json");
+        assert_eq!(counts, json!([5, 2, 1]));
+
+        let [alice, bob] = registries.map(MockMatcher::new);
+        assert_eq!(body(&alice, Method::GET, "/cart").await, 2);
+        assert_eq!(body(&bob, Method::GET, "/cart").await, 1);
+    }
+
+    /// Filling a second registry must not change what `world` means.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_realm_keeps_the_world_of_its_first_registry() {
+        let rt = Runtime::builder()
+            .extension(FerrimockExtension)
+            .build()
+            .await
+            .expect("runtime");
+        let vm = rt.handle();
+        let registries = [MockRegistry::isolated(), MockRegistry::isolated()];
+        let held = registries.clone();
+        let run = rt
+            .run(
+                RunOptions::default(),
+                Box::new(move |ctx| {
+                    Box::pin(async move {
+                        for registry in &held {
+                            drain_registered_mocks(&ctx, vm.clone(), registry)
+                                .map_err(|e| ferrijs::ScriptError::internal(e.to_string()))?;
+                        }
+                        ctx.eval::<(), _>("world.define({ Tab: { id: 'string' } });")
+                            .map_err(|e| ferrijs::ScriptError::internal(e.to_string()))
+                    })
+                }),
+            )
+            .await;
+        run.result.expect("script");
+        assert_eq!(registries[0].world().entities(), ["Tab"]);
+        assert!(registries[1].world().is_empty());
+    }
+}

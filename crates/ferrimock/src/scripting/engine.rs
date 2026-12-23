@@ -160,6 +160,24 @@ impl ScriptEngine {
         Ok(Self { rt, config })
     }
 
+    /// Have `world` and `machine` of this realm work on the state of a registry.
+    pub(crate) async fn bind(&self, runtime: crate::template::TemplateRuntime) -> Result<()> {
+        self.rt
+            .run(
+                ferrijs::RunOptions::default(),
+                Box::new(move |ctx| {
+                    Box::pin(async move {
+                        super::bindings::world::bind_world(&ctx, runtime.world);
+                        super::bindings::machine::bind_machines(&ctx, runtime.machines);
+                        Ok(())
+                    })
+                }),
+            )
+            .await
+            .result
+            .map_err(FerrimockError::from)
+    }
+
     pub(crate) fn runtime(&self) -> &Runtime {
         &self.rt
     }

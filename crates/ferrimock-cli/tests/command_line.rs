@@ -236,6 +236,27 @@ impl Running {
         std::fs::read_to_string(&self.log).unwrap()
     }
 
+    /// Waits until the server answers `path` with `wanted` in the body.
+    async fn until(&mut self, port: u16, path: &str, wanted: &str) {
+        let mut last = String::new();
+        for _ in 0..100 {
+            if let Ok(response) = reqwest::get(format!("http://127.0.0.1:{port}{path}")).await {
+                last = response.text().await.unwrap_or_default();
+                if last.contains(wanted) {
+                    return;
+                }
+            }
+            if let Some(status) = self.child.try_wait().unwrap() {
+                panic!("the server ended with {status}: {}", self.output());
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        panic!(
+            "{path} never answered {wanted:?}, but {last:?}: {}",
+            self.output()
+        );
+    }
+
     /// As a supervisor would.
     fn terminate(mut self) -> String {
         let status = Process::new("kill")
@@ -263,21 +284,6 @@ fn free_port() -> u16 {
         .port()
 }
 
-/// The body of `path`, once the server answers with `wanted` in it.
-async fn until(port: u16, path: &str, wanted: &str) {
-    let mut last = String::new();
-    for _ in 0..100 {
-        if let Ok(response) = reqwest::get(format!("http://127.0.0.1:{port}{path}")).await {
-            last = response.text().await.unwrap_or_default();
-            if last.contains(wanted) {
-                return;
-            }
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-    }
-    panic!("{path} never answered {wanted:?}, but {last:?}");
-}
-
 fn write_mock(directory: &Path, body: &str) {
     std::fs::create_dir_all(directory.join("mocks")).unwrap();
     std::fs::write(
@@ -299,10 +305,10 @@ async fn servers_log_reload_and_stop_cleanly() {
     // The port of the configuration file counts when no flag names one.
     std::fs::write(here.join("ferrimock.toml"), format!("port = {port}\n")).unwrap();
 
-    let server = Running::start(&["serve", "--watch", "--log"], here, "serve.log");
-    until(port, "/a/1", "first").await;
+    let mut server = Running::start(&["serve", "--watch", "--log"], here, "serve.log");
+    server.until(port, "/a/1", "first").await;
     let upstream = format!("http://127.0.0.1:{port}");
-    let proxy = Running::start(
+    let mut proxy = Running::start(
         &[
             "proxy",
             &upstream,
@@ -314,8 +320,8 @@ async fn servers_log_reload_and_stop_cleanly() {
         here,
         "proxy.log",
     );
-    until(proxy_port, "/a/1", "first").await;
-    let recorder = Running::start(
+    proxy.until(proxy_port, "/a/1", "first").await;
+    let mut recorder = Running::start(
         &[
             "proxy",
             &upstream,
@@ -330,11 +336,11 @@ async fn servers_log_reload_and_stop_cleanly() {
         here,
         "recorder.log",
     );
-    until(recorder_port, "/a/2", "first").await;
+    recorder.until(recorder_port, "/a/2", "first").await;
 
     write_mock(here, "second");
-    until(port, "/a/1", "second").await;
-    until(proxy_port, "/a/1", "second").await;
+    server.until(port, "/a/1", "second").await;
+    proxy.until(proxy_port, "/a/1", "second").await;
 
     recorder.terminate();
     let log = proxy.terminate();
@@ -426,12 +432,12 @@ async fn an_openapi_document_is_served_as_it_is() {
     assert!(checked.status.success(), "{}", text(&checked));
 
     let port = free_port();
-    let server = Running::start(
+    let mut server = Running::start(
         &["serve", "shop.yaml", "--port", &port.to_string()],
         here,
         "s.log",
     );
-    until(port, "/__mock/coverage", "api#").await;
+    server.until(port, "/__mock/coverage", "api#").await;
     let refused = reqwest::Client::new()
         .post(format!("http://127.0.0.1:{port}/orders"))
         .json(&serde_json::json!({ "total": "many" }))

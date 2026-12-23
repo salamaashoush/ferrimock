@@ -4,6 +4,10 @@ Behaviour that changed between releases, and what to do about it. The
 [CHANGELOG](CHANGELOG.md) lists every commit; this lists only the ones that can
 break a working setup.
 
+## 0.13.0 to 0.14.0
+
+- **Rust: scripts use the records and state machines of their registry.** `world` and `machine` in the script files of a `MockRegistry::with_world()` or `isolated()` registry worked on those of the process, unlike its templates and routes. `MockRegistry::new()` still shares them with the process. An embedder can bind a realm with `scripting::bind_world`, and give out a `scripting::world_object` for each of several worlds.
+
 ## 0.12.0 to 0.13.0
 
 `ferrimock check` no longer passes when it did not check. Runs that were green can turn red:

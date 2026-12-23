@@ -753,14 +753,20 @@ evidence of it.
 call it between tests, or state leaks from one into the next.
 `World::pending_writes()` is how you see that it did.
 
-`MockRegistry::with_world()` gives a registry its own world for isolation, which
-integration tests need because the process-global one is shared. `entity_*`
-template functions read the *global* world (Tera's function registry is
-stateless, so there is nowhere to thread a handle through — the same constraint
-`PersistenceStore` already lives with), so `with_world` publishes its world there
-when nothing has claimed it yet. The first registry in a process therefore gets
-templates that read exactly what its routes serve; a second cannot displace it,
-and keeps its own world for matching while templates go on reading the first.
+`MockRegistry::with_world()` and `MockRegistry::isolated()` give a registry its
+own world, which integration tests need because `MockRegistry::new()` shares the
+one of the process. Whatever a registry runs works on that world:
+- its templates through `ScopedTemplateRuntime`, bound around each render, since
+  Tera's functions have nowhere to keep a handle. Rendered on their own, outside a
+  registry, they read the world of the process
+- its script files through `ScriptHost::with_runtime`, which binds `world` and
+  `machine` in the realm of each file
+- the scripts of an embedder through `bind_world`, or `drain_registered_mocks`,
+  which binds the world of the first registry it fills and keeps it. Someone with
+  several worlds in one realm hands out `world_object`s, because a realm has one
+  global `world` and handlers of different registries may run at the same time
+
+In Node there is one world for a process.
 
 ### JSON into a JS runtime
 

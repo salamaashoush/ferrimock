@@ -2,9 +2,9 @@
 //!
 //! The typed counterpart of the `store_*` functions: `store_get` reads a value
 //! somebody put there, `entity_get` reads an instance of a type the API
-//! declares. Both reach process-global state for the same reason — Tera's
-//! function registry is stateless, so there is nowhere to thread a handle
-//! through.
+//! declares. Tera's functions have nowhere to keep a handle, so both find their
+//! state through [`super::ScopedTemplateRuntime`], which a registry binds around
+//! each render. A template rendered on its own reads that of the process.
 //!
 //! These read and write the *same* store a schema-derived route serves, which
 //! is the point: a declarative template can answer an endpoint the schema does

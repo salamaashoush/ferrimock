@@ -12,11 +12,66 @@
 // by value.
 #![allow(clippy::needless_pass_by_value)]
 
-use rquickjs::function::{Func, Opt};
+use rquickjs::function::Opt;
 use rquickjs::{Ctx, Function, Object, Value};
 use serde_json::Value as JsonValue;
 
-use crate::core::{EntityQuery, global_world};
+use std::cell::RefCell;
+use std::sync::Arc;
+
+use crate::core::{EntityQuery, World};
+
+/// The world a realm was bound to.
+struct RealmWorldUd(RefCell<Arc<World>>);
+
+// SAFETY: holds only `'static` `Arc<World>` data, so re-stating the unused
+// `'js` lifetime is sound.
+#[allow(unsafe_code)]
+unsafe impl rquickjs::JsLifetime<'_> for RealmWorldUd {
+    type Changed<'to> = RealmWorldUd;
+}
+
+/// Have the global `world` of this realm be `world`, and no longer the one of
+/// the process.
+pub fn bind_world(ctx: &Ctx<'_>, world: Arc<World>) {
+    if let Some(ud) = ctx.userdata::<RealmWorldUd>() {
+        *ud.0.borrow_mut() = world;
+        return;
+    }
+    let _ = ctx.store_userdata(RealmWorldUd(RefCell::new(world)));
+}
+
+/// [`bind_world`], unless the realm has one. A script that fills the registries
+/// of several browser contexts must not see its records change underneath it.
+pub fn bind_world_once(ctx: &Ctx<'_>, world: &Arc<World>) {
+    if ctx.userdata::<RealmWorldUd>().is_none() {
+        bind_world(ctx, Arc::clone(world));
+    }
+}
+
+/// How `world.update` and `world.replace` change a record.
+type Change = fn(&World, &str, &str, JsonValue) -> crate::Result<JsonValue>;
+
+/// What a `world` object of a script reads and writes.
+#[derive(Clone)]
+enum Source {
+    /// Whatever its realm is bound to when a function is called.
+    Realm,
+    One(Arc<World>),
+}
+
+impl Source {
+    fn world(&self, ctx: &Ctx<'_>) -> Arc<World> {
+        match self {
+            Self::One(world) => Arc::clone(world),
+            Self::Realm => ctx
+                .userdata::<RealmWorldUd>()
+                .map_or_else(crate::template::current_world, |ud| {
+                    Arc::clone(&ud.0.borrow())
+                }),
+        }
+    }
+}
 
 fn throw(message: impl std::fmt::Display) -> rquickjs::Error {
     rquickjs::Error::new_from_js_message("ferrimock", "Error", message.to_string())
@@ -85,37 +140,9 @@ fn query_from(options: Option<Value<'_>>) -> rquickjs::Result<EntityQuery> {
     })
 }
 
-fn world_types(ctx: Ctx<'_>) -> rquickjs::Result<Value<'_>> {
-    let names: Vec<String> = global_world()
-        .entities()
-        .into_iter()
-        .map(|name| name.to_string())
-        .collect();
-    to_js(&ctx, &serde_json::json!(names))
-}
-
-fn world_count(entity: String) -> usize {
-    global_world().count(&entity)
-}
-
-fn world_get(ctx: Ctx<'_>, entity: String, key: String) -> rquickjs::Result<Value<'_>> {
-    // `undefined` rather than an error: a miss is an ordinary answer, and a
-    // handler wants `if (!user) return ...`.
-    match global_world().get(&entity, &key) {
-        Some(record) => to_js(&ctx, &record),
-        None => Ok(Value::new_undefined(ctx)),
-    }
-}
-
-fn world_list<'js>(
-    ctx: Ctx<'js>,
-    entity: String,
-    options: Opt<Value<'js>>,
-) -> rquickjs::Result<Value<'js>> {
-    let query = query_from(options.0)?;
-    let page = global_world().list(&entity, &query).map_err(throw)?;
+fn page<'js>(ctx: &Ctx<'js>, page: &crate::core::EntityPage) -> rquickjs::Result<Value<'js>> {
     to_js(
-        &ctx,
+        ctx,
         &serde_json::json!({
             "records": page.records,
             "total": page.total,
@@ -123,103 +150,180 @@ fn world_list<'js>(
             "hasPrevious": page.has_previous,
         }),
     )
-}
-
-fn world_related<'js>(
-    ctx: Ctx<'js>,
-    entity: String,
-    key: String,
-    field: String,
-    options: Opt<Value<'js>>,
-) -> rquickjs::Result<Value<'js>> {
-    let query = query_from(options.0)?;
-    let page = global_world()
-        .related(&entity, &key, &field, &query)
-        .map_err(throw)?;
-    to_js(
-        &ctx,
-        &serde_json::json!({
-            "records": page.records,
-            "total": page.total,
-            "hasNext": page.has_next,
-            "hasPrevious": page.has_previous,
-        }),
-    )
-}
-
-fn world_create<'js>(
-    ctx: Ctx<'js>,
-    entity: String,
-    values: Opt<Value<'js>>,
-) -> rquickjs::Result<Value<'js>> {
-    let values = from_js(values.0, "values")?;
-    let created = global_world().create(&entity, values).map_err(throw)?;
-    to_js(&ctx, &created)
-}
-
-fn world_update<'js>(
-    ctx: Ctx<'js>,
-    entity: String,
-    key: String,
-    values: Opt<Value<'js>>,
-) -> rquickjs::Result<Value<'js>> {
-    let values = from_js(values.0, "values")?;
-    let updated = global_world()
-        .update(&entity, &key, values)
-        .map_err(throw)?;
-    to_js(&ctx, &updated)
-}
-
-fn world_replace<'js>(
-    ctx: Ctx<'js>,
-    entity: String,
-    key: String,
-    values: Opt<Value<'js>>,
-) -> rquickjs::Result<Value<'js>> {
-    let values = from_js(values.0, "values")?;
-    let replaced = global_world()
-        .replace(&entity, &key, values)
-        .map_err(throw)?;
-    to_js(&ctx, &replaced)
-}
-
-fn world_delete(entity: String, key: String) -> rquickjs::Result<()> {
-    global_world().delete(&entity, &key).map_err(throw)
 }
 
 #[cfg(not(feature = "spec"))]
-fn world_define_types(_types: Value<'_>, _options: Value<'_>) -> rquickjs::Result<()> {
+fn define_types(
+    _world: &Arc<World>,
+    _types: Value<'_>,
+    _options: Value<'_>,
+) -> rquickjs::Result<()> {
     Err(throw(
         "`world.define` needs ferrimock built with the `spec` feature",
     ))
 }
 
 #[cfg(feature = "spec")]
-fn world_define_types(types: Value<'_>, options: Value<'_>) -> rquickjs::Result<()> {
+fn define_types(world: &Arc<World>, types: Value<'_>, options: Value<'_>) -> rquickjs::Result<()> {
     let types = ferrijs_serde::from_value(types).map_err(throw)?;
     let options = ferrijs_serde::from_value(options).map_err(throw)?;
-    global_world().add_types(types, options).map_err(throw)
+    world.add_types(types, options).map_err(throw)
 }
 
-fn world_reset() {
-    global_world().reset();
+/// A `world` object over one world, for an embedder that has several in a realm,
+/// such as one for each browser context.
+pub fn world_object<'js>(ctx: &Ctx<'js>, world: Arc<World>) -> rquickjs::Result<Object<'js>> {
+    object(ctx, &Source::One(world))
+}
+
+fn object<'js>(ctx: &Ctx<'js>, source: &Source) -> rquickjs::Result<Object<'js>> {
+    let world = Object::new(ctx.clone())?;
+    let on = || source.clone();
+
+    let from = on();
+    world.set(
+        "types",
+        Function::new(
+            ctx.clone(),
+            move |ctx: Ctx<'js>| -> rquickjs::Result<Value<'js>> {
+                let names: Vec<String> = from
+                    .world(&ctx)
+                    .entities()
+                    .into_iter()
+                    .map(|name| name.to_string())
+                    .collect();
+                to_js(&ctx, &serde_json::json!(names))
+            },
+        )?,
+    )?;
+    let from = on();
+    world.set(
+        "count",
+        Function::new(ctx.clone(), move |ctx: Ctx<'js>, entity: String| {
+            from.world(&ctx).count(&entity)
+        })?,
+    )?;
+    let from = on();
+    world.set(
+        "get",
+        Function::new(
+            ctx.clone(),
+            move |ctx: Ctx<'js>, entity: String, key: String| -> rquickjs::Result<Value<'js>> {
+                // `undefined` rather than an error: a miss is an ordinary answer, and a
+                // handler wants `if (!user) return ...`.
+                match from.world(&ctx).get(&entity, &key) {
+                    Some(record) => to_js(&ctx, &record),
+                    None => Ok(Value::new_undefined(ctx)),
+                }
+            },
+        )?,
+    )?;
+    let from = on();
+    world.set(
+        "list",
+        Function::new(
+            ctx.clone(),
+            move |ctx: Ctx<'js>,
+                  entity: String,
+                  options: Opt<Value<'js>>|
+                  -> rquickjs::Result<Value<'js>> {
+                let query = query_from(options.0)?;
+                let found = from.world(&ctx).list(&entity, &query).map_err(throw)?;
+                page(&ctx, &found)
+            },
+        )?,
+    )?;
+    let from = on();
+    world.set(
+        "related",
+        Function::new(
+            ctx.clone(),
+            move |ctx: Ctx<'js>,
+                  entity: String,
+                  key: String,
+                  field: String,
+                  options: Opt<Value<'js>>|
+                  -> rquickjs::Result<Value<'js>> {
+                let query = query_from(options.0)?;
+                let found = from
+                    .world(&ctx)
+                    .related(&entity, &key, &field, &query)
+                    .map_err(throw)?;
+                page(&ctx, &found)
+            },
+        )?,
+    )?;
+    let from = on();
+    world.set(
+        "create",
+        Function::new(
+            ctx.clone(),
+            move |ctx: Ctx<'js>,
+                  entity: String,
+                  values: Opt<Value<'js>>|
+                  -> rquickjs::Result<Value<'js>> {
+                let values = from_js(values.0, "values")?;
+                let created = from.world(&ctx).create(&entity, values).map_err(throw)?;
+                to_js(&ctx, &created)
+            },
+        )?,
+    )?;
+    let changes: [(&str, Change); 2] = [
+        ("update", |world, entity, key, values| {
+            world.update(entity, key, values)
+        }),
+        ("replace", |world, entity, key, values| {
+            world.replace(entity, key, values)
+        }),
+    ];
+    for (name, change) in changes {
+        let from = on();
+        world.set(
+            name,
+            Function::new(
+                ctx.clone(),
+                move |ctx: Ctx<'js>,
+                      entity: String,
+                      key: String,
+                      values: Opt<Value<'js>>|
+                      -> rquickjs::Result<Value<'js>> {
+                    let values = from_js(values.0, "values")?;
+                    let changed =
+                        change(&from.world(&ctx), &entity, &key, values).map_err(throw)?;
+                    to_js(&ctx, &changed)
+                },
+            )?,
+        )?;
+    }
+    let from = on();
+    world.set(
+        "delete",
+        Function::new(
+            ctx.clone(),
+            move |ctx: Ctx<'js>, entity: String, key: String| -> rquickjs::Result<()> {
+                from.world(&ctx).delete(&entity, &key).map_err(throw)
+            },
+        )?,
+    )?;
+    let from = on();
+    world.set(
+        "reset",
+        Function::new(ctx.clone(), move |ctx: Ctx<'js>| from.world(&ctx).reset())?,
+    )?;
+
+    let from = on();
+    let define_types = Function::new(
+        ctx.clone(),
+        move |ctx: Ctx<'js>, types: Value<'js>, options: Value<'js>| -> rquickjs::Result<()> {
+            define_types(&from.world(&ctx), types, options)
+        },
+    )?;
+    let define: Function<'js> = ctx.eval(include_str!("define.js"))?;
+    let define: Function<'js> = define.call((world.clone(), define_types))?;
+    world.set("define", define)?;
+    Ok(world)
 }
 
 pub fn install(ctx: &Ctx<'_>) -> rquickjs::Result<()> {
-    let world = Object::new(ctx.clone())?;
-    world.set("types", Func::from(world_types))?;
-    world.set("count", Func::from(world_count))?;
-    world.set("get", Func::from(world_get))?;
-    world.set("list", Func::from(world_list))?;
-    world.set("related", Func::from(world_related))?;
-    world.set("create", Func::from(world_create))?;
-    world.set("update", Func::from(world_update))?;
-    world.set("replace", Func::from(world_replace))?;
-    world.set("delete", Func::from(world_delete))?;
-    world.set("reset", Func::from(world_reset))?;
-    let define: Function<'_> = ctx.eval(include_str!("define.js"))?;
-    let define: Function<'_> = define.call((world.clone(), Func::from(world_define_types)))?;
-    world.set("define", define)?;
-    ctx.globals().set("world", world)?;
-    Ok(())
+    ctx.globals().set("world", object(ctx, &Source::Realm)?)
 }

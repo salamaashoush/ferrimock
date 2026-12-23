@@ -447,6 +447,13 @@ impl MockRegistry {
         machines: Arc<crate::core::machine::Machines>,
         persistence_store: Arc<PersistenceStore>,
     ) -> Self {
+        #[cfg(feature = "scripting")]
+        let script_host =
+            crate::scripting::ScriptHost::with_runtime(crate::template::TemplateRuntime {
+                world: Arc::clone(&world),
+                machines: Arc::clone(&machines),
+                persistence_store: Arc::clone(&persistence_store),
+            });
         Self {
             mocks: Arc::new(DashMap::new()),
             insertion_seq: Arc::new(DashMap::new()),
@@ -481,7 +488,7 @@ impl MockRegistry {
             #[cfg(feature = "mcp")]
             mcp_sessions: Arc::new(crate::mcp::McpSessionStore::new()),
             #[cfg(feature = "scripting")]
-            script_host: Arc::new(crate::scripting::ScriptHost::new()),
+            script_host: Arc::new(script_host),
         }
     }
 
