@@ -259,12 +259,18 @@ fn every_link_leads_to_a_page() {
     let link = Regex::new(r"\]\((/[a-z][\w/-]*)(?:#[\w-]*)?\)").unwrap();
     let docs = root().join("site/docs");
     let mut broken = Vec::new();
-    for page in pages() {
-        let text = std::fs::read_to_string(&page).unwrap();
+    for source in pages() {
+        let text = std::fs::read_to_string(&source).unwrap();
         for found in link.captures_iter(&text) {
             let target = &found[1][1..];
-            if !docs.join(format!("{target}.md")).exists() {
-                broken.push(format!("{}: {}", page.display(), &found[1]));
+            // The site copies these two from the root of the repository.
+            let page = match target {
+                "changelog" => root().join("CHANGELOG.md"),
+                "upgrading" => root().join("UPGRADING.md"),
+                _ => docs.join(format!("{target}.md")),
+            };
+            if !page.exists() {
+                broken.push(format!("{}: {}", source.display(), &found[1]));
             }
         }
     }

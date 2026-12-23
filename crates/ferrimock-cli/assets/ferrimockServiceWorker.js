@@ -25,15 +25,8 @@ self.addEventListener("message", (event) => {
       break;
     case "stop":
       pages.delete(id);
-      event.waitUntil(leave(id));
   }
 });
-
-/** Without a page left to answer, the worker is only in the way. */
-async function leave(id) {
-  const open = await self.clients.matchAll({ type: "window" });
-  if (open.every((client) => client.id === id)) await self.registration.unregister();
-}
 
 self.addEventListener("fetch", (event) => {
   const { request } = event;
@@ -85,6 +78,9 @@ async function answer(event) {
 async function answering(event) {
   const own = pages.get(event.clientId);
   if (own) return own;
+  // Another tab, which does not mock or has not started to.
+  const client = await self.clients.get(event.clientId);
+  if (client?.frameType === "top-level") return undefined;
   const open = await self.clients.matchAll({ type: "window" });
   const ours = open.filter((client) => pages.has(client.id));
   return ours.find((client) => client.visibilityState === "visible") ?? ours[0];

@@ -79,6 +79,14 @@ export interface SetupWorkerApi {
 
 let requests = 0;
 
+/**
+ * The worker can hear of a request before it hears that this page has stopped,
+ * and then waits for an answer. It gets one: ask the network.
+ */
+const decline = (event: MessageEvent) => {
+  if (event.data?.ferrimock === "request") event.ports[0]?.postMessage({ kind: "passthrough" });
+};
+
 export function setupWorker(...handlers: AnyHandler[]): SetupWorkerApi {
   const interceptor = new FerrimockInterceptor();
   const server = interceptor.server as unknown as FerrimockServer;
@@ -105,6 +113,7 @@ export function setupWorker(...handlers: AnyHandler[]): SetupWorkerApi {
           });
         }
       };
+      navigator.serviceWorker.removeEventListener("message", decline);
       navigator.serviceWorker.addEventListener("message", listen);
       const protocol = await handshake(post);
       if (protocol !== PROTOCOL) {
@@ -130,6 +139,7 @@ export function setupWorker(...handlers: AnyHandler[]): SetupWorkerApi {
           removeEventListener("pagehide", leave);
           removeEventListener("pageshow", back);
           navigator.serviceWorker.removeEventListener("message", listen);
+          navigator.serviceWorker.addEventListener("message", decline);
           interceptor.dispose();
         },
       };

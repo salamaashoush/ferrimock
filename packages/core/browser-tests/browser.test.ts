@@ -297,6 +297,38 @@ describe.each(browsers)("%s", (name) => {
     expect(got).toEqual({ chat: ["you said hi"], ticks: ["connection_ack", "next"] });
   }, 60_000);
 
+  test("leaves every request to the network from the moment it stops", async () => {
+    const got = await page.evaluate(async () => {
+      const { setupWorker, http, HttpResponse } = await import("ferrimock");
+      const worker = setupWorker(http.get("/api/x", () => HttpResponse.json({ mocked: true })));
+      const answers = [];
+      for (let i = 0; i < 25; i++) {
+        await worker.start({ quiet: true });
+        const mocked = await (await fetch("/api/x")).json();
+        worker.stop();
+        const after = await Promise.all([0, 1, 2].map(async () => (await fetch("/api/x")).json()));
+        answers.push(mocked.mocked && after.every((answer) => answer.real));
+      }
+      return answers;
+    });
+    expect(got).toEqual(Array(25).fill(true));
+  }, 60_000);
+
+  test("answers for its own tab only", async () => {
+    const other = await page.context().newPage();
+    await other.goto(server.url.href);
+    const mock = async () => {
+      const { setupWorker, http, HttpResponse } = await import("ferrimock");
+      await setupWorker(http.get("/api/x", () => HttpResponse.json({ mocked: true }))).start({ quiet: true });
+    };
+    const ask = async () => (await fetch("/api/x")).json();
+    await page.evaluate(mock);
+    expect(await page.evaluate(ask)).toEqual({ mocked: true });
+    expect((await other.evaluate(ask)).real).toBe(true);
+    await other.evaluate(mock);
+    expect(await other.evaluate(ask)).toEqual({ mocked: true });
+  }, 60_000);
+
   test("refuses what is not handled, and takes handlers while running", async () => {
     const got = await page.evaluate(async () => {
       const { setupWorker, http, HttpResponse } = await import("ferrimock");

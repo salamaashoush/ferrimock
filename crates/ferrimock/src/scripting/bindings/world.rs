@@ -187,6 +187,14 @@ fn world_delete(entity: String, key: String) -> rquickjs::Result<()> {
     global_world().delete(&entity, &key).map_err(throw)
 }
 
+#[cfg(not(feature = "spec"))]
+fn world_define_types(_types: Value<'_>, _options: Value<'_>) -> rquickjs::Result<()> {
+    Err(throw(
+        "`world.define` needs ferrimock built with the `spec` feature",
+    ))
+}
+
+#[cfg(feature = "spec")]
 fn world_define_types(types: Value<'_>, options: Value<'_>) -> rquickjs::Result<()> {
     let types = ferrijs_serde::from_value(types).map_err(throw)?;
     let options = ferrijs_serde::from_value(options).map_err(throw)?;
