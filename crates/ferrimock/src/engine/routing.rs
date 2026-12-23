@@ -96,6 +96,39 @@ pub struct CompiledMock {
     pub is_conditional: bool,
 }
 
+/// Many globs that are looked up at once.
+#[derive(Debug, Clone)]
+pub struct GlobIndex {
+    set: globset::GlobSet,
+    globs: Vec<globset::GlobMatcher>,
+}
+
+impl GlobIndex {
+    fn new(globs: Vec<globset::GlobMatcher>) -> Result<Self, globset::Error> {
+        let mut builder = globset::GlobSetBuilder::new();
+        for glob in &globs {
+            builder.add(glob.glob().clone());
+        }
+        Ok(Self {
+            set: builder.build()?,
+            globs,
+        })
+    }
+
+    /// The numbers of the globs that match, in ascending order.
+    pub fn matches(&self, line: &str) -> Vec<usize> {
+        // The set takes a line for the path of a file, and `..` is not the name
+        // of one: `/*.` would not match `/..`, though the glob itself does.
+        if line.ends_with("..") {
+            return (0..)
+                .zip(&self.globs)
+                .filter_map(|(n, glob)| glob.is_match(line).then_some(n))
+                .collect();
+        }
+        self.set.matches(line)
+    }
+}
+
 /// Per-HTTP-method routing tables inside a [`RoutingSnapshot`].
 pub struct MethodBucket {
     /// Exact `(host_key, path)` -> candidate indices sorted by precedence.
@@ -118,8 +151,8 @@ pub struct MethodBucket {
     pub regex_path_only: Vec<bool>,
     /// Lowest precedence rank in `regex_set` (`u32::MAX` if empty).
     pub min_regex_precedence: u32,
-    /// Compiled `GlobSet` for pure-glob Tier 3 mocks.
-    pub glob_set: Option<globset::GlobSet>,
+    /// The globs of pure-glob Tier 3 mocks.
+    pub glob_set: Option<GlobIndex>,
     /// Pattern index -> precedence index in `all_sorted` (ascending precedence order).
     pub glob_pattern_to_mock: Vec<u32>,
     /// Lowest precedence rank in `glob_set` (`u32::MAX` if empty).
@@ -469,7 +502,7 @@ impl RoutingSnapshot {
                 let mut regex_sources: Vec<&str> = Vec::new();
                 let mut regex_to_mock: Vec<u32> = Vec::new();
                 let mut regex_path_only: Vec<bool> = Vec::new();
-                let mut glob_builder = globset::GlobSetBuilder::new();
+                let mut globs: Vec<globset::GlobMatcher> = Vec::new();
                 let mut glob_to_mock: Vec<u32> = Vec::new();
                 let mut other_dynamic: Vec<u32> = Vec::new();
 
@@ -493,7 +526,7 @@ impl RoutingSnapshot {
                     {
                         for p in patterns {
                             if let UrlPattern::Glob(g) = p {
-                                glob_builder.add(g.glob().clone());
+                                globs.push(g.clone());
                                 glob_to_mock.push(idx);
                             }
                         }
@@ -515,7 +548,7 @@ impl RoutingSnapshot {
                 }
 
                 if !glob_to_mock.is_empty() {
-                    if let Ok(set) = glob_builder.build() {
+                    if let Ok(set) = GlobIndex::new(globs) {
                         bucket.min_glob_precedence =
                             glob_to_mock.first().copied().unwrap_or(u32::MAX);
                         bucket.glob_pattern_to_mock = glob_to_mock;

@@ -3220,6 +3220,30 @@ mocks:
     }
 
     #[test]
+    fn a_glob_matches_a_path_that_ends_in_two_dots() {
+        for (glob, path) in [("/*.", "/.."), ("/a/**", "/a/.."), ("*.", "/a/b..")] {
+            let registry = MockRegistry::isolated();
+            let pattern = UrlPattern::glob(glob).unwrap();
+            assert!(pattern.matches(path));
+            registry.add_mock(create_mock(
+                "g",
+                100,
+                vec![Method::GET],
+                vec![pattern],
+                vec![],
+            ));
+            let found = MockMatcher::new(registry).find_match(
+                &Method::GET,
+                path,
+                None,
+                &HeaderMap::new(),
+                None,
+            );
+            assert!(found.is_some(), "{glob} on {path}");
+        }
+    }
+
+    #[test]
     fn test_tier3_regex_set_glob_set_and_remove_scope_call_tracking() {
         let registry = MockRegistry::isolated();
 
