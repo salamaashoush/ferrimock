@@ -97,6 +97,22 @@ fn object_or_empty(values: Option<serde_json::Value>) -> Result<serde_json::Valu
     }
 }
 
+/// Add entity types. `world.define` of the `ferrimock` package is the way in: it
+/// takes the types of a schema library and gives back typed collections.
+#[napi(
+    namespace = "world",
+    ts_args_type = "types: Record<string, unknown>, options?: { counts?: Record<string, number>, relations?: Record<string, string> }"
+)]
+pub fn define_types(types: serde_json::Value, options: Option<serde_json::Value>) -> Result<()> {
+    let types = serde_json::from_value(types).map_err(failure)?;
+    let options = options
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(failure)?
+        .unwrap_or_default();
+    global_world().add_types(types, options).map_err(failure)
+}
+
 /// Entity types the world knows.
 #[napi(namespace = "world")]
 pub fn types() -> Vec<String> {

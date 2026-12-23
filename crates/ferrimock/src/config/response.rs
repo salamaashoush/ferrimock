@@ -744,7 +744,7 @@ impl ResolvedResponse {
 
                 if cache_files {
                     // Pre-load file contents into memory for performance
-                    match tokio::fs::read(&path).await {
+                    match crate::fs::read(&path).await {
                         Ok(content) => {
                             // Cache the file content in memory
                             BodySource::FileCached(bytes::Bytes::from(content))
@@ -772,7 +772,7 @@ impl ResolvedResponse {
                     std::path::PathBuf::from(&template_file)
                 };
 
-                let template = tokio::fs::read_to_string(&path).await.map_err(|e| {
+                let template = crate::fs::read_to_string(&path).await.map_err(|e| {
                     crate::mp_err!("Failed to read template file {}: {e}", path.display())
                 })?;
 

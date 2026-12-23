@@ -31,7 +31,34 @@ function withContentType(
   return { ...init, headers };
 }
 
+/** Cookies a browser took off the response they were set on. */
+const taken = new WeakMap<Response, string[]>();
+
+/** @internal The `Set-Cookie` values a handler gave its response. */
+export function setCookiesOf(response: Response): string[] {
+  return taken.get(response) ?? response.headers.getSetCookie?.() ?? [];
+}
+
+/** What a response was made from, where that is all there will ever be of it. */
+const contents = new WeakMap<Response, string | ArrayBuffer | ArrayBufferView>();
+
+/** @internal The body, if it need not be read from a stream. */
+export function contentOf(response: Response): string | ArrayBuffer | ArrayBufferView | undefined {
+  return response.bodyUsed ? undefined : contents.get(response);
+}
+
 export class HttpResponse extends Response {
+  constructor(body?: BodyInit | null, init?: HttpResponseInit) {
+    super(body, init);
+    if (typeof body === "string" || body instanceof ArrayBuffer || ArrayBuffer.isView(body)) {
+      contents.set(this, body);
+    }
+    if (init?.headers && !this.headers.has("set-cookie")) {
+      const cookies = new Headers(init.headers).getSetCookie?.() ?? [];
+      if (cookies.length > 0) taken.set(this, cookies);
+    }
+  }
+
   static json<BodyType>(
     body: BodyType,
     init?: HttpResponseInit

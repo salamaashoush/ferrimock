@@ -131,7 +131,9 @@ async-graphql = { workspace = true, optional = true }
 async-graphql-parser = { workspace = true, optional = true }
 # ---- Always required (engine feature) ----
 # Async runtime (minimal features for library embedders; server/proxy add net/signal/rt-multi-thread)
-tokio = { version = "1", default-features = false, features = ["sync", "time", "fs", "io-util", "macros", "rt"] }
+tokio = { version = "1", default-features = false, features = ["sync", "time", "io-util", "macros", "rt"] }
+# The clock of the standard library stops the program in a browser.
+web-time = "1"
 futures-util = { workspace = true }
 
 # Serialization
@@ -213,6 +215,17 @@ ferrijs-std = { workspace = true, optional = true }
 rquickjs = { workspace = true, optional = true }
 ferrijs-serde = { workspace = true, optional = true }
 dunce = { workspace = true, optional = true }
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+tokio = { version = "1", default-features = false, features = ["fs"] }
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+getrandom = { version = "0.4", features = ["wasm_js"] }
+jiff = { version = "1", default-features = false, features = ["js"] }
+uuid = { version = "1", features = ["js"] }
+gloo-timers = { version = "0.3", features = ["futures"] }
+send_wrapper = { version = "0.6", features = ["futures"] }
+wasm-bindgen-futures = "0.4"
 
 [dev-dependencies]
 anyhow = { workspace = true }

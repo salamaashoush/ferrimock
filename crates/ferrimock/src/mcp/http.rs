@@ -461,13 +461,13 @@ fn listen(
         .map(|(field, _)| catalog(dispatcher.sessions(), field))
         .collect();
 
-    tokio::spawn(async move {
+    crate::task::spawn(async move {
         loop {
             tokio::select! {
                 () = tx.closed() => return,
                 changed = changes.changed() => if changed.is_err() { break },
             }
-            tokio::time::sleep(SETTLE).await;
+            crate::task::sleep(SETTLE).await;
             changes.mark_unchanged();
             let Some(sessions) = sessions.upgrade() else {
                 break;
@@ -683,7 +683,7 @@ fn answer_call(
         headers
     };
     let (tx, rx) = mpsc::unbounded_channel();
-    tokio::spawn(async move {
+    crate::task::spawn(async move {
         stream_mcp_invocation(
             tx,
             session,
@@ -775,7 +775,7 @@ fn handle_lifecycle_get(
     let headers = session_headers(Some(&session));
 
     let (tx, rx) = mpsc::unbounded_channel();
-    tokio::spawn(async move {
+    crate::task::spawn(async move {
         let mut last_sent_seq = 0u64;
         for (seq, msg) in replay {
             if tx.send(SseSinkMsg::Message(msg)).is_err() {
@@ -1536,7 +1536,7 @@ async fn stream_mcp_invocation(
             .timeout
             .as_ref()
             .map_or(DEFAULT_SERVER_REQUEST_TIMEOUT, DurationSpec::as_duration);
-        if let Ok(Ok(reply)) = tokio::time::timeout(timeout, resp_rx).await {
+        if let Ok(Ok(reply)) = crate::task::timeout(timeout, resp_rx).await {
             let vars = ctx.vars.get_or_insert_with(serde_json::Map::new);
             let result_val = reply.get("result").cloned().unwrap_or(reply);
             vars.insert("elicitation".to_string(), result_val);
@@ -1577,7 +1577,7 @@ async fn stream_mcp_invocation(
             .timeout
             .as_ref()
             .map_or(DEFAULT_SERVER_REQUEST_TIMEOUT, DurationSpec::as_duration);
-        if let Ok(Ok(reply)) = tokio::time::timeout(timeout, resp_rx).await {
+        if let Ok(Ok(reply)) = crate::task::timeout(timeout, resp_rx).await {
             let vars = ctx.vars.get_or_insert_with(serde_json::Map::new);
             let result_val = reply.get("result").cloned().unwrap_or(reply);
             vars.insert("sampling".to_string(), result_val);

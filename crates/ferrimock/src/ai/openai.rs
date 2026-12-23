@@ -270,7 +270,7 @@ pub(crate) async fn handle_chat(
     let ctx_owned = ctx.clone();
 
     let (tx, rx) = mpsc::unbounded_channel();
-    tokio::spawn(async move {
+    crate::task::spawn(async move {
         stream_chat_completion(
             tx,
             completion_id,
@@ -588,7 +588,7 @@ async fn emit_chat_mid_stream_fault(
     if matches!(fault.kind, AiFaultKind::Abort) {
         // Give the HTTP transport a brief beat to flush already-emitted chunks
         // before terminating the body stream with an I/O error.
-        tokio::time::sleep(Duration::from_millis(10)).await;
+        crate::task::sleep(Duration::from_millis(10)).await;
         let _ = tx.send(SseSinkMsg::Error);
         return;
     }
@@ -725,7 +725,7 @@ pub(crate) async fn handle_responses(
     let store = Arc::clone(state_store);
 
     let (tx, rx) = mpsc::unbounded_channel();
-    tokio::spawn(async move {
+    crate::task::spawn(async move {
         stream_responses(
             tx,
             response_id,
@@ -1099,7 +1099,7 @@ async fn emit_responses_failed(
     prior_state: Option<&Value>,
 ) {
     if matches!(fault.kind, AiFaultKind::Abort) {
-        tokio::time::sleep(Duration::from_millis(10)).await;
+        crate::task::sleep(Duration::from_millis(10)).await;
         let _ = tx.send(SseSinkMsg::Error);
         return;
     }

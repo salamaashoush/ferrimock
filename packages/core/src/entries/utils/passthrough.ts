@@ -1,1 +1,1 @@
-export { passthrough } from "../../index.js";
+export { passthrough } from "../../msw-compat.js";

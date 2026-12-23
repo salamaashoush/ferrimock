@@ -25,7 +25,20 @@ pub const FERRIMOCK_MODULE: &str = "ferrimock";
 /// global access.
 pub struct FerrimockModule;
 
-const MODULE_EXPORTS: [&str; 13] = [
+/// The entry points of the Node package. All of them give everything, so that a
+/// file written for Node runs here unchanged.
+const ENTRY_POINTS: [&str; 8] = [
+    FERRIMOCK_MODULE,
+    "ferrimock/http",
+    "ferrimock/graphql",
+    "ferrimock/ws",
+    "ferrimock/sse",
+    "ferrimock/utils/delay",
+    "ferrimock/utils/bypass",
+    "ferrimock/utils/passthrough",
+];
+
+const MODULE_EXPORTS: [&str; 14] = [
     "http",
     "graphql",
     "mcp",
@@ -34,6 +47,7 @@ const MODULE_EXPORTS: [&str; 13] = [
     "AiResponse",
     "HttpResponse",
     "fake",
+    "world",
     "delay",
     "passthrough",
     "bypass",
@@ -78,7 +92,7 @@ impl ModuleDef for FerrimockModule {
 
 /// The `ferrimock` module as the realm (and the bundler) serve it.
 pub fn native_module() -> NativeModule {
-    NativeModule::new::<FerrimockModule, _>([FERRIMOCK_MODULE], exports_object)
+    NativeModule::new::<FerrimockModule, _>(ENTRY_POINTS, exports_object)
 }
 
 /// Evaluate a compiled mock file on `engine`'s realm and drain the specs

@@ -1,1 +1,1 @@
-export { ws } from "../index.js";
+export { ws } from "../ws.js";

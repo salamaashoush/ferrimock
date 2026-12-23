@@ -5,6 +5,7 @@ members = [
   "crates/ferrimock-ml",
   "crates/ferrimock-napi",
   "crates/ferrimock-verify",
+  "crates/ferrimock-wasm",
 ]
 
 resolver = "2"
@@ -292,3 +293,11 @@ tokio.opt-level = 2
 regex.opt-level = 2
 regex-automata.opt-level = 2
 dashmap.opt-level = 2
+
+# A page downloads this one, so size comes before speed.
+[profile.wasm]
+inherits = "release"
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+panic = "abort"

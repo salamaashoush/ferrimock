@@ -448,7 +448,8 @@ export interface ApplyOptions {
 }
 
 export class FerrimockInterceptor {
-  private server: FerrimockServer;
+  /** @internal */
+  readonly server: FerrimockServer;
   private applied = false;
   private onUnhandledRequest: UnhandledRequestStrategy = "bypass";
   private onUnhandledFrame: UnhandledFrameStrategy | undefined;
@@ -1212,7 +1213,22 @@ export class FerrimockInterceptor {
     clientRequest.apply();
     this.clientRequest = clientRequest;
 
-    // -- Intercept WebSocket connections --
+    this.activate();
+  }
+
+  /**
+   * Take WebSocket connections and answer for this process or page. Requests
+   * come from `apply()`, or in a browser from the service worker.
+   * @internal
+   */
+  activate(options?: ApplyOptions): void {
+    if (activeInterceptor) {
+      throw new Error("Another FerrimockInterceptor is already active.");
+    }
+    if (options) {
+      this.onUnhandledFrame = options.onUnhandledFrame;
+      this.onUnhandledRequest = options.onUnhandledRequest ?? this.onUnhandledRequest;
+    }
     const webSocket = new WebSocketInterceptor();
     webSocket.on("connection", (connection) => {
       this.handleWsConnection(connection);

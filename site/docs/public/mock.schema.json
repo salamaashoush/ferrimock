@@ -3149,6 +3149,11 @@
           },
           "description": "Schemas to read entities from, relative to the collection file.\n\nA `.graphql` beside the collection is picked up without being listed;\nanything with an ordinary extension has to be named here, because a\n`.yaml` is a mock collection and guessing between the two by sniffing\ncontent is the kind of magic that breaks silently."
         },
+        "types": {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "Entity types of your own, for an API that no schema describes: a JSON\nSchema, or each field with its type, as in `User: { id: string, email: email }`."
+        },
         "seed": {
           "type": [
             "integer",

@@ -74,6 +74,21 @@ pub enum MockAction {
     },
 }
 
+/// Outcome of [`MockMatcher::answer_for_host`].
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug)]
+pub enum HostAnswer {
+    Action(MockAction),
+    /// The mock wants the real network to answer.
+    Passthrough,
+    /// The embedder holds the function behind this mock and has to call it. If
+    /// that declines, the embedder excludes the mock and asks again.
+    Handler {
+        mock: Arc<MockDefinition>,
+        captures: FxHashMap<String, String>,
+    },
+}
+
 /// Outcome of [`MockMatcher::try_match_request_sync`].
 ///
 /// Lets synchronous embedders (browser route interceptors, NAPI sync fast path,
@@ -1626,6 +1641,56 @@ impl MockMatcher {
         }
     }
 
+    /// [`try_match_request`](Self::try_match_request) for an embedder that keeps
+    /// its handlers on its own side, such as a page whose handlers are
+    /// JavaScript. `exclude` gains every mock that declined.
+    pub async fn answer_for_host(
+        &self,
+        req: &MockRequest<'_>,
+        exclude: &mut Vec<String>,
+    ) -> Option<HostAnswer> {
+        if !self.registry.is_enabled() {
+            return None;
+        }
+        loop {
+            let (found, compiled_headers) = self.find_match_request_with_headers(req, exclude)?;
+            let mock = Arc::clone(&found.mock);
+            if matches!(
+                mock.response.body,
+                crate::types::BodySource::ForeignHandler(_)
+            ) {
+                return Some(HostAnswer::Handler {
+                    mock,
+                    captures: found.captures,
+                });
+            }
+            match self
+                .resolve_match(
+                    found,
+                    compiled_headers,
+                    req.method,
+                    req.path,
+                    req.query,
+                    req.headers,
+                    req.body,
+                )
+                .await?
+            {
+                Resolution::Answer(action) => return Some(HostAnswer::Action(action)),
+                Resolution::Passthrough => return Some(HostAnswer::Passthrough),
+                Resolution::FallThrough => self.decline(&mock, exclude),
+            }
+        }
+    }
+
+    /// Take back the use of a mock that did not answer after all.
+    pub fn decline(&self, mock: &MockDefinition, exclude: &mut Vec<String>) {
+        if mock.effective_times().is_some() {
+            self.refund_use(mock.id.as_str());
+        }
+        exclude.push(mock.id.to_string());
+    }
+
     pub async fn try_match_parts(
         &self,
         method: &Method,
@@ -1729,7 +1794,7 @@ impl MockMatcher {
         if let Some(ref decision) = chaos {
             let sleep = decision.pre_header_sleep();
             if !sleep.is_zero() {
-                tokio::time::sleep(sleep).await;
+                crate::task::sleep(sleep).await;
             }
             match &decision.fault {
                 Some(super::chaos::ChaosFault::TcpReset) => {
@@ -1864,7 +1929,7 @@ impl MockMatcher {
                         *bytes_per_sec,
                     );
                     if !dur.is_zero() {
-                        tokio::time::sleep(dur).await;
+                        crate::task::sleep(dur).await;
                     }
                 }
                 super::chaos::ChaosFault::Stall { .. }

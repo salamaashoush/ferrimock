@@ -1,1 +1,1 @@
-export { graphql } from "../index.js";
+export { graphql } from "../registration.js";

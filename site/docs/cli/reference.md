@@ -612,6 +612,18 @@ ferrimock mcp list mocks/ops-mcp.yaml
 
 ## Tool
 
+### `ferrimock init`
+
+Writes `ferrimockServiceWorker.js`, which [mocking in the browser](/guide/browser) needs.
+
+```bash
+ferrimock init public
+```
+
+| | |
+|---|---|
+| `<DIR>` | Directory your site is served from |
+
 ### `ferrimock schema`
 
 Prints the JSON Schema of mock files. Editors use the [published one](/guide/writing-mocks#in-your-editor).

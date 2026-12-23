@@ -42,7 +42,7 @@ pub use har_export::{
     ExportHarOptions, export_mocks_to_har, export_mocks_to_har_with_options,
     export_recordings_to_har,
 };
-pub use matcher::{MockAction, MockMatch, MockMatcher, SyncMatchResult};
+pub use matcher::{HostAnswer, MockAction, MockMatch, MockMatcher, SyncMatchResult};
 pub use patcher::{PatchPlan, ResponsePatcher};
 #[cfg(feature = "consolidator")]
 pub use recorder_ext::{ConsolidatedRecording, MockRecorderConsolidationExt};

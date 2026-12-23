@@ -467,7 +467,7 @@ impl StatelessCall {
         mut from: mpsc::UnboundedReceiver<SseSinkMsg>,
     ) -> mpsc::UnboundedReceiver<SseSinkMsg> {
         let (tx, rx) = mpsc::unbounded_channel();
-        tokio::spawn(async move {
+        crate::task::spawn(async move {
             while let Some(mut message) = from.recv().await {
                 if let SseSinkMsg::Message(event) = &mut message
                     && let Ok(rpc) = serde_json::from_str::<Value>(&event.data)

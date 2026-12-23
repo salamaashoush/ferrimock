@@ -448,13 +448,11 @@ impl FerrimockServer {
         let mock_config: ferrimock::config::MockConfig = serde_json::from_value(config)
             .map_err(|e| Error::from_reason(format!("Invalid mock config: {e}")))?;
 
-        let mock_def = mock_config
-            .into_mock_definition()
+        let id = self
+            .registry
+            .add_mock_config(mock_config)
             .await
             .map_err(|e| Error::from_reason(format!("Failed to create mock: {e}")))?;
-
-        let id = mock_def.id.to_string();
-        self.registry.add_mock(mock_def);
         self.matcher.clear_cache();
         Ok(id)
     }

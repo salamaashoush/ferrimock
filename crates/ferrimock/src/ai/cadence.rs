@@ -276,7 +276,7 @@ pub fn render_json_templates(value: &Value, ctx: &RequestContext) -> Value {
 /// Sleep for `delay` if non-zero.
 pub async fn sleep_if_nonzero(delay: Duration) {
     if !delay.is_zero() {
-        tokio::time::sleep(delay).await;
+        crate::task::sleep(delay).await;
     }
 }
 

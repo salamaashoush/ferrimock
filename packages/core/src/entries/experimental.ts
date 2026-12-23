@@ -1,1 +1,1 @@
-export { HttpNetworkFrame, WebSocketNetworkFrame } from "../index.js";
+export { HttpNetworkFrame, WebSocketNetworkFrame } from "../frames.js";

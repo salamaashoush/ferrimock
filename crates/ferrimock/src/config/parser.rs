@@ -84,6 +84,11 @@ pub struct WorldConfig {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub schemas: Vec<String>,
 
+    /// Entity types of your own, for an API that no schema describes: a JSON
+    /// Schema, or each field with its type, as in `User: { id: string, email: email }`.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub types: std::collections::BTreeMap<String, serde_json::Value>,
+
     /// Seed for the generated world. Defaults to the process seed (`--seed`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seed: Option<u64>,
@@ -596,7 +601,7 @@ impl MockCollectionConfig {
         if super::is_har_path(&path) {
             #[cfg(feature = "har")]
             {
-                let raw = tokio::fs::read(&path).await?;
+                let raw = crate::fs::read(&path).await?;
                 let content = super::har_archive::extract_har_json_from_bytes(&raw, Some(&path))?;
                 return Self::from_har(&content).await;
             }
@@ -604,7 +609,7 @@ impl MockCollectionConfig {
             return Err(super::har_is_off(&path));
         }
 
-        let content = tokio::fs::read_to_string(&path).await?;
+        let content = crate::fs::read_to_string(&path).await?;
 
         // Determine format from extension
         let extension = path

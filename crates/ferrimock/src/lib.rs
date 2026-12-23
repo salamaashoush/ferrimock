@@ -58,6 +58,12 @@
 pub mod error;
 pub use error::{FerrimockError, Result};
 
+/// Reading files, or URLs in a browser
+#[cfg(feature = "engine")]
+pub mod fs;
+#[cfg(feature = "engine")]
+mod task;
+
 /// Reading and writing YAML
 pub mod yaml;
 

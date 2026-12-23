@@ -52,7 +52,7 @@ pub trait ResponseGeneratorExt {
 
     /// Synchronous response generation for Inline, FileCached, and Template bodies.
     ///
-    /// Returns `Err` with `"NEEDS_ASYNC"` for `File` bodies (which need tokio::fs::read)
+    /// Returns `Err` with `"NEEDS_ASYNC"` for `File` bodies (which need crate::fs::read)
     /// or if the mock has a delay configured (which needs tokio::time::sleep).
     ///
     /// This avoids the ~98us NAPI async bridge overhead for the common case where
@@ -167,7 +167,7 @@ impl ResponseGeneratorExt for ResponseGenerator {
         context: &RequestContext,
     ) -> Result<bytes::Bytes, crate::FerrimockError> {
         if let Some(delay) = self.delay {
-            tokio::time::sleep(delay).await;
+            crate::task::sleep(delay).await;
         }
 
         match &self.body {
@@ -175,7 +175,7 @@ impl ResponseGeneratorExt for ResponseGenerator {
                 Ok(cached_bytes.clone())
             }
             BodySource::File(path) => {
-                let content = tokio::fs::read(path).await?;
+                let content = crate::fs::read(path).await?;
                 Ok(bytes::Bytes::from(content))
             }
             BodySource::Template { source, hash } => {
@@ -225,7 +225,7 @@ impl ResponseGeneratorExt for ResponseGenerator {
         runtime: Option<crate::template::TemplateRuntime>,
     ) -> Result<DynamicResponse, crate::FerrimockError> {
         if let Some(delay) = self.delay {
-            tokio::time::sleep(delay).await;
+            crate::task::sleep(delay).await;
         }
 
         match &self.body {
@@ -293,7 +293,7 @@ impl ResponseGeneratorExt for ResponseGenerator {
                 Ok(DynamicResponse::body_only(bytes.clone()))
             }
             BodySource::File(path) => {
-                let content = tokio::fs::read(path).await?;
+                let content = crate::fs::read(path).await?;
                 Ok(DynamicResponse::body_only(bytes::Bytes::from(content)))
             }
         }

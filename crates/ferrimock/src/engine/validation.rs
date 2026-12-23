@@ -48,7 +48,7 @@ impl MockValidator {
         let file_path = Some(path.to_path_buf());
 
         // Read file content
-        let content = match tokio::fs::read_to_string(path).await {
+        let content = match crate::fs::read_to_string(path).await {
             Ok(c) => c,
             Err(e) => {
                 return ValidationResult {

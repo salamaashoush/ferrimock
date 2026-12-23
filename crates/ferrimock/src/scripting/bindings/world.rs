@@ -13,7 +13,7 @@
 #![allow(clippy::needless_pass_by_value)]
 
 use rquickjs::function::{Func, Opt};
-use rquickjs::{Ctx, Object, Value};
+use rquickjs::{Ctx, Function, Object, Value};
 use serde_json::Value as JsonValue;
 
 use crate::core::{EntityQuery, global_world};
@@ -187,6 +187,12 @@ fn world_delete(entity: String, key: String) -> rquickjs::Result<()> {
     global_world().delete(&entity, &key).map_err(throw)
 }
 
+fn world_define_types(types: Value<'_>, options: Value<'_>) -> rquickjs::Result<()> {
+    let types = ferrijs_serde::from_value(types).map_err(throw)?;
+    let options = ferrijs_serde::from_value(options).map_err(throw)?;
+    global_world().add_types(types, options).map_err(throw)
+}
+
 fn world_reset() {
     global_world().reset();
 }
@@ -203,6 +209,9 @@ pub fn install(ctx: &Ctx<'_>) -> rquickjs::Result<()> {
     world.set("replace", Func::from(world_replace))?;
     world.set("delete", Func::from(world_delete))?;
     world.set("reset", Func::from(world_reset))?;
+    let define: Function<'_> = ctx.eval(include_str!("define.js"))?;
+    let define: Function<'_> = define.call((world.clone(), Func::from(world_define_types)))?;
+    world.set("define", define)?;
     ctx.globals().set("world", world)?;
     Ok(())
 }

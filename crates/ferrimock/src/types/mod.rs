@@ -2173,7 +2173,7 @@ impl ResponseGenerator {
     pub async fn generate_static(&self) -> Result<bytes::Bytes, crate::FerrimockError> {
         // Apply delay if configured
         if let Some(delay) = self.delay {
-            tokio::time::sleep(delay).await;
+            crate::task::sleep(delay).await;
         }
 
         match &self.body {
@@ -2182,7 +2182,7 @@ impl ResponseGenerator {
                 Ok(cached_bytes.clone())
             }
             BodySource::File(path) => {
-                let content = tokio::fs::read(path).await?;
+                let content = crate::fs::read(path).await?;
                 Ok(bytes::Bytes::from(content))
             }
             BodySource::FileCached(cached_bytes) => {

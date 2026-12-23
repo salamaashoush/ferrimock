@@ -164,7 +164,18 @@ export type {
 } from "./check.js";
 
 // Ferrimock-native surface (fake data, entity world, embedded server, services)
-export { fake, FerrimockServer, world } from "@ferrimock/node";
+export { fake, FerrimockServer } from "@ferrimock/node";
+export { world } from "./world.js";
+export type {
+  DefineOptions,
+  Entities,
+  EntityCollection,
+  EntityField,
+  EntityPage,
+  EntityQuery,
+  EntitySchema,
+  EntityTypes,
+} from "./world.js";
 export { services } from "./services.js";
 export type {
   ConsolidateOptions,

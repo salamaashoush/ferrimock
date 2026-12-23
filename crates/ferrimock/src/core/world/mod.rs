@@ -299,6 +299,9 @@ pub struct World {
     contributions: RwLock<Vec<(PathBuf, EntityGraph)>>,
     /// Overrides that matched nothing, or named something the store owns.
     rejected: RwLock<Vec<RejectedRule>>,
+    /// Types written down by hand, by where they were written.
+    #[cfg(feature = "spec")]
+    pub(crate) defined: RwLock<std::collections::BTreeMap<String, crate::spec::define::Types>>,
 }
 
 impl Default for World {
@@ -334,6 +337,8 @@ impl World {
             origins: RwLock::new(FxHashMap::default()),
             contributions: RwLock::new(Vec::new()),
             rejected: RwLock::new(Vec::new()),
+            #[cfg(feature = "spec")]
+            defined: RwLock::default(),
         }
     }
 
@@ -478,6 +483,19 @@ impl World {
         }
 
         self.merge(path, contribution);
+        self.rebuild()
+    }
+
+    /// Take back everything a schema contributed.
+    #[cfg(feature = "graphql")]
+    pub fn remove_schema(&self, path: &Path) -> crate::Result<Vec<DeltaConflict>> {
+        self.schemas.write().retain(|schema| schema.path != path);
+        self.contributions.write().retain(|(held, _)| held != path);
+        self.origins.write().retain(|_, sources| {
+            sources.retain(|source| source != path);
+            !sources.is_empty()
+        });
+        self.recompose();
         self.rebuild()
     }
 

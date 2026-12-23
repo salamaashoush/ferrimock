@@ -232,7 +232,7 @@ pub(crate) async fn handle_anthropic(
     let ctx_owned = ctx.clone();
 
     let (tx, rx) = mpsc::unbounded_channel();
-    tokio::spawn(async move {
+    crate::task::spawn(async move {
         stream_anthropic(
             tx,
             msg_id,
@@ -573,7 +573,7 @@ async fn emit_anthropic_mid_stream_fault(
     ctx: &RequestContext,
 ) {
     if matches!(fault.kind, AiFaultKind::Abort) {
-        tokio::time::sleep(Duration::from_millis(10)).await;
+        crate::task::sleep(Duration::from_millis(10)).await;
         let _ = tx.send(SseSinkMsg::Error);
         return;
     }

@@ -452,7 +452,7 @@ async fn sse_reconnect_delay(
         return false;
     }
     tokio::select! {
-        () = tokio::time::sleep(std::time::Duration::from_millis(retry_ms)) => true,
+        () = crate::task::sleep(std::time::Duration::from_millis(retry_ms)) => true,
         () = evt_tx.closed() => false,
     }
 }

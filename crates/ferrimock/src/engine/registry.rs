@@ -614,7 +614,7 @@ impl MockRegistry {
         self.load_issues.write().clear();
 
         // Read directory entries
-        let mut entries = tokio::fs::read_dir(path)
+        let entries = crate::fs::list(path)
             .await
             .map_err(|e| crate::mp_err!("Failed to read directory {}: {e}", path.display()))?;
 
@@ -623,12 +623,7 @@ impl MockRegistry {
         let mut har_files = Vec::new();
         let mut script_files = Vec::new();
         let mut spec_files = Vec::new();
-        while let Some(entry) = entries
-            .next_entry()
-            .await
-            .map_err(|e| crate::mp_err!("Failed to read directory entry: {e}"))?
-        {
-            let entry_path = entry.path();
+        for entry_path in entries {
             if crate::config::is_har_path(&entry_path) {
                 har_files.push(entry_path);
             } else if let Some(ext) = entry_path.extension().and_then(|s| s.to_str()) {
@@ -1013,6 +1008,10 @@ impl MockRegistry {
             self.report_schema_load(&resolved, &loaded);
         }
 
+        self.world
+            .define_types(&path.to_string_lossy(), &config.types)
+            .map_err(|e| crate::mp_err!("{}: world.types: {e}", path.display()))?;
+
         // After the schemas, not before: a rule is judged against the world it
         // was meant to describe, and settings are applied first.
         for rejected in self.world.rejected_overrides() {
@@ -1079,6 +1078,45 @@ impl MockRegistry {
         self.lower_collection(collection, path).await
     }
 
+    /// Add one mock, written as in a mock file. A `serve:` mock becomes the
+    /// routes of what it serves.
+    pub async fn add_mock_config(
+        &self,
+        config: crate::config::MockConfig,
+    ) -> crate::Result<String> {
+        let id = config.id.to_string();
+        let global_vars = self.global_vars.read().clone();
+        let collection = crate::config::MockCollectionConfig {
+            mocks: vec![config],
+            ..crate::config::MockCollectionConfig::default()
+        };
+        let definitions = collection
+            .into_mock_definitions_with_context(self.lower_context(None, global_vars.as_ref()))
+            .await?;
+        for mock in &definitions {
+            Self::validate_mock_templates(mock)?;
+        }
+        for mock in definitions {
+            self.add_mock(mock);
+        }
+        Ok(id)
+    }
+
+    fn lower_context<'a>(
+        &'a self,
+        config_dir: Option<&'a std::path::Path>,
+        global_vars: Option<&'a serde_json::Map<String, serde_json::Value>>,
+    ) -> crate::config::CollectionLowerContext<'a> {
+        crate::config::CollectionLowerContext {
+            config_dir,
+            global_vars,
+            world: Some(&self.world),
+            #[cfg(feature = "mcp")]
+            mcp_sessions: Some(&self.mcp_sessions),
+            template_runtime: Some(self.template_runtime()),
+        }
+    }
+
     async fn lower_collection(
         &self,
         collection: crate::config::MockCollectionConfig,
@@ -1091,14 +1129,9 @@ impl MockRegistry {
         let global_vars = self.global_vars.read().clone();
 
         collection
-            .into_mock_definitions_with_context(crate::config::CollectionLowerContext {
-                config_dir,
-                global_vars: global_vars.as_ref(),
-                world: Some(&self.world),
-                #[cfg(feature = "mcp")]
-                mcp_sessions: Some(&self.mcp_sessions),
-                template_runtime: Some(self.template_runtime()),
-            })
+            .into_mock_definitions_with_context(
+                self.lower_context(config_dir, global_vars.as_ref()),
+            )
             .await
             .map_err(|e| crate::mp_err!("Failed to convert mocks from {}: {}", path.display(), e))
     }
@@ -2306,13 +2339,12 @@ impl MockRegistry {
         let Some(dir) = path.parent() else {
             return Ok(0);
         };
-        let Ok(mut entries) = tokio::fs::read_dir(dir).await else {
+        let Ok(entries) = crate::fs::list(dir).await else {
             return Ok(0);
         };
 
         let mut reloaded = 0;
-        while let Ok(Some(entry)) = entries.next_entry().await {
-            let candidate = entry.path();
+        for candidate in entries {
             if !candidate
                 .extension()
                 .and_then(|e| e.to_str())

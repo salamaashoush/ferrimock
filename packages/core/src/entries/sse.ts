@@ -1,1 +1,1 @@
-export { sse } from "../index.js";
+export { sse } from "../sse.js";

@@ -52,6 +52,8 @@ function check(files: string[]): string[] {
     paths: {
       ferrimock: [join(root, "packages/core/src/index.ts")],
       "ferrimock/node": [join(root, "packages/core/src/node.ts")],
+      "ferrimock/browser": [join(root, "packages/core/src/web/index.ts")],
+      zod: [join(root, "packages/core/node_modules/zod")],
       "ferrimock/*": [join(root, "packages/core/src/entries/*")],
       "@ferrimock/playwright": [join(root, "packages/playwright/src/index.ts")],
       "@ferrimock/node": [join(root, "crates/ferrimock-napi/index.d.ts")],

@@ -8,6 +8,10 @@
   "types": "./dist/index.d.mts",
   "exports": {
     ".": {
+      "browser": {
+        "types": "./dist/browser/index.d.mts",
+        "default": "./dist/browser/index.mjs"
+      },
       "development": "./src/index.ts",
       "types": "./dist/index.d.mts",
       "import": "./dist/index.mjs",
@@ -20,57 +24,97 @@
       "default": "./dist/node.mjs"
     },
     "./http": {
+      "browser": {
+        "types": "./dist/browser/http.d.mts",
+        "default": "./dist/browser/http.mjs"
+      },
       "development": "./src/entries/http.ts",
       "types": "./dist/http.d.mts",
       "import": "./dist/http.mjs",
       "default": "./dist/http.mjs"
     },
     "./graphql": {
+      "browser": {
+        "types": "./dist/browser/graphql.d.mts",
+        "default": "./dist/browser/graphql.mjs"
+      },
       "development": "./src/entries/graphql.ts",
       "types": "./dist/graphql.d.mts",
       "import": "./dist/graphql.mjs",
       "default": "./dist/graphql.mjs"
     },
     "./ws": {
+      "browser": {
+        "types": "./dist/browser/ws.d.mts",
+        "default": "./dist/browser/ws.mjs"
+      },
       "development": "./src/entries/ws.ts",
       "types": "./dist/ws.d.mts",
       "import": "./dist/ws.mjs",
       "default": "./dist/ws.mjs"
     },
     "./sse": {
+      "browser": {
+        "types": "./dist/browser/sse.d.mts",
+        "default": "./dist/browser/sse.mjs"
+      },
       "development": "./src/entries/sse.ts",
       "types": "./dist/sse.d.mts",
       "import": "./dist/sse.mjs",
       "default": "./dist/sse.mjs"
     },
     "./experimental": {
+      "browser": {
+        "types": "./dist/browser/experimental.d.mts",
+        "default": "./dist/browser/experimental.mjs"
+      },
       "development": "./src/entries/experimental.ts",
       "types": "./dist/experimental.d.mts",
       "import": "./dist/experimental.mjs",
       "default": "./dist/experimental.mjs"
     },
     "./utils/delay": {
+      "browser": {
+        "types": "./dist/browser/utils/delay.d.mts",
+        "default": "./dist/browser/utils/delay.mjs"
+      },
       "development": "./src/entries/utils/delay.ts",
       "types": "./dist/utils/delay.d.mts",
       "import": "./dist/utils/delay.mjs",
       "default": "./dist/utils/delay.mjs"
     },
     "./utils/bypass": {
+      "browser": {
+        "types": "./dist/browser/utils/bypass.d.mts",
+        "default": "./dist/browser/utils/bypass.mjs"
+      },
       "development": "./src/entries/utils/bypass.ts",
       "types": "./dist/utils/bypass.d.mts",
       "import": "./dist/utils/bypass.mjs",
       "default": "./dist/utils/bypass.mjs"
     },
     "./utils/passthrough": {
+      "browser": {
+        "types": "./dist/browser/utils/passthrough.d.mts",
+        "default": "./dist/browser/utils/passthrough.mjs"
+      },
       "development": "./src/entries/utils/passthrough.ts",
       "types": "./dist/utils/passthrough.d.mts",
       "import": "./dist/utils/passthrough.mjs",
       "default": "./dist/utils/passthrough.mjs"
-    }
+    },
+    "./browser": {
+      "types": "./dist/browser/index.d.mts",
+      "default": "./dist/browser/index.mjs"
+    },
+    "./ferrimockServiceWorker.js": "./ferrimockServiceWorker.js",
+    "./ferrimock_wasm_bg.wasm": "./wasm/ferrimock_wasm_bg.wasm"
   },
   "files": [
     "dist",
-    "src"
+    "src",
+    "wasm",
+    "ferrimockServiceWorker.js"
   ],
   "scripts": {
     "build": "tsdown",
@@ -104,7 +148,11 @@
   },
   "devDependencies": {
     "@faker-js/faker": "^10.6.0",
-    "msw": "^2.15.0"
+    "@valibot/to-json-schema": "^1.8.1",
+    "arktype": "^3.0.11",
+    "msw": "^2.15.0",
+    "valibot": "^1.6.0",
+    "zod": "^4.6.7"
   },
   "repository": {
     "type": "git",

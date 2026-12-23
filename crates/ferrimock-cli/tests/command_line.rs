@@ -442,6 +442,29 @@ async fn an_openapi_document_is_served_as_it_is() {
     server.terminate();
 }
 
+/// The npm package has the same file, for projects without the command.
+#[test]
+fn init_writes_the_worker_script() {
+    let directory = tempfile::tempdir().unwrap();
+    let output = ferrimock(&["init", "."], directory.path());
+    assert!(output.status.success(), "{}", text(&output));
+    let written = directory.path().join("ferrimockServiceWorker.js");
+    let published = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../packages/core/ferrimockServiceWorker.js"
+    );
+    assert_eq!(
+        std::fs::read_to_string(written).unwrap(),
+        std::fs::read_to_string(published).unwrap(),
+        "copy packages/core/ferrimockServiceWorker.js to crates/ferrimock-cli/assets"
+    );
+    assert!(
+        !ferrimock(&["init", "nowhere"], directory.path())
+            .status
+            .success()
+    );
+}
+
 /// People copy these files, so they have to pass what we tell people to run.
 #[test]
 fn the_example_mocks_pass_the_check() {

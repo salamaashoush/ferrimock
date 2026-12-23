@@ -2229,3 +2229,57 @@ http.get('/numbers', () => {
     assert_eq!(body["amountType"], "string");
     assert_eq!(body["uuidType"], "string");
 }
+
+/// The same call as on Node, with a schema as a library that implements
+/// Standard Schema gives it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_script_defines_the_records_it_answers_with() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = write_mock(
+        dir.path(),
+        "library.mjs",
+        r#"
+import { http, HttpResponse } from 'ferrimock/http';
+import { delay } from 'ferrimock/utils/delay';
+import { world } from 'ferrimock';
+
+const Author = {
+  "~standard": {
+    vendor: "example",
+    jsonSchema: {
+      output: () => ({
+        type: "object",
+        required: ["id", "email"],
+        properties: { id: { type: "string" }, email: { type: "string", format: "email" } },
+      }),
+    },
+  },
+};
+const db = world.define(
+  { Author, Book: { id: "integer", title: "string", writer: "string" } },
+  { counts: { Book: 9 }, relations: { "Book.writer": "Author" } },
+);
+
+http.get('/books', async () => {
+  await delay(1);
+  const page = db.Book.list({ limit: 1 });
+  const [book] = page.records;
+  const made = db.Book.create({ title: "Notes" });
+  return HttpResponse.json({
+    total: page.total,
+    writer: db.Author.get(book.writer).email,
+    title: db.Book.get(made.id).title,
+  });
+});
+"#,
+    );
+    let host = ScriptHost::new();
+    let mocks = host.load_file(&path, None).await.expect("load");
+    let response = call_handler(&mocks[0], request("GET", "/books"))
+        .await
+        .expect("handler");
+    let body: serde_json::Value = serde_json::from_slice(&response.body).expect("json");
+    assert_eq!(body["total"], 9);
+    assert_eq!(body["title"], "Notes");
+    assert!(body["writer"].as_str().unwrap().contains('@'), "{body}");
+}

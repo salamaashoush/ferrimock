@@ -404,7 +404,7 @@ impl DeclarativeProfile {
 
     /// Load and parse a declarative profile from a JSON or YAML file.
     pub async fn from_file(path: impl AsRef<Path>) -> crate::Result<Self> {
-        let content = tokio::fs::read_to_string(path.as_ref()).await?;
+        let content = crate::fs::read_to_string(path.as_ref()).await?;
         Self::from_str_auto(&content)
     }
 

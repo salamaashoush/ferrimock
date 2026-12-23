@@ -1363,6 +1363,11 @@ export declare namespace world {
    */
   export function create(entity: string, values?: any | undefined | null): any
   /**
+   * Add entity types. `world.define` of the `ferrimock` package is the way in: it
+   * takes the types of a schema library and gives back typed collections.
+   */
+  export function defineTypes(types: Record<string, unknown>, options?: { counts?: Record<string, number>, relations?: Record<string, string> }): void
+  /**
    * Read one instance by key.
    *
    * `undefined` when it never existed or was removed — a miss is an ordinary

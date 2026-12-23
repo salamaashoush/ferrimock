@@ -11,6 +11,7 @@
 //! protocol* ([`bind`]) and *mounting it as ordinary mocks* ([`emit`]).
 
 pub mod bind;
+pub mod define;
 pub mod emit;
 #[cfg(feature = "har")]
 pub mod fit;

@@ -133,7 +133,7 @@ pub async fn load_schema_file(
     world: &Arc<World>,
     lenient: bool,
 ) -> crate::Result<SchemaLoad> {
-    let source = tokio::fs::read_to_string(path)
+    let source = crate::fs::read_to_string(path)
         .await
         .map_err(|e| crate::mp_err!("Could not read {}: {e}", path.display()))?;
     load_schema(&source, path, world, lenient)

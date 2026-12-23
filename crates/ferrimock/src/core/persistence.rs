@@ -11,7 +11,8 @@
 use dashmap::DashMap;
 use serde_json::Value;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 
 /// Entry in persistence store with optional TTL
 #[derive(Debug, Clone)]

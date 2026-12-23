@@ -1,1 +1,1 @@
-export { delay } from "../../index.js";
+export { delay } from "../../msw-compat.js";

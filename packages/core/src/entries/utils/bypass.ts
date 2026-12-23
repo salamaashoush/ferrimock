@@ -1,1 +1,1 @@
-export { bypass } from "../../index.js";
+export { bypass } from "../../msw-compat.js";

@@ -27,7 +27,7 @@ import {
   operationNameOf,
   subscriptionHandler,
 } from "./graphql-subscription.js";
-import type { StrictResponse } from "./http-response.js";
+import { setCookiesOf, type StrictResponse } from "./http-response.js";
 import {
   isPassthrough,
   NETWORK_ERROR_HEADER,
@@ -80,7 +80,7 @@ async function responseToEngine(
   });
   // Multiple Set-Cookie values survive as a newline-joined single entry;
   // the interceptor and the standalone server split them back out.
-  const setCookies = response.headers.getSetCookie?.() ?? [];
+  const setCookies = setCookiesOf(response);
   if (setCookies.length > 0) {
     headers["set-cookie"] = setCookies.join("\n");
   }
@@ -114,8 +114,8 @@ function stashResponseFast(response: Response): HandlerResponse {
   const headers: Record<string, string> = {
     [STREAM_ID_HEADER]: stashResponse(response),
   };
-  const setCookies = response.headers.getSetCookie?.();
-  if (setCookies && setCookies.length > 0) {
+  const setCookies = setCookiesOf(response);
+  if (setCookies.length > 0) {
     headers["set-cookie"] = setCookies.join("\n");
   }
   return {
