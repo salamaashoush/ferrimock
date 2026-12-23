@@ -49,6 +49,7 @@ bun add -d @ferrimock/playwright
 |---|---|---|
 | `ferrimock` | `http`, `graphql`, `mcp`, `ai`, `ws`, `sse`, `HttpResponse`, `McpResponse`, `AiResponse`, `FerrimockInterceptor`, `FerrimockServer`, `fake`, `world`, `services`, `loadMocksDir`, `defineConfig` | Main JS/TS SDK + MSW-compatible API + offline & verification services |
 | `ferrimock/node` | `setupServer`, `ListenOptions`, `SetupServerApi`, `HarLoadOptions`, verification types | In-process interceptor for `fetch`, `XMLHttpRequest`, `WebSocket` and, on Node, `http.ClientRequest` |
+| `ferrimock/browser` | `setupWorker`, `http`, `graphql`, `ws`, `sse`, `world`, `fake` | The same engine as WebAssembly, for [mocking in the page](/guide/browser) |
 | `@ferrimock/node` | Native NAPI bindings | Automatically installed by `ferrimock` |
 | `@ferrimock/playwright` | `routePage`, `routeContext`, `routeWebSocketPage`, `routeWebSocketContext`, `createFixtures`, `ferrimockFixtures` | Browser-level Playwright routing & test fixtures |
 
@@ -59,10 +60,10 @@ Add `ferrimock` (and optionally `ferrimock-verify` for formal verification) to y
 ```toml
 [dependencies]
 # Default features: engine + consolidator + fake-media + mcp
-ferrimock = "0.12"
+ferrimock = "0.13"
 
 # Pure-Rust verification engine (zero C++/Z3, workspace-wide unsafe_code = "deny")
-ferrimock-verify = "0.12"
+ferrimock-verify = "0.13"
 ```
 
 Workspace crates published under `ferrimock`:
@@ -71,7 +72,7 @@ Workspace crates published under `ferrimock`:
 |---|---|
 | `ferrimock` | Core mocking engine, templates, fake data/media, GraphQL, MCP, AI, spec-driven `World`, HTTP server, management API, proxy, QuickJS scripting |
 | `ferrimock-verify` | Pure-Rust formal verification, routing proofs, timed EFSM model checker, contract/HAR runtime verification, MCP & AI oracles, live differential checker |
-| `ferrimock-cli` | Standalone `ferrimock` CLI binary (`mock`, `fake`, `world`, `check`, `diff`, `mcp`, `proxy`) |
+| `ferrimock-cli` | The `ferrimock` command, and its operations as a library |
 
 ### Lean Embedder Setup
 
@@ -79,7 +80,7 @@ When embedding `ferrimock` inside a browser engine, test runner, or airgapped eg
 
 ```toml
 [dependencies]
-ferrimock = { version = "0.12", default-features = false, features = ["engine"] }
+ferrimock = { version = "0.13", default-features = false, features = ["engine"] }
 ```
 
 That is matching, templates, scalar fake data, state machines and YAML/JSON collections, in about 100 crates. HAR files, recording, consolidation, images and PDFs, MCP and everything with a server are features you add.

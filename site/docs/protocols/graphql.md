@@ -130,6 +130,20 @@ Mutations update the live `EntityStore`, and subsequent queries over GraphQL, RE
 
 ## Programmatic GraphQL Handlers (JS/TS & Rust)
 
+A subscription is a handler of a `graphql.link`, on Node and in the browser. It speaks `graphql-transport-ws` and the older `graphql-ws`:
+
+```ts
+import { graphql } from "ferrimock";
+
+const api = graphql.link("https://api.example.com/graphql");
+
+const ticks = api.subscription("OnTick", ({ subscription, finalize }) => {
+  let tick = 0;
+  const timer = setInterval(() => subscription.publish({ data: { tick: tick++ } }), 1000);
+  finalize(() => clearInterval(timer));
+});
+```
+
 **TypeScript / Node / Bun:**
 
 ```ts

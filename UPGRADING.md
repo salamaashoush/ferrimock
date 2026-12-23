@@ -64,6 +64,9 @@ break a working setup.
 - **TypeScript:** `import "ferrimock"` no longer brings syntax errors from the native module's types. `http` and `graphql` resolvers have their own types and take MSW's type parameters, so `http.get<{ id: string }>()` works.
 - **`response:mocked` is emitted for `node:http` requests** that were mocked. They were reported as `response:bypass`.
 - **`@ferrimock/playwright` handles WebSockets again.** Every connection threw.
+- **`ferrimock` in script files of the command** also exports `world`, which was documented and missing, and the paths `ferrimock/http`, `ferrimock/graphql` and so on work there.
+- **`server.addMock()` takes `serve:`**, like a mock file.
+- **Rust:** `WorldConfig` gained `types`.
 - **Rust: `engine` is smaller.** HAR files, recording and consolidation moved to the features `har` and `consolidator`, and `url` with them: about 100 crates instead of 145. Both are in the default features. With `default-features = false`, add the ones you use. The `patching` feature is gone, patches are always there.
 - **YAML is read by `serde-saphyr`**, as YAML 1.2. A key given twice is an error with its line, and quoted text does not fill a number: write `status: 200`, not `status: "200"`. `0755` and `1_000` stay text. In Rust, `ferrimock::yaml` replaces `serde_yaml_ng`, also in `FerrimockError::Yaml`.
 - **`proxy --record` keeps the first requests.** What arrived in the moment before the recording started was forwarded and not written. `proxy::start_recording_into` does the same in Rust.

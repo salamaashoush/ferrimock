@@ -7,7 +7,7 @@
 | Capability | **Ferrimock** | MSW | WireMock | Prism | Schemathesis | RESTler | Specmatic |
 |---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
 | **In-process Node/Bun `setupServer`** | Yes (NAPI) | Yes | No | No | No | No | No |
-| **Browser Service Worker (`setupWorker`)** | No (Node/Bun/CLI) | Yes | No | No | No | No | No |
+| **Browser Service Worker (`setupWorker`)** | Yes (WebAssembly) | Yes | No | No | No | No | No |
 | **Standalone HTTP/WS/SSE server** | Yes (Rust) | No | Yes (JVM) | Yes (Node) | No | No | Yes (JVM) |
 | **Declarative YAML/JSON + HAR** | Yes | No | JSON | OpenAPI | No | No | OpenAPI |
 | **Spec-driven live relational `World`** | REST + GQL + MCP | No | No | Stateless | No | No | Limited |
@@ -66,6 +66,18 @@ MSW 3 intercepts below Node's HTTP client instead of in front of it, so every re
 
 Median of three passes on an Apple M5 Max, December 2026. MSW uses Faker for the fake data. MSW 3.0.13 did not intercept `fetch` in Bun 1.5, so it has no Bun row. Run it yourself; the ratio depends on the machine and runtime.
 
+### Browsers: `setupWorker` against MSW 2
+
+`packages/core/bench/browser.ts` runs both libraries in Chromium, Firefox and WebKit, each in a browser context of its own, taking turns at going first. The page has 53 handlers.
+
+| | Ferrimock compared to MSW 2.15 |
+|---|---|
+| One request at a time | 2 to 3 times faster |
+| 20 requests at once | about 5 times faster |
+| `worker.start()` | 20 to 60 ms slower, for loading the WebAssembly engine |
+
+Most of a request is spent on messages between the page and the service worker. Ferrimock sends fewer of them: a finished body travels with the status and the headers, and the worker does not send a copy of every response back to the page.
+
 ### 3. Linear `O(N)` HAR Consolidator (`consolidator_scale`)
 
 | HAR Recording Size | Total Consolidation Time | Throughput |
@@ -118,6 +130,14 @@ cd benchmarks && npm install
 bun fair.mjs
 BENCH_RUNTIME=node node fair.mjs
 BENCH_RUNTIME=node BENCH_MSW=3 node fair.mjs   # MSW 3 instead of 2
+```
+
+### Browsers
+
+```bash
+scripts/build-wasm.sh
+bun run --cwd packages/core build
+bun packages/core/bench/browser.ts chromium firefox webkit
 ```
 
 ### Standalone Mock Server Comparison & Ergonomics Matrix

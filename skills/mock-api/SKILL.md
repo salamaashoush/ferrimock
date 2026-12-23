@@ -9,7 +9,8 @@ Pick the first source that exists. Each is closer to the real API than the next:
 
 1. **A recording is possible** (the API runs somewhere): `ferrimock proxy URL --record recordings/`, make the calls you need through it, stop it, and turn what it wrote into mocks with `ferrimock consolidate FILE -o mocks/api.yaml`. Look through the result for tokens and personal data before it is committed.
 2. **There is a description**: `ferrimock serve api.yaml`, or `schema.graphql`. That is a working backend with linked, repeatable data. `POST` creates a record that `GET` then finds, and requests the description does not allow get a 400.
-3. **Neither**: write the mocks.
+3. **The code has types** of the records (Zod, ArkType, Valibot): `world.define({ User, Order })` makes linked records of them, and a mock with `serve: rest` gives them routes. In a mock file, write the types as `world: { types: { User: { id: string, email: email } } }`.
+4. **None of these**: write the mocks.
 
 ## Writing mocks
 
@@ -49,6 +50,6 @@ With an API description at hand, add `--openapi api.yaml` to `check`. It proves 
 
 ## In tests
 
-JavaScript has the API of MSW: `setupServer` from `ferrimock/node`, `http` and `HttpResponse` from `ferrimock`, and `await server.loadMocks("./mocks")` for the YAML. Playwright: `@ferrimock/playwright`. Anything else: start `ferrimock serve mocks/ --port 3006` in the background and point the base URL there.
+JavaScript has the API of MSW: `setupServer` from `ferrimock/node`, `http` and `HttpResponse` from `ferrimock`, and `await server.loadMocks("./mocks")` for the YAML. In a page, for development without a backend: `ferrimock init public`, then `setupWorker` from `ferrimock/browser` in the same way. Playwright: `@ferrimock/playwright`. Anything else: start `ferrimock serve mocks/ --port 3006` in the background and point the base URL there.
 
 `ferrimock` missing: `npm install -g @ferrimock/cli`. MCP servers and LLM streams: https://salamaashoush.github.io/ferrimock/protocols/mcp and https://salamaashoush.github.io/ferrimock/protocols/ai-llm.

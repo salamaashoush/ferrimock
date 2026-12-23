@@ -46,26 +46,30 @@ server.listen({ onUnhandledRequest: "error" });
 ### Handler Factories & Response Builders
 
 - **HTTP (`http` + `HttpResponse`):** `http.{get, post, put, delete, patch, head, options, all}` + `HttpResponse.{json, text, html, xml, arrayBuffer, redirect, error}` (plus `delay`, `passthrough`, `bypass`).
-- **GraphQL (`graphql`):** `graphql.{query, mutation, operation}` and `graphql.link(url)` for endpoint-scoped resolvers.
+- **GraphQL (`graphql`):** `graphql.{query, mutation, operation}` with a name, a RegExp or a typed document, and `graphql.link(url)` for endpoint-scoped resolvers and [subscriptions](/protocols/graphql#programmatic-graphql-handlers-jsts--rust).
 - **MCP (`mcp` + `McpResponse`):** `mcp.{tool, resource, prompt, method}` and `mcp.link(url)` + `McpResponse.{text, json, content, error, rpcError, resourceText, resourceBlob, prompt, rawResult, stream}`.
 - **AI / LLM (`ai` + `AiResponse`):** `ai.openai.{chat, responses}`, `ai.anthropic.messages`, `ai.gemini.generate` + `AiResponse.{text, toolCall, toolCalls, thinking, error, stream}`.
 - **Streaming (`ws`, `sse`):** MSW-compatible `ws.link(url)` and `sse(path, resolver)`.
+
+- **Records (`world`):** `world.define(types)` gives typed, seeded and linked collections from Zod, ArkType or Valibot schemas. See [Records](/concepts/records).
+
+Every factory also has an entry of its own, as in MSW 3: `ferrimock/http`, `ferrimock/graphql`, `ferrimock/ws`, `ferrimock/sse`, `ferrimock/utils/delay`. In a page, use [`setupWorker`](/guide/browser).
 
 ### Server Lifecycle & Runtime Controls
 
 | Method | Description |
 |---|---|
-| `server.listen({ onUnhandledRequest })` | Patches `fetch`, `XMLHttpRequest`, `WebSocket` and, on Node, `http.ClientRequest` (`"warn"` default, `"bypass"`, `"error"`, or callback) |
+| `server.listen({ onUnhandledRequest })`, or `onUnhandledFrame` | Patches `fetch`, `XMLHttpRequest`, `WebSocket` and, on Node, `http.ClientRequest` (`"warn"` default, `"bypass"`, `"error"`, or callback) |
 | `server.close()` | Restores native network primitives |
 | `server.use(...handlers)` | Prepend runtime override handlers (priority 200 vs initial 100) |
-| `server.addMock(config)` | Register a declarative mock object dynamically |
+| `server.addMock(config)` | Add one mock, written as in a mock file. `serve:` works too |
 | `server.loadMocks(dir, harOptions?)` | Load YAML, JSON, and HAR archives (`.har`, `.har.gz`, `.har.zip`) from a directory |
 | `server.loadMockFile(file, harOptions?)` | Load a single YAML, JSON, `.har`, `.har.gz`, or `.har.zip` file |
 | `server.resetHandlers(...next)` | Drop runtime overrides (or replace entire handler set when args are given) |
 | `server.restoreHandlers()` | Re-enable consumed `{ once: true }` / `{ times: N }` handler budgets |
 | `server.listHandlers()` | List all active handlers with MSW `info.header` and `isUsed` state |
 | `server.boundary(cb)` | Run `cb` inside an isolated scoped handler boundary |
-| `server.events.on(...)` | MSW lifecycle events (`request:start`, `request:match`, `request:unhandled`, `request:end`, `response:mocked`, `response:bypass`, `unhandledException`) |
+| `server.events.on(...)` | MSW lifecycle events (`request:start`, `request:match`, `request:unhandled`, `request:end`, `response:mocked`, `response:bypass`, `websocket:connection`, `unhandledException`) |
 
 ## Observability, Call Assertions & Formal Verification
 

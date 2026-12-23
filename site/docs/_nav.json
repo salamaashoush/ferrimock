@@ -9,7 +9,10 @@
           { "text": "Installation", "link": "/guide/installation" },
           { "text": "Writing Mocks", "link": "/guide/writing-mocks" },
           { "text": "YAML Grammar", "link": "/guide/yaml-grammar" },
-          { "text": "From MSW & WireMock", "link": "/guide/from-msw" }
+          { "text": "In the Browser", "link": "/guide/browser" },
+          { "text": "From MSW & WireMock", "link": "/guide/from-msw" },
+          { "text": "Coding Agents", "link": "/guide/agents" },
+          { "text": "New in 0.13", "link": "/guide/whats-new" }
         ]
       },
       {
@@ -18,6 +21,10 @@
           {
             "text": "Serve & World",
             "link": "/concepts/serve-and-world"
+          },
+          {
+            "text": "Records Without a Spec",
+            "link": "/concepts/records"
           },
           {
             "text": "State Machines",
@@ -63,7 +70,10 @@
     "items": [
       { "text": "Overview", "link": "/verify/overview" },
       { "text": "Routing, Contracts & World", "link": "/verify/static-proofs" },
-      { "text": "State Machines & Invariants", "link": "/verify/model-checking" },
+      {
+        "text": "State Machines & Invariants",
+        "link": "/verify/model-checking"
+      },
       { "text": "Checking an Implementation", "link": "/verify/conformance" },
       { "text": "Recordings & Live Servers", "link": "/verify/trace-and-live" },
       { "text": "MCP & AI Servers", "link": "/verify/mcp-ai-oracles" },

@@ -79,7 +79,7 @@
   color: var(--fm-ink-muted);
 }
 
-.fm-landing :is(.fm-link, .fm-note a, h3 a) {
+.fm-landing :is(.fm-link, .fm-note a, .fm-news a, h3 a) {
   color: var(--fm-emerald-deep);
   font-weight: 600;
   text-decoration: underline;
@@ -87,14 +87,14 @@
   text-underline-offset: 0.22em;
 }
 
-.fm-landing :is(.fm-link, .fm-note a, h3 a):hover {
+.fm-landing :is(.fm-link, .fm-note a, .fm-news a, h3 a):hover {
   text-decoration-color: currentColor;
 }
 
 :where(html.rp-dark, html.dark) .fm-landing .fm-accent,
 :where(html.rp-dark, html.dark)
   .fm-landing
-  :is(.fm-link, .fm-note a, h3 a, .fm-how) {
+  :is(.fm-link, .fm-note a, .fm-news a, h3 a, .fm-how) {
   color: #34d399;
 }
 
@@ -349,6 +349,22 @@
   border-bottom: 1px solid var(--fm-border);
 }
 
+.fm-news {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 28px 40px;
+  margin: 12px 0;
+}
+
+.fm-news dt {
+  margin-bottom: 4px;
+}
+
+.fm-news dd {
+  margin: 0;
+  color: var(--fm-ink-muted);
+}
+
 .fm-speed {
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: 40px 56px;
@@ -432,6 +448,7 @@
   .fm-loop,
   .fm-protocols,
   .fm-findings,
+  .fm-news,
   .fm-speed {
     grid-template-columns: minmax(0, 1fr);
   }

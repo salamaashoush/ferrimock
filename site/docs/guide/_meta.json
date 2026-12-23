@@ -16,6 +16,11 @@
   },
   {
     "type": "file",
+    "name": "browser",
+    "label": "Mocking in the Browser"
+  },
+  {
+    "type": "file",
     "name": "yaml-grammar",
     "label": "YAML Grammar"
   },
@@ -28,5 +33,10 @@
     "type": "file",
     "name": "agents",
     "label": "Coding Agents"
+  },
+  {
+    "type": "file",
+    "name": "whats-new",
+    "label": "New in 0.13"
   }
 ]

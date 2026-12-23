@@ -5,7 +5,10 @@ import {
   FINDINGS,
   INSTALL,
   MSW_SAMPLE,
+  NEWS,
+  PLACES,
   PROTOCOLS,
+  type Protocol,
   SPEED,
   STEPS,
   WORKFLOW,
@@ -92,6 +95,9 @@ function Hero() {
         <Link href="/guide/from-msw" className="fm-link">
           Coming from MSW or WireMock?
         </Link>
+        <Link href="/guide/whats-new" className="fm-link">
+          New in 0.13
+        </Link>
       </div>
       <Install />
     </header>
@@ -129,12 +135,18 @@ function Loop() {
   );
 }
 
-function Protocols() {
+function Samples({
+  heading,
+  samples,
+}: {
+  heading: string;
+  samples: Protocol[];
+}) {
   return (
     <section className="fm-section fm-container">
-      <h2>The same format for every protocol</h2>
+      <h2>{heading}</h2>
       <div className="fm-protocols">
-        {PROTOCOLS.map(({ title, text, href, code, language }) => (
+        {samples.map(({ title, text, href, code, language }) => (
           <article key={title}>
             <h3>
               <Link href={href}>{title}</Link>
@@ -178,6 +190,27 @@ function Findings() {
   );
 }
 
+function News() {
+  return (
+    <section className="fm-section fm-container">
+      <h2>Also new in 0.13</h2>
+      <dl className="fm-news">
+        {NEWS.map(({ title, text, href }) => (
+          <div key={title}>
+            <dt>
+              <Link href={href}>{title}</Link>
+            </dt>
+            <dd>{text}</dd>
+          </div>
+        ))}
+      </dl>
+      <p className="fm-note">
+        <Link href="/guide/whats-new">Everything in 0.13</Link>
+      </p>
+    </section>
+  );
+}
+
 function Speed() {
   const slowest = Math.max(...SPEED.map(({ msw }) => msw));
   return (
@@ -212,7 +245,8 @@ function Speed() {
         </dl>
         <p className="fm-note">
           Bun on an Apple M5 Max, each library in a process of its own. In Node
-          it is 3 to 5 times, and about 20 times against MSW 3.{' '}
+          it is 3 to 5 times, and about 20 times against MSW 3. In a browser, 2
+          to 3 times.{' '}
           <Link href="/comparison/benchmarks">Method and all numbers</Link>
         </p>
       </div>
@@ -250,9 +284,14 @@ export function LandingPage() {
     <main className="fm-landing">
       <Hero />
       <Loop />
-      <Protocols />
+      <Samples
+        heading="The same format for every protocol"
+        samples={PROTOCOLS}
+      />
+      <Samples heading="Wherever you need it" samples={PLACES} />
       <Findings />
       <Speed />
+      <News />
       <Closing />
     </main>
   );

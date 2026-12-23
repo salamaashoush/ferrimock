@@ -9,10 +9,10 @@ For lean library embedding (browsers, proxies, sandboxes, services), disable def
 ```toml
 [dependencies]
 # Lean embedder: engine + MCP + GraphQL without image/PDF deps
-ferrimock = { version = "0.12", default-features = false, features = ["engine", "mcp", "graphql"] }
+ferrimock = { version = "0.13", default-features = false, features = ["engine", "mcp", "graphql"] }
 
 # Pure-Rust formal verification (`unsafe_code = "deny"`, zero C++/Z3)
-ferrimock-verify = "0.12"
+ferrimock-verify = "0.13"
 ```
 
 Enable additional features as needed:

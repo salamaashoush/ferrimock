@@ -84,7 +84,9 @@ Monorepo with Cargo workspace (3 Rust crates) + bun workspaces (3 JS packages).
 - `spec` - Reading a schema into the world and binding it to a protocol
   (feature `spec`). `infer` (SDL -> entity graph), `bind` (graph + store ->
   executable GraphQL schema), `emit` (backend -> ordinary `MockDefinition`).
-  Deliberately holds no state: the world lives in `core`.
+  Deliberately holds no state: the world lives in `core`. `define` turns types
+  written by hand (`world.types`, `world.define`) into an OpenAPI document, so
+  that they go through the same inference. Nothing else may know of them.
 
 **ferrimock-napi** (cdylib) -- Node.js NAPI bindings:
 - `http_ns.rs` - `http.get/post/put/delete/patch/head/options/all` with RegExp, absolute URLs, `{ once }`
@@ -99,6 +101,8 @@ Monorepo with Cargo workspace (3 Rust crates) + bun workspaces (3 JS packages).
   handler behaves the same on either runtime. Synchronous (a DashMap read behind
   an Arc). The addon enables the `spec` feature; without it the loader would
   ignore every `.graphql` and the world would always be empty under Node.
+
+**ferrimock-wasm** (cdylib) -- The engine for browsers. See "MSW API Compatibility".
 
 **ferrimock-verify** (library) -- `ferrimock check`. Rules that keep it honest:
 - `evidence` - `Proof` has no public constructor; each one re-checks the evidence
@@ -358,8 +362,17 @@ Implemented (MSW and web-standard naming only; no aliases):
   Request/Response); ferrijs-std's WHATWG `FormData`/`File` plus the
   ferrijs-fetch multipart/urlencoded codecs on the QuickJS lane
 
-Not covered (by design): `setupWorker` (browser service worker; the engine is a
-native addon).
+In the browser, `ferrimock/browser` has `setupWorker`:
+- `crates/ferrimock-wasm` is the engine, built by `scripts/build-wasm.sh` into
+  `packages/core/wasm` (not committed). It is empty for every other target. Code
+  the engine shares with it reads files through `crate::fs` and starts tasks through
+  `crate::task`, never tokio directly: a page has neither
+- `packages/core/src/web/native.ts` stands in for `@ferrimock/node` in that
+  build, so `interceptor.ts`, `sse.ts`, `ws.ts` and the others are the same code
+- `ferrimockServiceWorker.js` passes requests to the page. The CLI embeds a copy
+  in `crates/ferrimock-cli/assets`; a test compares them. A change to its messages
+  raises `PROTOCOL` in both the script and `browser.ts`
+- `bun test packages/core/browser-tests` runs it in Chromium, Firefox and WebKit
 
 ### Spec-derived backends and the entity world (feature `spec`)
 

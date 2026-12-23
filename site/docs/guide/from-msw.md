@@ -32,7 +32,8 @@ Coming from MSW 3, every import path is the same, so replace `msw/` with `ferrim
 | `HttpResponse.error()` | Identical in Node/Bun; maps to `route.abort("failed")` in `@ferrimock/playwright` | Declarative YAML equivalent: `network_error: true` |
 | `{ once: true }` + `server.restoreHandlers()` | Identical (`once: true` / `times: N` + `server.restoreHandlers()`) | Wait-free CAS counter with automatic fallthrough refund |
 | `server.use()`, `server.resetHandlers()`, `server.boundary()`, `server.events` | Identical | Exact MSW lifecycle semantics |
-| `setupWorker` (browser Service Worker) | `@ferrimock/playwright` (`routePage` / `routeContext` / `createFixtures`) or `ferrimock proxy` | Native Rust addon — no Service Worker registration script needed |
+| `setupWorker(...handlers)` from `msw/browser` | `setupWorker(...handlers)` from `ferrimock/browser` | Run `ferrimock init public` in place of `msw init public`. See [Mocking in the Browser](/guide/browser) |
+| `@msw/data` collections | `world.define({ User: z.object(...) })` | Typed, seeded and linked, and `serve: rest` gives them routes. See [Records](/concepts/records) |
 | Manual `vi.fn()` / `jest.fn()` spies | `server.verify(id, expected)` & `server.coverage()` | Built-in call counting, coverage, and unmatched-request reporting |
 | No built-in static analysis | `server.check(options)` | [Formal verification](/verify/overview) of the mocks. Not to be confused with `server.verify`, which counts calls |
 | Static JS-only mocks | `server.loadMocks("./mocks")` & `server.loadMockFile("./session.har.zip", options)` | Mix JS handlers with YAML, JSON, HAR/HAR.zip, and OpenAPI/GraphQL/MCP specs |

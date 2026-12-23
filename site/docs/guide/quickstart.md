@@ -106,6 +106,22 @@ server.close();
 
 YAML files work here too: `await server.loadMocks("./mocks")`.
 
+### Browser
+
+```bash
+ferrimock init public
+```
+
+```ts
+import { http, HttpResponse, setupWorker } from "ferrimock/browser";
+
+await setupWorker(
+  http.get("/api/users/:id", ({ params }) => HttpResponse.json({ id: params.id }))
+).start();
+```
+
+[Mocking in the Browser](/guide/browser) has the rest.
+
 ### Playwright
 
 ```bash

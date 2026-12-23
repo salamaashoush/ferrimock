@@ -2,6 +2,8 @@
 
 Instead of hand-writing dozens of brittle static stubs, point `world:` at your OpenAPI 3.0/3.1, GraphQL SDL, or MCP manifests and mount them with `serve: rest`, `serve: graphql`, or `serve: mcp`. `ferrimock` compiles your schemas into a deterministic, relational **Entity World** (`EntityStore`) shared across every protocol, template, and script in the process.
 
+No specification yet? [Describe the records yourself](/concepts/records), in YAML or with Zod.
+
 ## One Shared World Across REST, GraphQL & MCP
 
 ```mermaid
@@ -107,7 +109,7 @@ OpenAPI documents describe payload schemas, not distributed-systems edge cases. 
 | `problem_json` | `bool` | Formats errors as RFC 9457 `application/problem+json` |
 | `idempotency` | `bool` | Replays the stored response for repeated `Idempotency-Key` headers instead of re-executing writes |
 | `replica_lag` | `usize` | Keeps newly created records invisible to list queries for `N` subsequent writes (deterministic write-count lag, not wall-clock) |
-| `validate` | `off` \| `strict` \| `warn` \| `request` \| `response` | Runs the OpenAPI 3.0/3.1 `ContractValidator` at runtime |
+| `validate` | `off` \| `strict` \| `warn` \| `request` \| `response` | Checks requests and responses against the OpenAPI document. Left out, invalid requests are refused with `400`. `off` accepts anything |
 
 ### OpenAPI `ContractValidator` Modes & `/__ferrimock/contract/violations`
 

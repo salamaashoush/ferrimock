@@ -104,7 +104,7 @@ export interface Protocol {
 export const PROTOCOLS: Protocol[] = [
   {
     title: 'HTTP, SSE and WebSocket',
-    text: 'Write routes by hand, or serve a whole OpenAPI document with data that stays consistent.',
+    text: 'Write routes by hand, or serve a whole OpenAPI document with data that stays consistent. POST creates what GET then finds.',
     href: '/protocols/http',
     language: 'yaml',
     code: `world:
@@ -144,7 +144,7 @@ mocks:
   },
   {
     title: 'MCP servers',
-    text: 'Tools, resources and prompts for agents, over HTTP or stdio.',
+    text: 'Tools, resources and prompts for agents, over HTTP or stdio, for clients of 2026-07-28 and earlier.',
     href: '/protocols/mcp',
     language: 'yaml',
     code: `mocks:
@@ -155,6 +155,91 @@ mocks:
     response:
       mcp:
         structuredContent: { status: rolled_out }`,
+  },
+];
+
+/** What 0.13 added, in the order of /guide/whats-new. */
+export const NEWS = [
+  {
+    title: 'Learn a workflow from a server',
+    text: 'check learn asks a running server and writes down its state machine.',
+    href: '/verify/conformance#learning-the-machine',
+  },
+  {
+    title: 'Evidence for every proof',
+    text: 'A run that checked nothing fails, and what was not decided is listed.',
+    href: '/verify/overview',
+  },
+  {
+    title: 'Serve a description as it is',
+    text: 'An OpenAPI or GraphQL file is all it needs. Invalid requests get a 400.',
+    href: '/concepts/serve-and-world',
+  },
+  {
+    title: 'MCP without sessions',
+    text: 'Clients of 2026-07-28 and of earlier versions, at the same URL.',
+    href: '/protocols/mcp',
+  },
+  {
+    title: 'The API of MSW 3',
+    text: 'The same imports, and GraphQL subscriptions. MSW 2 handlers keep working.',
+    href: '/guide/from-msw',
+  },
+  {
+    title: 'Completion in your editor',
+    text: 'A published schema for mock files. A misspelled key fails the check.',
+    href: '/guide/writing-mocks#in-your-editor',
+  },
+];
+
+export const PLACES: Protocol[] = [
+  {
+    title: 'In the browser',
+    text: 'A service worker and the same engine as WebAssembly. Load your mock files, or a whole API description.',
+    href: '/guide/browser',
+    language: 'typescript',
+    code: `import { http, HttpResponse, setupWorker }
+  from "ferrimock/browser";
+
+const worker = setupWorker(
+  http.get("/api/user", () =>
+    HttpResponse.json({ name: "Ada" })),
+);
+await worker.start();
+await worker.loadMockFile("/mocks/api.yaml");`,
+  },
+  {
+    title: 'With the types you have',
+    text: 'Zod, ArkType or Valibot schemas become linked records that stay the same on every run. No OpenAPI file needed.',
+    href: '/concepts/records',
+    language: 'typescript',
+    code: `const db = world.define({
+  Customer: z.object({ id: z.string(), email: z.email() }),
+  Order: z.object({
+    id: z.string(),
+    customerId: z.string(),
+    total: z.number().min(1),
+  }),
+});
+db.Order.list({ filter: { total: { gt: 50 } } });`,
+  },
+  {
+    title: 'In pull requests',
+    text: 'Every finding is shown at the line it is about.',
+    href: '/verify/overview#in-ci',
+    language: 'yaml',
+    code: `- uses: salamaashoush/ferrimock@v0.13.0
+  with:
+    path: mocks
+    openapi: api.yaml`,
+  },
+  {
+    title: 'Beside a coding agent',
+    text: 'Two skills: mock an API that is not there yet, and prove the backend the agent just wrote.',
+    href: '/guide/agents',
+    language: 'bash',
+    code: `npx skills add salamaashoush/ferrimock
+npm install -g @ferrimock/cli`,
   },
 ];
 

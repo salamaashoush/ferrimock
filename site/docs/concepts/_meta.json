@@ -6,6 +6,11 @@
   },
   {
     "type": "file",
+    "name": "records",
+    "label": "Records Without a Specification"
+  },
+  {
+    "type": "file",
     "name": "state-machines",
     "label": "State Machines"
   },
