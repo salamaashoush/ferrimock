@@ -10,24 +10,24 @@
     },
     "crates/ferrimock-napi": {
       "name": "@ferrimock/node",
-      "version": "0.12.0",
+      "version": "0.13.0",
       "devDependencies": {
         "@napi-rs/cli": "~3.7.4",
       },
       "optionalDependencies": {
-        "@ferrimock/node-darwin-arm64": "0.12.0",
-        "@ferrimock/node-darwin-x64": "0.12.0",
-        "@ferrimock/node-linux-arm64-gnu": "0.12.0",
-        "@ferrimock/node-linux-x64-gnu": "0.12.0",
-        "@ferrimock/node-win32-arm64-msvc": "0.12.0",
-        "@ferrimock/node-win32-x64-msvc": "0.12.0",
+        "@ferrimock/node-darwin-arm64": "0.13.0",
+        "@ferrimock/node-darwin-x64": "0.13.0",
+        "@ferrimock/node-linux-arm64-gnu": "0.13.0",
+        "@ferrimock/node-linux-x64-gnu": "0.13.0",
+        "@ferrimock/node-win32-arm64-msvc": "0.13.0",
+        "@ferrimock/node-win32-x64-msvc": "0.13.0",
       },
     },
     "packages/core": {
       "name": "ferrimock",
-      "version": "0.12.0",
+      "version": "0.13.0",
       "dependencies": {
-        "@ferrimock/node": "0.12.0",
+        "@ferrimock/node": "0.13.0",
         "@mswjs/interceptors": "^0.44.0",
         "jiti": "^2.6.1",
       },
@@ -42,10 +42,10 @@
     },
     "packages/playwright": {
       "name": "@ferrimock/playwright",
-      "version": "0.12.0",
+      "version": "0.13.0",
       "peerDependencies": {
         "@playwright/test": ">=1.40.0",
-        "ferrimock": "0.12.0",
+        "ferrimock": "0.13.0",
       },
     },
   },

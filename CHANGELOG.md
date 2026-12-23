@@ -2,6 +2,50 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.13.0] - 2026-12-23
+
+### Bug Fixes
+
+- *(cli)* Box command futures and run CLI on 8 MiB worker stack to prevent Windows debug stack overflow ([eaefef1](https://github.com/salamaashoush/ferrimock/commit/eaefef10fb1bec67a3dc1bcf31b25ccc79ad0388))
+- *(node)* Type http and graphql resolvers, report mocked node:http ([59160dc](https://github.com/salamaashoush/ferrimock/commit/59160dce209ee960fd8e44641121fa990a68e4e1))
+- *(ci)* Compile every feature pair and follow the new command line ([a549c0b](https://github.com/salamaashoush/ferrimock/commit/a549c0b606ba38d3009fc7e977eeb6da52bf0e15))
+- *(ci)* Run cargo-deny on the installed toolchain ([dbf2e6c](https://github.com/salamaashoush/ferrimock/commit/dbf2e6c3a580de48adf2a88e10a99931c4a2c081))
+- *(ci)* Repair the Windows and Node jobs of the nightly run ([ddb07b8](https://github.com/salamaashoush/ferrimock/commit/ddb07b8c1a3f962a225d302db790530575f64dae))
+- *(spec)* Answer real API descriptions with what they declare ([84386d3](https://github.com/salamaashoush/ferrimock/commit/84386d300432daf82614b9c40c23b9445f85bd55))
+- *(browser)* Answer requests that arrive while a page stops ([1b6d0bd](https://github.com/salamaashoush/ferrimock/commit/1b6d0bdf95829922e1f30ff2677299c2cbd16c9e))
+- *(examples)* Start the Python server without a name lookup ([5fb01f0](https://github.com/salamaashoush/ferrimock/commit/5fb01f04cba17a4eed9a3d1cf066c11ff8506d11))
+
+### CI
+
+- Run macOS, Kani and the feature pairs every night ([6135e0f](https://github.com/salamaashoush/ferrimock/commit/6135e0f3ed08ab1757796f2981262a4ba23e1149))
+- Test in browsers, and benchmark both versions on one machine ([b76fd17](https://github.com/salamaashoush/ferrimock/commit/b76fd17c34224f38312211519327dd4cbd7dde00))
+
+### Documentation
+
+- Rewrite guides and verification, replace the old docs folder ([07fae86](https://github.com/salamaashoush/ferrimock/commit/07fae86c770458bf3c71e853df8a5d4468cefb7e))
+- *(site)* Show the loop on the landing page, redraw the logo ([140da56](https://github.com/salamaashoush/ferrimock/commit/140da56fa68996124177ebabb1440339a727f6c5))
+- Repair two links that stopped the documentation build ([6e8e7d4](https://github.com/salamaashoush/ferrimock/commit/6e8e7d421a74ed2f6ef334b82ef919c49a120f9b))
+- Measure against MSW 3 as well ([5e282bd](https://github.com/salamaashoush/ferrimock/commit/5e282bdb78ce1fe160d173c6a783bf678fe4f225))
+- Cover everything that is new in 0.13 ([a8e1685](https://github.com/salamaashoush/ferrimock/commit/a8e16858666ae0235765b6a28e72f807aa309476))
+- *(site)* Bring the landing page back, with its text corrected ([221ddf0](https://github.com/salamaashoush/ferrimock/commit/221ddf061a75c86e4b14d4ea0b725d678c175bd8))
+
+### Features
+
+- *(engine)* Decode URLs, slim the engine, move YAML to serde-saphyr ([85e8475](https://github.com/salamaashoush/ferrimock/commit/85e847574e976eef2e759c96c4c4ecf214ee48eb))
+- *(verify)* Require evidence for every proof, add conformance testing ([b788f2e](https://github.com/salamaashoush/ferrimock/commit/b788f2ea75bbc9782fec39310ae6af7b173fc57d))
+- *(cli)* One consistent command line ([644363d](https://github.com/salamaashoush/ferrimock/commit/644363dc34882f61ecebf25975bb4c204e86ef4b))
+- Serve an API description as it is, and refuse misspelled keys ([1717d1a](https://github.com/salamaashoush/ferrimock/commit/1717d1a1eef32c4717ce59a718ce96dce243cb89))
+- *(mcp)* Speak 2026-07-28 beside the versions with sessions ([6a4d112](https://github.com/salamaashoush/ferrimock/commit/6a4d112312743c297be1d50b419068118fdbaa7f))
+- *(cli)* Annotate pull requests, and teach agents to use the checks ([e11ac96](https://github.com/salamaashoush/ferrimock/commit/e11ac96d424a162086432250193b3fdf1791b316))
+- *(node)* Follow the API of MSW 3 ([5e4bcf4](https://github.com/salamaashoush/ferrimock/commit/5e4bcf4d00a2a5f6900bf9a36daa759ff1285c4c))
+- Mock in the browser, and make records from types ([a0cd699](https://github.com/salamaashoush/ferrimock/commit/a0cd6996aef80ca6e701c498f54aa5dd67ed4671))
+
+### Miscellaneous
+
+- Turn Dependabot off [skip ci] ([1472e3c](https://github.com/salamaashoush/ferrimock/commit/1472e3ccdfd9d9b874d764323f4d316e480f9e46))
+- *(deps)* Move to ferrijs 0.13 ([a170396](https://github.com/salamaashoush/ferrimock/commit/a170396c93880501b17e8874dee5c581c61fcc08))
+- *(deps)* Move to ferrijs 0.13.1 ([77e0b19](https://github.com/salamaashoush/ferrimock/commit/77e0b19f2e46287aff23019d051fd5176558775c))
+
 ## [0.12.0] - 2026-12-18
 
 ### Bug Fixes

@@ -1,6 +1,6 @@
 {
   "name": "@ferrimock/cli",
-  "version": "0.12.0",
+  "version": "0.13.0",
   "description": "Ferrimock CLI \u2014 declarative mock server, MITM/VCR proxy, HAR consolidator, and pure-Rust formal verifier (native binary distribution)",
   "license": "MIT OR Apache-2.0",
   "repository": {
@@ -35,10 +35,10 @@
     "node": ">= 18"
   },
   "optionalDependencies": {
-    "@ferrimock/cli-darwin-arm64": "0.12.0",
-    "@ferrimock/cli-darwin-x64": "0.12.0",
-    "@ferrimock/cli-linux-x64-musl": "0.12.0",
-    "@ferrimock/cli-linux-arm64-musl": "0.12.0",
-    "@ferrimock/cli-win32-x64": "0.12.0"
+    "@ferrimock/cli-darwin-arm64": "0.13.0",
+    "@ferrimock/cli-darwin-x64": "0.13.0",
+    "@ferrimock/cli-linux-x64-musl": "0.13.0",
+    "@ferrimock/cli-linux-arm64-musl": "0.13.0",
+    "@ferrimock/cli-win32-x64": "0.13.0"
   }
 }

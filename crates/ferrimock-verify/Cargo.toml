@@ -15,7 +15,7 @@ categories = ["development-tools::testing", "web-programming"]
 exclude = ["tests/"]
 
 [dependencies]
-ferrimock = { version = "0.12.0", path = "../ferrimock", default-features = false, features = ["har", "spec"] }
+ferrimock = { version = "0.13.0", path = "../ferrimock", default-features = false, features = ["har", "spec"] }
 bytes = { workspace = true }
 futures-util = { workspace = true }
 globset = { workspace = true }

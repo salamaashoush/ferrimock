@@ -1,6 +1,6 @@
 {
   "name": "@ferrimock/node",
-  "version": "0.12.0",
+  "version": "0.13.0",
   "description": "Native Rust NAPI-RS bindings for the Ferrimock HTTP, OpenAPI, GraphQL, MCP, AI/LLM mocking and formal verification engine",
   "main": "index.js",
   "module": "index.mjs",
@@ -61,12 +61,12 @@
     "@napi-rs/cli": "~3.7.4"
   },
   "optionalDependencies": {
-    "@ferrimock/node-linux-x64-gnu": "0.12.0",
-    "@ferrimock/node-linux-arm64-gnu": "0.12.0",
-    "@ferrimock/node-darwin-arm64": "0.12.0",
-    "@ferrimock/node-darwin-x64": "0.12.0",
-    "@ferrimock/node-win32-x64-msvc": "0.12.0",
-    "@ferrimock/node-win32-arm64-msvc": "0.12.0"
+    "@ferrimock/node-linux-x64-gnu": "0.13.0",
+    "@ferrimock/node-linux-arm64-gnu": "0.13.0",
+    "@ferrimock/node-darwin-arm64": "0.13.0",
+    "@ferrimock/node-darwin-x64": "0.13.0",
+    "@ferrimock/node-win32-x64-msvc": "0.13.0",
+    "@ferrimock/node-win32-arm64-msvc": "0.13.0"
   },
   "repository": {
     "type": "git",

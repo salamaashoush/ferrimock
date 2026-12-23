@@ -3795,7 +3795,7 @@ dependencies = [
 
 [[package]]
 name = "ferrimock"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "anyhow",
  "arc-swap",
@@ -3873,7 +3873,7 @@ dependencies = [
 
 [[package]]
 name = "ferrimock-cli"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -3904,7 +3904,7 @@ dependencies = [
 
 [[package]]
 name = "ferrimock-ml"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "burn",
  "ferrimock",
@@ -3920,7 +3920,7 @@ dependencies = [
 
 [[package]]
 name = "ferrimock-napi"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "axum",
  "bytes",
@@ -3942,7 +3942,7 @@ dependencies = [
 
 [[package]]
 name = "ferrimock-verify"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "axum",
  "bytes",
@@ -3972,7 +3972,7 @@ dependencies = [
 
 [[package]]
 name = "ferrimock-wasm"
-version = "0.12.0"
+version = "0.13.0"
 dependencies = [
  "ferrimock",
  "http",
