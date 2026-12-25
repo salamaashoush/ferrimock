@@ -7,10 +7,10 @@
 //! `import { http, HttpResponse } from 'ferrimock'` stays portable with
 //! the Node package.
 
-use ferrijs::{NativeModule, RunOptions, ScriptError};
+use ferrijs::js::{Ctx, Object, Value};
+use ferrijs::modules::define::ModuleDef;
+use ferrijs::{NativeModule, RunOptions};
 use ferrijs_bundle::CompiledModule;
-use rquickjs::module::ModuleDef;
-use rquickjs::{Ctx, Object, Value};
 
 use crate::Result;
 
@@ -57,7 +57,7 @@ const MODULE_EXPORTS: [&str; 14] = [
 
 /// The exports as one object: the module's `default`, and what
 /// `require('ferrimock')` hands back.
-fn exports_object<'js>(ctx: &Ctx<'js>) -> rquickjs::Result<Object<'js>> {
+fn exports_object<'js>(ctx: &Ctx<'js>) -> ferrijs::js::Result<Object<'js>> {
     let globals = ctx.globals();
     let object = Object::new(ctx.clone())?;
     for name in MODULE_EXPORTS {
@@ -68,7 +68,7 @@ fn exports_object<'js>(ctx: &Ctx<'js>) -> rquickjs::Result<Object<'js>> {
 }
 
 impl ModuleDef for FerrimockModule {
-    fn declare(decl: &rquickjs::module::Declarations<'_>) -> rquickjs::Result<()> {
+    fn declare(decl: &ferrijs::modules::define::Declarations<'_>) -> ferrijs::js::Result<()> {
         for name in MODULE_EXPORTS {
             decl.declare(name)?;
         }
@@ -78,8 +78,8 @@ impl ModuleDef for FerrimockModule {
 
     fn evaluate<'js>(
         ctx: &Ctx<'js>,
-        exports: &rquickjs::module::Exports<'js>,
-    ) -> rquickjs::Result<()> {
+        exports: &ferrijs::modules::define::Exports<'js>,
+    ) -> ferrijs::js::Result<()> {
         let default = exports_object(ctx)?;
         for name in MODULE_EXPORTS {
             let value: Value<'js> = default.get(name)?;
@@ -112,8 +112,7 @@ pub async fn evaluate_mock_module(
             Box::new(move |ctx| {
                 Box::pin(async move {
                     module.evaluate(&ctx).await?;
-                    with_slots(&ctx, HandlerSlots::drain_specs)
-                        .map_err(|e| ScriptError::internal(e.to_string()))
+                    Ok(with_slots(&ctx, HandlerSlots::drain_specs))
                 })
             }),
         )

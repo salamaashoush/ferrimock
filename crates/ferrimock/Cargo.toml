@@ -116,9 +116,6 @@ scripting = [
   "engine",
   "dep:ferrijs",
   "dep:ferrijs-bundle",
-  "dep:ferrijs-fetch",
-  "dep:ferrijs-std",
-  "dep:rquickjs",
   "dep:ferrijs-serde",
   "dep:dunce",
 ]
@@ -210,9 +207,6 @@ schemars = { version = "1", optional = true }
 # QuickJS scripting (scripting feature)
 ferrijs = { workspace = true, optional = true }
 ferrijs-bundle = { workspace = true, optional = true }
-ferrijs-fetch = { workspace = true, optional = true }
-ferrijs-std = { workspace = true, optional = true }
-rquickjs = { workspace = true, optional = true }
 ferrijs-serde = { workspace = true, optional = true }
 dunce = { workspace = true, optional = true }
 

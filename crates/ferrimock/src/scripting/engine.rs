@@ -13,12 +13,12 @@ use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
+use ferrijs::js::Ctx;
 use ferrijs::{
     ConsoleEntry, ConsoleLevel, ConsoleOptions, ConsoleSink, Extension, Identity, Limits,
     ModulePolicy, ModuleRegistry, Permissions, Runtime, ScriptError,
 };
 use ferrijs_bundle::{Bundler, BundlerOptions, BytecodeCache, CompiledModule};
-use rquickjs::Ctx;
 
 use crate::{FerrimockError, Result};
 
@@ -104,7 +104,7 @@ impl Extension for FerrimockExtension {
         registry.register(super::loader::native_module())
     }
 
-    fn install(&self, ctx: &Ctx<'_>) -> rquickjs::Result<()> {
+    fn install(&self, ctx: &Ctx<'_>) -> ferrijs::js::Result<()> {
         super::bindings::install_all(ctx)
     }
 }

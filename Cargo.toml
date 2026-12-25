@@ -238,27 +238,11 @@ tera = "2.4"
 # QuickJS scripting (scripting feature): the ferrijs runtime owns the VM,
 # its event loop, the resource limits, the standard globals and the
 # oxc + oxc_resolver bundler; ferrimock adds only its MSW-shaped host bindings.
-# `fetch` is compiled in for the multipart codec and the stream bridge;
+# `fetch` is compiled in for `Request`, `Response` and `Headers`;
 # the runtime itself is built `without_fetch`.
 ferrijs = { version = "0.13.1", default-features = false, features = ["fetch"] }
 ferrijs-bundle = "0.13.1"
-ferrijs-fetch = "0.13.1"
 ferrijs-serde = "0.13.1"
-ferrijs-std = "0.13.1"
-# What ferrijs enables, and not `full-async`, which adds chrono (unmaintained).
-# Without `parallel` AsyncRuntime is !Send/!Sync, and HandlerFn closures
-# (Send + Sync) cannot reach the VM.
-rquickjs = { version = "0.15", features = [
-  "std",
-  "futures",
-  "parallel",
-  "macro",
-  "loader",
-  "array-buffer",
-  "half",
-  "either",
-  "bytes",
-] }
 # canonicalize without Windows \\?\ verbatim prefixes (module resolvers can
 # fail to normalize them as entry paths)
 dunce = "1"
@@ -301,3 +285,13 @@ opt-level = "z"
 lto = "fat"
 codegen-units = 1
 panic = "abort"
+
+# Until ferrijs is released with the API this is written against.
+[patch.crates-io]
+ferrijs = { git = "file:///Users/sashoush/Workspace/ferrijs", rev = "0668aaa43d58cad08090f69ce5d33daa3dc962b8" }
+ferrijs-std = { git = "file:///Users/sashoush/Workspace/ferrijs", rev = "0668aaa43d58cad08090f69ce5d33daa3dc962b8" }
+ferrijs-fetch = { git = "file:///Users/sashoush/Workspace/ferrijs", rev = "0668aaa43d58cad08090f69ce5d33daa3dc962b8" }
+ferrijs-permissions = { git = "file:///Users/sashoush/Workspace/ferrijs", rev = "0668aaa43d58cad08090f69ce5d33daa3dc962b8" }
+ferrijs-bundle = { git = "file:///Users/sashoush/Workspace/ferrijs", rev = "0668aaa43d58cad08090f69ce5d33daa3dc962b8" }
+ferrijs-serde = { git = "file:///Users/sashoush/Workspace/ferrijs", rev = "0668aaa43d58cad08090f69ce5d33daa3dc962b8" }
+ferrijs-macros = { git = "file:///Users/sashoush/Workspace/ferrijs", rev = "0668aaa43d58cad08090f69ce5d33daa3dc962b8" }

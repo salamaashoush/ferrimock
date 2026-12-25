@@ -257,7 +257,7 @@ MSW-shaped host bindings. Architecture:
   goes through `config::parse_har` (AP-safe); never `serde_json::from_str::<Har>`.
 - The realm's single-owner VM event loop is ferrijs's (`ferrijs::VmHandle`,
   `ferrijs::vm_with!`). Never use a transient `async_with!` against the runtime
-  -- rquickjs's scheduler has a single waker slot and a short-lived poller kills
+  -- the engine's scheduler has a single waker slot and a short-lived poller kills
   it. Every handler call is one `Runtime::run(RunOptions { timeout }, body)`
   bracket (`scripting/bridge.rs`): the interrupt deadline halts runaway bytecode
   at `handler_timeout`, the backstop (+1s grace) frees a call parked on a host
@@ -272,16 +272,21 @@ MSW-shaped host bindings. Architecture:
 - `http.get(path, fn)` at evaluation time persists the handler into VM-side slots
   (`scripting/slots.rs`) and the loader builds normal `MockDefinition`s with
   `BodySource::Handler` -- matching never crosses into JS.
-- Web-standard globals are ferrijs-std's, WHATWG-complete: `URL`,
-  `URLSearchParams`, `FormData`, `File`, `Blob`, `ReadableStream`, `console`
-  (forwarded to `tracing` under `ferrimock::script` through a `ConsoleSink`),
+- Web-standard globals are ferrijs's, WHATWG-complete: `Request`, `Response`,
+  `Headers`, `URL`, `URLSearchParams`, `FormData`, `File`, `Blob`,
+  `ReadableStream`, the events, `console` (forwarded to `tracing` under `ferrimock::script` through a `ConsoleSink`),
   the timers, `TextEncoder`, `crypto`, `structuredClone`. A handler returning a
   `Response` with a `ReadableStream` body is drained through the stream's
   default reader inside the run body (buffered delivery); `delay()` inside a
   `pull` still works because it runs on the VM loop. ferrimock's own classes are
-  the MSW ones: `HttpResponse` (aliased as `Response`), `Request`, `Headers`
-  (kept because the runtime is built without `fetch`, which is where ferrijs's
-  `Headers` lives), the resolver info objects, and the SSE/WS connection objects.
+  only what MSW adds: `HttpResponse`, which extends the runtime's `Response`, the
+  resolver info objects, and the SSE/WS connection objects. Never write a second
+  class or function for something the web or Node has: `ferrijs::web` makes and
+  reads those from Rust, and what is missing goes into ferrijs.
+- `ferrijs` is the only crate a binding names for the engine. Host state is
+  `ferrijs::host::{set, with}`, a failure becomes a script's error with
+  `OrThrow`, and `string | RegExp` is `ferrijs::js::Pattern`. No `rquickjs`, and
+  no `unsafe`.
 - `fake.*` dispatches through the same Tera function registry templates use
   (`scripting/bindings/fake.rs`) -- one source of truth, embedder plugin functions
   (`register_template_function`) work from JS automatically.
@@ -357,7 +362,7 @@ Implemented (MSW and web-standard naming only; no aliases):
 - `setupServer(...handlers)` from `ferrimock/node`: listen/close/use/resetHandlers(...next)/restoreHandlers/listHandlers/boundary/events
 - `http.get/post/put/delete/patch/head/options/all` with string, RegExp, and absolute-URL predicates; `{ once: true }`
 - `graphql.query/mutation/operation` (string or RegExp operation names) + `graphql.link(url)`
-- `HttpResponse` (extends Response in Node; native class in QuickJS): json/text/html/xml/arrayBuffer/formData/redirect/error + constructor
+- `HttpResponse` (extends Response in both runtimes): json/text/html/xml/arrayBuffer/formData/redirect/error + constructor
 - Resolver info: `{ request, params, cookies, requestId }`; GraphQL: `{ query, variables, operationName, cookies, request, requestId }`
 - `undefined` return = fall-through to the next handler; generator resolvers
 - `delay()`, `passthrough()`, `bypass()`
@@ -366,8 +371,7 @@ Implemented (MSW and web-standard naming only; no aliases):
   original Response (live stream, zero copies) via the stream stash; the
   standalone TCP server and the QuickJS lane deliver drained (buffered) bodies
 - `request.formData()` + `HttpResponse.formData()`: native on Node (real
-  Request/Response); ferrijs-std's WHATWG `FormData`/`File` plus the
-  ferrijs-fetch multipart/urlencoded codecs on the QuickJS lane
+  Request/Response), and ferrijs's own on the QuickJS lane
 
 In the browser, `ferrimock/browser` has `setupWorker`:
 - `crates/ferrimock-wasm` is the engine, built by `scripts/build-wasm.sh` into
@@ -786,13 +790,13 @@ private one-key map that only serde_json's own deserializer intercepts, so any
 *other* serializer produces `{"$serde_json::private::Number": "3"}` where a
 number was meant.
 
-- **QuickJS**: never `rquickjs_serde::to_value` for a `serde_json::Value`. Use
+- **QuickJS**: never `ferrijs_serde::to_value` for a `serde_json::Value`. Use
   `ferrijs::value::json_to_js`, which walks the value into native values
   through the `as_*` accessors — also faster, since it skips the serde data
   model entirely. It defines own properties via `JS_DefineProperty` rather than
   `Object::set`, so a `__proto__` key in an entity lands as a field instead of
   firing the prototype setter.
-- **Reading JS into Rust** stays on `rquickjs_serde::from_value`: the token is
+- **Reading JS into Rust** stays on `ferrijs_serde::from_value`: the token is
   only ever produced by `Serialize`, so the inbound direction never meets it.
 - **NAPI** needs no workaround — `napi`'s `ToNapiValue for &Value` matches the
   enum directly and `Number` goes through `is_i64`/`as_i64`/`as_f64`.

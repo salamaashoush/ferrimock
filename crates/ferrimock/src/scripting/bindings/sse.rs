@@ -1,14 +1,11 @@
 //! `sse(path, resolver)` registration plus the native `client`/`server`
 //! objects a resolver drives (MSW's ServerSentEvent shapes).
 
-// rquickjs `Func` targets must take FromJs params owned and the
-// injected `Ctx` by value.
+// A function of a script's takes its arguments and `Ctx` by value.
 #![allow(clippy::needless_pass_by_value)]
 
-use rquickjs::function::{Func, Opt};
-use rquickjs::{
-    Class, Ctx, Exception, Function, JsLifetime, Object, Persistent, Value, class::Trace,
-};
+use ferrijs::host::Saved;
+use ferrijs::js::{Class, Ctx, Exception, Func, Function, Object, Opt, Value};
 use tokio::sync::mpsc;
 
 use crate::scripting::slots::{ScriptMockKind, ScriptMockSpec, with_slots};
@@ -17,10 +14,8 @@ use crate::types::{SseMessage, SseSinkMsg};
 
 /// The `client` passed to an `sse()` resolver: pushes frames into the
 /// live connection.
-#[derive(Trace, JsLifetime)]
-#[rquickjs::class(rename = "ServerSentEventClient")]
+#[ferrijs::class(rename = "ServerSentEventClient")]
 pub struct SseClient {
-    #[qjs(skip_trace)]
     tx: mpsc::UnboundedSender<SseSinkMsg>,
 }
 
@@ -30,12 +25,12 @@ impl SseClient {
     }
 }
 
-#[rquickjs::methods]
+#[ferrijs::methods]
 impl SseClient {
     /// `client.send({ id?, event?, data?, retry? })` — objects in `data`
     /// are JSON-stringified (MSW semantics). Sends after close are
     /// silent no-ops.
-    pub fn send<'js>(&self, ctx: Ctx<'js>, payload: Value<'js>) -> rquickjs::Result<()> {
+    pub fn send<'js>(&self, ctx: Ctx<'js>, payload: Value<'js>) -> ferrijs::js::Result<()> {
         let Some(obj) = payload.as_object() else {
             return Err(Exception::throw_type(
                 &ctx,
@@ -79,14 +74,10 @@ impl SseClient {
 
 /// The real upstream endpoint (`server` in the resolver info), idle
 /// until `connect()` is called.
-#[derive(Trace, JsLifetime)]
-#[rquickjs::class(rename = "ServerSentEventServer")]
+#[ferrijs::class(rename = "ServerSentEventServer")]
 pub struct SseServer {
-    #[qjs(skip_trace)]
     conn_id: u64,
-    #[qjs(skip_trace)]
     cmd: mpsc::UnboundedSender<SseUpstreamCmd>,
-    #[qjs(skip_trace)]
     url: Option<String>,
 }
 
@@ -100,13 +91,16 @@ impl SseServer {
     }
 }
 
-#[rquickjs::methods]
+#[ferrijs::methods]
 impl SseServer {
     /// Open the real SSE connection (the handler's absolute http(s) URL)
     /// and start forwarding: upstream frames flow to the mocked client
     /// unless a listener on the returned source calls
     /// `event.preventDefault()`.
-    pub fn connect<'js>(&self, ctx: Ctx<'js>) -> rquickjs::Result<Class<'js, SseUpstreamSource>> {
+    pub fn connect<'js>(
+        &self,
+        ctx: Ctx<'js>,
+    ) -> ferrijs::js::Result<Class<'js, SseUpstreamSource>> {
         if cfg!(not(feature = "server")) {
             return Err(Exception::throw_type(
                 &ctx,
@@ -132,31 +126,23 @@ impl SseServer {
 
 /// The EventSource-shaped handle `server.connect()` returns: listeners
 /// receive the upstream frames before they forward to the client.
-#[derive(Trace, JsLifetime)]
-#[rquickjs::class(rename = "SseUpstreamSource")]
+#[ferrijs::class(rename = "SseUpstreamSource")]
 pub struct SseUpstreamSource {
-    #[qjs(skip_trace)]
     conn_id: u64,
-    #[qjs(skip_trace)]
     cmd: mpsc::UnboundedSender<SseUpstreamCmd>,
 }
 
-#[rquickjs::methods]
+#[ferrijs::methods]
 impl SseUpstreamSource {
     /// `source.addEventListener('open' | 'error' | <event name>, listener)`
     /// — EventSource dispatch: named frames only reach listeners of that
     /// name, unnamed frames dispatch as `message`.
-    #[qjs(rename = "addEventListener")]
-    pub fn add_event_listener<'js>(
-        &self,
-        ctx: Ctx<'js>,
-        event: String,
-        listener: Function<'js>,
-    ) -> rquickjs::Result<()> {
-        let persistent = Persistent::save(&ctx, listener);
+    #[js(rename = "addEventListener")]
+    pub fn add_event_listener<'js>(&self, ctx: Ctx<'js>, event: String, listener: Function<'js>) {
+        let persistent = Saved::save(&ctx, listener);
         with_slots(&ctx, |slots| {
             slots.add_sse_listener(self.conn_id, &event, persistent);
-        })
+        });
     }
 
     /// Stop the upstream connection (terminal, like EventSource.close()).
@@ -170,10 +156,10 @@ fn sse_register<'js>(
     path: Value<'js>,
     handler: Function<'js>,
     options: Opt<Object<'js>>,
-) -> rquickjs::Result<()> {
+) -> ferrijs::js::Result<()> {
     let path = super::register::parse_path(path)?;
     let once = super::register::parse_once(options.0)?;
-    let persistent = Persistent::save(&ctx, handler);
+    let persistent = Saved::save(&ctx, handler);
     with_slots(&ctx, |slots| {
         let slot = slots.insert(persistent);
         slots.push_spec(ScriptMockSpec {
@@ -182,10 +168,11 @@ fn sse_register<'js>(
             once,
             is_generator: false,
         });
-    })
+    });
+    Ok(())
 }
 
-pub fn install(ctx: &Ctx<'_>) -> rquickjs::Result<()> {
+pub fn install(ctx: &Ctx<'_>) -> ferrijs::js::Result<()> {
     Class::<SseClient>::define(&ctx.globals())?;
     Class::<SseServer>::define(&ctx.globals())?;
     Class::<SseUpstreamSource>::define(&ctx.globals())?;

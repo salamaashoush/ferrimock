@@ -9,22 +9,21 @@
 //! (the template naming convention) and the bare name second (`uuid`, plus
 //! embedder extensions registered without the prefix).
 
-// rquickjs `Func` targets must take FromJs params owned and the
-// injected `Ctx` by value.
+// A function of a script's takes its arguments and `Ctx` by value.
 #![allow(clippy::needless_pass_by_value)]
 
 use std::collections::HashMap;
 
-use rquickjs::function::{Func, Opt};
-use rquickjs::{Ctx, Function, Object, Value};
+use ferrijs::js::{Ctx, Func, Function, Object, Opt, OrThrow, Value};
+use ferrijs::value::error;
 
 use crate::template::fake_data::{Args, Generator};
 
-fn extract_args(args: Opt<Value<'_>>) -> rquickjs::Result<Args> {
+fn extract_args(ctx: &Ctx<'_>, args: Opt<Value<'_>>) -> ferrijs::js::Result<Args> {
     match args.0 {
-        Some(v) if !v.is_undefined() && !v.is_null() => ferrijs_serde::from_value(v).map_err(|e| {
-            rquickjs::Error::new_from_js_message("ferrimock", "TypeError", e.to_string())
-        }),
+        Some(v) if !v.is_undefined() && !v.is_null() => {
+            ferrijs_serde::from_value(v).or_type_error(ctx)
+        }
         _ => Ok(HashMap::new()),
     }
 }
@@ -34,11 +33,11 @@ fn call_generator<'js>(
     name: &str,
     generator: Generator,
     args: Opt<Value<'js>>,
-) -> rquickjs::Result<Value<'js>> {
-    let args = extract_args(args)?;
-    let result = generator(&args).map_err(|e| {
-        rquickjs::Error::new_from_js_message("ferrimock", "Error", format!("fake.{name}: {e}"))
-    })?;
+) -> ferrijs::js::Result<Value<'js>> {
+    let args = extract_args(ctx, args)?;
+    let result = generator(&args)
+        .map_err(|e| format!("fake.{name}: {e}"))
+        .or_throw(ctx)?;
     // Not `ferrijs_serde::to_value`: safe number walker handles every scalar cleanly.
     ferrijs::value::json_to_js(ctx, &result)
 }
@@ -47,8 +46,8 @@ fn fake_call<'js>(
     ctx: Ctx<'js>,
     name: String,
     args: Opt<Value<'js>>,
-) -> rquickjs::Result<Value<'js>> {
-    let args = extract_args(args)?;
+) -> ferrijs::js::Result<Value<'js>> {
+    let args = extract_args(&ctx, args)?;
 
     let prefixed = format!("fake_{name}");
     let result = if let Some(generator) = crate::template::fake_data::generator(&prefixed)
@@ -60,16 +59,12 @@ fn fake_call<'js>(
     {
         plugin.call(&args)
     } else {
-        return Err(rquickjs::Error::new_from_js_message(
-            "ferrimock",
-            "Error",
-            format!("unknown fake data generator: {name}"),
-        ));
+        return Err(error(&ctx, format!("unknown fake data generator: {name}")));
     };
 
-    let result = result.map_err(|e| {
-        rquickjs::Error::new_from_js_message("ferrimock", "Error", format!("fake.{name}: {e}"))
-    })?;
+    let result = result
+        .map_err(|e| format!("fake.{name}: {e}"))
+        .or_throw(&ctx)?;
 
     ferrijs::value::json_to_js(&ctx, &result)
 }
@@ -88,7 +83,7 @@ globalThis.fake = new Proxy(globalThis.__ferrimock_fake_builtins, {
 delete globalThis.__ferrimock_fake_builtins;
 ";
 
-pub fn install<'js>(ctx: &Ctx<'js>) -> rquickjs::Result<()> {
+pub fn install<'js>(ctx: &Ctx<'js>) -> ferrijs::js::Result<()> {
     // Pre-bind every built-in generator directly onto the target object so
     // `fake.email()` / `fake.uuid()` calls the native function pointer directly
     // without allocating a JS wrapper closure or formatting `fake_{name}` per call.

@@ -7,76 +7,50 @@
 //! 2. The current [`crate::template::ScopedTemplateRuntime`] or process-global
 //!    [`crate::template::get_global_machines`].
 
-// rquickjs `Func` targets must take FromJs params owned and the injected `Ctx`
-// by value.
+// A function of a script's takes its arguments and `Ctx` by value.
 #![allow(clippy::needless_pass_by_value)]
 
-use std::cell::RefCell;
 use std::sync::{Arc, Weak};
 
-use rquickjs::function::Opt;
-use rquickjs::{CatchResultExt, Ctx, Function, Object, Persistent, Value};
+use ferrijs::host;
+use ferrijs::host::Saved;
+use ferrijs::js::{CatchResultExt, Ctx, Function, Object, Opt, OrThrow, Value};
+use ferrijs::value::error;
+use ferrijs::value::type_error;
 use rustc_hash::FxHashMap;
 
 use crate::core::machine::{Fired, Machines};
 
-fn throw(message: impl std::fmt::Display) -> rquickjs::Error {
-    rquickjs::Error::new_from_js_message("ferrimock", "Error", message.to_string())
-}
+/// The [`Machines`] an embedder with an isolated [`crate::engine::MockRegistry`] bound
+/// this realm to.
+#[derive(Clone)]
+struct BoundMachines(Arc<Machines>);
 
-fn throw_type(message: impl std::fmt::Display) -> rquickjs::Error {
-    rquickjs::Error::new_from_js_message("ferrimock", "TypeError", message.to_string())
-}
-
-/// Optional per-context [`Machines`] handle bound by embedders sharing a
-/// `ferrijs::Runtime` with an isolated [`crate::engine::MockRegistry`].
-struct ScopedMachinesUd(RefCell<Arc<Machines>>);
-
-// SAFETY: holds only `'static` `Arc<Machines>` data, so re-stating the unused
-// `'js` lifetime is sound.
-#[allow(unsafe_code)]
-unsafe impl rquickjs::JsLifetime<'_> for ScopedMachinesUd {
-    type Changed<'to> = ScopedMachinesUd;
-}
-
-type Guards = FxHashMap<(String, String), Persistent<Function<'static>>>;
+type Guards = FxHashMap<(String, String), Saved<Function<'static>>>;
 
 /// JS callback guards registered via `machine.guard(name, guardName, fn)`.
 ///
 /// Evaluated synchronously on the VM thread inside `machine.fire` /
 /// `machine.can` without re-entering the VM scheduler (preventing deadlocks).
 #[derive(Default)]
-struct JsGuardTableUd {
+struct JsGuards {
     /// Set on the global `machine`. They stay when the realm is bound to other
     /// machines, since a script sets them before its mocks are drained.
-    realm: RefCell<Guards>,
+    realm: Guards,
     /// Set on a [`machine_object`], for its machines only: two browser contexts
     /// may have a machine of the same name.
-    own: RefCell<Vec<(Weak<Machines>, Guards)>>,
-}
-
-// SAFETY: holds only `'static` `Persistent<Function<'static>>` handles, so
-// re-stating the unused `'js` lifetime is sound.
-#[allow(unsafe_code)]
-unsafe impl rquickjs::JsLifetime<'_> for JsGuardTableUd {
-    type Changed<'to> = JsGuardTableUd;
+    own: Vec<(Weak<Machines>, Guards)>,
 }
 
 /// Bind a specific [`Machines`] handle to this QuickJS context so `machine.*`
 /// calls operate on it instead of the process-global singleton.
 pub fn bind_machines(ctx: &Ctx<'_>, machines: Arc<Machines>) {
-    if let Some(ud) = ctx.userdata::<ScopedMachinesUd>() {
-        *ud.0.borrow_mut() = machines;
-        return;
-    }
-    let _ = ctx.store_userdata(ScopedMachinesUd(RefCell::new(machines)));
+    host::set(ctx, BoundMachines(machines));
 }
 
 fn resolve_machines(ctx: &Ctx<'_>) -> Arc<Machines> {
-    if let Some(ud) = ctx.userdata::<ScopedMachinesUd>() {
-        return Arc::clone(&ud.0.borrow());
-    }
-    crate::template::machine::active_machines()
+    host::get::<BoundMachines>(ctx)
+        .map_or_else(crate::template::machine::active_machines, |bound| bound.0)
 }
 
 /// What a `machine` object of a script works on.
@@ -97,40 +71,31 @@ impl Source {
 
     /// The guards set on this object, if there are any.
     fn guards<R>(&self, ctx: &Ctx<'_>, read: impl FnOnce(&Guards) -> R) -> Option<R> {
-        let table = ctx.userdata::<JsGuardTableUd>()?;
-        match self {
-            Self::Realm => Some(read(&table.realm.borrow())),
+        host::with(ctx, |table: &mut JsGuards| match self {
+            Self::Realm => Some(read(&table.realm)),
             Self::One(machines) => table
                 .own
-                .borrow()
                 .iter()
                 .find(|(of, _)| of.ptr_eq(&Arc::downgrade(machines)))
                 .map(|(_, guards)| read(guards)),
-        }
+        })?
     }
 
     fn change_guards(&self, ctx: &Ctx<'_>, change: impl FnOnce(&mut Guards)) {
-        if ctx.userdata::<JsGuardTableUd>().is_none() {
-            let _ = ctx.store_userdata(JsGuardTableUd::default());
-        }
-        let Some(table) = ctx.userdata::<JsGuardTableUd>() else {
-            return;
-        };
-        match self {
-            Self::Realm => change(&mut table.realm.borrow_mut()),
+        host::with_or_default(ctx, |table: &mut JsGuards| match self {
+            Self::Realm => change(&mut table.realm),
             Self::One(machines) => {
-                let mut own = table.own.borrow_mut();
-                own.retain(|(of, _)| of.strong_count() > 0);
+                table.own.retain(|(of, _)| of.strong_count() > 0);
                 let of = Arc::downgrade(machines);
-                if let Some((_, guards)) = own.iter_mut().find(|(held, _)| held.ptr_eq(&of)) {
+                if let Some((_, guards)) = table.own.iter_mut().find(|(held, _)| held.ptr_eq(&of)) {
                     change(guards);
                 } else {
                     let mut guards = Guards::default();
                     change(&mut guards);
-                    own.push((of, guards));
+                    table.own.push((of, guards));
                 }
             }
-        }
+        });
     }
 }
 
@@ -202,10 +167,10 @@ fn machine_state<'js>(
     ctx: Ctx<'js>,
     name: String,
     key: Opt<String>,
-) -> rquickjs::Result<Value<'js>> {
+) -> ferrijs::js::Result<Value<'js>> {
     let key = key.0.unwrap_or_default();
     match source.machines(&ctx).state_of(&name, &key) {
-        Some(state) => Ok(rquickjs::String::from_str(ctx, state.as_str())?.into_value()),
+        Some(state) => Ok(ferrijs::js::String::from_str(ctx, state.as_str())?.into_value()),
         None => Ok(Value::new_undefined(ctx)),
     }
 }
@@ -241,7 +206,7 @@ fn machine_fire<'js>(
     name: String,
     event: String,
     key: Opt<String>,
-) -> rquickjs::Result<Value<'js>> {
+) -> ferrijs::js::Result<Value<'js>> {
     let key = key.0.unwrap_or_default();
     let machines = source.machines(&ctx);
     let outcome = match machines.fire(&name, &key, &event, |guard| {
@@ -266,7 +231,7 @@ fn machine_fire<'js>(
             "guard": guard.as_str(),
         }),
         Fired::NoSuchMachine => {
-            return Err(throw(format!("no machine `{name}` is declared")));
+            return Err(error(&ctx, format!("no machine `{name}` is declared")));
         }
     };
     ferrijs::value::json_to_js(&ctx, &outcome)
@@ -279,7 +244,7 @@ fn machine_set(
     name: String,
     key_or_state: String,
     maybe_state: Opt<String>,
-) -> rquickjs::Result<()> {
+) -> ferrijs::js::Result<()> {
     let (key, state) = match maybe_state.0 {
         Some(state) => (key_or_state, state),
         None => (String::new(), key_or_state),
@@ -287,7 +252,7 @@ fn machine_set(
     source
         .machines(&ctx)
         .force_state(&name, &key, &state)
-        .map_err(throw)
+        .or_throw(&ctx)
 }
 
 /// `machine.guard(name, guardName, exprOrFn)`
@@ -300,7 +265,7 @@ fn machine_guard<'js>(
     name: String,
     guard_name: String,
     expr_or_fn: Value<'js>,
-) -> rquickjs::Result<()> {
+) -> ferrijs::js::Result<()> {
     if let Some(s) = expr_or_fn.as_string() {
         let expr = s.to_string()?;
         source.change_guards(&ctx, |guards| {
@@ -312,13 +277,14 @@ fn machine_guard<'js>(
         return Ok(());
     }
     if let Some(func) = expr_or_fn.into_function() {
-        let persistent = Persistent::save(&ctx, func);
+        let persistent = Saved::save(&ctx, func);
         source.change_guards(&ctx, |guards| {
             guards.insert((name, guard_name), persistent);
         });
         return Ok(());
     }
-    Err(throw_type(
+    Err(type_error(
+        &ctx,
         "machine.guard expects a Tera expression string or predicate function",
     ))
 }
@@ -329,9 +295,9 @@ fn machine_reset(source: &Source, ctx: Ctx<'_>) {
 }
 
 /// `machine.coverage() -> { reachedStates, unreachedStates, takenEdges, untakenEdges }`
-fn machine_coverage<'js>(source: &Source, ctx: Ctx<'js>) -> rquickjs::Result<Value<'js>> {
+fn machine_coverage<'js>(source: &Source, ctx: Ctx<'js>) -> ferrijs::js::Result<Value<'js>> {
     let cov = source.machines(&ctx).coverage();
-    let json = serde_json::to_value(cov).map_err(throw)?;
+    let json = serde_json::to_value(cov).or_throw(&ctx)?;
     ferrijs::value::json_to_js(&ctx, &json)
 }
 
@@ -340,11 +306,11 @@ fn machine_coverage<'js>(source: &Source, ctx: Ctx<'js>) -> rquickjs::Result<Val
 pub fn machine_object<'js>(
     ctx: &Ctx<'js>,
     machines: Arc<Machines>,
-) -> rquickjs::Result<Object<'js>> {
+) -> ferrijs::js::Result<Object<'js>> {
     object(ctx, &Source::One(machines))
 }
 
-fn object<'js>(ctx: &Ctx<'js>, source: &Source) -> rquickjs::Result<Object<'js>> {
+fn object<'js>(ctx: &Ctx<'js>, source: &Source) -> ferrijs::js::Result<Object<'js>> {
     let machine = Object::new(ctx.clone())?;
     let on = || source.clone();
 
@@ -381,6 +347,6 @@ fn object<'js>(ctx: &Ctx<'js>, source: &Source) -> rquickjs::Result<Object<'js>>
     Ok(machine)
 }
 
-pub fn install(ctx: &Ctx<'_>) -> rquickjs::Result<()> {
+pub fn install(ctx: &Ctx<'_>) -> ferrijs::js::Result<()> {
     ctx.globals().set("machine", object(ctx, &Source::Realm)?)
 }

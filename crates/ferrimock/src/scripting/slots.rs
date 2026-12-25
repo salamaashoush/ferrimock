@@ -7,11 +7,10 @@
 //! [`crate::types::MockDefinition`]s whose bridge closures re-enter the
 //! VM by slot id.
 //!
-//! Single-threaded VM ⇒ `RefCell`, never `Mutex`.
+//! Single-threaded VM, so never a `Mutex`.
 
-use std::cell::RefCell;
-
-use rquickjs::{Ctx, Function, Object, Persistent, Value};
+use ferrijs::host::Saved;
+use ferrijs::js::{Ctx, Function, Object, Value};
 use rustc_hash::FxHashMap;
 
 /// URL pattern a script registered: an Express-style/glob/exact string,
@@ -125,65 +124,65 @@ pub struct ScriptMockSpec {
 /// Per-connection WebSocket event listeners (client + upstream server).
 #[derive(Default)]
 pub struct WsConnListeners {
-    pub message: Vec<Persistent<Function<'static>>>,
-    pub close: Vec<Persistent<Function<'static>>>,
-    pub server_open: Vec<Persistent<Function<'static>>>,
-    pub server_message: Vec<Persistent<Function<'static>>>,
-    pub server_error: Vec<Persistent<Function<'static>>>,
-    pub server_close: Vec<Persistent<Function<'static>>>,
+    pub message: Vec<Saved<Function<'static>>>,
+    pub close: Vec<Saved<Function<'static>>>,
+    pub server_open: Vec<Saved<Function<'static>>>,
+    pub server_message: Vec<Saved<Function<'static>>>,
+    pub server_error: Vec<Saved<Function<'static>>>,
+    pub server_close: Vec<Saved<Function<'static>>>,
 }
 
 /// One `ws.link(...)` registration: its URL predicate plus the
 /// connection listeners attached so far.
 pub struct WsLink {
     pub path: ScriptPath,
-    listeners: Vec<Persistent<Function<'static>>>,
+    listeners: Vec<Saved<Function<'static>>>,
 }
 
 #[derive(Default)]
 pub struct HandlerSlots {
-    handlers: FxHashMap<u64, Persistent<Function<'static>>>,
+    handlers: FxHashMap<u64, Saved<Function<'static>>>,
     /// Live iterator per generator-resolver slot (created on first request).
-    iterators: FxHashMap<u64, Persistent<Object<'static>>>,
+    iterators: FxHashMap<u64, Saved<Object<'static>>>,
     /// Last non-undefined value a generator yielded (repeats after `done`).
-    last_values: FxHashMap<u64, Persistent<Value<'static>>>,
+    last_values: FxHashMap<u64, Saved<Value<'static>>>,
     /// Connection listeners per `ws.link` (keyed by link slot id).
     ws_links: FxHashMap<u64, WsLink>,
     /// Client/server event listeners per live WebSocket connection.
     ws_connections: FxHashMap<u64, WsConnListeners>,
     /// Upstream EventSource listeners per live SSE connection, keyed by
     /// event type (`open`, `error`, or a frame's event name).
-    sse_connections: FxHashMap<u64, FxHashMap<String, Vec<Persistent<Function<'static>>>>>,
+    sse_connections: FxHashMap<u64, FxHashMap<String, Vec<Saved<Function<'static>>>>>,
     next_slot: u64,
     next_connection: u64,
     specs: Vec<ScriptMockSpec>,
 }
 
 impl HandlerSlots {
-    pub fn insert(&mut self, handler: Persistent<Function<'static>>) -> u64 {
+    pub fn insert(&mut self, handler: Saved<Function<'static>>) -> u64 {
         let slot = self.next_slot;
         self.next_slot += 1;
         self.handlers.insert(slot, handler);
         slot
     }
 
-    pub fn get(&self, slot: u64) -> Option<Persistent<Function<'static>>> {
+    pub fn get(&self, slot: u64) -> Option<Saved<Function<'static>>> {
         self.handlers.get(&slot).cloned()
     }
 
-    pub fn iterator(&self, slot: u64) -> Option<Persistent<Object<'static>>> {
+    pub fn iterator(&self, slot: u64) -> Option<Saved<Object<'static>>> {
         self.iterators.get(&slot).cloned()
     }
 
-    pub fn set_iterator(&mut self, slot: u64, iterator: Persistent<Object<'static>>) {
+    pub fn set_iterator(&mut self, slot: u64, iterator: Saved<Object<'static>>) {
         self.iterators.insert(slot, iterator);
     }
 
-    pub fn last_value(&self, slot: u64) -> Option<Persistent<Value<'static>>> {
+    pub fn last_value(&self, slot: u64) -> Option<Saved<Value<'static>>> {
         self.last_values.get(&slot).cloned()
     }
 
-    pub fn set_last_value(&mut self, slot: u64, value: Persistent<Value<'static>>) {
+    pub fn set_last_value(&mut self, slot: u64, value: Saved<Value<'static>>) {
         self.last_values.insert(slot, value);
     }
 
@@ -216,11 +215,7 @@ impl HandlerSlots {
 
     /// Returns true when this is the link's first connection listener
     /// (the caller registers the mock spec exactly once per link).
-    pub fn add_ws_link_listener(
-        &mut self,
-        link: u64,
-        listener: Persistent<Function<'static>>,
-    ) -> bool {
+    pub fn add_ws_link_listener(&mut self, link: u64, listener: Saved<Function<'static>>) -> bool {
         let Some(entry) = self.ws_links.get_mut(&link) else {
             return false;
         };
@@ -228,7 +223,7 @@ impl HandlerSlots {
         entry.listeners.len() == 1
     }
 
-    pub fn ws_link_listeners(&self, link: u64) -> Vec<Persistent<Function<'static>>> {
+    pub fn ws_link_listeners(&self, link: u64) -> Vec<Saved<Function<'static>>> {
         self.ws_links
             .get(&link)
             .map_or_default(|l| l.listeners.clone())
@@ -245,7 +240,7 @@ impl HandlerSlots {
         &mut self,
         connection: u64,
         event: &str,
-        listener: Persistent<Function<'static>>,
+        listener: Saved<Function<'static>>,
     ) {
         if let Some(entry) = self.ws_connections.get_mut(&connection) {
             match event {
@@ -264,7 +259,7 @@ impl HandlerSlots {
         &self,
         connection: u64,
         event: &str,
-    ) -> Vec<Persistent<Function<'static>>> {
+    ) -> Vec<Saved<Function<'static>>> {
         self.ws_connections
             .get(&connection)
             .map_or_default(|entry| match event {
@@ -298,18 +293,14 @@ impl HandlerSlots {
         &mut self,
         connection: u64,
         event: &str,
-        listener: Persistent<Function<'static>>,
+        listener: Saved<Function<'static>>,
     ) {
         if let Some(entry) = self.sse_connections.get_mut(&connection) {
             entry.entry(event.to_string()).or_default().push(listener);
         }
     }
 
-    pub fn sse_listeners(
-        &self,
-        connection: u64,
-        event: &str,
-    ) -> Vec<Persistent<Function<'static>>> {
+    pub fn sse_listeners(&self, connection: u64, event: &str) -> Vec<Saved<Function<'static>>> {
         self.sse_connections
             .get(&connection)
             .and_then(|entry| entry.get(event).cloned())
@@ -322,30 +313,6 @@ impl HandlerSlots {
     }
 }
 
-pub struct HandlerSlotsUd(RefCell<HandlerSlots>);
-
-// SAFETY: holds only `'static` data (`Persistent<…>` handles), so
-// re-stating the unused `'js` lifetime is sound.
-#[allow(unsafe_code)]
-unsafe impl rquickjs::JsLifetime<'_> for HandlerSlotsUd {
-    type Changed<'to> = HandlerSlotsUd;
-}
-
-fn ensure_slots(ctx: &Ctx<'_>) {
-    if ctx.userdata::<HandlerSlotsUd>().is_none() {
-        let _ = ctx.store_userdata(HandlerSlotsUd(RefCell::new(HandlerSlots::default())));
-    }
-}
-
-pub fn with_slots<R>(ctx: &Ctx<'_>, f: impl FnOnce(&mut HandlerSlots) -> R) -> rquickjs::Result<R> {
-    ensure_slots(ctx);
-    let ud = ctx.userdata::<HandlerSlotsUd>().ok_or_else(|| {
-        rquickjs::Error::new_from_js_message(
-            "ferrimock",
-            "Error",
-            "handler slots missing".to_string(),
-        )
-    })?;
-    let mut slots = ud.0.borrow_mut();
-    Ok(f(&mut slots))
+pub fn with_slots<R>(ctx: &Ctx<'_>, f: impl FnOnce(&mut HandlerSlots) -> R) -> R {
+    ferrijs::host::with_or_default(ctx, f)
 }

@@ -2,13 +2,13 @@
 //! `ai.openai.{chat, responses}`, `ai.anthropic.messages`, `ai.gemini.generate`,
 //! `ai.cadence`, and `AiResponse.{text, toolCall, toolCalls, thinking, error, stream}`.
 
-// rquickjs `Func` targets must take FromJs params owned and the injected `Ctx` by value.
+// A function of a script's takes its arguments and `Ctx` by value.
 #![allow(clippy::needless_pass_by_value)]
 
 use std::time::Duration;
 
-use rquickjs::function::{Func, Opt};
-use rquickjs::{Ctx, Exception, Function, Object, Persistent, Value};
+use ferrijs::host::Saved;
+use ferrijs::js::{Ctx, Exception, Func, Object, Opt, OrThrow, Value};
 use serde_json::{Value as JsonValue, json};
 
 use crate::ai::cadence::{ChunkBy, DEFAULT_CADENCE_SEED, TokenCadence};
@@ -19,27 +19,18 @@ use crate::config::ai::{
 use crate::handler::AI_RESPONSE_MARKER_HEADER;
 use crate::scripting::slots::{ScriptAiFilter, ScriptMockKind, ScriptMockSpec, with_slots};
 
-fn throw(message: impl std::fmt::Display) -> rquickjs::Error {
-    rquickjs::Error::new_from_js_message("ferrimock", "Error", message.to_string())
-}
-
-fn to_js<'js>(ctx: &Ctx<'js>, value: &JsonValue) -> rquickjs::Result<Value<'js>> {
+fn to_js<'js>(ctx: &Ctx<'js>, value: &JsonValue) -> ferrijs::js::Result<Value<'js>> {
     ferrijs::value::json_to_js(ctx, value)
 }
 
-fn from_js_opt(value: Option<Value<'_>>) -> rquickjs::Result<JsonValue> {
+fn from_js_opt(value: Option<Value<'_>>) -> ferrijs::js::Result<JsonValue> {
     match value.filter(|v| !v.is_undefined() && !v.is_null()) {
         None => Ok(JsonValue::Object(serde_json::Map::new())),
-        Some(v) => ferrijs_serde::from_value(v).map_err(throw),
+        Some(v) => {
+            let ctx = v.ctx().clone();
+            ferrijs_serde::from_value(v).or_throw(&ctx)
+        }
     }
-}
-
-fn is_generator_fn(handler: &Function<'_>) -> bool {
-    handler.as_object().is_some_and(|obj| {
-        obj.get::<_, Object<'_>>("constructor")
-            .and_then(|ctor| ctor.get::<_, String>("name"))
-            .is_ok_and(|name| name == "GeneratorFunction" || name == "AsyncGeneratorFunction")
-    })
 }
 
 fn parse_cadence_from_obj(obj: &serde_json::Map<String, JsonValue>) -> TokenCadence {
@@ -255,11 +246,12 @@ fn apply_common_ai_opts(cfg: &mut AiResponseConfig, opts: &serde_json::Map<Strin
 }
 
 /// `ai.cadence({ content?, tokens?, ttftMs?, interTokenMs?, tokensPerSec?, jitterMs?, seed?, chunkBy? })`
-fn ai_cadence<'js>(ctx: Ctx<'js>, options: Opt<Value<'js>>) -> rquickjs::Result<Value<'js>> {
+fn ai_cadence<'js>(ctx: Ctx<'js>, options: Opt<Value<'js>>) -> ferrijs::js::Result<Value<'js>> {
     let raw = from_js_opt(options.0)?;
     let obj = raw
         .as_object()
-        .ok_or_else(|| throw("ai.cadence expects an options object"))?;
+        .ok_or("ai.cadence expects an options object")
+        .or_type_error(&ctx)?;
     let cadence = parse_cadence_from_obj(obj);
     let content = obj.get("content").and_then(JsonValue::as_str).unwrap_or("");
     let req_ctx = crate::types::RequestContext::new();
@@ -295,7 +287,7 @@ fn register_ai_handler<'js>(
     first: Value<'js>,
     second: Option<Value<'js>>,
     third: Option<Object<'js>>,
-) -> rquickjs::Result<()> {
+) -> ferrijs::js::Result<()> {
     let (filter_obj, handler_val, opts_obj): (
         Option<Object<'js>>,
         Value<'js>,
@@ -348,8 +340,8 @@ fn register_ai_handler<'js>(
         }
     }
 
-    let is_generator = is_generator_fn(&handler);
-    let persistent = Persistent::save(ctx, handler);
+    let is_generator = super::register::is_generator_fn(&handler);
+    let persistent = Saved::save(ctx, handler);
     with_slots(ctx, |slots| {
         let slot = slots.insert(persistent);
         slots.push_spec(ScriptMockSpec {
@@ -364,7 +356,8 @@ fn register_ai_handler<'js>(
             once,
             is_generator,
         });
-    })
+    });
+    Ok(())
 }
 
 fn ai_openai_chat<'js>(
@@ -372,7 +365,7 @@ fn ai_openai_chat<'js>(
     first: Value<'js>,
     second: Opt<Value<'js>>,
     third: Opt<Object<'js>>,
-) -> rquickjs::Result<()> {
+) -> ferrijs::js::Result<()> {
     register_ai_handler(&ctx, AiProtocol::OpenaiChat, first, second.0, third.0)
 }
 
@@ -381,7 +374,7 @@ fn ai_openai_responses<'js>(
     first: Value<'js>,
     second: Opt<Value<'js>>,
     third: Opt<Object<'js>>,
-) -> rquickjs::Result<()> {
+) -> ferrijs::js::Result<()> {
     register_ai_handler(&ctx, AiProtocol::OpenaiResponses, first, second.0, third.0)
 }
 
@@ -390,7 +383,7 @@ fn ai_anthropic_messages<'js>(
     first: Value<'js>,
     second: Opt<Value<'js>>,
     third: Opt<Object<'js>>,
-) -> rquickjs::Result<()> {
+) -> ferrijs::js::Result<()> {
     register_ai_handler(&ctx, AiProtocol::Anthropic, first, second.0, third.0)
 }
 
@@ -399,7 +392,7 @@ fn ai_gemini_generate<'js>(
     first: Value<'js>,
     second: Opt<Value<'js>>,
     third: Opt<Object<'js>>,
-) -> rquickjs::Result<()> {
+) -> ferrijs::js::Result<()> {
     register_ai_handler(&ctx, AiProtocol::Gemini, first, second.0, third.0)
 }
 
@@ -410,9 +403,9 @@ fn ai_gemini_generate<'js>(
 fn make_ai_response_obj<'js>(
     ctx: &Ctx<'js>,
     config: &AiResponseConfig,
-) -> rquickjs::Result<Object<'js>> {
+) -> ferrijs::js::Result<Object<'js>> {
     let obj = Object::new(ctx.clone())?;
-    let json_str = serde_json::to_string(config).map_err(throw)?;
+    let json_str = serde_json::to_string(config).or_throw(ctx)?;
     obj.set("__ferrimockAiResponse", true)?;
     obj.set("status", 200u16)?;
     let headers = Object::new(ctx.clone())?;
@@ -427,7 +420,7 @@ fn ai_resp_text<'js>(
     ctx: Ctx<'js>,
     content: String,
     opts: Opt<Value<'js>>,
-) -> rquickjs::Result<Object<'js>> {
+) -> ferrijs::js::Result<Object<'js>> {
     let mut cfg = AiResponseConfig {
         content: Some(content),
         ..AiResponseConfig::default()
@@ -444,7 +437,7 @@ fn ai_resp_tool_call<'js>(
     name: String,
     arguments: Opt<Value<'js>>,
     opts: Opt<Value<'js>>,
-) -> rquickjs::Result<Object<'js>> {
+) -> ferrijs::js::Result<Object<'js>> {
     let args_val = from_js_opt(arguments.0)?;
     let raw_opts = from_js_opt(opts.0)?;
     let opts_map = raw_opts.as_object();
@@ -478,7 +471,7 @@ fn ai_resp_tool_calls<'js>(
     ctx: Ctx<'js>,
     calls: Value<'js>,
     opts: Opt<Value<'js>>,
-) -> rquickjs::Result<Object<'js>> {
+) -> ferrijs::js::Result<Object<'js>> {
     let calls_json = from_js_opt(Some(calls))?;
     let arr = calls_json
         .as_array()
@@ -529,7 +522,7 @@ fn ai_resp_thinking<'js>(
     reasoning: String,
     content: String,
     opts: Opt<Value<'js>>,
-) -> rquickjs::Result<Object<'js>> {
+) -> ferrijs::js::Result<Object<'js>> {
     let mut cfg = AiResponseConfig {
         reasoning: Some(reasoning),
         content: Some(content),
@@ -542,7 +535,7 @@ fn ai_resp_thinking<'js>(
     make_ai_response_obj(&ctx, &cfg)
 }
 
-fn ai_resp_error<'js>(ctx: Ctx<'js>, opts: Value<'js>) -> rquickjs::Result<Object<'js>> {
+fn ai_resp_error<'js>(ctx: Ctx<'js>, opts: Value<'js>) -> ferrijs::js::Result<Object<'js>> {
     let raw = from_js_opt(Some(opts))?;
     let map = raw
         .as_object()
@@ -604,7 +597,7 @@ fn ai_resp_stream<'js>(
     ctx: Ctx<'js>,
     tokens_or_text: Value<'js>,
     opts: Opt<Value<'js>>,
-) -> rquickjs::Result<Object<'js>> {
+) -> ferrijs::js::Result<Object<'js>> {
     let first = from_js_opt(Some(tokens_or_text))?;
     let mut cfg = AiResponseConfig {
         stream: StreamMode::True,
@@ -655,7 +648,7 @@ pub fn extract_ai_response_config(value: &Value<'_>) -> Option<AiResponseConfig>
     serde_json::from_str::<AiResponseConfig>(&body).ok()
 }
 
-pub fn install(ctx: &Ctx<'_>) -> rquickjs::Result<()> {
+pub fn install(ctx: &Ctx<'_>) -> ferrijs::js::Result<()> {
     let openai = Object::new(ctx.clone())?;
     openai.set("chat", Func::from(ai_openai_chat))?;
     openai.set("responses", Func::from(ai_openai_responses))?;

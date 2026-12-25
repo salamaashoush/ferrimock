@@ -1,43 +1,35 @@
 //! `ws.link(url | RegExp)` registration plus the native `client`/`server`
 //! objects a connection listener drives (MSW WebSocket shapes).
 
-// rquickjs `Func` targets must take FromJs params owned and the
-// injected `Ctx` by value.
+// A function of a script's takes its arguments and `Ctx` by value.
 #![allow(clippy::needless_pass_by_value)]
 
-use rquickjs::function::{Func, Opt, This};
-use rquickjs::{
-    Class, Ctx, Exception, Function, JsLifetime, Object, Persistent, Value, class::Trace,
-};
+use ferrijs::host::Saved;
+use ferrijs::js::{Class, Ctx, Exception, FromJs, Func, Function, Object, Opt, This, Value};
 use tokio::sync::mpsc;
 
 use crate::scripting::slots::{ScriptMockKind, ScriptMockSpec, with_slots};
 use crate::streaming::WsUpstreamCmd;
 use crate::types::{WsFrame, WsOutbound};
 
-fn value_to_frame<'js>(ctx: &Ctx<'js>, data: &Value<'js>) -> rquickjs::Result<WsFrame> {
+fn value_to_frame<'js>(ctx: &Ctx<'js>, data: &Value<'js>) -> ferrijs::js::Result<WsFrame> {
     if let Some(s) = data.as_string() {
         return Ok(WsFrame::Text(s.to_string()?));
     }
-    super::response::value_to_bytes(data)
-        .map(WsFrame::Binary)
-        .ok_or_else(|| {
-            Exception::throw_type(
-                ctx,
-                "WebSocket frames must be strings, ArrayBuffers, or TypedArrays",
-            )
-        })
+    match ferrijs::js::Bytes::from_js(ctx, data.clone()) {
+        Ok(bytes) => Ok(WsFrame::Binary(bytes.0.into())),
+        Err(_) => Err(ferrijs::value::type_error(
+            ctx,
+            "WebSocket frames must be strings, ArrayBuffers, or TypedArrays",
+        )),
+    }
 }
 
 /// The intercepted client connection (`connection.client`).
-#[derive(Trace, JsLifetime)]
-#[rquickjs::class(rename = "WebSocketClientConnection")]
+#[ferrijs::class(rename = "WebSocketClientConnection")]
 pub struct WsClient {
-    #[qjs(skip_trace)]
     conn_id: u64,
-    #[qjs(skip_trace)]
     outbound: mpsc::UnboundedSender<WsOutbound>,
-    #[qjs(skip_trace)]
     url: String,
 }
 
@@ -51,26 +43,31 @@ impl WsClient {
     }
 }
 
-#[rquickjs::methods]
+#[ferrijs::methods]
 impl WsClient {
-    #[qjs(get)]
+    #[js(get)]
     pub fn url(&self) -> String {
         self.url.clone()
     }
 
-    #[qjs(get)]
+    #[js(get)]
     pub fn id(&self) -> String {
         format!("ws:{:x}", self.conn_id)
     }
 
     /// Send text (string) or binary (TypedArray/ArrayBuffer) to the client.
-    pub fn send<'js>(&self, ctx: Ctx<'js>, data: Value<'js>) -> rquickjs::Result<()> {
+    pub fn send<'js>(&self, ctx: Ctx<'js>, data: Value<'js>) -> ferrijs::js::Result<()> {
         let frame = value_to_frame(&ctx, &data)?;
         let _ = self.outbound.send(WsOutbound::Frame(frame));
         Ok(())
     }
 
-    pub fn close(&self, ctx: Ctx<'_>, code: Opt<u16>, reason: Opt<String>) -> rquickjs::Result<()> {
+    pub fn close(
+        &self,
+        ctx: Ctx<'_>,
+        code: Opt<u16>,
+        reason: Opt<String>,
+    ) -> ferrijs::js::Result<()> {
         if let Some(code) = code.0
             && !(1000..=4999).contains(&code)
         {
@@ -87,36 +84,33 @@ impl WsClient {
     }
 
     /// `client.addEventListener('message' | 'close', listener)`.
-    #[qjs(rename = "addEventListener")]
+    #[js(rename = "addEventListener")]
     pub fn add_event_listener<'js>(
         &self,
         ctx: Ctx<'js>,
         event: String,
         listener: Function<'js>,
-    ) -> rquickjs::Result<()> {
+    ) -> ferrijs::js::Result<()> {
         if event != "message" && event != "close" {
             return Err(Exception::throw_type(
                 &ctx,
                 "client events are 'message' and 'close'",
             ));
         }
-        let persistent = Persistent::save(&ctx, listener);
+        let persistent = Saved::save(&ctx, listener);
         with_slots(&ctx, |slots| {
             slots.add_ws_connection_listener(self.conn_id, &event, persistent);
-        })
+        });
+        Ok(())
     }
 }
 
 /// The real upstream connection (`connection.server`), idle until
 /// `connect()` is called.
-#[derive(Trace, JsLifetime)]
-#[rquickjs::class(rename = "WebSocketServerConnection")]
+#[ferrijs::class(rename = "WebSocketServerConnection")]
 pub struct WsServer {
-    #[qjs(skip_trace)]
     conn_id: u64,
-    #[qjs(skip_trace)]
     cmd: mpsc::UnboundedSender<WsUpstreamCmd>,
-    #[qjs(skip_trace)]
     url: Option<String>,
 }
 
@@ -130,13 +124,13 @@ impl WsServer {
     }
 }
 
-#[rquickjs::methods]
+#[ferrijs::methods]
 impl WsServer {
     /// Dial the real server (the link's absolute URL) and start
     /// forwarding: upstream frames flow to the client unless a server
     /// `message` listener calls `event.preventDefault()`; client frames
     /// flow upstream unless a client `message` listener prevents it.
-    pub fn connect(&self, ctx: Ctx<'_>) -> rquickjs::Result<()> {
+    pub fn connect(&self, ctx: Ctx<'_>) -> ferrijs::js::Result<()> {
         if cfg!(not(feature = "server")) {
             return Err(Exception::throw_type(
                 &ctx,
@@ -154,7 +148,7 @@ impl WsServer {
     }
 
     /// Send to the real server.
-    pub fn send<'js>(&self, ctx: Ctx<'js>, data: Value<'js>) -> rquickjs::Result<()> {
+    pub fn send<'js>(&self, ctx: Ctx<'js>, data: Value<'js>) -> ferrijs::js::Result<()> {
         let frame = value_to_frame(&ctx, &data)?;
         let _ = self.cmd.send(WsUpstreamCmd::Send(frame));
         Ok(())
@@ -165,24 +159,25 @@ impl WsServer {
     }
 
     /// `server.addEventListener('open' | 'message' | 'error' | 'close', listener)`.
-    #[qjs(rename = "addEventListener")]
+    #[js(rename = "addEventListener")]
     pub fn add_event_listener<'js>(
         &self,
         ctx: Ctx<'js>,
         event: String,
         listener: Function<'js>,
-    ) -> rquickjs::Result<()> {
+    ) -> ferrijs::js::Result<()> {
         if !matches!(event.as_str(), "open" | "message" | "error" | "close") {
             return Err(Exception::throw_type(
                 &ctx,
                 "server events are 'open', 'message', 'error', and 'close'",
             ));
         }
-        let persistent = Persistent::save(&ctx, listener);
+        let persistent = Saved::save(&ctx, listener);
         let key = format!("server-{event}");
         with_slots(&ctx, |slots| {
             slots.add_ws_connection_listener(self.conn_id, &key, persistent);
-        })
+        });
+        Ok(())
     }
 }
 
@@ -191,7 +186,7 @@ fn link_add_event_listener<'js>(
     this: This<Object<'js>>,
     event: String,
     listener: Function<'js>,
-) -> rquickjs::Result<()> {
+) -> ferrijs::js::Result<()> {
     if event != "connection" {
         return Err(Exception::throw_type(
             &ctx,
@@ -209,7 +204,7 @@ fn link_add_event_listener<'js>(
         .parse()
         .map_err(|_| Exception::throw_type(&ctx, "corrupt ws link id"))?;
 
-    let persistent = Persistent::save(&ctx, listener);
+    let persistent = Saved::save(&ctx, listener);
     with_slots(&ctx, |slots| {
         if slots.add_ws_link_listener(link_id, persistent)
             && let Some(path) = slots.ws_link_path(link_id)
@@ -221,19 +216,20 @@ fn link_add_event_listener<'js>(
                 is_generator: false,
             });
         }
-    })
+    });
+    Ok(())
 }
 
-fn ws_link<'js>(ctx: Ctx<'js>, url: Value<'js>) -> rquickjs::Result<Object<'js>> {
+fn ws_link<'js>(ctx: Ctx<'js>, url: Value<'js>) -> ferrijs::js::Result<Object<'js>> {
     let path = super::register::parse_path(url)?;
-    let link_id = with_slots(&ctx, |slots| slots.new_ws_link(path))?;
+    let link_id = with_slots(&ctx, |slots| slots.new_ws_link(path));
     let link = Object::new(ctx)?;
     link.set("__ferrimockWsLink", link_id.to_string())?;
     link.set("addEventListener", Func::from(link_add_event_listener))?;
     Ok(link)
 }
 
-pub fn install(ctx: &Ctx<'_>) -> rquickjs::Result<()> {
+pub fn install(ctx: &Ctx<'_>) -> ferrijs::js::Result<()> {
     Class::<WsClient>::define(&ctx.globals())?;
     Class::<WsServer>::define(&ctx.globals())?;
     let ws = Object::new(ctx.clone())?;

@@ -8,44 +8,34 @@
 //! Every call is synchronous: it is a `DashMap` read behind an `Arc`, so it
 //! stays on the handler fast path with nothing to await.
 
-// rquickjs `Func` targets must take FromJs params owned and the injected `Ctx`
-// by value.
+// A function of a script's takes its arguments and `Ctx` by value.
 #![allow(clippy::needless_pass_by_value)]
 
-use rquickjs::function::Opt;
-use rquickjs::{Ctx, Function, Object, Value};
+use ferrijs::host;
+use ferrijs::js::{Ctx, Function, Object, Opt, OrThrow, Value};
+use ferrijs::value::type_error;
 use serde_json::Value as JsonValue;
 
-use std::cell::RefCell;
 use std::sync::Arc;
 
 use crate::core::{EntityQuery, World};
 
 /// The world a realm was bound to.
-struct RealmWorldUd(RefCell<Option<Bound>>);
-
 struct Bound {
     world: Arc<World>,
     /// Somebody chose it, rather than a registry that happened to be filled.
     chosen: bool,
 }
 
-// SAFETY: holds only `'static` `Arc<World>` data, so re-stating the unused
-// `'js` lifetime is sound.
-#[allow(unsafe_code)]
-unsafe impl rquickjs::JsLifetime<'_> for RealmWorldUd {
-    type Changed<'to> = RealmWorldUd;
-}
-
 /// Have the global `world` of this realm be `world`, and no longer the one of
 /// the process.
 pub fn bind_world(ctx: &Ctx<'_>, world: Arc<World>) {
-    set_bound(
+    host::set(
         ctx,
-        Some(Bound {
+        Bound {
             world,
             chosen: true,
-        }),
+        },
     );
 }
 
@@ -54,12 +44,12 @@ pub fn bind_world(ctx: &Ctx<'_>, world: Arc<World>) {
 /// underneath it.
 pub fn bind_registry_world(ctx: &Ctx<'_>, world: &Arc<World>) {
     if bound(ctx).is_none() {
-        set_bound(
+        host::set(
             ctx,
-            Some(Bound {
+            Bound {
                 world: Arc::clone(world),
                 chosen: false,
-            }),
+            },
         );
     }
 }
@@ -67,26 +57,13 @@ pub fn bind_registry_world(ctx: &Ctx<'_>, world: &Arc<World>) {
 /// Let go of the world of a registry, so that the next test in a realm gets the
 /// one of its own.
 pub fn release_registry_world(ctx: &Ctx<'_>) {
-    let chosen = ctx
-        .userdata::<RealmWorldUd>()
-        .is_none_or(|ud| ud.0.borrow().as_ref().is_none_or(|bound| bound.chosen));
-    if !chosen {
-        set_bound(ctx, None);
+    if host::with(ctx, |bound: &mut Bound| bound.chosen) == Some(false) {
+        host::take::<Bound>(ctx);
     }
 }
 
 fn bound(ctx: &Ctx<'_>) -> Option<Arc<World>> {
-    let held = ctx.userdata::<RealmWorldUd>()?;
-    let bound = held.0.borrow();
-    bound.as_ref().map(|bound| Arc::clone(&bound.world))
-}
-
-fn set_bound(ctx: &Ctx<'_>, bound: Option<Bound>) {
-    if let Some(held) = ctx.userdata::<RealmWorldUd>() {
-        *held.0.borrow_mut() = bound;
-        return;
-    }
-    let _ = ctx.store_userdata(RealmWorldUd(RefCell::new(bound)));
+    host::with(ctx, |bound: &mut Bound| Arc::clone(&bound.world))
 }
 
 /// How `world.update` and `world.replace` change a record.
@@ -109,17 +86,13 @@ impl Source {
     }
 }
 
-fn throw(message: impl std::fmt::Display) -> rquickjs::Error {
-    rquickjs::Error::new_from_js_message("ferrimock", "Error", message.to_string())
-}
-
 /// Hand JSON to the realm as native values. Not `ferrijs_serde::to_value`:
 /// under `serde_json/arbitrary_precision` (forced workspace-wide by
 /// rolldown) a number would arrive as the `$serde_json::private::Number`
 /// map; the runtime's walker reads numbers through the safe accessors and
 /// defines keys as own properties, so a `__proto__` field in an entity
 /// lands as a field.
-fn to_js<'js>(ctx: &Ctx<'js>, value: &JsonValue) -> rquickjs::Result<Value<'js>> {
+fn to_js<'js>(ctx: &Ctx<'js>, value: &JsonValue) -> ferrijs::js::Result<Value<'js>> {
     ferrijs::value::json_to_js(ctx, value)
 }
 
@@ -128,26 +101,31 @@ fn to_js<'js>(ctx: &Ctx<'js>, value: &JsonValue) -> rquickjs::Result<Value<'js>>
 /// Straight through `ferrijs_serde`, unlike the outbound direction: the
 /// private-number token is only ever produced by serde_json's *Serialize*
 /// impl, so reading into Rust never meets it.
-fn from_js(value: Option<Value<'_>>, what: &str) -> rquickjs::Result<JsonValue> {
+fn from_js(ctx: &Ctx<'_>, value: Option<Value<'_>>, what: &str) -> ferrijs::js::Result<JsonValue> {
     match value.filter(|v| !v.is_undefined() && !v.is_null()) {
         None => Ok(JsonValue::Object(serde_json::Map::new())),
-        Some(v) => match ferrijs_serde::from_value(v).map_err(throw)? {
+        Some(v) => match ferrijs_serde::from_value(v).or_throw(ctx)? {
             object @ JsonValue::Object(_) => Ok(object),
-            _ => Err(throw(format!("{what} has to be an object"))),
+            _ => Err(type_error(ctx, format!("{what} has to be an object"))),
         },
     }
 }
 
 /// `world.list(type, { filter, sort, skip, limit })`
-fn query_from(options: Option<Value<'_>>) -> rquickjs::Result<EntityQuery> {
-    let JsonValue::Object(options) = from_js(options, "options")? else {
+fn query_from(ctx: &Ctx<'_>, options: Option<Value<'_>>) -> ferrijs::js::Result<EntityQuery> {
+    let JsonValue::Object(options) = from_js(ctx, options, "options")? else {
         return Ok(EntityQuery::default());
     };
 
     let filter = match options.get("filter") {
         Some(JsonValue::Object(map)) => map.clone(),
         None | Some(JsonValue::Null) => serde_json::Map::new(),
-        Some(_) => return Err(throw("`filter` has to be an object of field to value")),
+        Some(_) => {
+            return Err(type_error(
+                ctx,
+                "`filter` has to be an object of field to value",
+            ));
+        }
     };
 
     // A string or an array of them, so `sort: "-createdAt"` and
@@ -176,7 +154,7 @@ fn query_from(options: Option<Value<'_>>) -> rquickjs::Result<EntityQuery> {
     })
 }
 
-fn page<'js>(ctx: &Ctx<'js>, page: &crate::core::EntityPage) -> rquickjs::Result<Value<'js>> {
+fn page<'js>(ctx: &Ctx<'js>, page: &crate::core::EntityPage) -> ferrijs::js::Result<Value<'js>> {
     to_js(
         ctx,
         &serde_json::json!({
@@ -190,29 +168,36 @@ fn page<'js>(ctx: &Ctx<'js>, page: &crate::core::EntityPage) -> rquickjs::Result
 
 #[cfg(not(feature = "spec"))]
 fn define_types(
+    ctx: &Ctx<'_>,
     _world: &Arc<World>,
     _types: Value<'_>,
     _options: Value<'_>,
-) -> rquickjs::Result<()> {
-    Err(throw(
+) -> ferrijs::js::Result<()> {
+    Err(ferrijs::value::error(
+        ctx,
         "`world.define` needs ferrimock built with the `spec` feature",
     ))
 }
 
 #[cfg(feature = "spec")]
-fn define_types(world: &Arc<World>, types: Value<'_>, options: Value<'_>) -> rquickjs::Result<()> {
-    let types = ferrijs_serde::from_value(types).map_err(throw)?;
-    let options = ferrijs_serde::from_value(options).map_err(throw)?;
-    world.add_types(types, options).map_err(throw)
+fn define_types(
+    ctx: &Ctx<'_>,
+    world: &Arc<World>,
+    types: Value<'_>,
+    options: Value<'_>,
+) -> ferrijs::js::Result<()> {
+    let types = ferrijs_serde::from_value(types).or_throw(ctx)?;
+    let options = ferrijs_serde::from_value(options).or_throw(ctx)?;
+    world.add_types(types, options).or_throw(ctx)
 }
 
 /// A `world` object over one world, for an embedder that has several in a realm,
 /// such as one for each browser context.
-pub fn world_object<'js>(ctx: &Ctx<'js>, world: Arc<World>) -> rquickjs::Result<Object<'js>> {
+pub fn world_object<'js>(ctx: &Ctx<'js>, world: Arc<World>) -> ferrijs::js::Result<Object<'js>> {
     object(ctx, &Source::One(world))
 }
 
-fn object<'js>(ctx: &Ctx<'js>, source: &Source) -> rquickjs::Result<Object<'js>> {
+fn object<'js>(ctx: &Ctx<'js>, source: &Source) -> ferrijs::js::Result<Object<'js>> {
     let world = Object::new(ctx.clone())?;
     let on = || source.clone();
 
@@ -221,7 +206,7 @@ fn object<'js>(ctx: &Ctx<'js>, source: &Source) -> rquickjs::Result<Object<'js>>
         "types",
         Function::new(
             ctx.clone(),
-            move |ctx: Ctx<'js>| -> rquickjs::Result<Value<'js>> {
+            move |ctx: Ctx<'js>| -> ferrijs::js::Result<Value<'js>> {
                 let names: Vec<String> = from
                     .world(&ctx)
                     .entities()
@@ -244,7 +229,7 @@ fn object<'js>(ctx: &Ctx<'js>, source: &Source) -> rquickjs::Result<Object<'js>>
         "get",
         Function::new(
             ctx.clone(),
-            move |ctx: Ctx<'js>, entity: String, key: String| -> rquickjs::Result<Value<'js>> {
+            move |ctx: Ctx<'js>, entity: String, key: String| -> ferrijs::js::Result<Value<'js>> {
                 // `undefined` rather than an error: a miss is an ordinary answer, and a
                 // handler wants `if (!user) return ...`.
                 match from.world(&ctx).get(&entity, &key) {
@@ -262,9 +247,9 @@ fn object<'js>(ctx: &Ctx<'js>, source: &Source) -> rquickjs::Result<Object<'js>>
             move |ctx: Ctx<'js>,
                   entity: String,
                   options: Opt<Value<'js>>|
-                  -> rquickjs::Result<Value<'js>> {
-                let query = query_from(options.0)?;
-                let found = from.world(&ctx).list(&entity, &query).map_err(throw)?;
+                  -> ferrijs::js::Result<Value<'js>> {
+                let query = query_from(&ctx, options.0)?;
+                let found = from.world(&ctx).list(&entity, &query).or_throw(&ctx)?;
                 page(&ctx, &found)
             },
         )?,
@@ -279,12 +264,12 @@ fn object<'js>(ctx: &Ctx<'js>, source: &Source) -> rquickjs::Result<Object<'js>>
                   key: String,
                   field: String,
                   options: Opt<Value<'js>>|
-                  -> rquickjs::Result<Value<'js>> {
-                let query = query_from(options.0)?;
+                  -> ferrijs::js::Result<Value<'js>> {
+                let query = query_from(&ctx, options.0)?;
                 let found = from
                     .world(&ctx)
                     .related(&entity, &key, &field, &query)
-                    .map_err(throw)?;
+                    .or_throw(&ctx)?;
                 page(&ctx, &found)
             },
         )?,
@@ -297,9 +282,9 @@ fn object<'js>(ctx: &Ctx<'js>, source: &Source) -> rquickjs::Result<Object<'js>>
             move |ctx: Ctx<'js>,
                   entity: String,
                   values: Opt<Value<'js>>|
-                  -> rquickjs::Result<Value<'js>> {
-                let values = from_js(values.0, "values")?;
-                let created = from.world(&ctx).create(&entity, values).map_err(throw)?;
+                  -> ferrijs::js::Result<Value<'js>> {
+                let values = from_js(&ctx, values.0, "values")?;
+                let created = from.world(&ctx).create(&entity, values).or_throw(&ctx)?;
                 to_js(&ctx, &created)
             },
         )?,
@@ -322,10 +307,10 @@ fn object<'js>(ctx: &Ctx<'js>, source: &Source) -> rquickjs::Result<Object<'js>>
                       entity: String,
                       key: String,
                       values: Opt<Value<'js>>|
-                      -> rquickjs::Result<Value<'js>> {
-                    let values = from_js(values.0, "values")?;
+                      -> ferrijs::js::Result<Value<'js>> {
+                    let values = from_js(&ctx, values.0, "values")?;
                     let changed =
-                        change(&from.world(&ctx), &entity, &key, values).map_err(throw)?;
+                        change(&from.world(&ctx), &entity, &key, values).or_throw(&ctx)?;
                     to_js(&ctx, &changed)
                 },
             )?,
@@ -336,8 +321,8 @@ fn object<'js>(ctx: &Ctx<'js>, source: &Source) -> rquickjs::Result<Object<'js>>
         "delete",
         Function::new(
             ctx.clone(),
-            move |ctx: Ctx<'js>, entity: String, key: String| -> rquickjs::Result<()> {
-                from.world(&ctx).delete(&entity, &key).map_err(throw)
+            move |ctx: Ctx<'js>, entity: String, key: String| -> ferrijs::js::Result<()> {
+                from.world(&ctx).delete(&entity, &key).or_throw(&ctx)
             },
         )?,
     )?;
@@ -350,8 +335,8 @@ fn object<'js>(ctx: &Ctx<'js>, source: &Source) -> rquickjs::Result<Object<'js>>
     let from = on();
     let define_types = Function::new(
         ctx.clone(),
-        move |ctx: Ctx<'js>, types: Value<'js>, options: Value<'js>| -> rquickjs::Result<()> {
-            define_types(&from.world(&ctx), types, options)
+        move |ctx: Ctx<'js>, types: Value<'js>, options: Value<'js>| -> ferrijs::js::Result<()> {
+            define_types(&ctx, &from.world(&ctx), types, options)
         },
     )?;
     let define: Function<'js> = ctx.eval(include_str!("define.js"))?;
@@ -360,6 +345,6 @@ fn object<'js>(ctx: &Ctx<'js>, source: &Source) -> rquickjs::Result<Object<'js>>
     Ok(world)
 }
 
-pub fn install(ctx: &Ctx<'_>) -> rquickjs::Result<()> {
+pub fn install(ctx: &Ctx<'_>) -> ferrijs::js::Result<()> {
     ctx.globals().set("world", object(ctx, &Source::Realm)?)
 }

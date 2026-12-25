@@ -1,13 +1,14 @@
 //! First-class QuickJS MCP bindings: `mcp.{tool, resource, prompt, method, link}`
 //! and `McpResponse.{text, json, content, error, rpcError, resourceText, resourceBlob, prompt, stream}`.
 
-// rquickjs `Func` / method targets must take FromJs params owned and `Ctx` by value.
+// A function of a script's takes its arguments and `Ctx` by value.
 #![allow(clippy::needless_pass_by_value)]
 
-use rquickjs::function::{Func, Opt, This};
-use rquickjs::{
-    Class, Ctx, Exception, Function, JsLifetime, Object, Persistent, Value, class::Trace,
+use ferrijs::host::Saved;
+use ferrijs::js::{
+    Class, Ctx, Exception, Func, Function, Object, Opt, OrThrow, Pattern, This, Value,
 };
+use ferrijs::value::type_error;
 use serde_json::{Value as JsonValue, json};
 use tokio::sync::mpsc;
 
@@ -19,49 +20,19 @@ use crate::scripting::slots::{
 };
 use crate::types::{SseMessage, SseSinkMsg};
 
-fn throw(message: impl std::fmt::Display) -> rquickjs::Error {
-    rquickjs::Error::new_from_js_message("ferrimock", "Error", message.to_string())
+fn js_to_json(value: Value<'_>) -> ferrijs::js::Result<JsonValue> {
+    let ctx = value.ctx().clone();
+    ferrijs_serde::from_value(value).or_throw(&ctx)
 }
 
-fn js_to_json(value: Value<'_>) -> rquickjs::Result<JsonValue> {
-    ferrijs_serde::from_value(value).map_err(throw)
-}
-
-fn matching_flags(flags: &str) -> String {
-    flags.chars().filter(|c| "ims".contains(*c)).collect()
-}
-
-fn as_regexp(value: &Value<'_>) -> rquickjs::Result<Option<(String, String)>> {
-    let Some(obj) = value.as_object() else {
-        return Ok(None);
-    };
-    let Ok(source) = obj.get::<_, String>("source") else {
-        return Ok(None);
-    };
-    let flags: String = obj.get::<_, Option<String>>("flags")?.unwrap_or_default();
-    Ok(Some((source, matching_flags(&flags))))
-}
-
-fn parse_name_or_regex(value: Value<'_>, label: &str) -> rquickjs::Result<ScriptGraphQLName> {
-    if let Some(s) = value.as_string() {
-        return Ok(ScriptGraphQLName::Exact(s.to_string()?));
+fn parse_name_or_regex(value: Value<'_>, label: &str) -> ferrijs::js::Result<ScriptGraphQLName> {
+    match Pattern::of(&value)? {
+        Some(pattern) => Ok(super::register::name_of(pattern)),
+        None => Err(type_error(
+            value.ctx(),
+            format!("{label} must be a string or RegExp"),
+        )),
     }
-    if let Some((source, flags)) = as_regexp(&value)? {
-        return Ok(ScriptGraphQLName::Regex { source, flags });
-    }
-    Err(rquickjs::Error::new_from_js_message(
-        "ferrimock",
-        "TypeError",
-        format!("{label} must be a string or RegExp"),
-    ))
-}
-
-fn is_generator_fn(handler: &Function<'_>) -> bool {
-    handler.as_object().is_some_and(|obj| {
-        obj.get::<_, Object<'_>>("constructor")
-            .and_then(|ctor| ctor.get::<_, String>("name"))
-            .is_ok_and(|name| name == "GeneratorFunction" || name == "AsyncGeneratorFunction")
-    })
 }
 
 struct ParsedMcpOptions {
@@ -71,7 +42,7 @@ struct ParsedMcpOptions {
     meta: Option<Box<ScriptMcpCatalogMeta>>,
 }
 
-fn parse_mcp_options(options: Option<Object<'_>>) -> rquickjs::Result<ParsedMcpOptions> {
+fn parse_mcp_options(options: Option<Object<'_>>) -> ferrijs::js::Result<ParsedMcpOptions> {
     let Some(obj) = options else {
         return Ok(ParsedMcpOptions {
             once: false,
@@ -143,10 +114,10 @@ fn register_mcp<'js>(
     endpoint: Option<String>,
     handler: Function<'js>,
     options: Option<Object<'js>>,
-) -> rquickjs::Result<()> {
+) -> ferrijs::js::Result<()> {
     let parsed = parse_mcp_options(options)?;
-    let is_generator = is_generator_fn(&handler);
-    let persistent = Persistent::save(ctx, handler);
+    let is_generator = super::register::is_generator_fn(&handler);
+    let persistent = Saved::save(ctx, handler);
     with_slots(ctx, |slots| {
         let slot = slots.insert(persistent);
         slots.push_spec(ScriptMockSpec {
@@ -161,7 +132,8 @@ fn register_mcp<'js>(
             once: parsed.once,
             is_generator,
         });
-    })
+    });
+    Ok(())
 }
 
 fn mcp_tool<'js>(
@@ -169,7 +141,7 @@ fn mcp_tool<'js>(
     name: Value<'js>,
     handler: Function<'js>,
     options: Opt<Object<'js>>,
-) -> rquickjs::Result<()> {
+) -> ferrijs::js::Result<()> {
     let pat = parse_name_or_regex(name, "MCP tool name")?;
     register_mcp(&ctx, ScriptMcpTarget::Tool(pat), None, handler, options.0)
 }
@@ -179,7 +151,7 @@ fn mcp_resource<'js>(
     uri: String,
     handler: Function<'js>,
     options: Opt<Object<'js>>,
-) -> rquickjs::Result<()> {
+) -> ferrijs::js::Result<()> {
     register_mcp(
         &ctx,
         ScriptMcpTarget::Resource(uri),
@@ -194,7 +166,7 @@ fn mcp_prompt<'js>(
     name: Value<'js>,
     handler: Function<'js>,
     options: Opt<Object<'js>>,
-) -> rquickjs::Result<()> {
+) -> ferrijs::js::Result<()> {
     let pat = parse_name_or_regex(name, "MCP prompt name")?;
     register_mcp(&ctx, ScriptMcpTarget::Prompt(pat), None, handler, options.0)
 }
@@ -204,12 +176,12 @@ fn mcp_method<'js>(
     method: Value<'js>,
     handler: Function<'js>,
     options: Opt<Object<'js>>,
-) -> rquickjs::Result<()> {
+) -> ferrijs::js::Result<()> {
     let pat = parse_name_or_regex(method, "MCP method")?;
     register_mcp(&ctx, ScriptMcpTarget::Method(pat), None, handler, options.0)
 }
 
-fn link_endpoint(ctx: &Ctx<'_>, this: &Object<'_>) -> rquickjs::Result<String> {
+fn link_endpoint(ctx: &Ctx<'_>, this: &Object<'_>) -> ferrijs::js::Result<String> {
     this.get::<_, Option<String>>("__ferrimockMcpEndpoint")?
         .ok_or_else(|| {
             Exception::throw_type(
@@ -225,7 +197,7 @@ fn link_tool<'js>(
     name: Value<'js>,
     handler: Function<'js>,
     options: Opt<Object<'js>>,
-) -> rquickjs::Result<()> {
+) -> ferrijs::js::Result<()> {
     let endpoint = link_endpoint(&ctx, &this.0)?;
     let pat = parse_name_or_regex(name, "MCP tool name")?;
     register_mcp(
@@ -243,7 +215,7 @@ fn link_resource<'js>(
     uri: String,
     handler: Function<'js>,
     options: Opt<Object<'js>>,
-) -> rquickjs::Result<()> {
+) -> ferrijs::js::Result<()> {
     let endpoint = link_endpoint(&ctx, &this.0)?;
     register_mcp(
         &ctx,
@@ -260,7 +232,7 @@ fn link_prompt<'js>(
     name: Value<'js>,
     handler: Function<'js>,
     options: Opt<Object<'js>>,
-) -> rquickjs::Result<()> {
+) -> ferrijs::js::Result<()> {
     let endpoint = link_endpoint(&ctx, &this.0)?;
     let pat = parse_name_or_regex(name, "MCP prompt name")?;
     register_mcp(
@@ -278,7 +250,7 @@ fn link_method<'js>(
     method: Value<'js>,
     handler: Function<'js>,
     options: Opt<Object<'js>>,
-) -> rquickjs::Result<()> {
+) -> ferrijs::js::Result<()> {
     let endpoint = link_endpoint(&ctx, &this.0)?;
     let pat = parse_name_or_regex(method, "MCP method")?;
     register_mcp(
@@ -290,7 +262,7 @@ fn link_method<'js>(
     )
 }
 
-fn mcp_link(ctx: Ctx<'_>, url: String) -> rquickjs::Result<Object<'_>> {
+fn mcp_link(ctx: Ctx<'_>, url: String) -> ferrijs::js::Result<Object<'_>> {
     let scoped = Object::new(ctx)?;
     scoped.set("__ferrimockMcpEndpoint", url)?;
     scoped.set("tool", Func::from(link_tool))?;
@@ -308,9 +280,9 @@ fn mcp_link(ctx: Ctx<'_>, url: String) -> rquickjs::Result<Object<'_>> {
 fn make_mcp_response_obj<'js>(
     ctx: &Ctx<'js>,
     config: &McpResponseConfig,
-) -> rquickjs::Result<Object<'js>> {
+) -> ferrijs::js::Result<Object<'js>> {
     let obj = Object::new(ctx.clone())?;
-    let json_str = serde_json::to_string(config).map_err(throw)?;
+    let json_str = serde_json::to_string(config).or_throw(ctx)?;
     obj.set("__ferrimockMcpResponse", true)?;
     obj.set("status", 200u16)?;
     let headers = Object::new(ctx.clone())?;
@@ -321,7 +293,7 @@ fn make_mcp_response_obj<'js>(
     Ok(obj)
 }
 
-fn mcp_resp_text(ctx: Ctx<'_>, text: String) -> rquickjs::Result<Object<'_>> {
+fn mcp_resp_text(ctx: Ctx<'_>, text: String) -> ferrijs::js::Result<Object<'_>> {
     make_mcp_response_obj(
         &ctx,
         &McpResponseConfig {
@@ -331,7 +303,7 @@ fn mcp_resp_text(ctx: Ctx<'_>, text: String) -> rquickjs::Result<Object<'_>> {
     )
 }
 
-fn mcp_resp_json<'js>(ctx: Ctx<'js>, data: Value<'js>) -> rquickjs::Result<Object<'js>> {
+fn mcp_resp_json<'js>(ctx: Ctx<'js>, data: Value<'js>) -> ferrijs::js::Result<Object<'js>> {
     let val = js_to_json(data)?;
     make_mcp_response_obj(
         &ctx,
@@ -342,7 +314,7 @@ fn mcp_resp_json<'js>(ctx: Ctx<'js>, data: Value<'js>) -> rquickjs::Result<Objec
     )
 }
 
-fn mcp_resp_content<'js>(ctx: Ctx<'js>, blocks: Value<'js>) -> rquickjs::Result<Object<'js>> {
+fn mcp_resp_content<'js>(ctx: Ctx<'js>, blocks: Value<'js>) -> ferrijs::js::Result<Object<'js>> {
     let val = js_to_json(blocks)?;
     let arr = match val {
         JsonValue::Array(a) => a,
@@ -357,7 +329,7 @@ fn mcp_resp_content<'js>(ctx: Ctx<'js>, blocks: Value<'js>) -> rquickjs::Result<
     )
 }
 
-fn mcp_resp_error(ctx: Ctx<'_>, message: String) -> rquickjs::Result<Object<'_>> {
+fn mcp_resp_error(ctx: Ctx<'_>, message: String) -> ferrijs::js::Result<Object<'_>> {
     make_mcp_response_obj(
         &ctx,
         &McpResponseConfig {
@@ -373,7 +345,7 @@ fn mcp_resp_rpc_error<'js>(
     code: i64,
     message: String,
     data: Opt<Value<'js>>,
-) -> rquickjs::Result<Object<'js>> {
+) -> ferrijs::js::Result<Object<'js>> {
     let data = data
         .0
         .filter(|v| !v.is_undefined() && !v.is_null())
@@ -397,7 +369,7 @@ fn mcp_resp_resource_text(
     uri: String,
     text: String,
     mime_type: Opt<String>,
-) -> rquickjs::Result<Object<'_>> {
+) -> ferrijs::js::Result<Object<'_>> {
     make_mcp_response_obj(
         &ctx,
         &McpResponseConfig {
@@ -414,7 +386,7 @@ fn mcp_resp_resource_blob(
     uri: String,
     blob: String,
     mime_type: Opt<String>,
-) -> rquickjs::Result<Object<'_>> {
+) -> ferrijs::js::Result<Object<'_>> {
     make_mcp_response_obj(
         &ctx,
         &McpResponseConfig {
@@ -430,7 +402,7 @@ fn mcp_resp_prompt<'js>(
     ctx: Ctx<'js>,
     messages: Value<'js>,
     description: Opt<String>,
-) -> rquickjs::Result<Object<'js>> {
+) -> ferrijs::js::Result<Object<'js>> {
     let val = js_to_json(messages)?;
     let msgs = match val {
         JsonValue::Array(a) => a,
@@ -446,7 +418,7 @@ fn mcp_resp_prompt<'js>(
     )
 }
 
-fn mcp_resp_raw_result<'js>(ctx: Ctx<'js>, result: Value<'js>) -> rquickjs::Result<Object<'js>> {
+fn mcp_resp_raw_result<'js>(ctx: Ctx<'js>, result: Value<'js>) -> ferrijs::js::Result<Object<'js>> {
     make_mcp_response_obj(
         &ctx,
         &McpResponseConfig {
@@ -460,7 +432,7 @@ fn mcp_resp_input_required<'js>(
     ctx: Ctx<'js>,
     requests: Value<'js>,
     state: Opt<String>,
-) -> rquickjs::Result<Object<'js>> {
+) -> ferrijs::js::Result<Object<'js>> {
     let mut result = serde_json::Map::new();
     result.insert("resultType".to_string(), json!("input_required"));
     result.insert("inputRequests".to_string(), js_to_json(requests)?);
@@ -476,19 +448,19 @@ fn mcp_resp_input_required<'js>(
     )
 }
 
-fn mcp_resp_stream<'js>(ctx: Ctx<'js>, callback: Function<'js>) -> rquickjs::Result<Object<'js>> {
+fn mcp_resp_stream<'js>(
+    ctx: Ctx<'js>,
+    callback: Function<'js>,
+) -> ferrijs::js::Result<Object<'js>> {
     let obj = Object::new(ctx)?;
     obj.set("__ferrimockMcpStream", callback)?;
     Ok(obj)
 }
 
 /// Live stream writer passed to `McpResponse.stream((stream) => ...)` in QuickJS.
-#[derive(Trace, JsLifetime)]
-#[rquickjs::class(rename = "McpStreamWriter")]
+#[ferrijs::class(rename = "McpStreamWriter")]
 pub struct McpStreamWriter {
-    #[qjs(skip_trace)]
     tx: mpsc::UnboundedSender<SseSinkMsg>,
-    #[qjs(skip_trace)]
     progress_token: Option<JsonValue>,
 }
 
@@ -507,10 +479,15 @@ impl McpStreamWriter {
     }
 }
 
-#[rquickjs::methods]
+#[ferrijs::methods]
 impl McpStreamWriter {
     /// Emit an MCP `notifications/message` log notification.
-    pub fn log(&self, level: String, data: Value<'_>, logger: Opt<String>) -> rquickjs::Result<()> {
+    pub fn log(
+        &self,
+        level: String,
+        data: Value<'_>,
+        logger: Opt<String>,
+    ) -> ferrijs::js::Result<()> {
         let data_json = js_to_json(data)?;
         let mut p = serde_json::Map::new();
         p.insert("level".to_string(), json!(level));
@@ -549,7 +526,7 @@ impl McpStreamWriter {
     }
 
     /// Emit an arbitrary JSON-RPC 2.0 notification over the MCP SSE stream.
-    pub fn notify(&self, method: String, params: Opt<Value<'_>>) -> rquickjs::Result<()> {
+    pub fn notify(&self, method: String, params: Opt<Value<'_>>) -> ferrijs::js::Result<()> {
         let params_json = params
             .0
             .filter(|v| !v.is_undefined() && !v.is_null())
@@ -585,7 +562,7 @@ pub fn extract_mcp_stream_callback<'js>(value: &Value<'js>) -> Option<Function<'
     obj.get::<_, Function<'js>>("__ferrimockMcpStream").ok()
 }
 
-pub fn install(ctx: &Ctx<'_>) -> rquickjs::Result<()> {
+pub fn install(ctx: &Ctx<'_>) -> ferrijs::js::Result<()> {
     Class::<McpStreamWriter>::define(&ctx.globals())?;
 
     let mcp = Object::new(ctx.clone())?;

@@ -7,9 +7,8 @@
 
 use std::time::Duration;
 
-use rquickjs::function::{Func, Opt};
-use rquickjs::promise::Promised;
-use rquickjs::{Ctx, Value};
+use ferrijs::js::{Ctx, Func, Opt, Promised, Value};
+use ferrijs::value::type_error;
 
 enum DelayMode {
     Exact(Duration),
@@ -17,7 +16,7 @@ enum DelayMode {
     Infinite,
 }
 
-fn parse_mode(value: Option<Value<'_>>) -> rquickjs::Result<DelayMode> {
+fn parse_mode(value: Option<Value<'_>>) -> ferrijs::js::Result<DelayMode> {
     let Some(value) = value else {
         return Ok(DelayMode::Real);
     };
@@ -36,9 +35,8 @@ fn parse_mode(value: Option<Value<'_>>) -> rquickjs::Result<DelayMode> {
         return match s.to_string()?.as_str() {
             "real" => Ok(DelayMode::Real),
             "infinite" => Ok(DelayMode::Infinite),
-            other => Err(rquickjs::Error::new_from_js_message(
-                "ferrimock",
-                "TypeError",
+            other => Err(type_error(
+                value.ctx(),
                 format!("delay: expected a number, 'real', or 'infinite', got '{other}'"),
             )),
         };
@@ -46,14 +44,13 @@ fn parse_mode(value: Option<Value<'_>>) -> rquickjs::Result<DelayMode> {
     if value.is_undefined() || value.is_null() {
         return Ok(DelayMode::Real);
     }
-    Err(rquickjs::Error::new_from_js_message(
-        "ferrimock",
-        "TypeError",
-        "delay: expected a number, 'real', or 'infinite'".to_string(),
+    Err(type_error(
+        value.ctx(),
+        "delay: expected a number, 'real', or 'infinite'",
     ))
 }
 
-fn delay(value: Opt<Value<'_>>) -> rquickjs::Result<Promised<impl Future<Output = ()> + use<>>> {
+fn delay(value: Opt<Value<'_>>) -> ferrijs::js::Result<Promised<impl Future<Output = ()> + use<>>> {
     let mode = parse_mode(value.0)?;
     Ok(Promised::from(async move {
         match mode {
@@ -68,6 +65,6 @@ fn delay(value: Opt<Value<'_>>) -> rquickjs::Result<Promised<impl Future<Output 
     }))
 }
 
-pub fn install(ctx: &Ctx<'_>) -> rquickjs::Result<()> {
+pub fn install(ctx: &Ctx<'_>) -> ferrijs::js::Result<()> {
     ctx.globals().set("delay", Func::from(delay))
 }

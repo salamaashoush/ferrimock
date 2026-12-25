@@ -15,10 +15,11 @@
 
 use std::sync::{Arc, Weak};
 
-use ferrijs::{ScriptError, VmHandle, vm_with};
+use ferrijs::host::Saved;
+use ferrijs::js::{Class, Ctx, Function, Object, TypedArray, Value};
+use ferrijs::value::settle;
+use ferrijs::{JsResultExt, ScriptError, VmHandle, vm_try, vm_with, web};
 use ferrijs_bundle::CompiledModule;
-use rquickjs::function::Func;
-use rquickjs::{CatchResultExt, Class, Ctx, Object, Promise, TypedArray, Value};
 use tokio::sync::mpsc;
 
 use crate::streaming::{
@@ -29,35 +30,79 @@ use crate::types::{
     WsOutbound,
 };
 
-use super::bindings::request::RequestInfo;
+use super::bindings::request::{RequestInfo, params_object};
 use super::bindings::sse::{SseClient, SseServer};
 use super::bindings::ws::{WsClient, WsServer};
-use super::bridge::{await_js, caught, live_engine, restore_handler};
+use super::bridge::{live_engine, restore_handler};
 use super::engine::{ScriptEngine, remap_error};
 use super::slots::with_slots;
 
-#[allow(clippy::needless_pass_by_value)]
-fn prevent_default(this: rquickjs::function::This<Object<'_>>) -> rquickjs::Result<()> {
-    this.set("defaultPrevented", true)
-}
-
 /// Build the JS `data` value for a frame: string or Uint8Array.
-fn frame_to_js<'js>(ctx: &Ctx<'js>, frame: &WsFrame) -> rquickjs::Result<Value<'js>> {
+fn frame_to_js<'js>(ctx: &Ctx<'js>, frame: &WsFrame) -> ferrijs::js::Result<Value<'js>> {
     match frame {
-        WsFrame::Text(text) => Ok(rquickjs::String::from_str(ctx.clone(), text)?.into_value()),
+        WsFrame::Text(text) => Ok(ferrijs::js::String::from_str(ctx.clone(), text)?.into_value()),
         WsFrame::Binary(bytes) => Ok(TypedArray::<u8>::new_copy(ctx.clone(), &bytes[..])?
             .as_value()
             .clone()),
     }
 }
 
-/// Build an Event-shaped object with working `preventDefault()`.
-fn base_event<'js>(ctx: &Ctx<'js>, event_type: &str) -> rquickjs::Result<Object<'js>> {
-    let event = Object::new(ctx.clone())?;
-    event.set("type", event_type)?;
-    event.set("defaultPrevented", false)?;
-    event.set("preventDefault", Func::from(prevent_default))?;
-    Ok(event)
+/// Call each listener with `event`, one after the other. Answers whether one of them
+/// prevented what comes after.
+// Polled on the realm's own loop, which is where a value of a script can be.
+#[allow(clippy::future_not_send)]
+async fn dispatch<'js>(
+    ctx: &Ctx<'js>,
+    listeners: Vec<Saved<Function<'static>>>,
+    event: Object<'js>,
+) -> Result<bool, ScriptError> {
+    for listener in listeners {
+        let listener = listener.restore(ctx).or_script_error(ctx)?;
+        let answer = listener.call((event.clone(),)).or_script_error(ctx)?;
+        settle(ctx, answer).await?;
+    }
+    Ok(web::is_prevented(&event))
+}
+
+/// What every event here is made with: a listener may prevent the forwarding.
+fn cancelable<'js>(ctx: &Ctx<'js>) -> ferrijs::js::Result<Object<'js>> {
+    let init = Object::new(ctx.clone())?;
+    init.set("cancelable", true)?;
+    Ok(init)
+}
+
+fn sse_event<'js>(
+    ctx: &Ctx<'js>,
+    name: &str,
+    frame: Option<&SseMessage>,
+) -> ferrijs::js::Result<Object<'js>> {
+    let init = cancelable(ctx)?;
+    let Some(frame) = frame else {
+        return web::event(ctx, "Event", name, init);
+    };
+    init.set("data", frame.data.as_str())?;
+    init.set("lastEventId", frame.id.as_deref().unwrap_or(""))?;
+    web::event(ctx, "MessageEvent", name, init)
+}
+
+fn ws_event<'js>(
+    ctx: &Ctx<'js>,
+    name: &str,
+    frame: Option<&WsFrame>,
+    close: Option<&(Option<u16>, Option<String>)>,
+) -> ferrijs::js::Result<Object<'js>> {
+    let init = cancelable(ctx)?;
+    if let Some(frame) = frame {
+        init.set("data", frame_to_js(ctx, frame)?)?;
+        return web::event(ctx, "MessageEvent", name, init);
+    }
+    let Some((code, reason)) = close else {
+        return web::event(ctx, "Event", name, init);
+    };
+    init.set("code", code.unwrap_or(1000))?;
+    init.set("reason", reason.as_deref().unwrap_or(""))?;
+    init.set("wasClean", code.is_none_or(|code| code == 1000))?;
+    web::event(ctx, "CloseEvent", name, init)
 }
 
 // ---------------------------------------------------------------------------
@@ -74,41 +119,28 @@ async fn dispatch_sse_event(
     frame: Option<SseMessage>,
 ) -> Result<bool, ScriptError> {
     let vm = vm.clone();
-    vm_with!(vm => |ctx| {
-        let listeners = match with_slots(&ctx, |slots| slots.sse_listeners(conn_id, &event_name)) {
-            Ok(l) => l,
-            Err(e) => return Err(ScriptError::internal(e.to_string())),
-        };
+    vm_try!(vm => |ctx| {
+        let listeners = with_slots(&ctx, |slots| slots.sse_listeners(conn_id, &event_name));
         if listeners.is_empty() {
             return Ok(false);
         }
-        let event = match base_event(&ctx, &event_name) {
-            Ok(e) => e,
-            Err(e) => return Err(ScriptError::internal(e.to_string())),
-        };
-        if let Some(frame) = &frame {
-            let result = event
-                .set("data", frame.data.as_str())
-                .and_then(|()| event.set("lastEventId", frame.id.as_deref().unwrap_or("")));
-            if let Err(e) = result {
-                return Err(ScriptError::internal(e.to_string()));
-            }
-        }
-        for listener in listeners {
-            let func = match listener.restore(&ctx) {
-                Ok(f) => f,
-                Err(e) => return Err(ScriptError::internal(format!("restore listener: {e}"))),
-            };
-            let result: Value<'_> = match func.call((event.clone(),)).catch(&ctx) {
-                Ok(v) => v,
-                Err(e) => return Err(caught(&ctx, e)),
-            };
-            let _ = await_js!(&ctx, result);
-        }
-        Ok(event.get("defaultPrevented").unwrap_or(false))
+        let event = sse_event(&ctx, &event_name, frame.as_ref()).or_script_error(&ctx)?;
+        dispatch(&ctx, listeners, event).await
     })
     .await
-    .and_then(|inner| inner)
+}
+
+/// What an `sse()` resolver is given: what any has, and both ends of the stream.
+fn sse_info<'js>(
+    ctx: &Ctx<'js>,
+    request: RequestContext,
+    client: SseClient,
+    server: SseServer,
+) -> ferrijs::js::Result<Class<'js, RequestInfo<'js>>> {
+    let info = Class::instance(ctx.clone(), RequestInfo::new(request))?;
+    info.set("client", Class::instance(ctx.clone(), client)?)?;
+    info.set("server", Class::instance(ctx.clone(), server)?)?;
+    Ok(info)
 }
 
 /// Build an [`SseHandlerFn`] dispatching to the resolver in `slot`.
@@ -134,58 +166,18 @@ pub fn build_sse_handler_fn(
                 let resolver_cmd = cmd_tx.clone();
                 let resolver_url = upstream_url.clone();
 
-                let init: Result<u64, ScriptError> = vm_with!(vm => |ctx| {
+                let init: Result<u64, ScriptError> = vm_try!(vm => |ctx| {
                     let conn_id =
-                        match with_slots(&ctx, super::slots::HandlerSlots::new_sse_connection) {
-                            Ok(id) => id,
-                            Err(e) => return Err(ScriptError::internal(e.to_string())),
-                        };
-
-                    let func = match restore_handler(&ctx, slot) {
-                        Ok(f) => f,
-                        Err(e) => return Err(e),
-                    };
-
-                    let info =
-                        match Class::instance(ctx.clone(), RequestInfo::new(request)).catch(&ctx) {
-                            Ok(i) => i.as_value().clone(),
-                            Err(e) => return Err(caught(&ctx, e)),
-                        };
-                    let Some(info_obj) = info.as_object() else {
-                        return Err(ScriptError::internal("resolver info is not an object"));
-                    };
-
-                    let client =
-                        match Class::instance(ctx.clone(), SseClient::new(resolver_tx)).catch(&ctx)
-                        {
-                            Ok(c) => c.as_value().clone(),
-                            Err(e) => return Err(caught(&ctx, e)),
-                        };
-                    let server = match Class::instance(
-                        ctx.clone(),
-                        SseServer::new(conn_id, resolver_cmd, resolver_url),
-                    )
-                    .catch(&ctx)
-                    {
-                        Ok(s) => s.as_value().clone(),
-                        Err(e) => return Err(caught(&ctx, e)),
-                    };
-                    if let Err(e) = info_obj
-                        .set("client", client)
-                        .and_then(|()| info_obj.set("server", server))
-                    {
-                        return Err(ScriptError::internal(e.to_string()));
-                    }
-
-                    let pending: Value<'_> = match func.call((info.clone(),)).catch(&ctx) {
-                        Ok(v) => v,
-                        Err(e) => return Err(caught(&ctx, e)),
-                    };
-                    let _ = await_js!(&ctx, pending);
+                        with_slots(&ctx, super::slots::HandlerSlots::new_sse_connection);
+                    let resolver = restore_handler(&ctx, slot)?;
+                    let server = SseServer::new(conn_id, resolver_cmd, resolver_url);
+                    let info = sse_info(&ctx, request, SseClient::new(resolver_tx), server)
+                        .or_script_error(&ctx)?;
+                    let pending = resolver.call((info,)).or_script_error(&ctx)?;
+                    settle(&ctx, pending).await?;
                     Ok(conn_id)
                 })
-                .await
-                .and_then(|inner| inner);
+                .await;
 
                 let conn_id = match init {
                     Ok(id) => id,
@@ -289,7 +281,7 @@ pub fn build_sse_handler_fn(
                 // Persistent leak guard: drop the connection's listeners.
                 let vm_cleanup = vm.clone();
                 let _ = vm_with!(vm_cleanup => |ctx| {
-                    let _ = with_slots(&ctx, |slots| slots.remove_sse_connection(conn_id));
+                    with_slots(&ctx, |slots| slots.remove_sse_connection(conn_id));
                 })
                 .await;
 
@@ -314,18 +306,12 @@ fn build_connection_arg<'js>(
     client_url: String,
     captures: &rustc_hash::FxHashMap<String, String>,
     protocols: &[String],
-) -> rquickjs::Result<Object<'js>> {
+) -> ferrijs::js::Result<Object<'js>> {
     let client = Class::instance(ctx.clone(), WsClient::new(conn_id, outbound, client_url))?;
     let server = Class::instance(ctx.clone(), WsServer::new(conn_id, cmd, link_url))?;
-    let params = Object::new(ctx.clone())?;
-    for (k, v) in crate::types::msw_params(captures) {
-        match v {
-            crate::types::MswParamValue::Single(s) => params.set(k, s)?,
-            crate::types::MswParamValue::List(l) => params.set(k, l)?,
-        }
-    }
+    let params = params_object(ctx, captures)?;
     let info = Object::new(ctx.clone())?;
-    let protocol_list = rquickjs::Array::new(ctx.clone())?;
+    let protocol_list = ferrijs::js::Array::new(ctx.clone())?;
     for (index, protocol) in protocols.iter().enumerate() {
         protocol_list.set(index, protocol.as_str())?;
     }
@@ -350,51 +336,15 @@ async fn dispatch_ws_event(
     close: Option<(Option<u16>, Option<String>)>,
 ) -> Result<bool, ScriptError> {
     let vm = vm.clone();
-    vm_with!(vm => |ctx| {
-        let listeners = match with_slots(&ctx, |slots| slots.ws_connection_listeners(conn_id, event_key)) {
-            Ok(l) => l,
-            Err(e) => return Err(ScriptError::internal(e.to_string())),
-        };
+    vm_try!(vm => |ctx| {
+        let listeners = with_slots(&ctx, |slots| slots.ws_connection_listeners(conn_id, event_key));
         if listeners.is_empty() {
             return Ok(false);
         }
-        let event = match base_event(&ctx, event_type) {
-            Ok(e) => e,
-            Err(e) => return Err(ScriptError::internal(e.to_string())),
-        };
-        if let Some(frame) = &frame {
-            let data = match frame_to_js(&ctx, frame) {
-                Ok(v) => v,
-                Err(e) => return Err(ScriptError::internal(e.to_string())),
-            };
-            if let Err(e) = event.set("data", data) {
-                return Err(ScriptError::internal(e.to_string()));
-            }
-        }
-        if let Some((code, reason)) = &close {
-            let result = event
-                .set("code", code.unwrap_or(1000))
-                .and_then(|()| event.set("reason", reason.as_deref().unwrap_or("")))
-                .and_then(|()| event.set("wasClean", code.is_none_or(|c| c == 1000)));
-            if let Err(e) = result {
-                return Err(ScriptError::internal(e.to_string()));
-            }
-        }
-        for listener in listeners {
-            let func = match listener.restore(&ctx) {
-                Ok(f) => f,
-                Err(e) => return Err(ScriptError::internal(format!("restore listener: {e}"))),
-            };
-            let result: Value<'_> = match func.call((event.clone(),)).catch(&ctx) {
-                Ok(v) => v,
-                Err(e) => return Err(caught(&ctx, e)),
-            };
-            let _ = await_js!(&ctx, result);
-        }
-        Ok(event.get("defaultPrevented").unwrap_or(false))
+        let event = ws_event(&ctx, event_type, frame.as_ref(), close.as_ref()).or_script_error(&ctx)?;
+        dispatch(&ctx, listeners, event).await
     })
     .await
-    .and_then(|inner| inner)
 }
 
 /// Build a [`WsHandlerFn`] dispatching connections to the link's
@@ -446,16 +396,12 @@ pub fn build_ws_handler_fn(
                             let outbound = seed.outbound.clone();
                             let upstream = seed.upstream.clone();
 
-                            let conn_id = vm_with!(vm => |ctx| {
-                                let conn_id = match with_slots(
+                            let conn_id = vm_try!(vm => |ctx| {
+                                let conn_id = with_slots(
                                     &ctx,
                                     super::slots::HandlerSlots::new_ws_connection,
-                                ) {
-                                    Ok(id) => id,
-                                    Err(e) => return Err(ScriptError::internal(e.to_string())),
-                                };
-
-                                let arg = match build_connection_arg(
+                                );
+                                let connection = build_connection_arg(
                                     &ctx,
                                     conn_id,
                                     outbound,
@@ -464,36 +410,14 @@ pub fn build_ws_handler_fn(
                                     client_url,
                                     &captures,
                                     &protocols,
-                                ) {
-                                    Ok(arg) => arg,
-                                    Err(e) => return Err(ScriptError::internal(e.to_string())),
-                                };
-
+                                )
+                                .or_script_error(&ctx)?;
                                 let listeners =
-                                    match with_slots(&ctx, |slots| slots.ws_link_listeners(link_slot)) {
-                                        Ok(l) => l,
-                                        Err(e) => return Err(ScriptError::internal(e.to_string())),
-                                    };
-                                for listener in listeners {
-                                    let func = match listener.restore(&ctx) {
-                                        Ok(f) => f,
-                                        Err(e) => {
-                                            return Err(ScriptError::internal(format!(
-                                                "restore listener: {e}"
-                                            )));
-                                        }
-                                    };
-                                    let result: Value<'_> =
-                                        match func.call((arg.clone(),)).catch(&ctx) {
-                                            Ok(v) => v,
-                                            Err(e) => return Err(caught(&ctx, e)),
-                                        };
-                                    let _ = await_js!(&ctx, result);
-                                }
+                                    with_slots(&ctx, |slots| slots.ws_link_listeners(link_slot));
+                                dispatch(&ctx, listeners, connection).await?;
                                 Ok(conn_id)
                             })
-                            .await
-                            .and_then(|inner| inner)?;
+                            .await?;
 
                             let _ = conn_cell.set(conn_id);
                             Ok(false)
@@ -584,7 +508,7 @@ pub fn build_ws_handler_fn(
             if let Some(&conn_id) = conn_cell.get() {
                 let vm_cleanup = vm.clone();
                 let _ = vm_with!(vm_cleanup => |ctx| {
-                    let _ = with_slots(&ctx, |slots| slots.remove_ws_connection(conn_id));
+                    with_slots(&ctx, |slots| slots.remove_ws_connection(conn_id));
                 })
                 .await;
             }
@@ -665,15 +589,13 @@ pub fn build_mcp_stream_handler_fn(
             let outcome: Result<McpJsOutcome, ScriptError> = vm_with!(vm => |ctx| {
                 let func = restore_handler(&ctx, slot)?;
                 let info = Class::instance(ctx.clone(), McpRequestInfo::new(request))
-                    .catch(&ctx)
-                    .map_err(|e| caught(&ctx, e))?
+                    .or_script_error(&ctx)?
                     .as_value()
                     .clone();
                 let pending: Value<'_> = func
                     .call((info,))
-                    .catch(&ctx)
-                    .map_err(|e| caught(&ctx, e))?;
-                let resolved = await_js!(&ctx, pending);
+                    .or_script_error(&ctx)?;
+                let resolved = settle(&ctx, pending).await?;
 
                 if resolved.is_undefined() || resolved.is_null() {
                     return Ok(McpJsOutcome::Buffered(DynamicResponse::fallthrough()));
@@ -685,15 +607,13 @@ pub fn build_mcp_stream_handler_fn(
                         ctx.clone(),
                         McpStreamWriter::new(tx.clone(), progress_token),
                     )
-                    .catch(&ctx)
-                    .map_err(|e| caught(&ctx, e))?
+                    .or_script_error(&ctx)?
                     .as_value()
                     .clone();
                     let cb_pending: Value<'_> = stream_cb
                         .call((writer,))
-                        .catch(&ctx)
-                        .map_err(|e| caught(&ctx, e))?;
-                    let cb_resolved = await_js!(&ctx, cb_pending);
+                        .or_script_error(&ctx)?;
+                    let cb_resolved = settle(&ctx, cb_pending).await?;
 
                     if let Some(cfg) = extract_mcp_response_config(&cb_resolved) {
                         let rpc = render_mcp_config_rpc(&req_id_clone, &method_clone, &params_clone, &cfg);
@@ -775,15 +695,13 @@ pub fn build_ai_stream_handler_fn(
             let outcome: Result<AiJsOutcome, ScriptError> = vm_with!(vm => |ctx| {
                 let func = restore_handler(&ctx, slot)?;
                 let info = Class::instance(ctx.clone(), AiRequestInfo::new(req_for_js))
-                    .catch(&ctx)
-                    .map_err(|e| caught(&ctx, e))?
+                    .or_script_error(&ctx)?
                     .as_value()
                     .clone();
                 let pending: Value<'_> = func
                     .call((info,))
-                    .catch(&ctx)
-                    .map_err(|e| caught(&ctx, e))?;
-                let resolved = await_js!(&ctx, pending);
+                    .or_script_error(&ctx)?;
+                let resolved = settle(&ctx, pending).await?;
 
                 if resolved.is_undefined() || resolved.is_null() {
                     return Ok(AiJsOutcome::Raw(DynamicResponse::fallthrough()));

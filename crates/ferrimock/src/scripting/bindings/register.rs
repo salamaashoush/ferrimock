@@ -5,18 +5,18 @@
 //! [`crate::scripting::slots`] registry and records a spec; the loader
 //! drains the specs after evaluation and builds `MockDefinition`s.
 
-// rquickjs `Func` targets must take FromJs params owned and the
-// injected `Ctx` by value.
+// A function of a script's takes its arguments and `Ctx` by value.
 #![allow(clippy::needless_pass_by_value)]
 
-use rquickjs::function::{Func, Opt, This};
-use rquickjs::{Ctx, Function, Object, Persistent, Value};
+use ferrijs::host::Saved;
+use ferrijs::js::{Ctx, Func, Function, Object, Opt, Pattern, RegExp, This, Value};
+use ferrijs::value::type_error;
 
 use crate::scripting::slots::{
     ScriptGraphQLName, ScriptGraphQLOp, ScriptMockKind, ScriptMockSpec, ScriptPath, with_slots,
 };
 
-pub(super) fn parse_once(options: Option<Object<'_>>) -> rquickjs::Result<bool> {
+pub(super) fn parse_once(options: Option<Object<'_>>) -> ferrijs::js::Result<bool> {
     match options {
         Some(obj) => Ok(obj.get::<_, Option<bool>>("once")?.unwrap_or(false)),
         None => Ok(false),
@@ -28,38 +28,33 @@ fn matching_flags(flags: &str) -> String {
     flags.chars().filter(|c| "ims".contains(*c)).collect()
 }
 
-/// Extract `(source, flags)` when the value is a JS RegExp (detected by
-/// its string `source` property, same as the NAPI binding).
-fn as_regexp(value: &Value<'_>) -> rquickjs::Result<Option<(String, String)>> {
-    let Some(obj) = value.as_object() else {
-        return Ok(None);
-    };
-    let Ok(source) = obj.get::<_, String>("source") else {
-        return Ok(None);
-    };
-    let flags: String = obj.get::<_, Option<String>>("flags")?.unwrap_or_default();
-    Ok(Some((source, matching_flags(&flags))))
+/// Accepts a pattern string or a JS RegExp.
+pub(super) fn parse_path(path: Value<'_>) -> ferrijs::js::Result<ScriptPath> {
+    match Pattern::of(&path)? {
+        Some(Pattern::Text(text)) => Ok(ScriptPath::Pattern(text)),
+        Some(Pattern::RegExp(RegExp { source, flags })) => Ok(ScriptPath::Regex {
+            source,
+            flags: matching_flags(&flags),
+        }),
+        None => Err(type_error(path.ctx(), "path must be a string or RegExp")),
+    }
 }
 
-/// Accepts a pattern string or a JS RegExp.
-pub(super) fn parse_path(path: Value<'_>) -> rquickjs::Result<ScriptPath> {
-    if let Some(s) = path.as_string() {
-        return Ok(ScriptPath::Pattern(s.to_string()?));
+/// A name to match exactly, or a RegExp for it.
+pub(super) fn name_of(pattern: Pattern) -> ScriptGraphQLName {
+    match pattern {
+        Pattern::Text(text) => ScriptGraphQLName::Exact(text),
+        Pattern::RegExp(RegExp { source, flags }) => ScriptGraphQLName::Regex {
+            source,
+            flags: matching_flags(&flags),
+        },
     }
-    if let Some((source, flags)) = as_regexp(&path)? {
-        return Ok(ScriptPath::Regex { source, flags });
-    }
-    Err(rquickjs::Error::new_from_js_message(
-        "ferrimock",
-        "TypeError",
-        "path must be a string or RegExp".to_string(),
-    ))
 }
 
 /// Whether the resolver is a (async) generator function, detected from
 /// its constructor name. Recorded at registration; the bridge drives the
 /// iterator per request (MSW generator-resolver semantics).
-fn is_generator_fn(handler: &Function<'_>) -> bool {
+pub(super) fn is_generator_fn(handler: &Function<'_>) -> bool {
     handler.as_object().is_some_and(|obj| {
         obj.get::<_, Object<'_>>("constructor")
             .and_then(|ctor| ctor.get::<_, String>("name"))
@@ -73,11 +68,11 @@ fn register_http<'js>(
     path: Value<'js>,
     handler: Function<'js>,
     options: Option<Object<'js>>,
-) -> rquickjs::Result<()> {
+) -> ferrijs::js::Result<()> {
     let path = parse_path(path)?;
     let once = parse_once(options)?;
     let is_generator = is_generator_fn(&handler);
-    let persistent = Persistent::save(ctx, handler);
+    let persistent = Saved::save(ctx, handler);
     with_slots(ctx, |slots| {
         let slot = slots.insert(persistent);
         slots.push_spec(ScriptMockSpec {
@@ -89,7 +84,8 @@ fn register_http<'js>(
             once,
             is_generator,
         });
-    })
+    });
+    Ok(())
 }
 
 macro_rules! http_method_fn {
@@ -99,7 +95,7 @@ macro_rules! http_method_fn {
             path: Value<'js>,
             handler: Function<'js>,
             options: Opt<Object<'js>>,
-        ) -> rquickjs::Result<()> {
+        ) -> ferrijs::js::Result<()> {
             register_http(&ctx, $method, path, handler, options.0)
         }
     };
@@ -115,18 +111,14 @@ http_method_fn!(http_options, Some("OPTIONS"));
 http_method_fn!(http_all, None);
 
 /// GraphQL operation predicate: a name string or a JS RegExp.
-fn parse_operation_name(name: Value<'_>) -> rquickjs::Result<ScriptGraphQLName> {
-    if let Some(s) = name.as_string() {
-        return Ok(ScriptGraphQLName::Exact(s.to_string()?));
+fn parse_operation_name(name: Value<'_>) -> ferrijs::js::Result<ScriptGraphQLName> {
+    match Pattern::of(&name)? {
+        Some(pattern) => Ok(name_of(pattern)),
+        None => Err(type_error(
+            name.ctx(),
+            "operation name must be a string or RegExp",
+        )),
     }
-    if let Some((source, flags)) = as_regexp(&name)? {
-        return Ok(ScriptGraphQLName::Regex { source, flags });
-    }
-    Err(rquickjs::Error::new_from_js_message(
-        "ferrimock",
-        "TypeError",
-        "operation name must be a string or RegExp".to_string(),
-    ))
 }
 
 fn register_graphql<'js>(
@@ -136,10 +128,10 @@ fn register_graphql<'js>(
     endpoint: Option<String>,
     handler: Function<'js>,
     options: Option<Object<'js>>,
-) -> rquickjs::Result<()> {
+) -> ferrijs::js::Result<()> {
     let once = parse_once(options)?;
     let is_generator = is_generator_fn(&handler);
-    let persistent = Persistent::save(ctx, handler);
+    let persistent = Saved::save(ctx, handler);
     with_slots(ctx, |slots| {
         let slot = slots.insert(persistent);
         slots.push_spec(ScriptMockSpec {
@@ -152,7 +144,8 @@ fn register_graphql<'js>(
             once,
             is_generator,
         });
-    })
+    });
+    Ok(())
 }
 
 fn graphql_query<'js>(
@@ -160,7 +153,7 @@ fn graphql_query<'js>(
     name: Value<'js>,
     handler: Function<'js>,
     options: Opt<Object<'js>>,
-) -> rquickjs::Result<()> {
+) -> ferrijs::js::Result<()> {
     let name = parse_operation_name(name)?;
     register_graphql(
         &ctx,
@@ -177,7 +170,7 @@ fn graphql_mutation<'js>(
     name: Value<'js>,
     handler: Function<'js>,
     options: Opt<Object<'js>>,
-) -> rquickjs::Result<()> {
+) -> ferrijs::js::Result<()> {
     let name = parse_operation_name(name)?;
     register_graphql(
         &ctx,
@@ -193,7 +186,7 @@ fn graphql_operation<'js>(
     ctx: Ctx<'js>,
     handler: Function<'js>,
     options: Opt<Object<'js>>,
-) -> rquickjs::Result<()> {
+) -> ferrijs::js::Result<()> {
     register_graphql(&ctx, ScriptGraphQLOp::Any, None, None, handler, options.0)
 }
 
@@ -202,10 +195,10 @@ fn graphql_operation<'js>(
 /// happens in the Rust matcher, not in the resolver. The scoped methods
 /// read the endpoint from `this`, so call them on the link object
 /// (`const api = graphql.link(url); api.query(...)`).
-fn link_endpoint(ctx: &Ctx<'_>, this: &Object<'_>) -> rquickjs::Result<String> {
+fn link_endpoint(ctx: &Ctx<'_>, this: &Object<'_>) -> ferrijs::js::Result<String> {
     this.get::<_, Option<String>>("__ferrimockEndpoint")?
         .ok_or_else(|| {
-            rquickjs::Exception::throw_type(
+            ferrijs::js::Exception::throw_type(
                 ctx,
                 "graphql.link handlers must be called on the link object (api.query(...), not a detached reference)",
             )
@@ -218,7 +211,7 @@ fn link_query<'js>(
     name: Value<'js>,
     handler: Function<'js>,
     options: Opt<Object<'js>>,
-) -> rquickjs::Result<()> {
+) -> ferrijs::js::Result<()> {
     let endpoint = link_endpoint(&ctx, &this.0)?;
     let name = parse_operation_name(name)?;
     register_graphql(
@@ -237,7 +230,7 @@ fn link_mutation<'js>(
     name: Value<'js>,
     handler: Function<'js>,
     options: Opt<Object<'js>>,
-) -> rquickjs::Result<()> {
+) -> ferrijs::js::Result<()> {
     let endpoint = link_endpoint(&ctx, &this.0)?;
     let name = parse_operation_name(name)?;
     register_graphql(
@@ -255,7 +248,7 @@ fn link_operation<'js>(
     this: This<Object<'js>>,
     handler: Function<'js>,
     options: Opt<Object<'js>>,
-) -> rquickjs::Result<()> {
+) -> ferrijs::js::Result<()> {
     let endpoint = link_endpoint(&ctx, &this.0)?;
     register_graphql(
         &ctx,
@@ -267,7 +260,7 @@ fn link_operation<'js>(
     )
 }
 
-fn graphql_link(ctx: Ctx<'_>, url: String) -> rquickjs::Result<Object<'_>> {
+fn graphql_link(ctx: Ctx<'_>, url: String) -> ferrijs::js::Result<Object<'_>> {
     let scoped = Object::new(ctx)?;
     scoped.set("__ferrimockEndpoint", url)?;
     scoped.set("query", Func::from(link_query))?;
@@ -276,7 +269,7 @@ fn graphql_link(ctx: Ctx<'_>, url: String) -> rquickjs::Result<Object<'_>> {
     Ok(scoped)
 }
 
-pub fn install(ctx: &Ctx<'_>) -> rquickjs::Result<()> {
+pub fn install(ctx: &Ctx<'_>) -> ferrijs::js::Result<()> {
     let http = Object::new(ctx.clone())?;
     http.set("get", Func::from(http_get))?;
     http.set("post", Func::from(http_post))?;

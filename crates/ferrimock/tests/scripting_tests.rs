@@ -770,8 +770,8 @@ async fn msw_resolver_info_request_view() {
         "request_view.mjs",
         r"
 http.post('/api/users/:id', async ({ request, params, cookies, requestId }) => {
-    const body = await request.json();
     const clone = request.clone();
+    const body = await request.json();
     return HttpResponse.json({
         id: params.id,
         url: request.url,
@@ -1295,7 +1295,7 @@ http.get('/b', () => HttpResponse.arrayBuffer(new Uint8Array([1, 2, 3]).buffer))
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn response_global_aliases_http_response() {
+async fn http_response_extends_the_runtimes_response() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = write_mock(
         dir.path(),
@@ -1304,8 +1304,9 @@ async fn response_global_aliases_http_response() {
 http.get('/plain', () => new Response('hello', { status: 201 }));
 http.get('/json', () => Response.json({ ok: true }));
 http.get('/is', () => {
-    const r = new Response(null);
-    return HttpResponse.json({ same: Response === HttpResponse, instance: r instanceof HttpResponse });
+    const r = new HttpResponse(null);
+    const made = HttpResponse.json({}) instanceof HttpResponse;
+    return HttpResponse.json({ made, instance: r instanceof Response, plain: new Response() instanceof HttpResponse });
 });
 ",
     );
@@ -1329,8 +1330,77 @@ http.get('/is', () => {
         .await
         .expect("handler");
     let json: serde_json::Value = serde_json::from_slice(&resp.body).expect("json");
-    assert_eq!(json["same"], true);
+    assert_eq!(json["made"], true);
     assert_eq!(json["instance"], true);
+    assert_eq!(json["plain"], false);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn answers_follow_the_fetch_standard() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = write_mock(
+        dir.path(),
+        "standard.mjs",
+        r"
+const kept = Response.json({ kept: true }, { headers: { 'x-kept': '1' } });
+http.get('/kept', () => kept);
+http.get('/plain', () => new HttpResponse('text'));
+http.get('/error', () => Response.error());
+http.post('/said', async ({ request }) => {
+    const said = async (body) => { try { return await body() } catch (error) { return `${error.name}: ${error.message}` } };
+    const first = await request.text();
+    return HttpResponse.json([
+        first, request instanceof Request, await said(() => request.text()),
+        await said(() => new Response('', { headers: { 'a b': '1' } })),
+        await said(() => http.get(1, () => {})), await said(() => HttpResponse.redirect('/x', 200)),
+    ]);
+});
+",
+    );
+    let host = ScriptHost::new();
+    let mocks = host.load_file(&path, None).await.expect("load");
+
+    // One in a constant answers every request.
+    for _ in 0..2 {
+        let kept = call_handler(&mocks[0], request("GET", "/kept"))
+            .await
+            .expect("handler");
+        assert_eq!(kept.body.as_ref(), br#"{"kept":true}"#);
+        let headers = kept.headers.expect("headers");
+        assert_eq!(headers.get("x-kept").map(String::as_str), Some("1"));
+    }
+    let plain = call_handler(&mocks[1], request("GET", "/plain"))
+        .await
+        .expect("handler");
+    assert_eq!(
+        plain
+            .headers
+            .expect("headers")
+            .get("content-type")
+            .map(String::as_str),
+        Some("text/plain;charset=UTF-8")
+    );
+    let error = call_handler(&mocks[2], request("GET", "/error"))
+        .await
+        .expect("handler");
+    let headers = error.headers.expect("headers");
+    assert!(headers.contains_key(ferrimock::types::NETWORK_ERROR_HEADER));
+
+    let mut said = request("POST", "/said");
+    said.body = Some("hello".to_string());
+    let said = call_handler(&mocks[3], said).await.expect("handler");
+    let said: serde_json::Value = serde_json::from_slice(&said.body).expect("json");
+    assert_eq!(
+        said,
+        serde_json::json!([
+            "hello",
+            true,
+            "TypeError: Body is unusable: Body has already been read",
+            "TypeError: Headers: a b is an invalid header name.",
+            "TypeError: path must be a string or RegExp",
+            "RangeError: Invalid status code 200"
+        ])
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1340,7 +1410,7 @@ async fn response_instance_exposes_read_api() {
         dir.path(),
         "read_api.mjs",
         r"
-http.get('/read', () => {
+http.get('/read', async () => {
     const r = HttpResponse.json({ n: 7 }, { status: 201, headers: { 'x-extra': 'yes' } });
     const err = HttpResponse.error();
     return HttpResponse.json({
@@ -1349,8 +1419,8 @@ http.get('/read', () => {
         errType: err.type,
         contentType: r.headers.get('content-type'),
         extra: r.headers.get('x-extra'),
-        body: r.json(),
-        text: HttpResponse.text('plain').text(),
+        body: await r.json(),
+        text: await HttpResponse.text('plain').text(),
     });
 });
 ",
@@ -1628,8 +1698,8 @@ async fn binary_request_body_reaches_array_buffer() {
         dir.path(),
         "binary_body.mjs",
         r"
-http.post('/upload', ({ request }) => {
-    const bytes = new Uint8Array(request.arrayBuffer());
+http.post('/upload', async ({ request }) => {
+    const bytes = new Uint8Array(await request.arrayBuffer());
     return HttpResponse.json({ len: bytes.length, first: bytes[0], last: bytes[bytes.length - 1] });
 });
 ",
@@ -2366,11 +2436,11 @@ http.get('/notes', () => HttpResponse.json(world.count('Note')));
                 RunOptions::default(),
                 Box::new(move |ctx| {
                     Box::pin(async move {
-                        let done = (|| -> rquickjs::Result<String> {
+                        let done = (|| -> ferrijs::js::Result<String> {
                             let realm = Arc::new(ferrimock::core::World::new());
                             bind_world(&ctx, realm);
                             for (name, registry) in ["alice", "bob"].into_iter().zip(&held) {
-                                let context = rquickjs::Object::new(ctx.clone())?;
+                                let context = ferrijs::js::Object::new(ctx.clone())?;
                                 context
                                     .set("world", world_object(&ctx, Arc::clone(registry.world()))?)?;
                                 ctx.globals().set(name, context)?;
@@ -2513,7 +2583,7 @@ machines:
                 RunOptions::default(),
                 Box::new(move |ctx| {
                     Box::pin(async move {
-                        let done = (|| -> rquickjs::Result<String> {
+                        let done = (|| -> ferrijs::js::Result<String> {
                             for (name, registry) in ["alice", "bob"].into_iter().zip(&held) {
                                 let machines = Arc::clone(registry.machines());
                                 ctx.globals().set(name, machine_object(&ctx, machines)?)?;

@@ -10,6 +10,7 @@ break a working setup.
 - **`check trace` finds more leaked secrets.** `V062` knew `access_token` but not `accessToken`, and never a field called `token`. A recording that passed can fail now.
 - **`check` reports events that no mock fires** as `U030 unfired-event`, because what is proved about a machine does not cover them. With `--strict` that fails the run.
 - **More patterns are decided.** A pattern with ten or more alternatives, such as `/a|/b|...`, used to be `unchecked`. With the flags `(?mR)`, `^` and `$` were taken to match between `\r` and `\n`.
+- **Script files get the real `Request`, `Response` and `Headers`.** They had others, which differed from Node's. Now, as in Node: `text()`, `json()`, `arrayBuffer()` and `formData()` return promises, so a missing `await` that used to work does not; a body is read once, so call `clone()` before reading it twice; an invalid header name or status throws; and `new HttpResponse('text')` has the content type `text/plain;charset=UTF-8`. `HttpResponse` extends `Response` and is no longer the same class. A handler can also return what `fetch` answered with, and listeners of `ws` and `sse` get real `MessageEvent`s and `CloseEvent`s.
 - **Rust: `Proof::by_inductive_invariant` takes `Fn`** where it took `FnMut`, and `UncheckedReason` has a new variant, `ResultNotConfirmed`.
 
 ## 0.12.0 to 0.13.0
