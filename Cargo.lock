@@ -3575,7 +3575,7 @@ dependencies = [
 [[package]]
 name = "ferrijs"
 version = "0.13.1"
-source = "git+file:///Users/sashoush/Workspace/ferrijs?rev=0668aaa43d58cad08090f69ce5d33daa3dc962b8#0668aaa43d58cad08090f69ce5d33daa3dc962b8"
+source = "git+file:///Users/sashoush/Workspace/ferrijs?rev=9bcac13ba0a930d88beeb50c853d2638ac8b6eb7#9bcac13ba0a930d88beeb50c853d2638ac8b6eb7"
 dependencies = [
  "bytes",
  "ferrijs-fetch",
@@ -3598,7 +3598,7 @@ dependencies = [
 [[package]]
 name = "ferrijs-bundle"
 version = "0.13.1"
-source = "git+file:///Users/sashoush/Workspace/ferrijs?rev=0668aaa43d58cad08090f69ce5d33daa3dc962b8#0668aaa43d58cad08090f69ce5d33daa3dc962b8"
+source = "git+file:///Users/sashoush/Workspace/ferrijs?rev=9bcac13ba0a930d88beeb50c853d2638ac8b6eb7#9bcac13ba0a930d88beeb50c853d2638ac8b6eb7"
 dependencies = [
  "dunce",
  "ferrijs",
@@ -3616,7 +3616,7 @@ dependencies = [
 [[package]]
 name = "ferrijs-fetch"
 version = "0.13.1"
-source = "git+file:///Users/sashoush/Workspace/ferrijs?rev=0668aaa43d58cad08090f69ce5d33daa3dc962b8#0668aaa43d58cad08090f69ce5d33daa3dc962b8"
+source = "git+file:///Users/sashoush/Workspace/ferrijs?rev=9bcac13ba0a930d88beeb50c853d2638ac8b6eb7#9bcac13ba0a930d88beeb50c853d2638ac8b6eb7"
 dependencies = [
  "bytes",
  "ferrijs-permissions",
@@ -3636,7 +3636,7 @@ dependencies = [
 [[package]]
 name = "ferrijs-macros"
 version = "0.13.1"
-source = "git+file:///Users/sashoush/Workspace/ferrijs?rev=0668aaa43d58cad08090f69ce5d33daa3dc962b8#0668aaa43d58cad08090f69ce5d33daa3dc962b8"
+source = "git+file:///Users/sashoush/Workspace/ferrijs?rev=9bcac13ba0a930d88beeb50c853d2638ac8b6eb7#9bcac13ba0a930d88beeb50c853d2638ac8b6eb7"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -3646,12 +3646,12 @@ dependencies = [
 [[package]]
 name = "ferrijs-permissions"
 version = "0.13.1"
-source = "git+file:///Users/sashoush/Workspace/ferrijs?rev=0668aaa43d58cad08090f69ce5d33daa3dc962b8#0668aaa43d58cad08090f69ce5d33daa3dc962b8"
+source = "git+file:///Users/sashoush/Workspace/ferrijs?rev=9bcac13ba0a930d88beeb50c853d2638ac8b6eb7#9bcac13ba0a930d88beeb50c853d2638ac8b6eb7"
 
 [[package]]
 name = "ferrijs-serde"
 version = "0.13.1"
-source = "git+file:///Users/sashoush/Workspace/ferrijs?rev=0668aaa43d58cad08090f69ce5d33daa3dc962b8#0668aaa43d58cad08090f69ce5d33daa3dc962b8"
+source = "git+file:///Users/sashoush/Workspace/ferrijs?rev=9bcac13ba0a930d88beeb50c853d2638ac8b6eb7#9bcac13ba0a930d88beeb50c853d2638ac8b6eb7"
 dependencies = [
  "rquickjs",
  "serde",
@@ -3660,7 +3660,7 @@ dependencies = [
 [[package]]
 name = "ferrijs-std"
 version = "0.13.1"
-source = "git+file:///Users/sashoush/Workspace/ferrijs?rev=0668aaa43d58cad08090f69ce5d33daa3dc962b8#0668aaa43d58cad08090f69ce5d33daa3dc962b8"
+source = "git+file:///Users/sashoush/Workspace/ferrijs?rev=9bcac13ba0a930d88beeb50c853d2638ac8b6eb7#9bcac13ba0a930d88beeb50c853d2638ac8b6eb7"
 dependencies = [
  "base64 0.23.1",
  "base64-simd",

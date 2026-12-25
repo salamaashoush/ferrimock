@@ -12,6 +12,8 @@ use ferrijs::web::{
 };
 use http::StatusCode;
 use rustc_hash::FxHashMap;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 
 use crate::types::{DynamicResponse, NETWORK_ERROR_HEADER, PASSTHROUGH_HEADER};
 
@@ -38,6 +40,40 @@ fn marked<'js>(ctx: &Ctx<'js>, status: u16, header: &str, value: String) -> JsRe
         content: None,
     };
     response.into_js_as(ctx, CLASS)
+}
+
+/// An `HttpResponse` that says in `marker` that its body is `config`, for the protocol
+/// that answers the request to write out: `AiResponse.*` and `McpResponse.*`.
+pub fn configured<'js>(
+    ctx: &Ctx<'js>,
+    marker: &str,
+    config: &impl Serialize,
+) -> JsResult<Value<'js>> {
+    let body = serde_json::to_vec(config).or_throw(ctx)?;
+    let header = |name: &str, value: &str| (name.to_string(), value.to_string());
+    let response = Response {
+        status: 200,
+        status_text: String::new(),
+        headers: vec![
+            header(marker, "1"),
+            header("content-type", "application/json"),
+        ],
+        content: Some(Content::Bytes(body.into())),
+    };
+    response.into_js_as(ctx, CLASS)
+}
+
+/// What [`configured`] was given, if `value` is one it made with this `marker`.
+pub fn config_of<T: DeserializeOwned>(value: &Value<'_>, marker: &str) -> Option<T> {
+    let response = Response::share(value.ctx(), value).ok()??;
+    let mut names = response.headers.iter().map(|(name, _)| name);
+    if !names.any(|name| name.eq_ignore_ascii_case(marker)) {
+        return None;
+    }
+    match response.content? {
+        Content::Bytes(body) => serde_json::from_slice(&body).ok(),
+        Content::Stream(_) => None,
+    }
 }
 
 fn json<'js>(ctx: Ctx<'js>, data: Value<'js>, init: Init<'js>) -> JsResult<Value<'js>> {

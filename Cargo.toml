@@ -288,10 +288,10 @@ panic = "abort"
 
 # Until ferrijs is released with the API this is written against.
 [patch.crates-io]
-ferrijs = { git = "file:///Users/sashoush/Workspace/ferrijs", rev = "0668aaa43d58cad08090f69ce5d33daa3dc962b8" }
-ferrijs-std = { git = "file:///Users/sashoush/Workspace/ferrijs", rev = "0668aaa43d58cad08090f69ce5d33daa3dc962b8" }
-ferrijs-fetch = { git = "file:///Users/sashoush/Workspace/ferrijs", rev = "0668aaa43d58cad08090f69ce5d33daa3dc962b8" }
-ferrijs-permissions = { git = "file:///Users/sashoush/Workspace/ferrijs", rev = "0668aaa43d58cad08090f69ce5d33daa3dc962b8" }
-ferrijs-bundle = { git = "file:///Users/sashoush/Workspace/ferrijs", rev = "0668aaa43d58cad08090f69ce5d33daa3dc962b8" }
-ferrijs-serde = { git = "file:///Users/sashoush/Workspace/ferrijs", rev = "0668aaa43d58cad08090f69ce5d33daa3dc962b8" }
-ferrijs-macros = { git = "file:///Users/sashoush/Workspace/ferrijs", rev = "0668aaa43d58cad08090f69ce5d33daa3dc962b8" }
+ferrijs = { git = "file:///Users/sashoush/Workspace/ferrijs", rev = "9bcac13ba0a930d88beeb50c853d2638ac8b6eb7" }
+ferrijs-std = { git = "file:///Users/sashoush/Workspace/ferrijs", rev = "9bcac13ba0a930d88beeb50c853d2638ac8b6eb7" }
+ferrijs-fetch = { git = "file:///Users/sashoush/Workspace/ferrijs", rev = "9bcac13ba0a930d88beeb50c853d2638ac8b6eb7" }
+ferrijs-permissions = { git = "file:///Users/sashoush/Workspace/ferrijs", rev = "9bcac13ba0a930d88beeb50c853d2638ac8b6eb7" }
+ferrijs-bundle = { git = "file:///Users/sashoush/Workspace/ferrijs", rev = "9bcac13ba0a930d88beeb50c853d2638ac8b6eb7" }
+ferrijs-serde = { git = "file:///Users/sashoush/Workspace/ferrijs", rev = "9bcac13ba0a930d88beeb50c853d2638ac8b6eb7" }
+ferrijs-macros = { git = "file:///Users/sashoush/Workspace/ferrijs", rev = "9bcac13ba0a930d88beeb50c853d2638ac8b6eb7" }

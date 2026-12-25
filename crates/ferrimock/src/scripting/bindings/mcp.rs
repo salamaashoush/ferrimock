@@ -12,6 +12,7 @@ use ferrijs::value::type_error;
 use serde_json::{Value as JsonValue, json};
 use tokio::sync::mpsc;
 
+use super::response;
 use crate::config::mcp::{McpResponseConfig, McpRpcErrorConfig};
 use crate::handler::MCP_RESPONSE_MARKER_HEADER;
 use crate::scripting::slots::{
@@ -276,25 +277,15 @@ fn mcp_link(ctx: Ctx<'_>, url: String) -> ferrijs::js::Result<Object<'_>> {
 // McpResponse builders & McpStreamWriter
 // ---------------------------------------------------------------------------
 
-/// Build an object representing a marked MCP response payload.
-fn make_mcp_response_obj<'js>(
+fn make_mcp_response<'js>(
     ctx: &Ctx<'js>,
     config: &McpResponseConfig,
-) -> ferrijs::js::Result<Object<'js>> {
-    let obj = Object::new(ctx.clone())?;
-    let json_str = serde_json::to_string(config).or_throw(ctx)?;
-    obj.set("__ferrimockMcpResponse", true)?;
-    obj.set("status", 200u16)?;
-    let headers = Object::new(ctx.clone())?;
-    headers.set(MCP_RESPONSE_MARKER_HEADER, "1")?;
-    headers.set("content-type", "application/json")?;
-    obj.set("headers", headers)?;
-    obj.set("body", json_str)?;
-    Ok(obj)
+) -> ferrijs::js::Result<Value<'js>> {
+    response::configured(ctx, MCP_RESPONSE_MARKER_HEADER, config)
 }
 
-fn mcp_resp_text(ctx: Ctx<'_>, text: String) -> ferrijs::js::Result<Object<'_>> {
-    make_mcp_response_obj(
+fn mcp_resp_text(ctx: Ctx<'_>, text: String) -> ferrijs::js::Result<Value<'_>> {
+    make_mcp_response(
         &ctx,
         &McpResponseConfig {
             text: Some(text),
@@ -303,9 +294,9 @@ fn mcp_resp_text(ctx: Ctx<'_>, text: String) -> ferrijs::js::Result<Object<'_>> 
     )
 }
 
-fn mcp_resp_json<'js>(ctx: Ctx<'js>, data: Value<'js>) -> ferrijs::js::Result<Object<'js>> {
+fn mcp_resp_json<'js>(ctx: Ctx<'js>, data: Value<'js>) -> ferrijs::js::Result<Value<'js>> {
     let val = js_to_json(data)?;
-    make_mcp_response_obj(
+    make_mcp_response(
         &ctx,
         &McpResponseConfig {
             structured_content: Some(val),
@@ -314,13 +305,13 @@ fn mcp_resp_json<'js>(ctx: Ctx<'js>, data: Value<'js>) -> ferrijs::js::Result<Ob
     )
 }
 
-fn mcp_resp_content<'js>(ctx: Ctx<'js>, blocks: Value<'js>) -> ferrijs::js::Result<Object<'js>> {
+fn mcp_resp_content<'js>(ctx: Ctx<'js>, blocks: Value<'js>) -> ferrijs::js::Result<Value<'js>> {
     let val = js_to_json(blocks)?;
     let arr = match val {
         JsonValue::Array(a) => a,
         other => vec![other],
     };
-    make_mcp_response_obj(
+    make_mcp_response(
         &ctx,
         &McpResponseConfig {
             content: Some(arr),
@@ -329,8 +320,8 @@ fn mcp_resp_content<'js>(ctx: Ctx<'js>, blocks: Value<'js>) -> ferrijs::js::Resu
     )
 }
 
-fn mcp_resp_error(ctx: Ctx<'_>, message: String) -> ferrijs::js::Result<Object<'_>> {
-    make_mcp_response_obj(
+fn mcp_resp_error(ctx: Ctx<'_>, message: String) -> ferrijs::js::Result<Value<'_>> {
+    make_mcp_response(
         &ctx,
         &McpResponseConfig {
             text: Some(message),
@@ -345,13 +336,13 @@ fn mcp_resp_rpc_error<'js>(
     code: i64,
     message: String,
     data: Opt<Value<'js>>,
-) -> ferrijs::js::Result<Object<'js>> {
+) -> ferrijs::js::Result<Value<'js>> {
     let data = data
         .0
         .filter(|v| !v.is_undefined() && !v.is_null())
         .map(js_to_json)
         .transpose()?;
-    make_mcp_response_obj(
+    make_mcp_response(
         &ctx,
         &McpResponseConfig {
             error: Some(McpRpcErrorConfig {
@@ -369,8 +360,8 @@ fn mcp_resp_resource_text(
     uri: String,
     text: String,
     mime_type: Opt<String>,
-) -> ferrijs::js::Result<Object<'_>> {
-    make_mcp_response_obj(
+) -> ferrijs::js::Result<Value<'_>> {
+    make_mcp_response(
         &ctx,
         &McpResponseConfig {
             uri: Some(uri),
@@ -386,8 +377,8 @@ fn mcp_resp_resource_blob(
     uri: String,
     blob: String,
     mime_type: Opt<String>,
-) -> ferrijs::js::Result<Object<'_>> {
-    make_mcp_response_obj(
+) -> ferrijs::js::Result<Value<'_>> {
+    make_mcp_response(
         &ctx,
         &McpResponseConfig {
             uri: Some(uri),
@@ -402,13 +393,13 @@ fn mcp_resp_prompt<'js>(
     ctx: Ctx<'js>,
     messages: Value<'js>,
     description: Opt<String>,
-) -> ferrijs::js::Result<Object<'js>> {
+) -> ferrijs::js::Result<Value<'js>> {
     let val = js_to_json(messages)?;
     let msgs = match val {
         JsonValue::Array(a) => a,
         other => vec![other],
     };
-    make_mcp_response_obj(
+    make_mcp_response(
         &ctx,
         &McpResponseConfig {
             messages: Some(msgs),
@@ -418,8 +409,8 @@ fn mcp_resp_prompt<'js>(
     )
 }
 
-fn mcp_resp_raw_result<'js>(ctx: Ctx<'js>, result: Value<'js>) -> ferrijs::js::Result<Object<'js>> {
-    make_mcp_response_obj(
+fn mcp_resp_raw_result<'js>(ctx: Ctx<'js>, result: Value<'js>) -> ferrijs::js::Result<Value<'js>> {
+    make_mcp_response(
         &ctx,
         &McpResponseConfig {
             raw_result: Some(js_to_json(result)?),
@@ -432,14 +423,14 @@ fn mcp_resp_input_required<'js>(
     ctx: Ctx<'js>,
     requests: Value<'js>,
     state: Opt<String>,
-) -> ferrijs::js::Result<Object<'js>> {
+) -> ferrijs::js::Result<Value<'js>> {
     let mut result = serde_json::Map::new();
     result.insert("resultType".to_string(), json!("input_required"));
     result.insert("inputRequests".to_string(), js_to_json(requests)?);
     if let Some(state) = state.0 {
         result.insert("requestState".to_string(), json!(state));
     }
-    make_mcp_response_obj(
+    make_mcp_response(
         &ctx,
         &McpResponseConfig {
             raw_result: Some(JsonValue::Object(result)),
@@ -545,15 +536,7 @@ impl McpStreamWriter {
 
 /// Extract an [`McpResponseConfig`] if `value` was created by `McpResponse.*`.
 pub fn extract_mcp_response_config(value: &Value<'_>) -> Option<McpResponseConfig> {
-    let obj = value.as_object()?;
-    let is_mcp = obj
-        .get::<_, bool>("__ferrimockMcpResponse")
-        .unwrap_or(false);
-    if !is_mcp {
-        return None;
-    }
-    let body: String = obj.get("body").ok()?;
-    serde_json::from_str::<McpResponseConfig>(&body).ok()
+    response::config_of(value, MCP_RESPONSE_MARKER_HEADER)
 }
 
 /// Extract the stream callback if `value` was created by `McpResponse.stream(fn)`.

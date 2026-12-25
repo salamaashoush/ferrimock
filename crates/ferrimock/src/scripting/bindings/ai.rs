@@ -11,6 +11,7 @@ use ferrijs::host::Saved;
 use ferrijs::js::{Ctx, Exception, Func, Object, Opt, OrThrow, Value};
 use serde_json::{Value as JsonValue, json};
 
+use super::response;
 use crate::ai::cadence::{ChunkBy, DEFAULT_CADENCE_SEED, TokenCadence};
 use crate::config::ai::{
     AiFaultConfig, AiFaultKind, AiProtocol, AiRateLimitConfig, AiResponseConfig, AiToolCallConfig,
@@ -400,27 +401,18 @@ fn ai_gemini_generate<'js>(
 // AiResponse builders
 // ---------------------------------------------------------------------------
 
-fn make_ai_response_obj<'js>(
+fn make_ai_response<'js>(
     ctx: &Ctx<'js>,
     config: &AiResponseConfig,
-) -> ferrijs::js::Result<Object<'js>> {
-    let obj = Object::new(ctx.clone())?;
-    let json_str = serde_json::to_string(config).or_throw(ctx)?;
-    obj.set("__ferrimockAiResponse", true)?;
-    obj.set("status", 200u16)?;
-    let headers = Object::new(ctx.clone())?;
-    headers.set(AI_RESPONSE_MARKER_HEADER, "1")?;
-    headers.set("content-type", "application/json")?;
-    obj.set("headers", headers)?;
-    obj.set("body", json_str)?;
-    Ok(obj)
+) -> ferrijs::js::Result<Value<'js>> {
+    response::configured(ctx, AI_RESPONSE_MARKER_HEADER, config)
 }
 
 fn ai_resp_text<'js>(
     ctx: Ctx<'js>,
     content: String,
     opts: Opt<Value<'js>>,
-) -> ferrijs::js::Result<Object<'js>> {
+) -> ferrijs::js::Result<Value<'js>> {
     let mut cfg = AiResponseConfig {
         content: Some(content),
         ..AiResponseConfig::default()
@@ -429,7 +421,7 @@ fn ai_resp_text<'js>(
     if let Some(map) = raw.as_object() {
         apply_common_ai_opts(&mut cfg, map);
     }
-    make_ai_response_obj(&ctx, &cfg)
+    make_ai_response(&ctx, &cfg)
 }
 
 fn ai_resp_tool_call<'js>(
@@ -437,7 +429,7 @@ fn ai_resp_tool_call<'js>(
     name: String,
     arguments: Opt<Value<'js>>,
     opts: Opt<Value<'js>>,
-) -> ferrijs::js::Result<Object<'js>> {
+) -> ferrijs::js::Result<Value<'js>> {
     let args_val = from_js_opt(arguments.0)?;
     let raw_opts = from_js_opt(opts.0)?;
     let opts_map = raw_opts.as_object();
@@ -464,14 +456,14 @@ fn ai_resp_tool_call<'js>(
     if let Some(map) = opts_map {
         apply_common_ai_opts(&mut cfg, map);
     }
-    make_ai_response_obj(&ctx, &cfg)
+    make_ai_response(&ctx, &cfg)
 }
 
 fn ai_resp_tool_calls<'js>(
     ctx: Ctx<'js>,
     calls: Value<'js>,
     opts: Opt<Value<'js>>,
-) -> ferrijs::js::Result<Object<'js>> {
+) -> ferrijs::js::Result<Value<'js>> {
     let calls_json = from_js_opt(Some(calls))?;
     let arr = calls_json
         .as_array()
@@ -514,7 +506,7 @@ fn ai_resp_tool_calls<'js>(
     if let Some(map) = raw_opts.as_object() {
         apply_common_ai_opts(&mut cfg, map);
     }
-    make_ai_response_obj(&ctx, &cfg)
+    make_ai_response(&ctx, &cfg)
 }
 
 fn ai_resp_thinking<'js>(
@@ -522,7 +514,7 @@ fn ai_resp_thinking<'js>(
     reasoning: String,
     content: String,
     opts: Opt<Value<'js>>,
-) -> ferrijs::js::Result<Object<'js>> {
+) -> ferrijs::js::Result<Value<'js>> {
     let mut cfg = AiResponseConfig {
         reasoning: Some(reasoning),
         content: Some(content),
@@ -532,10 +524,10 @@ fn ai_resp_thinking<'js>(
     if let Some(map) = raw_opts.as_object() {
         apply_common_ai_opts(&mut cfg, map);
     }
-    make_ai_response_obj(&ctx, &cfg)
+    make_ai_response(&ctx, &cfg)
 }
 
-fn ai_resp_error<'js>(ctx: Ctx<'js>, opts: Value<'js>) -> ferrijs::js::Result<Object<'js>> {
+fn ai_resp_error<'js>(ctx: Ctx<'js>, opts: Value<'js>) -> ferrijs::js::Result<Value<'js>> {
     let raw = from_js_opt(Some(opts))?;
     let map = raw
         .as_object()
@@ -590,14 +582,14 @@ fn ai_resp_error<'js>(ctx: Ctx<'js>, opts: Value<'js>) -> ferrijs::js::Result<Ob
         cfg.content = Some(content.to_string());
     }
     apply_common_ai_opts(&mut cfg, map);
-    make_ai_response_obj(&ctx, &cfg)
+    make_ai_response(&ctx, &cfg)
 }
 
 fn ai_resp_stream<'js>(
     ctx: Ctx<'js>,
     tokens_or_text: Value<'js>,
     opts: Opt<Value<'js>>,
-) -> ferrijs::js::Result<Object<'js>> {
+) -> ferrijs::js::Result<Value<'js>> {
     let first = from_js_opt(Some(tokens_or_text))?;
     let mut cfg = AiResponseConfig {
         stream: StreamMode::True,
@@ -634,18 +626,12 @@ fn ai_resp_stream<'js>(
         apply_common_ai_opts(&mut cfg, map);
     }
     cfg.stream = StreamMode::True;
-    make_ai_response_obj(&ctx, &cfg)
+    make_ai_response(&ctx, &cfg)
 }
 
 /// Extract an [`AiResponseConfig`] if `value` was created by `AiResponse.*`.
 pub fn extract_ai_response_config(value: &Value<'_>) -> Option<AiResponseConfig> {
-    let obj = value.as_object()?;
-    let is_ai = obj.get::<_, bool>("__ferrimockAiResponse").unwrap_or(false);
-    if !is_ai {
-        return None;
-    }
-    let body: String = obj.get("body").ok()?;
-    serde_json::from_str::<AiResponseConfig>(&body).ok()
+    response::config_of(value, AI_RESPONSE_MARKER_HEADER)
 }
 
 pub fn install(ctx: &Ctx<'_>) -> ferrijs::js::Result<()> {
@@ -692,6 +678,32 @@ mod tests {
     use ferrijs::RunOptions;
     use serde_json::{Value, json};
     use tempfile::TempDir;
+
+    #[tokio::test]
+    async fn a_protocols_response_is_an_http_response() {
+        let engine = ScriptEngine::new(ScriptEngineConfig::default())
+            .await
+            .expect("engine");
+        let source = r#"
+            const seen = [];
+            for (const [response, marker] of [
+                [AiResponse.text("hi"), "x-ferrimock-ai-response"],
+                [McpResponse.text("hi"), "x-ferrimock-mcp-response"],
+            ]) {
+                seen.push([
+                    response instanceof HttpResponse, response instanceof Response, response.status,
+                    response.headers.get(marker), response.headers.get("content-type"),
+                    JSON.stringify(await response.clone().json()).includes('"hi"'), response.bodyUsed,
+                ]);
+            }
+            return seen"#;
+        let run = engine
+            .runtime()
+            .eval_script(source, &[], RunOptions::default())
+            .await;
+        let one = json!([true, true, 200, "1", "application/json", true, false]);
+        assert_eq!(run.result.expect("runs"), json!([one, one]));
+    }
 
     #[tokio::test]
     async fn quickjs_ai_cadence_remains_deterministic() {
