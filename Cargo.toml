@@ -240,9 +240,9 @@ tera = "2.4"
 # oxc + oxc_resolver bundler; ferrimock adds only its MSW-shaped host bindings.
 # `fetch` is compiled in for `Request`, `Response` and `Headers`;
 # the runtime itself is built `without_fetch`.
-ferrijs = { version = "0.13.1", default-features = false, features = ["fetch"] }
-ferrijs-bundle = "0.13.1"
-ferrijs-serde = "0.13.1"
+ferrijs = { version = "0.14.0", default-features = false, features = ["fetch"] }
+ferrijs-bundle = "0.14.0"
+ferrijs-serde = "0.14.0"
 # canonicalize without Windows \\?\ verbatim prefixes (module resolvers can
 # fail to normalize them as entry paths)
 dunce = "1"
@@ -288,10 +288,10 @@ panic = "abort"
 
 # Until ferrijs is released with the API this is written against.
 [patch.crates-io]
-ferrijs = { git = "file:///Users/sashoush/Workspace/ferrijs", rev = "e6a5016419af9e318cb3164feceed83f9746e4ee" }
-ferrijs-std = { git = "file:///Users/sashoush/Workspace/ferrijs", rev = "e6a5016419af9e318cb3164feceed83f9746e4ee" }
-ferrijs-fetch = { git = "file:///Users/sashoush/Workspace/ferrijs", rev = "e6a5016419af9e318cb3164feceed83f9746e4ee" }
-ferrijs-permissions = { git = "file:///Users/sashoush/Workspace/ferrijs", rev = "e6a5016419af9e318cb3164feceed83f9746e4ee" }
-ferrijs-bundle = { git = "file:///Users/sashoush/Workspace/ferrijs", rev = "e6a5016419af9e318cb3164feceed83f9746e4ee" }
-ferrijs-serde = { git = "file:///Users/sashoush/Workspace/ferrijs", rev = "e6a5016419af9e318cb3164feceed83f9746e4ee" }
-ferrijs-macros = { git = "file:///Users/sashoush/Workspace/ferrijs", rev = "e6a5016419af9e318cb3164feceed83f9746e4ee" }
+ferrijs = { git = "file:///Users/sashoush/Workspace/ferrijs", rev = "6a0bb4b3427f665d95ee9723ecdeb9295112cf6e" }
+ferrijs-std = { git = "file:///Users/sashoush/Workspace/ferrijs", rev = "6a0bb4b3427f665d95ee9723ecdeb9295112cf6e" }
+ferrijs-fetch = { git = "file:///Users/sashoush/Workspace/ferrijs", rev = "6a0bb4b3427f665d95ee9723ecdeb9295112cf6e" }
+ferrijs-permissions = { git = "file:///Users/sashoush/Workspace/ferrijs", rev = "6a0bb4b3427f665d95ee9723ecdeb9295112cf6e" }
+ferrijs-bundle = { git = "file:///Users/sashoush/Workspace/ferrijs", rev = "6a0bb4b3427f665d95ee9723ecdeb9295112cf6e" }
+ferrijs-serde = { git = "file:///Users/sashoush/Workspace/ferrijs", rev = "6a0bb4b3427f665d95ee9723ecdeb9295112cf6e" }
+ferrijs-macros = { git = "file:///Users/sashoush/Workspace/ferrijs", rev = "6a0bb4b3427f665d95ee9723ecdeb9295112cf6e" }
