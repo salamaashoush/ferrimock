@@ -2692,7 +2692,7 @@ impl<'a> RaceTarget<'a> {
         let put = |body: &JsonValue| CrudOp::Put {
             entity: entity.clone(),
             key: key.clone(),
-            value: body.as_object().map_or_default(&project),
+            value: body.as_object().map_or_default(project),
         };
 
         let mut history = History::new(CrudSpec);
