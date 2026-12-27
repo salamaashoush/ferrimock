@@ -69,6 +69,12 @@ pub(super) fn write(title: &str, api: &Api, exchanges: &[Exchange<'_>]) -> JsonV
     })
 }
 
+fn set(object: &mut JsonValue, name: &str, value: impl Into<JsonValue>) {
+    if let Some(fields) = object.as_object_mut() {
+        fields.insert(name.to_string(), value.into());
+    }
+}
+
 /// The path of an operation as the document has it.
 pub(super) fn path_in_document(api: &Api, operation: &Operation) -> String {
     path_of(&operation.template, &name_parameters(api))
@@ -239,7 +245,11 @@ fn write_operation(
     }
 
     let mut taken = path_parameters(&operation.template, api, parameters);
-    taken.extend(query_parameters(operation, entity, &asked));
+    taken.extend(query_parameters(
+        operation,
+        &asked,
+        usual_page_of(api, exchanges),
+    ));
     if !taken.is_empty() {
         written.insert("parameters".to_string(), taken.into());
     }
@@ -282,7 +292,7 @@ fn write_operation(
             Some(schema) if !bodies.is_empty() => answer_with(&schema),
             _ => json!({}),
         };
-        response["description"] = text.into();
+        set(&mut response, "description", text);
         responses.insert(status.to_string(), response);
     }
     // There is always an answer that means it worked.
@@ -379,8 +389,8 @@ fn lower_first(name: &str) -> String {
 
 fn query_parameters(
     operation: &Operation,
-    entity: Option<&Entity>,
     asked: &[&Exchange<'_>],
+    usual: Option<usize>,
 ) -> Vec<JsonValue> {
     let mut seen: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     for exchange in asked {
@@ -390,6 +400,11 @@ fn query_parameters(
     }
     let paging = Pagination::of(&crate::profile::DefaultProfile);
     let is_paged = seen.keys().any(|name| paging.pages_by(name));
+    let has_limit = seen.keys().any(|name| paging.limits_by(name));
+    // An API has one length for its pages, unless a list shows another.
+    let usual = (operation.role == Role::List && asked.iter().any(|held| says_pages(held)))
+        .then(|| usual_page(asked, &paging).or(usual))
+        .flatten();
     let mut parameters: Vec<JsonValue> = seen
         .into_iter()
         .map(|(name, values)| {
@@ -403,49 +418,102 @@ fn query_parameters(
             } else {
                 json!({ "type": "string" })
             };
-            if operation.role == Role::List
-                && paging.limits_by(name)
-                && let Some(usual) = usual_page(asked, name)
+            if paging.limits_by(name)
+                && let Some(usual) = usual
             {
-                schema["default"] = usual.into();
+                set(&mut schema, "default", usual);
             }
             json!({ "name": name, "in": "query", "schema": schema })
         })
         .collect();
-    // A list that has more than it shows has pages, also if nobody turned one.
-    if operation.role == Role::List
-        && !is_paged
-        && operation.owner().is_none()
-        && let Some(shown) = usual_page(asked, "")
-        && entity.is_some_and(|entity| entity.total > shown)
-    {
-        for (name, schema) in [
-            ("limit", json!({ "type": "integer", "default": shown })),
-            ("page", json!({ "type": "integer" })),
-        ] {
-            parameters.push(json!({
-                "name": name,
-                "in": "query",
-                "description": "Was not in the recording.",
-                "schema": schema,
-            }));
+    let mut assumed = |name: &str, schema: JsonValue| {
+        parameters.push(json!({
+            "name": name,
+            "in": "query",
+            "description": "Was not in the recording.",
+            "schema": schema,
+        }));
+    };
+    if let Some(usual) = usual {
+        if !has_limit {
+            assumed("limit", json!({ "type": "integer", "default": usual }));
+        }
+        if !is_paged {
+            assumed("page", json!({ "type": "integer" }));
         }
     }
     parameters
 }
 
-/// How many records there are on a page that was asked for without a number.
-fn usual_page(asked: &[&Exchange<'_>], limit: &str) -> Option<usize> {
+/// How many records are on a page of these lists, where one was full and nobody
+/// asked for so many.
+fn usual_page(asked: &[&Exchange<'_>], paging: &Pagination) -> Option<usize> {
     asked
         .iter()
         .filter(|exchange| {
-            exchange.succeeded() && !exchange.query.iter().any(|(name, _)| name == limit)
+            exchange.succeeded()
+                && !exchange
+                    .query
+                    .iter()
+                    .any(|(name, _)| paging.limits_by(name))
         })
         .filter_map(|exchange| {
-            let (place, records) = records_in(exchange.answer.as_ref()?, None, None)?;
-            place.is_list.then_some(records.len())
+            let answer = exchange.answer.as_ref()?;
+            let (place, records) = records_in(answer, None, None)?;
+            let is_full = place.is_list && says_more(answer, records.len());
+            is_full.then_some(records.len())
         })
         .max()
+}
+
+/// The length of a page in the API, as far as any list shows it.
+fn usual_page_of(api: &Api, exchanges: &[Exchange<'_>]) -> Option<usize> {
+    let paging = Pagination::of(&crate::profile::DefaultProfile);
+    let lists = api.operations.iter().filter(|held| held.role == Role::List);
+    lists
+        .filter_map(|list| {
+            let asked: Vec<&Exchange<'_>> = list
+                .asked
+                .iter()
+                .filter_map(|at| exchanges.get(*at))
+                .collect();
+            usual_page(&asked, &paging)
+        })
+        .max()
+}
+
+/// What an answer says of its pages, by name, also in a `meta` or the like.
+fn page_fields(answer: &JsonValue) -> impl Iterator<Item = (String, &JsonValue)> {
+    let around = answer.as_object();
+    let inner = around
+        .into_iter()
+        .flat_map(|fields| fields.values())
+        .filter_map(JsonValue::as_object);
+    around
+        .into_iter()
+        .chain(inner)
+        .flatten()
+        .filter(|(name, _)| says_something_of_a_page(name))
+        .map(|(name, value)| (flatten(name), value))
+}
+
+fn says_pages(exchange: &Exchange<'_>) -> bool {
+    exchange
+        .answer
+        .as_ref()
+        .is_some_and(|answer| page_fields(answer).next().is_some())
+}
+
+/// Whether there are more records than an answer shows.
+fn says_more(answer: &JsonValue, shown: usize) -> bool {
+    page_fields(answer).any(|(name, value)| match value {
+        JsonValue::Bool(more) => *more && (name.contains("more") || name.contains("next")),
+        JsonValue::Number(number) if name.contains("total") && !name.contains("page") => {
+            number.as_u64().is_some_and(|total| total > shown as u64)
+        }
+        JsonValue::Number(_) | JsonValue::String(_) => name.contains("next"),
+        _ => false,
+    })
 }
 
 /// An answer about an entity: it, a list, or one of these in a wrapper.
@@ -478,6 +546,15 @@ fn schema_of_answer(
         }
     }
     known.extend(entity.hidden.iter().map(String::as_str));
+    // What was made while recording is in no record of its start. It is known
+    // to lack what others always have.
+    let always = schemas
+        .get(&entity.name)
+        .and_then(|schema| schema.get("required"))
+        .and_then(JsonValue::as_array)
+        .cloned()
+        .unwrap_or_default();
+    known.extend(always.iter().filter_map(JsonValue::as_str));
     let is_part = !shown.is_empty() && known.iter().any(|field| !shown.contains(field));
     let one = whole_or_part(entity, is_part.then_some(&shown), schemas);
     let records = if place.is_list {
@@ -544,7 +621,7 @@ fn whole_or_part(
             .filter(|name| name.as_str().is_some_and(|name| shown.contains(name)))
             .collect();
         if !kept.is_empty() {
-            part["required"] = json!(kept);
+            set(&mut part, "required", json!(kept));
         }
     }
     let mut fields = JsonMap::new();
@@ -558,7 +635,7 @@ fn whole_or_part(
             fields.insert(name.clone(), schema.clone());
         }
     }
-    part["properties"] = fields.into();
+    set(&mut part, "properties", fields);
 
     // Two answers that show the same fields show the same thing.
     let mut number = 1;
@@ -633,10 +710,8 @@ fn schema_of_entity(entity: &Entity, api: &Api, exchanges: &[Exchange<'_>]) -> J
     let mut fields = JsonMap::new();
     let mut required = vec![JsonValue::from(entity.key.clone())];
     for name in &entity.fields {
-        if *name != entity.key
-            && shown_by_any.contains(name.as_str())
-            && !missing.contains(name.as_str())
-        {
+        let is_shown = shown_by_any.contains(name.as_str()) && !missing.contains(name.as_str());
+        if *name != entity.key && (is_shown || entity.hidden.contains(name)) {
             required.push(name.clone().into());
         }
         let held = held.remove(name.as_str()).unwrap_or_default();
@@ -644,7 +719,7 @@ fn schema_of_entity(entity: &Entity, api: &Api, exchanges: &[Exchange<'_>]) -> J
             Some(Link::Key(target)) => {
                 let mut schema = schema_of(&held, name, false);
                 if let Some(target) = api.entities.get(*target) {
-                    schema[PART_OF] = target.name.clone().into();
+                    set(&mut schema, PART_OF, target.name.clone());
                 }
                 schema
             }
@@ -661,9 +736,9 @@ fn schema_of_entity(entity: &Entity, api: &Api, exchanges: &[Exchange<'_>]) -> J
     }
     let mut schema = json!({ "type": "object", "required": required });
     if entity.key != "id" {
-        schema["x-key"] = entity.key.clone().into();
+        set(&mut schema, "x-key", entity.key.clone());
     }
-    schema["properties"] = fields.into();
+    set(&mut schema, "properties", fields);
     schema
 }
 
@@ -696,7 +771,7 @@ fn schema_of_failure(bodies: &[&JsonValue], is_success: bool) -> JsonValue {
     if let Some(first) = bodies.first()
         && (is_success || bodies.iter().all(|body| body == first))
     {
-        schema["example"] = (*first).clone();
+        set(&mut schema, "example", (*first).clone());
     }
     schema
 }
@@ -737,9 +812,9 @@ fn schema_of(values: &[&JsonValue], name: &str, constant: bool) -> JsonValue {
         }
         let mut schema = json!({ "type": "object" });
         if !required.is_empty() {
-            schema["required"] = json!(required);
+            set(&mut schema, "required", json!(required));
         }
-        schema["properties"] = fields.into();
+        set(&mut schema, "properties", fields);
         schema
     } else if all(JsonValue::is_array) {
         let items: Vec<&JsonValue> = present
@@ -771,10 +846,10 @@ fn schema_of(values: &[&JsonValue], name: &str, constant: bool) -> JsonValue {
         && present.iter().all(|held| held == first)
         && !says_something_of_a_page(name)
     {
-        schema["enum"] = json!([first]);
+        set(&mut schema, "enum", json!([first]));
     }
     if is_nullable && let Some(kind) = schema.get("type").cloned() {
-        schema["type"] = json!([kind, "null"]);
+        set(&mut schema, "type", json!([kind, "null"]));
     }
     schema
 }
@@ -812,7 +887,7 @@ fn schema_of_texts(present: &[&JsonValue]) -> JsonValue {
         None
     };
     if let Some(format) = format {
-        schema["format"] = format.into();
+        set(&mut schema, "format", format);
         return schema;
     }
 
@@ -827,9 +902,9 @@ fn schema_of_texts(present: &[&JsonValue]) -> JsonValue {
         && texts.len() >= distinct.len() * SEEN_EACH
         && distinct.iter().all(is_word)
     {
-        schema["enum"] = json!(distinct);
+        set(&mut schema, "enum", json!(distinct));
     } else if let Some(first) = texts.first() {
-        schema["example"] = (*first).into();
+        set(&mut schema, "example", *first);
     }
     schema
 }

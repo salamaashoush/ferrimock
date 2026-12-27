@@ -17,6 +17,7 @@ use ferrimock::spec::learn::{
 };
 use ferrimock::types::MockRequest;
 use http::{HeaderMap, Method};
+use proptest::prelude::*;
 use serde_json::{Value as JsonValue, json};
 
 fn exchange(
@@ -550,4 +551,452 @@ async fn a_file_shows_whether_somebody_changed_it() {
     assert!(is_untouched(&text));
     assert!(!is_untouched(&text.replace("Alan", "Allan")));
     assert!(!is_untouched("mocks: []\n"));
+}
+
+/// What did not go as it should.
+fn summary(learned: &Learned) -> String {
+    let mut lines = String::new();
+    for held in learned.report.apis.iter().flat_map(|api| &api.operations) {
+        if held.right < held.requests || held.reason.is_some() {
+            lines += &format!(
+                "\n{} {} {:?}: {} of {}, {:?}",
+                held.method, held.path, held.query, held.right, held.requests, held.reason
+            );
+        }
+    }
+    lines
+}
+
+/// How an API writes what it says.
+#[derive(Debug, Clone, Copy)]
+struct Style {
+    /// `0`: numbers. `1`: `cus_3fA9..`. `2`: UUIDs.
+    key: u8,
+    /// `0`: a bare list. `1`: `data` and `total`. `2`: `items` and what page it is.
+    list: u8,
+    /// Whether one record is in a `data` as well.
+    wrapped: bool,
+    camel: bool,
+    /// Whether a ticket has its person in it, or only the key.
+    embedded: bool,
+    page: usize,
+}
+
+/// A small API as anybody writes one, with people and their tickets.
+#[derive(Clone)]
+struct Server {
+    style: Style,
+    people: Vec<JsonValue>,
+    tickets: Vec<JsonValue>,
+    made: u64,
+}
+
+impl Server {
+    fn new(style: Style, people: usize, tickets: usize) -> Self {
+        let mut server = Self {
+            style,
+            people: Vec::new(),
+            tickets: Vec::new(),
+            made: 0,
+        };
+        for n in 0..people {
+            let id = server.key("per");
+            server.people.push(json!({
+                "id": id, "name": format!("Person {n}"), "admin": n % 2 == 0,
+            }));
+        }
+        for n in 0..tickets {
+            let owner = server.people[n * 7 % people]["id"].clone();
+            let state = ["open", "closed", "waiting"][n % 3];
+            server.add(
+                json!({ "title": format!("Ticket {n}"), "state": state }),
+                &owner,
+            );
+        }
+        server
+    }
+
+    fn key(&mut self, prefix: &str) -> JsonValue {
+        self.made += 1;
+        let mixed = self.made.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        match self.style.key {
+            0 => (1000 + self.made).into(),
+            1 => format!("{prefix}_{:x}a{}", mixed >> 24, self.made).into(),
+            _ => uuid::Uuid::from_u64_pair(mixed, mixed.rotate_left(17))
+                .to_string()
+                .into(),
+        }
+    }
+
+    fn field(&self, snake: &str, camel: &str) -> String {
+        if self.style.camel { camel } else { snake }.to_string()
+    }
+
+    fn owner_field(&self) -> String {
+        if self.style.embedded {
+            "person".to_string()
+        } else {
+            self.field("person_id", "personId")
+        }
+    }
+
+    fn add(&mut self, sent: JsonValue, owner: &JsonValue) -> JsonValue {
+        let id = self.key("tic");
+        let (owner_field, created) = (self.owner_field(), self.field("created_at", "createdAt"));
+        let ticket = json!({
+            "id": id,
+            "title": sent["title"],
+            "state": sent.get("state").cloned().unwrap_or("open".into()),
+            owner_field: owner,
+            created: format!("2026-10-{:02}T08:00:00Z", self.made % 28 + 1),
+        });
+        self.tickets.push(ticket.clone());
+        ticket
+    }
+
+    fn shown(&self, ticket: &JsonValue) -> JsonValue {
+        let mut ticket = ticket.clone();
+        if self.style.embedded {
+            let field = self.owner_field();
+            let owner = self
+                .people
+                .iter()
+                .find(|person| person["id"] == ticket[&field])
+                .unwrap();
+            ticket[&field] = json!({ "id": owner["id"], "name": owner["name"] });
+        }
+        ticket
+    }
+
+    fn one(&self, record: JsonValue) -> JsonValue {
+        if self.style.wrapped {
+            json!({ "data": record })
+        } else {
+            record
+        }
+    }
+
+    fn list(&self, all: &[JsonValue], page: usize) -> JsonValue {
+        let size = self.style.page;
+        let shown: Vec<&JsonValue> = all.iter().skip((page - 1) * size).take(size).collect();
+        match self.style.list {
+            0 => all.into(),
+            1 => json!({ "data": shown, "total": all.len(), "has_more": page * size < all.len() }),
+            _ => json!({
+                "items": shown,
+                "meta": { "page": page, "total_pages": all.len().div_ceil(size), "total": all.len() },
+            }),
+        }
+    }
+
+    fn missing(&self) -> (u16, Option<JsonValue>) {
+        (
+            404,
+            Some(json!({ "code": "missing", "message": "There is none." })),
+        )
+    }
+
+    fn ask(
+        &mut self,
+        method: &str,
+        url: &str,
+        sent: Option<&JsonValue>,
+    ) -> (u16, Option<JsonValue>) {
+        let (path, query) = url.split_once('?').unwrap_or((url, ""));
+        let page = query
+            .split('&')
+            .find_map(|pair| pair.strip_prefix("page="))
+            .map_or(1, |page| page.parse().unwrap());
+        let path: Vec<&str> = path.trim_start_matches("/api/").split('/').collect();
+        let is =
+            |record: &JsonValue, key: &str| record["id"] == key || record["id"].to_string() == key;
+        match (method, path.as_slice()) {
+            ("GET", ["people"]) => (200, Some(self.list(&self.people, page))),
+            ("GET", ["people", key]) => match self.people.iter().find(|one| is(one, key)) {
+                Some(person) => (200, Some(self.one(person.clone()))),
+                None => self.missing(),
+            },
+            ("GET", ["people", key, "tickets"]) => {
+                let field = self.owner_field();
+                let theirs: Vec<JsonValue> = self
+                    .tickets
+                    .iter()
+                    .filter(|ticket| is(&json!({ "id": ticket[&field] }), key))
+                    .map(|ticket| self.shown(ticket))
+                    .collect();
+                (200, Some(self.list(&theirs, page)))
+            }
+            ("GET", ["tickets"]) => {
+                let state = query
+                    .split('&')
+                    .find_map(|pair| pair.strip_prefix("state="));
+                let all: Vec<JsonValue> = self
+                    .tickets
+                    .iter()
+                    .filter(|ticket| state.is_none_or(|state| ticket["state"] == state))
+                    .map(|ticket| self.shown(ticket))
+                    .collect();
+                (200, Some(self.list(&all, page)))
+            }
+            ("POST", ["tickets"]) => {
+                let field = self.owner_field();
+                let sent = sent.unwrap();
+                let owner = match &sent[&field] {
+                    JsonValue::Object(owner) => owner["id"].clone(),
+                    owner => owner.clone(),
+                };
+                let made = self.add(sent.clone(), &owner);
+                (201, Some(self.one(self.shown(&made))))
+            }
+            (_, ["tickets", key, rest @ ..]) => {
+                let Some(at) = self.tickets.iter().position(|one| is(one, key)) else {
+                    return self.missing();
+                };
+                match (method, rest) {
+                    ("DELETE", []) => {
+                        self.tickets.remove(at);
+                        return (204, None);
+                    }
+                    ("PATCH", []) => {
+                        for (name, value) in sent.unwrap().as_object().unwrap() {
+                            self.tickets[at][name] = value.clone();
+                        }
+                    }
+                    ("POST", ["close"]) => self.tickets[at]["state"] = "closed".into(),
+                    _ => {}
+                }
+                (200, Some(self.one(self.shown(&self.tickets[at]))))
+            }
+            _ => panic!("{method} {url}"),
+        }
+    }
+}
+
+/// What a client does next. Numbers are picked from what it knows by then.
+#[derive(Debug, Clone, Copy)]
+enum Step {
+    People(usize),
+    Person(usize),
+    TicketsOf(usize),
+    Tickets(usize),
+    InState(usize),
+    Ticket(usize),
+    Nothing,
+    Open(usize),
+    Rename(usize),
+    Close(usize),
+    Remove(usize),
+}
+
+/// The same request to two servers that do not give the same keys.
+fn request(
+    server: &Server,
+    step: Step,
+    by: usize,
+) -> Option<(&'static str, String, Option<JsonValue>)> {
+    let key = |of: &[JsonValue], n: usize| {
+        let id = &of.get(n % of.len().max(1))?["id"];
+        Some(id.as_str().map_or_else(|| id.to_string(), str::to_string))
+    };
+    let page = |n: usize, of: usize| match server.style.list {
+        0 => String::new(),
+        _ => format!("?page={}", n % of.div_ceil(server.style.page).max(1) + 1),
+    };
+    let (people, tickets) = (&server.people, &server.tickets);
+    Some(match step {
+        Step::People(n) => ("GET", format!("/api/people{}", page(n, people.len())), None),
+        Step::Person(n) => ("GET", format!("/api/people/{}", key(people, n)?), None),
+        Step::TicketsOf(n) => (
+            "GET",
+            format!("/api/people/{}/tickets", key(people, n)?),
+            None,
+        ),
+        Step::Tickets(n) => (
+            "GET",
+            format!("/api/tickets{}", page(n, tickets.len())),
+            None,
+        ),
+        Step::InState(n) => {
+            let state = ["open", "closed", "waiting"][n % 3];
+            ("GET", format!("/api/tickets?state={state}"), None)
+        }
+        Step::Ticket(n) => ("GET", format!("/api/tickets/{}", key(tickets, n)?), None),
+        Step::Nothing => {
+            let none = [
+                "99999999",
+                "tic_00000a0",
+                "00000000-0000-4000-8000-000000000000",
+            ];
+            (
+                "GET",
+                format!("/api/tickets/{}", none[server.style.key as usize]),
+                None,
+            )
+        }
+        Step::Open(n) => {
+            let owner = &people[n % people.len()];
+            let owner = if server.style.embedded {
+                json!({ "id": owner["id"] })
+            } else {
+                owner["id"].clone()
+            };
+            let sent = json!({ "title": format!("New {by}"), "state": "open", server.owner_field(): owner });
+            ("POST", "/api/tickets".to_string(), Some(sent))
+        }
+        Step::Rename(n) => (
+            "PATCH",
+            format!("/api/tickets/{}", key(tickets, n)?),
+            Some(json!({ "title": format!("Renamed {by}") })),
+        ),
+        Step::Close(n) => (
+            "POST",
+            format!("/api/tickets/{}/close", key(tickets, n)?),
+            None,
+        ),
+        Step::Remove(n) => ("DELETE", format!("/api/tickets/{}", key(tickets, n)?), None),
+    })
+}
+
+fn steps(length: std::ops::Range<usize>) -> impl Strategy<Value = Vec<Step>> {
+    let n = || 0_usize..64;
+    let step = prop_oneof![
+        1 => n().prop_map(Step::People),
+        1 => n().prop_map(Step::Person),
+        1 => n().prop_map(Step::TicketsOf),
+        3 => n().prop_map(Step::Tickets),
+        1 => n().prop_map(Step::InState),
+        3 => n().prop_map(Step::Ticket),
+        1 => Just(Step::Nothing),
+        2 => n().prop_map(Step::Open),
+        1 => n().prop_map(Step::Rename),
+        1 => n().prop_map(Step::Close),
+        1 => n().prop_map(Step::Remove),
+    ];
+    proptest::collection::vec(step, length)
+}
+
+fn styles() -> impl Strategy<Value = Style> {
+    (
+        0_u8..3,
+        0_u8..3,
+        any::<bool>(),
+        any::<bool>(),
+        any::<bool>(),
+        2_usize..8,
+    )
+        .prop_map(|(key, list, wrapped, camel, embedded, page)| Style {
+            key,
+            list,
+            wrapped,
+            camel,
+            embedded,
+            page,
+        })
+}
+
+/// A client that looks at everything first, as an application that starts does.
+fn walk(server: &Server) -> Vec<Step> {
+    let pages = |of: usize| {
+        if server.style.list == 0 {
+            1
+        } else {
+            of.div_ceil(server.style.page)
+        }
+    };
+    let mut all: Vec<Step> = (0..pages(server.people.len())).map(Step::People).collect();
+    all.extend((0..pages(server.tickets.len())).map(Step::Tickets));
+    all.extend([Step::Person(0), Step::Ticket(0), Step::Nothing]);
+    all.extend([
+        Step::Open(0),
+        Step::Rename(1),
+        Step::Close(0),
+        Step::Remove(2),
+        Step::TicketsOf(0),
+        Step::InState(0),
+    ]);
+    all
+}
+
+fn cases(usual: u32) -> u32 {
+    let asked = std::env::var("PROPTEST_CASES").ok();
+    asked.and_then(|asked| asked.parse().ok()).unwrap_or(usual)
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: cases(48), ..ProptestConfig::default() })]
+
+    /// What was learned from one client answers another one as the server would.
+    #[test]
+    fn a_learned_api_goes_on_as_the_server_would(
+        style in styles(),
+        people in 1_usize..9,
+        more in 1_usize..24,
+        recorded in steps(0..40),
+        next in steps(1..40),
+    ) {
+        // A page has to be full once for anybody to know how long it is.
+        let start = Server::new(style, people, (style.page + more).max(3));
+        let mut server = start.clone();
+        let mut traffic = Traffic::default();
+        for (by, step) in walk(&start).into_iter().chain(recorded).enumerate() {
+            let Some((method, url, sent)) = request(&server, step, by) else { continue };
+            let (status, answer) = server.ask(method, &url, sent.as_ref());
+            traffic.say(method, &url, sent, status, answer);
+        }
+
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        runtime.block_on(async {
+            let learned = learned(&traffic).await;
+            let (right, all) = learned.report.replayed();
+            prop_assert_eq!(right, all, "{}", summary(&learned));
+            prop_assert_eq!(learned.report.remembered(), all, "{}", summary(&learned));
+
+            // From the start again, with other requests.
+            let (_dir, api) = served(&learned).await;
+            let mut server = start.clone();
+            let mut keys: Vec<(String, String)> = Vec::new();
+            for (by, step) in next.into_iter().enumerate() {
+                let Some((method, url, sent)) = request(&server, step, by) else { continue };
+                let (status, answer) = server.ask(method, &url, sent.as_ref());
+                let mut theirs = url.clone();
+                for (known, given) in &keys {
+                    theirs = theirs.replace(known, given);
+                }
+                let (given_status, given) = ask(&api, method, &theirs, sent).await;
+                prop_assert_eq!(given_status, status, "{} {} as {}: {}", method, url, theirs, given);
+                let Some(answer) = answer else { continue };
+                let mut text = given.to_string();
+                if matches!(step, Step::Open(_)) {
+                    let id = |answer: &JsonValue| {
+                        let id = answer.get("data").unwrap_or(answer)["id"].clone();
+                        id.as_str().map_or_else(|| id.to_string(), str::to_string)
+                    };
+                    keys.push((id(&answer), id(&given)));
+                }
+                for (known, given) in &keys {
+                    text = text.replace(given, known);
+                }
+                let mut given: JsonValue = serde_json::from_str(&text).unwrap();
+                // Nobody can know when the other one made it.
+                let mut answer = answer;
+                for said in [&mut given, &mut answer] {
+                    without_times(said);
+                }
+                prop_assert_eq!(given, answer, "{} {} as {}", method, url, theirs);
+            }
+            Ok(())
+        })?;
+    }
+}
+
+fn without_times(value: &mut JsonValue) {
+    match value {
+        JsonValue::Object(fields) => {
+            fields.shift_remove("created_at");
+            fields.shift_remove("createdAt");
+            fields.values_mut().for_each(without_times);
+        }
+        JsonValue::Array(items) => items.iter_mut().for_each(without_times),
+        _ => {}
+    }
 }

@@ -602,6 +602,37 @@ fn flatten(name: &str) -> String {
 }
 
 pub(crate) fn singular_of(name: &str) -> String {
+    const IRREGULAR: [(&str, &str); 6] = [
+        ("people", "person"),
+        ("children", "child"),
+        ("women", "woman"),
+        ("men", "man"),
+        ("movies", "movie"),
+        ("criteria", "criterion"),
+    ];
+    // Words that only look like more of something.
+    const SAME: [&str; 4] = ["news", "series", "species", "sms"];
+    let lower = name.to_ascii_lowercase();
+    if SAME.contains(&lower.as_str()) || lower.ends_with("us") || lower.ends_with("is") {
+        return name.to_string();
+    }
+    for (many, one) in IRREGULAR {
+        if let Some(stem) = lower.strip_suffix(many)
+            && !stem.ends_with(|c: char| c.is_ascii_alphabetic())
+        {
+            let stem = name.get(..stem.len()).unwrap_or_default();
+            let is_capital = name
+                .get(stem.len()..)
+                .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_uppercase()));
+            let (first, rest) = one.split_at(1);
+            let first = if is_capital {
+                first.to_ascii_uppercase()
+            } else {
+                first.to_string()
+            };
+            return format!("{stem}{first}{rest}");
+        }
+    }
     if let Some(stem) = name.strip_suffix("ies") {
         return format!("{stem}y");
     }

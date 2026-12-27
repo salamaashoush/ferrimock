@@ -45,6 +45,7 @@ struct Settings {
     scale: Option<f64>,
     counts: FxHashMap<LeanString, usize>,
     cascade_delete: Option<bool>,
+    keep_loose: Option<bool>,
     viewer: Option<LeanString>,
     persistence: Option<PathBuf>,
     /// By the file they come from, so that a reload takes back what it gave.
@@ -66,6 +67,7 @@ impl Settings {
         if let Some(cascade) = self.cascade_delete {
             config.cascade_delete = cascade;
         }
+        config.keep_loose = self.keep_loose.unwrap_or(false);
         config.counts.clone_from(&self.counts);
         let mut records = Records::new();
         for (entity, given) in self.records.values().flatten() {
@@ -115,6 +117,8 @@ pub struct WorldSettings {
     /// Whether removing a record also removes what points at it. `None` keeps
     /// whatever the world already had.
     pub cascade_delete: Option<bool>,
+    /// Whether that leaves the records alone that may be without the link.
+    pub keep_loose: Option<bool>,
     /// Which entity a request's credential is an instance of.
     pub viewer: Option<LeanString>,
     /// Where writes are kept so the world outlives the process.
@@ -437,6 +441,7 @@ impl World {
 
             if let Some(cascade) = settings.cascade_delete {
                 current.cascade_delete = Some(cascade);
+                current.keep_loose = settings.keep_loose;
             }
 
             if let Some(path) = &settings.persistence {

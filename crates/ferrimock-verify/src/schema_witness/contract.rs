@@ -688,10 +688,16 @@ impl<'a> Routes<'a> {
             .unwrap_or_else(|| op.path.to_string());
 
         let mut varied = minimal.clone();
-        for (name, regex) in &captures {
+        // A pattern need not call its parameters what the document does.
+        let in_order: Vec<&str> = op.path_params().map(AsRef::as_ref).collect();
+        let same_number = in_order.len() == captures.len();
+        for (at, (name, regex)) in captures.iter().enumerate() {
             let language = Sfa::from_anchored_regex(regex, self.max_states).ok();
             let accepts = |text: &str| language.as_ref().is_some_and(|l| l.accepts(text));
-            let param = declared(ParamIn::Path, name);
+            let param = declared(ParamIn::Path, name).or_else(|| {
+                let there = in_order.get(at).filter(|_| same_number)?;
+                declared(ParamIn::Path, there)
+            });
             let typical = param
                 .and_then(|p| sample_text(p, book, self.max_states))
                 .filter(|text| accepts(text))
@@ -1384,7 +1390,10 @@ fn split_first_tera_if(source: &str) -> Option<(&str, Vec<&str>, bool, &str)> {
         let tag_body = normalize_tera_tag_body(tag_raw);
         let after_tag = tag_start + 2 + tag_end_rel + 2;
 
-        if tag_body.starts_with("if ") {
+        // Which turn of a loop it is follows from the loop, and is not a case of
+        // its own: a comma after every item is no answer that anybody gets.
+        let is_about_turn = tag_body.contains("loop.");
+        if tag_body.starts_with("if ") && !is_about_turn {
             let prefix = source.get(..tag_start).unwrap_or("");
             let mut segs: Vec<&str> = Vec::new();
             let mut has_else = false;

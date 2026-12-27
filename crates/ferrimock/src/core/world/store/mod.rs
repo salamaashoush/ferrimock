@@ -118,6 +118,8 @@ pub struct StoreConfig {
     /// Whether removing a record also removes what points at it. Without it a
     /// delete that would orphan children is refused.
     pub cascade_delete: bool,
+    /// Whether records stay whose link to it may be missing. They lose the link.
+    pub keep_loose: bool,
     /// Where writes are kept so they outlive the process. `None` is a world
     /// that is exactly its seed again on the next start.
     pub persist: Option<Arc<persist::Persistence>>,
@@ -133,6 +135,7 @@ impl Default for StoreConfig {
             counts: FxHashMap::default(),
             records: Arc::default(),
             cascade_delete: true,
+            keep_loose: false,
         }
     }
 }
@@ -808,6 +811,12 @@ type ReverseChildRef = (LeanString, LeanString, EntityKey);
 /// One forward target edge stored in [`DeltaReverseIndex`]:
 /// `(target_entity, target_key, field_name)`.
 type ReverseTargetRef = (LeanString, EntityKey, LeanString);
+
+/// A record that belongs to another one.
+type Dependent = (LeanString, EntityKey);
+
+/// A record that refers to another one, and the field it does so in.
+type LooseLink = ReverseChildRef;
 
 /// Per-child reverse target lists keyed by [`EntityKey`].
 type ChildTargetsMap = FxHashMap<EntityKey, Vec<ReverseTargetRef>>;
@@ -1991,7 +2000,7 @@ impl EntityStore {
             return Ok(ConditionalWrite::PreconditionFailed);
         }
 
-        let dependents = self.dependents_of(entity.name.as_str(), key);
+        let (dependents, loose) = self.split_dependents(entity.name.as_str(), key);
         if !dependents.is_empty() && !self.config.cascade_delete {
             return Err(crate::FerrimockError::Conflict(format!(
                 "`{}` `{key}` still has {} dependent record(s)",
@@ -2009,16 +2018,25 @@ impl EntityStore {
         let mut seen: FxHashSet<(LeanString, EntityKey)> = FxHashSet::default();
         seen.insert((entity.name.clone(), key.clone()));
         let mut pending = dependents;
+        let mut loose = loose;
         while let Some((child_entity, child_key)) = pending.pop() {
             if !seen.insert((child_entity.clone(), child_key.clone())) {
                 continue;
             }
-            pending.extend(self.dependents_of(child_entity.as_str(), &child_key));
+            let (more, more_loose) = self.split_dependents(child_entity.as_str(), &child_key);
+            pending.extend(more);
+            loose.extend(more_loose);
             if self.tombstone(child_entity.clone(), &child_key) && notify {
                 let _ = self.changes.send(EntityChange::Deleted {
                     entity: child_entity,
                     key: child_key,
                 });
+            }
+        }
+
+        for (child_entity, field, child_key) in loose {
+            if !seen.contains(&(child_entity.clone(), child_key.clone())) {
+                self.let_go(child_entity.as_str(), &field, &child_key);
             }
         }
 
@@ -2029,6 +2047,74 @@ impl EntityStore {
             });
         }
         Ok(ConditionalWrite::Applied(Written::Removed(key.clone())))
+    }
+
+    /// The records that go with one, and those that only lose their link to it.
+    ///
+    /// An order without its customer is no order. A person whose manager left
+    /// is still there, and the schema says so: the field may be null or absent.
+    fn split_dependents(&self, entity: &str, key: &EntityKey) -> (Vec<Dependent>, Vec<LooseLink>) {
+        let mut bound = Vec::new();
+        let mut loose = Vec::new();
+        for (child_entity, field, child_key) in self.dependents_of(entity, key) {
+            // What has no parent is the top of a tree, and not what is left of one.
+            let is_branch = field.to_ascii_lowercase().starts_with("parent");
+            let may_lack_it = self.config.keep_loose
+                && !is_branch
+                && self
+                    .graph
+                    .get(child_entity.as_str())
+                    .and_then(|child| child.field(field.as_str()))
+                    .is_some_and(|held| held.nullable || !held.required);
+            if may_lack_it {
+                loose.push((child_entity, field, child_key));
+            } else {
+                bound.push((child_entity, child_key));
+            }
+        }
+        (bound, loose)
+    }
+
+    /// Take the link in `field` out of a record.
+    ///
+    /// Takes no key lock: the record it is let go of is being removed under
+    /// one, and both keys may be in the same stripe.
+    fn let_go(&self, entity: &str, field: &str, key: &EntityKey) {
+        let (Some(definition), Some(mut record)) = (self.graph.get(entity), self.get(entity, key))
+        else {
+            return;
+        };
+        let Some(held) = definition.field(field) else {
+            return;
+        };
+        let carrier = held.relation().map_or_else(
+            || held.name.clone(),
+            |relation| relation.carrier.key_field(&held.name).clone(),
+        );
+        if held.nullable {
+            record.fields.insert(carrier.to_string(), JsonValue::Null);
+        } else {
+            record.fields.remove(carrier.as_str());
+        }
+        let Some(map) = self.delta.get(entity) else {
+            return;
+        };
+        let is_created = matches!(map.get(key).as_deref(), Some(Delta::Created(_)));
+        // Whole, because a patch without a field is one that says nothing of it.
+        let written = if is_created {
+            Delta::Created(record.fields.clone())
+        } else {
+            Delta::Replaced(record.fields.clone())
+        };
+        map.insert(key.clone(), written);
+        self.index_written_links(definition, key, &record.fields);
+        if self.changes.receiver_count() > 0 {
+            let _ = self.changes.send(EntityChange::Updated {
+                entity: record.entity.clone(),
+                key: record.key.clone(),
+                record,
+            });
+        }
     }
 
     /// Mark a record removed, keeping the per-entity tally `count` reads and
@@ -2100,7 +2186,7 @@ impl EntityStore {
     /// Unwritten derived dependents come straight from each incoming relation's
     /// [`Ownership`] partition range; written (created/retargeted) dependents
     /// come from [`DeltaReverseIndex`] verified against [`Self::link_key`].
-    fn dependents_of(&self, entity: &str, key: &EntityKey) -> Vec<(LeanString, EntityKey)> {
+    fn dependents_of(&self, entity: &str, key: &EntityKey) -> Vec<LooseLink> {
         let mut found = Vec::new();
 
         // 1. Derived (unwritten) dependents via Ownership reverse partition ranges.
@@ -2151,7 +2237,7 @@ impl EntityStore {
                             continue;
                         }
                     }
-                    found.push((child_entity.clone(), child_key.clone()));
+                    found.push((child_entity.clone(), field_name.clone(), child_key.clone()));
                 }
             }
         }
@@ -2179,7 +2265,7 @@ impl EntityStore {
                 )
                 .is_some_and(|(target, target_key)| target == entity && &target_key == key);
             if points_at {
-                found.push((child_entity, child_key));
+                found.push((child_entity, field_name, child_key));
             }
         }
 

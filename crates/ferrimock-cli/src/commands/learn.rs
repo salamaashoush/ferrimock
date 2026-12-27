@@ -1,0 +1,222 @@
+//! From the traffic of an API to one that remembers.
+
+use std::path::{Path, PathBuf};
+
+use anyhow::Result;
+use clap::{Args, ValueEnum, ValueHint};
+use ferrimock::services::learn::{LearnRequest, LearnResult, RECORDINGS, learn_from};
+use ferrimock::spec::learn::{AnsweredBy, LearnedOperation, Report};
+
+use super::ui;
+
+/// Learn an API from its traffic, and serve it with a memory
+///
+/// Reads off recordings which entities an API has, how they belong together and
+/// what is done to them, and writes that as an OpenAPI document, the records
+/// that were seen, and a mock file that serves them. What a client creates is
+/// there when it asks for it next. The recording is replayed against the result,
+/// and what does not answer as it did is served as it was recorded.
+///
+/// Examples:
+///   ferrimock learn session.har
+///   ferrimock learn recordings/ -o mocks --host api.example.com
+///   ferrimock proxy https://api.example.com --learn mocks
+#[derive(Args, Debug, Clone)]
+#[command(verbatim_doc_comment)]
+pub struct LearnArgs {
+    /// Recordings, or directories with them: sessions and HAR files
+    #[arg(required = true, value_name = "RECORDING", value_hint = ValueHint::AnyPath)]
+    pub recordings: Vec<PathBuf>,
+
+    /// Directory to write into [default: ./mocks]
+    #[arg(short = 'o', long, value_name = "DIR", value_hint = ValueHint::DirPath)]
+    pub output: Option<PathBuf>,
+
+    /// Name of the files, instead of one made from the host
+    #[arg(long, value_name = "NAME")]
+    pub name: Option<String>,
+
+    /// Learn the traffic to this host only, such as `*.example.com` (repeatable)
+    #[arg(long = "host", value_name = "HOST")]
+    pub hosts: Vec<String>,
+
+    /// Write over files that were changed since they were learned
+    #[arg(long)]
+    pub force: bool,
+
+    /// Only say what would be learned
+    #[arg(long, conflicts_with = "force")]
+    pub dry_run: bool,
+
+    /// Fail when less than this share of the replay is right, such as 0.95
+    #[arg(long, value_name = "RATIO")]
+    pub fail_under: Option<f64>,
+
+    /// How to print the report
+    #[arg(short = 'f', long, value_enum, value_name = "FORMAT", default_value_t = Format::Text)]
+    pub format: Format,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum Format {
+    Text,
+    Json,
+}
+
+pub async fn execute(args: LearnArgs) -> Result<()> {
+    let output = args
+        .output
+        .unwrap_or_else(|| PathBuf::from(crate::config::mocks_dir()));
+    let request = LearnRequest {
+        recordings: args.recordings,
+        output: (!args.dry_run).then_some(output.clone()),
+        name: args.name,
+        hosts: args.hosts,
+        force: args.force,
+    };
+    let learned = Box::pin(learn_from(&request))
+        .await
+        .map_err(|error| named(&error))?;
+    match args.format {
+        Format::Json => println!("{}", serde_json::to_string_pretty(&learned.report)?),
+        Format::Text => print(&learned, &output),
+    }
+    if let Some(wanted) = args.fail_under {
+        let share = share_of(&learned.report);
+        anyhow::ensure!(
+            share >= wanted,
+            "{:.1}% of the requests are answered as they were recorded, and {:.1}% have to be",
+            share * 100.0,
+            wanted * 100.0
+        );
+    }
+    Ok(())
+}
+
+/// Learn from the traffic a proxy recorded in `directory`, this time and before.
+pub(crate) async fn after_recording(directory: &Path) -> Result<()> {
+    let request = LearnRequest {
+        recordings: vec![directory.join(RECORDINGS)],
+        output: Some(directory.to_path_buf()),
+        ..LearnRequest::default()
+    };
+    let learned = Box::pin(learn_from(&request))
+        .await
+        .map_err(|error| named(&error))?;
+    print(&learned, directory);
+    Ok(())
+}
+
+/// The option is what the command line calls it.
+fn named(error: &ferrimock::FerrimockError) -> anyhow::Error {
+    anyhow::anyhow!(
+        "{}",
+        error
+            .to_string()
+            .replace("`force`", "`ferrimock learn --force`")
+    )
+}
+
+#[allow(clippy::cast_precision_loss, reason = "numbers of requests")]
+fn share_of(report: &Report) -> f64 {
+    let (right, all) = report.replayed();
+    if all == 0 {
+        1.0
+    } else {
+        right as f64 / all as f64
+    }
+}
+
+fn print(learned: &LearnResult, output: &Path) {
+    let report = &learned.report;
+    for api in &report.apis {
+        let title = match &api.origin {
+            Some(origin) => format!("{} ({origin})", api.name),
+            None => api.name.clone(),
+        };
+        crate::say!("{}", ui::header(&title));
+        for entity in &api.entities {
+            let mut line = format!(
+                "{}  {}",
+                ui::emphasis(&entity.name),
+                ui::count(entity.count, "record")
+            );
+            if entity.count > entity.records {
+                line = format!("{line}, {} of them recorded", entity.records);
+            }
+            for (field, target) in &entity.links {
+                line.push_str(&ui::dim(&format!("  {field}: {target}")));
+            }
+            crate::say!("{}", ui::list_item(&line));
+        }
+
+        let (kept, recorded): (Vec<&LearnedOperation>, Vec<&LearnedOperation>) = api
+            .operations
+            .iter()
+            .partition(|operation| operation.answered_by == AnsweredBy::World);
+        let sections = [("Remembers", kept), ("Repeats what was recorded", recorded)];
+        for (title, operations) in sections {
+            if operations.is_empty() {
+                continue;
+            }
+            crate::say!();
+            crate::say!("{}", ui::emphasis(title));
+            for operation in operations {
+                crate::say!("{}", ui::list_item(&line_of(operation)));
+            }
+        }
+        crate::say!();
+    }
+
+    let (right, all) = report.replayed();
+    crate::say!(
+        "{}",
+        ui::info(&format!(
+            "{right} of {all} requests are answered as they were recorded, {} of them from memory",
+            report.remembered()
+        ))
+    );
+    if report.assets > 0 {
+        crate::say!(
+            "{}",
+            ui::dim(&format!(
+                "  {} for parts of a page left out",
+                ui::count(report.assets, "request")
+            ))
+        );
+    }
+    for path in &learned.written {
+        crate::say!("{}", ui::success(&ui::path(&path.display().to_string())));
+    }
+    if !learned.written.is_empty() {
+        crate::say!(
+            "{}",
+            ui::dim(&format!("  ferrimock serve {}", output.display()))
+        );
+    }
+}
+
+fn line_of(operation: &LearnedOperation) -> String {
+    let mut line = format!("{:<6} {}", operation.method, operation.path);
+    if !operation.query.is_empty() {
+        line = format!("{line}?{}", operation.query.join("&"));
+    }
+    let mut notes = Vec::new();
+    if let Some(reason) = &operation.reason {
+        notes.push(reason.clone());
+    }
+    let answerable = operation.requests - operation.refused;
+    if operation.right < answerable && operation.answered_by == AnsweredBy::World {
+        notes.push(format!("{} of {answerable} as recorded", operation.right));
+    }
+    if operation.refused > 0 {
+        notes.push(format!(
+            "{} not kept",
+            ui::count(operation.refused, "error")
+        ));
+    }
+    if !notes.is_empty() {
+        line.push_str(&ui::dim(&format!("  {}", notes.join("; "))));
+    }
+    line
+}

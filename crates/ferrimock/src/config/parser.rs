@@ -135,14 +135,17 @@ pub struct WorldConfig {
     #[serde(default, skip_serializing_if = "is_false")]
     pub lenient: bool,
 
-    /// Whether removing a record also removes what points at it.
+    /// What becomes of the records that refer to one that is removed.
     ///
-    /// On, a `DELETE` takes the children with it, the way a database with
-    /// `ON DELETE CASCADE` would. Off, a delete that would orphan children is
-    /// refused — which is what an API enforcing referential integrity does, and
-    /// what a test asserting on that behaviour needs.
+    /// `true`, which is the default, removes them too, the way a database with
+    /// `ON DELETE CASCADE` would. `false` refuses to remove what is still
+    /// referred to, as an API does that enforces referential integrity.
+    ///
+    /// `required` takes only the records along that cannot be without it. Where
+    /// a schema says that the link may be missing, the record stays and loses
+    /// it, except for a `parent`: a branch goes with all that is on it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cascade_delete: Option<bool>,
+    pub cascade_delete: Option<CascadeDelete>,
 
     /// What a field should hold, keyed by `Entity.field` or `*.field`.
     ///
@@ -180,6 +183,24 @@ pub struct WorldConfig {
     /// mapping does not promise to keep the order it was written in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub states: Option<std::collections::BTreeMap<String, StatesConfig>>,
+}
+
+/// What becomes of the records that refer to one that is removed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(untagged)]
+pub enum CascadeDelete {
+    /// All of them go too, or none may be there.
+    All(bool),
+    Some(CascadeWhere),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "lowercase")]
+pub enum CascadeWhere {
+    /// Those whose link to it is required.
+    Required,
 }
 
 /// The records of a world, or the file that has them.

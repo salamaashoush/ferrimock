@@ -94,9 +94,10 @@ impl fmt::Display for SpecDefect {
     }
 }
 
-/// The extension that says which entity something is about. On an object it says
-/// that this is one with these fields only, as lists often have them, and on a
-/// string or a number that it holds the key of one.
+/// The extension that says which entity something is about.
+///
+/// On an object it says that this is one with these fields only, as lists often
+/// have them, and on a string or a number that it holds the key of one.
 pub const PART_OF: &str = "x-relation";
 
 /// The extension that says what an action changes of the record it is asked for,

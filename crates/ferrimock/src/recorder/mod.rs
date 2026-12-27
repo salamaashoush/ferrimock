@@ -52,7 +52,7 @@
 pub mod filters;
 mod formats;
 pub(crate) mod har;
-pub(crate) mod mocks;
+mod mocks;
 mod redact;
 mod session;
 mod store;

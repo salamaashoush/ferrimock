@@ -19,6 +19,7 @@ use clap::{ArgAction, CommandFactory, Parser, Subcommand, ValueEnum, ValueHint, 
 use crate::commands::check::CheckCommand;
 use crate::commands::diff::DiffCommand;
 use crate::commands::fake::FakeCommand;
+use crate::commands::learn::LearnArgs;
 use crate::commands::mcp::McpCommand;
 use crate::commands::mocks::{
     ConsolidateArgs, ExportArgs, FormatArgs, ImportArgs, ListArgs, NewArgs, ServeArgs, ShowArgs,
@@ -47,6 +48,7 @@ const OVERVIEW: &str = "\
 
 \x1b[1;36mTraffic:\x1b[0m
   \x1b[1;32mproxy\x1b[0m        Sit in front of a real server: mocks first, the server for the rest
+  \x1b[1;32mlearn\x1b[0m        Learn an API from its traffic, and serve it with a memory
   \x1b[1;32mimport\x1b[0m       Turn a HAR recording into mocks
   \x1b[1;32mexport\x1b[0m       Write mocks as a HAR file, or state machines as a Quint module
   \x1b[1;32mconsolidate\x1b[0m  Merge the repeated requests of a recording into patterns
@@ -172,6 +174,7 @@ pub enum Command {
     Format(FormatArgs),
     Check(Box<CheckCommand>),
     Proxy(Box<ProxyArgs>),
+    Learn(Box<LearnArgs>),
     Import(Box<ImportArgs>),
     Export(ExportArgs),
     Consolidate(Box<ConsolidateArgs>),
@@ -236,6 +239,7 @@ pub async fn execute(command: Command, seed: Option<u64>) -> Result<()> {
         Command::Format(args) => commands::mocks::format(&args),
         Command::Check(command) => Box::pin(commands::check::execute(*command, seed)).await,
         Command::Proxy(args) => Box::pin(commands::proxy::run(args.into_options()?)).await,
+        Command::Learn(args) => Box::pin(commands::learn::execute(*args)).await,
         Command::Import(args) => Box::pin(commands::mocks::import(*args)).await,
         Command::Export(args) => Box::pin(commands::mocks::export(args)).await,
         Command::Consolidate(args) => Box::pin(commands::mocks::consolidate(*args)).await,

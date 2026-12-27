@@ -441,3 +441,23 @@ async fn a_part_of_a_record_is_the_record_with_fewer_fields() {
         "Ada L."
     );
 }
+
+#[tokio::test]
+async fn who_loses_a_link_that_may_be_missing_stays() {
+    let people = PARTS_MOCKS.replace("world:", "world:\n  cascade_delete: required");
+    for (mocks, left) in [(people.as_str(), 1), (PARTS_MOCKS, 0)] {
+        let (dir, _) = shop(MOCKS).await;
+        write(dir.path(), mocks);
+        std::fs::write(dir.path().join("shop.openapi.yaml"), PARTS).unwrap();
+        let registry = MockRegistry::isolated();
+        registry.load_from_directory(dir.path()).await.unwrap();
+        let world = registry.world();
+        world.delete("Person", "8").unwrap();
+        assert_eq!(world.store().count("Order"), left);
+        if left == 1 {
+            let order = get(&registry, "/orders/1").await.1["data"].clone();
+            assert!(order.get("seller").is_none(), "{order}");
+            assert_eq!(order["buyer"]["name"], "Ada");
+        }
+    }
+}

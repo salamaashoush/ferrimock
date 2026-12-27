@@ -37,12 +37,11 @@ impl<'a> Exchange<'a> {
             return None;
         }
         let body = source.response.body.trim();
-        let answer = match body {
-            "" => None,
-            _ => {
-                let value: JsonValue = serde_json::from_str(body).ok()?;
-                Some(value).filter(|value| value.is_object() || value.is_array())
-            }
+        let answer = if body.is_empty() {
+            None
+        } else {
+            let value: JsonValue = serde_json::from_str(body).ok()?;
+            Some(value).filter(|value| value.is_object() || value.is_array())
         };
         if answer.is_none() && !body.is_empty() {
             return None;

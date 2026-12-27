@@ -10,6 +10,7 @@ pub mod diff;
 pub(crate) mod export;
 pub mod fake;
 pub(crate) mod format;
+pub mod learn;
 pub(crate) mod list;
 pub mod mcp;
 pub mod mocks;

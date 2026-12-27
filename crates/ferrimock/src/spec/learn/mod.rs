@@ -23,7 +23,9 @@ use std::sync::Arc;
 use serde::Serialize;
 use serde_json::{Map as JsonMap, Value as JsonValue};
 
-use crate::config::parser::{MockCollectionConfig, MockConfig, RecordsConfig, WorldConfig};
+use crate::config::parser::{
+    CascadeDelete, CascadeWhere, MockCollectionConfig, MockConfig, RecordsConfig, WorldConfig,
+};
 use crate::config::serve::{Behaviour, ValidationMode};
 use crate::config::{FieldOverride, MatchConfig, NumberRange, ServeConfig, ShapedOverride};
 use crate::consolidator::MockConsolidator;
@@ -216,7 +218,7 @@ pub async fn learn(
         }
         // One server is whichever a client calls. With more of them it matters which.
         let origin = origin.filter(|_| !is_one);
-        let api = learn_api(&name, origin, &traffic, &mut entities).await?;
+        let api = Box::pin(learn_api(&name, origin, &traffic, &mut entities)).await?;
         learned.files.extend(api.files);
         learned.report.apis.push(api.api);
     }
@@ -480,6 +482,7 @@ fn world_of(names: &Names, api: &Api) -> WorldConfig {
         records: Some(RecordsConfig::Inline(records_of(api))),
         counts: (!counts.is_empty()).then_some(counts),
         fields: (!fields.is_empty()).then_some(fields),
+        cascade_delete: Some(CascadeDelete::Some(CascadeWhere::Required)),
         ..WorldConfig::default()
     }
 }
@@ -657,9 +660,8 @@ fn report(
                     Role::List => "list",
                     Role::Get => "get",
                     Role::Single(_) if operation.method == "GET" => "get",
-                    Role::Single(_) => "update",
                     Role::Create => "create",
-                    Role::Update => "update",
+                    Role::Update | Role::Single(_) => "update",
                     Role::Delete => "delete",
                     Role::Action(_) => "action",
                     Role::Other => "other",

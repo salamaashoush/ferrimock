@@ -41,6 +41,7 @@ pub struct ProxyOptions {
     pub cassette: Option<PathBuf>,
     pub ca_cert: bool,
     pub record: Option<String>,
+    pub learn: Option<PathBuf>,
     pub record_format: String,
     pub record_secrets: bool,
     pub insecure: bool,
@@ -59,6 +60,7 @@ pub struct ProxyOptions {
 ///   ferrimock proxy http://localhost:5173
 ///   ferrimock proxy -r /api=http://localhost:8080 -r /=http://localhost:5173 -m ./mocks
 ///   ferrimock proxy http://localhost:8080 --record ./recordings
+///   ferrimock proxy http://localhost:8080 --learn ./mocks
 ///   ferrimock proxy --forward --cassette checkout.yaml --vcr replay-strict
 #[derive(Args, Debug, Clone)]
 #[command(verbatim_doc_comment)]
@@ -98,6 +100,14 @@ pub struct ProxyArgs {
     /// Write forwarded traffic into this directory
     #[arg(long, value_name = "DIR", value_hint = ValueHint::DirPath, help_heading = "Recording")]
     pub record: Option<String>,
+
+    /// Record, and learn the API into this directory when stopped
+    ///
+    /// The traffic stays in `DIR/recordings`, and what is learned next time is
+    /// learned from all of it. Everything goes to the server meanwhile, unless
+    /// `--mocks` names mocks to answer first.
+    #[arg(long, value_name = "DIR", conflicts_with_all = ["record", "cassette", "record_format"], value_hint = ValueHint::DirPath, help_heading = "Recording")]
+    pub learn: Option<PathBuf>,
 
     /// Format of what is recorded
     #[arg(long, value_enum, value_name = "FORMAT", default_value_t = RecordAs::Json, help_heading = "Recording")]
@@ -223,7 +233,7 @@ impl ProxyArgs {
             watch: self.watch,
             strip_prefix: self.strip_prefix,
             preserve_host: self.preserve_host,
-            no_mocks: self.no_mocks,
+            no_mocks: self.no_mocks || (self.learn.is_some() && self.mocks.is_none()),
             tls: self.tls,
             tls_cert: self.tls_cert,
             tls_key: self.tls_key,
@@ -247,6 +257,7 @@ impl ProxyArgs {
             cassette: self.cassette,
             ca_cert: self.print_ca,
             record: self.record,
+            learn: self.learn,
             record_secrets: self.record_secrets,
             record_format: match self.record_format {
                 RecordAs::Json => "json",
@@ -359,13 +370,19 @@ pub async fn run(options: ProxyOptions) -> Result<()> {
 
     if recording_active {
         match proxy.state().stop_recording().await {
-            Ok(Some(path)) => crate::say!(
-                "{}",
-                ui::success(&format!(
-                    "recording written to {}",
-                    ui::path(&path.display().to_string())
-                ))
-            ),
+            Ok(Some(path)) => {
+                crate::say!(
+                    "{}",
+                    ui::success(&format!(
+                        "recording written to {}",
+                        ui::path(&path.display().to_string())
+                    ))
+                );
+                if let Some(directory) = &options.learn {
+                    crate::say!();
+                    Box::pin(super::learn::after_recording(directory)).await?;
+                }
+            }
             Ok(None) => {}
             Err(error) => crate::say!(
                 "{}",
@@ -393,6 +410,11 @@ fn record_into(options: &ProxyOptions, vcr: VcrMode) -> Result<Option<RecordInto
         file: None,
         filters,
     };
+    if let Some(directory) = &options.learn {
+        return Ok(Some(into(
+            directory.join(ferrimock::services::learn::RECORDINGS),
+        )));
+    }
     if let Some(directory) = &options.record {
         return Ok(Some(into(directory.into())));
     }

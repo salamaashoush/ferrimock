@@ -14,13 +14,13 @@ use std::path::Path;
 use std::sync::Arc;
 
 /// A body that has a file of its own, by its name in the folder of the recording.
-pub(crate) type BodyFile = (String, Vec<u8>);
+pub type BodyFile = (String, Vec<u8>);
 
 /// The mocks of these interactions, numbered from `first`, and the files they refer to.
 ///
 /// They are for one host each if `is_scoped`, which is what they are by themselves where
 /// there is more than one in them.
-pub(crate) fn mocks_of(
+pub fn mocks_of(
     interactions: &[RecordedInteraction],
     first: usize,
     strip_delay: bool,

@@ -995,6 +995,8 @@ impl MockRegistry {
         collection: &crate::config::MockCollectionConfig,
         path: &std::path::Path,
     ) -> crate::Result<()> {
+        use crate::config::parser::{CascadeDelete, CascadeWhere};
+
         let Some(config) = &collection.world else {
             return Ok(());
         };
@@ -1015,7 +1017,13 @@ impl MockRegistry {
                 .flatten()
                 .map(|(entity, count)| (LeanString::from(entity.as_str()), *count))
                 .collect(),
-            cascade_delete: config.cascade_delete,
+            cascade_delete: config.cascade_delete.map(|cascade| match cascade {
+                CascadeDelete::All(all) => all,
+                CascadeDelete::Some(CascadeWhere::Required) => true,
+            }),
+            keep_loose: config
+                .cascade_delete
+                .map(|cascade| cascade == CascadeDelete::Some(CascadeWhere::Required)),
             viewer: config.viewer.as_deref().map(LeanString::from),
             // Relative to the collection that named it, like every other path
             // a collection carries.

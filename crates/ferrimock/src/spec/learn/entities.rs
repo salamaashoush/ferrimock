@@ -281,20 +281,30 @@ impl Api {
                 same.insert(at, first);
             }
         }
-        for operation in &mut self.operations {
-            if let Some(first) = operation.entity.and_then(|entity| same.get(&entity)) {
-                operation.entity = Some(*first);
-            }
-        }
-        for (at, first) in same.into_iter().rev() {
-            let gone = std::mem::take(&mut self.entities[at]);
-            if let Some(kept) = self.entities.get_mut(first) {
-                for field in gone.fields {
-                    if !kept.has_field(&field) {
-                        kept.fields.push(field);
+        let mut place = BTreeMap::new();
+        let mut kept: Vec<Entity> = Vec::new();
+        for (at, entity) in std::mem::take(&mut self.entities).into_iter().enumerate() {
+            // The one that is kept may come later, and has these fields as well then.
+            let home = same.get(&at).copied().unwrap_or(at);
+            if let Some(known) = place.get(&home).and_then(|at: &usize| kept.get_mut(*at)) {
+                for field in entity.fields {
+                    if !known.has_field(&field) {
+                        known.fields.push(field);
                     }
                 }
+                if home == at {
+                    known.item = entity.item;
+                }
+            } else {
+                place.insert(home, kept.len());
+                kept.push(entity);
             }
+        }
+        self.entities = kept;
+        for operation in &mut self.operations {
+            operation.entity = operation
+                .entity
+                .and_then(|at| place.get(same.get(&at).unwrap_or(&at)).copied());
         }
         // What was found so far says which records there are, for the rest to
         // be compared with.
@@ -565,7 +575,7 @@ impl Api {
         // What came into being while recording is not there at its start.
         let mut made: BTreeSet<(usize, String)> = BTreeSet::new();
         let mut now: BTreeMap<(usize, String), Object> = BTreeMap::new();
-        let mut done: BTreeMap<usize, Vec<Object>> = BTreeMap::new();
+        let mut done: BTreeMap<usize, Vec<(Object, &Object)>> = BTreeMap::new();
 
         for (at, turn) in turns {
             let (Some(exchange), Some(operation)) = (exchanges.get(at), self.operations.get(turn))
@@ -605,7 +615,7 @@ impl Api {
                         .get(&slot)
                         .map(|before| changes_of(before, record, exchange.sent.as_ref()));
                     if let Some(changes) = changes {
-                        done.entry(turn).or_default().push(changes);
+                        done.entry(turn).or_default().push((changes, record));
                     }
                 }
                 let held = now.entry(slot.clone()).or_default();
@@ -691,6 +701,9 @@ impl Api {
             if operation.role != Role::List || owner == child {
                 continue;
             }
+            let Some(key) = self.entities.get(child).map(|entity| entity.key.clone()) else {
+                continue;
+            };
             let mut belongs: Vec<(String, String)> = Vec::new();
             for exchange in operation.asked.iter().filter_map(|at| exchanges.get(*at)) {
                 let Some(parent) = exchange
@@ -701,15 +714,19 @@ impl Api {
                 else {
                     continue;
                 };
-                let key = &self.entities[child].key;
                 for record in records_of(operation, exchange).map_or_default(|(_, held)| held) {
-                    if let Some(key) = record.get(key).and_then(key_text) {
+                    if let Some(key) = record.get(&key).and_then(key_text) {
                         belongs.push((key, parent.clone()));
                     }
                 }
             }
-            let owner_key = self.entities[owner].key.clone();
-            let owner_name = flatten(&self.entities[owner].name);
+            let Some((owner_key, owner_name)) = self
+                .entities
+                .get(owner)
+                .map(|entity| (entity.key.clone(), flatten(&entity.name)))
+            else {
+                continue;
+            };
             let Some(entity) = self.entities.get_mut(child) else {
                 continue;
             };
@@ -924,14 +941,42 @@ impl Api {
             "count",
             "size",
         ];
+        // What was made and removed by then is not what it was at the start.
+        let mut made: Vec<(usize, usize)> = Vec::new();
+        let mut gone: Vec<(usize, usize)> = Vec::new();
+        for operation in &self.operations {
+            let changed = match operation.role {
+                Role::Create => &mut made,
+                Role::Delete => &mut gone,
+                _ => continue,
+            };
+            let Some(about) = operation.entity else {
+                continue;
+            };
+            let done = operation
+                .asked
+                .iter()
+                .filter(|at| exchanges.get(**at).is_some_and(Exchange::succeeded));
+            changed.extend(done.map(|at| (about, *at)));
+        }
+        let before = |changed: &[(usize, usize)], about: usize, at: usize| {
+            changed
+                .iter()
+                .filter(|(of, when)| *of == about && *when < at)
+                .count()
+        };
         for operation in &self.operations {
             if operation.role != Role::List || operation.owner().is_some() {
                 continue;
             }
-            let Some(entity) = operation.entity.and_then(|at| self.entities.get_mut(at)) else {
+            let Some(about) = operation.entity else {
                 continue;
             };
-            for exchange in operation.asked.iter().filter_map(|at| exchanges.get(*at)) {
+            let Some(entity) = self.entities.get_mut(about) else {
+                continue;
+            };
+            let asked = operation.asked.iter();
+            for (at, exchange) in asked.filter_map(|at| Some((*at, exchanges.get(*at)?))) {
                 let is_narrowed = exchange
                     .query
                     .iter()
@@ -947,7 +992,9 @@ impl Api {
                     if TOTALS.contains(&flatten(name).as_str())
                         && let Some(total) = value.as_u64().and_then(|n| usize::try_from(n).ok())
                     {
-                        entity.total = entity.total.max(total);
+                        let start = (total + before(&gone, about, at))
+                            .saturating_sub(before(&made, about, at));
+                        entity.total = entity.total.max(start);
                     }
                 }
             }
@@ -995,18 +1042,23 @@ fn changes_of(before: &Object, after: &Object, sent: Option<&JsonValue>) -> Obje
         .collect()
 }
 
-/// The changes that all have, and the times that all have set.
-fn always(changes: Vec<Object>) -> Object {
-    let mut changes = changes.into_iter();
-    let Some(mut same) = changes.next() else {
-        return Object::new();
-    };
-    for next in changes {
-        same.retain(|name, value| match next.get(name) {
-            Some(other) => other == value || (is_time(other) && is_time(value)),
-            None => false,
-        });
+/// What an action leaves behind each time, of all that it was seen to change.
+///
+/// A ticket that is closed already does not change when it is closed.
+fn always(done: Vec<(Object, &Object)>) -> Object {
+    let mut same = Object::new();
+    for (changes, _) in &done {
+        for (name, value) in changes {
+            same.entry(name.clone()).or_insert_with(|| value.clone());
+        }
     }
+    same.retain(|name, value| {
+        done.iter().all(|(_, after)| {
+            after
+                .get(name)
+                .is_some_and(|left| left == value || (is_time(left) && is_time(value)))
+        })
+    });
     // Only the time it was changed says that something was done, and not what.
     if same.values().all(is_time) {
         return Object::new();

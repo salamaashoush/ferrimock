@@ -49,6 +49,8 @@ pub mod fake_image;
 #[cfg(feature = "fake-media")]
 pub mod fake_pdf;
 pub mod format;
+#[cfg(all(feature = "spec", feature = "consolidator"))]
+pub mod learn;
 pub mod list;
 #[cfg(feature = "mcp")]
 pub mod mcp;
