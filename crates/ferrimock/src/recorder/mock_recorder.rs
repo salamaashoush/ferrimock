@@ -247,7 +247,7 @@ impl MockRecorder {
                     .unwrap_or(0)
                     + 1;
                 let strip_delay = self.filter_options.strip_delay;
-                let (mocks, files) = mocks_of(interactions, first, strip_delay);
+                let (mocks, files) = mocks_of(interactions, first, strip_delay, None);
                 write_files(&self.storage_dir, &files).await?;
                 known.mocks.extend(mocks);
                 match format {
@@ -968,7 +968,7 @@ impl MockRecorder {
     pub fn to_mock_collection(&self) -> MockCollectionConfig {
         let strip_delay = self.filter_options.strip_delay;
         MockCollectionConfig {
-            mocks: mocks_of(&self.get_all(), 1, strip_delay).0,
+            mocks: mocks_of(&self.get_all(), 1, strip_delay, None).0,
             ..self.empty_collection()
         }
     }

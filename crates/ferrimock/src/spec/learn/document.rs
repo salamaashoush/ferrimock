@@ -1,0 +1,835 @@
+//! Writing down what was learned as an OpenAPI document.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde_json::{Map as JsonMap, Value as JsonValue, json};
+
+use super::entities::{Api, Entity, Link, Operation, Role, is_time, key_value};
+use super::traffic::{Exchange, Object, Part, flatten, records_in, singular_of, type_name};
+use crate::core::world::store::values::key_text;
+use crate::spec::bind::rest::paging::Pagination;
+use crate::spec::infer::openapi::document::{PART_OF, RECORD, SETS};
+
+/// A field with more distinct values than this holds anything.
+const CLOSED_SET: usize = 6;
+
+/// How many times each of them has to be seen, on average, to be all there are.
+const SEEN_EACH: usize = 3;
+
+const REFERENCE: &str = "#/components/schemas/";
+
+/// The names of path parameters, by the path that ends in each.
+type Parameters = BTreeMap<Vec<Part>, String>;
+
+pub(super) fn write(title: &str, api: &Api, exchanges: &[Exchange<'_>]) -> JsonValue {
+    let parameters = name_parameters(api);
+    let mut schemas = JsonMap::new();
+    for entity in &api.entities {
+        schemas.insert(
+            entity.name.clone(),
+            schema_of_entity(entity, api, exchanges),
+        );
+    }
+
+    let mut paths: BTreeMap<String, JsonMap<String, JsonValue>> = BTreeMap::new();
+    for operation in &api.operations {
+        let path = path_of(&operation.template, &parameters);
+        let written = write_operation(operation, api, exchanges, &parameters, &mut schemas);
+        paths
+            .entry(path)
+            .or_default()
+            .insert(operation.method.to_ascii_lowercase(), written);
+    }
+    // One is asked for by its key, whether or not somebody did.
+    for entity in &api.entities {
+        let Some(item) = &entity.item else { continue };
+        let methods = paths.entry(path_of(item, &parameters)).or_default();
+        if !methods.contains_key("get") {
+            methods.insert(
+                "get".to_string(),
+                json!({
+                    "operationId": format!("get{}", entity.name),
+                    "parameters": path_parameters(item, api, &parameters),
+                    "description": "Was not in the recording.",
+                    "responses": { "200": answer_with(&whole_or_part(entity, None, &mut schemas)) },
+                }),
+            );
+        }
+    }
+
+    let mut ordered = JsonMap::new();
+    for (path, methods) in paths {
+        ordered.insert(path, methods.into());
+    }
+    json!({
+        "openapi": "3.1.0",
+        "info": { "title": title, "version": "1.0.0" },
+        "paths": ordered,
+        "components": { "schemas": schemas },
+    })
+}
+
+/// The path of an operation as the document has it.
+pub(super) fn path_in_document(api: &Api, operation: &Operation) -> String {
+    path_of(&operation.template, &name_parameters(api))
+}
+
+fn path_of(template: &[Part], parameters: &Parameters) -> String {
+    let mut path = String::new();
+    for (at, part) in template.iter().enumerate() {
+        path.push('/');
+        match part {
+            Part::Literal(name) => path.push_str(name),
+            Part::Key => {
+                let prefix = template.get(..=at).unwrap_or_default();
+                let name = parameters.get(prefix).map_or("id", String::as_str);
+                path.push('{');
+                path.push_str(name);
+                path.push('}');
+            }
+        }
+    }
+    if path.is_empty() {
+        path.push('/');
+    }
+    path
+}
+
+/// `/orders/{order_id}`: which entity, and which field of it.
+///
+/// A parameter with the name of a field in another entity would be read as a
+/// part of its key: `customer_id` in `/customers/{customer_id}/orders/{order_id}`,
+/// where an order has a `customer_id` as well.
+fn name_parameters(api: &Api) -> Parameters {
+    let mut parameters = Parameters::new();
+    for operation in &api.operations {
+        for (at, part) in operation.template.iter().enumerate() {
+            let prefix = operation.template.get(..=at).unwrap_or_default();
+            if *part != Part::Key || parameters.contains_key(prefix) {
+                continue;
+            }
+            let resource = operation.template.get(..at).unwrap_or_default();
+            let resource = resource.iter().rev().find_map(|part| match part {
+                Part::Literal(name) => Some(singular_of(name)),
+                Part::Key => None,
+            });
+            let resource = resource.map_or_else(|| "item".to_string(), |name| words(&name));
+            let entity = api
+                .entities
+                .iter()
+                .find(|held| held.item.as_deref() == Some(prefix));
+            let key = entity.map_or("id", |entity| entity.key.as_str());
+            let is_taken = |name: &str| {
+                let in_path = parameters
+                    .iter()
+                    .any(|(other, taken)| taken == name && prefix.starts_with(other));
+                let is_field = api.entities.iter().any(|other| {
+                    other
+                        .fields
+                        .iter()
+                        .any(|field| field.eq_ignore_ascii_case(name))
+                        && !(entity.is_some_and(|entity| entity.name == other.name)
+                            && other.key.eq_ignore_ascii_case(name))
+                });
+                in_path || is_field
+            };
+            let whole = if flatten(key).starts_with(&flatten(&resource)) {
+                key.to_string()
+            } else {
+                format!("{resource}_{key}")
+            };
+            let camel = lower_first(&type_name(&resource));
+            let candidates = [
+                whole,
+                format!("{camel}{}", type_name(key)),
+                format!("{resource}-{key}"),
+            ];
+            let name = candidates
+                .iter()
+                .find(|name| !is_taken(name))
+                .or(candidates.last());
+            if let Some(name) = name {
+                parameters.insert(prefix.to_vec(), name.clone());
+            }
+        }
+    }
+    parameters
+}
+
+/// `orderLine` and `order-line` are `order_line`.
+fn words(name: &str) -> String {
+    let mut written = String::new();
+    let mut after_small = false;
+    for c in name.chars() {
+        if !c.is_ascii_alphanumeric() {
+            written.push('_');
+            after_small = false;
+            continue;
+        }
+        if c.is_ascii_uppercase() && after_small {
+            written.push('_');
+        }
+        after_small = !c.is_ascii_uppercase();
+        written.push(c.to_ascii_lowercase());
+    }
+    written
+}
+
+fn path_parameters(template: &[Part], api: &Api, parameters: &Parameters) -> Vec<JsonValue> {
+    template
+        .iter()
+        .enumerate()
+        .filter(|(_, part)| **part == Part::Key)
+        .filter_map(|(at, _)| {
+            let prefix = template.get(..=at)?;
+            let entity = api
+                .entities
+                .iter()
+                .find(|entity| entity.item.as_deref() == Some(prefix));
+            let is_number = entity.is_some_and(|entity| {
+                let mut keys = entity
+                    .records
+                    .values()
+                    .filter_map(|record| record.get(&entity.key))
+                    .peekable();
+                keys.peek().is_some() && keys.all(JsonValue::is_i64)
+            });
+            let kind = if is_number { "integer" } else { "string" };
+            Some(json!({
+                "name": parameters.get(prefix)?,
+                "in": "path",
+                "required": true,
+                "schema": { "type": kind },
+            }))
+        })
+        .collect()
+}
+
+fn answer_with(schema: &JsonValue) -> JsonValue {
+    json!({ "description": "OK", "content": { "application/json": { "schema": schema } } })
+}
+
+fn write_operation(
+    operation: &Operation,
+    api: &Api,
+    exchanges: &[Exchange<'_>],
+    parameters: &Parameters,
+    schemas: &mut JsonMap<String, JsonValue>,
+) -> JsonValue {
+    let asked: Vec<&Exchange<'_>> = operation
+        .asked
+        .iter()
+        .filter_map(|at| exchanges.get(*at))
+        .collect();
+    let entity = api.entity(operation.entity);
+
+    let mut written = JsonMap::new();
+    written.insert(
+        "operationId".to_string(),
+        id_of(operation, entity, api).into(),
+    );
+    match &operation.role {
+        Role::Action(sets) => {
+            written.insert(SETS.to_string(), sets.clone().into());
+        }
+        Role::Single(key) => {
+            written.insert(RECORD.to_string(), key_value(key));
+        }
+        _ => {}
+    }
+
+    let mut taken = path_parameters(&operation.template, api, parameters);
+    taken.extend(query_parameters(operation, entity, &asked));
+    if !taken.is_empty() {
+        written.insert("parameters".to_string(), taken.into());
+    }
+
+    let sent: Vec<&JsonValue> = asked
+        .iter()
+        .filter(|exchange| exchange.succeeded())
+        .filter_map(|exchange| exchange.sent.as_ref())
+        .collect();
+    if !sent.is_empty() {
+        let schema = schema_of(&sent, "body", false);
+        written.insert(
+            "requestBody".to_string(),
+            json!({ "content": { "application/json": { "schema": schema } } }),
+        );
+    }
+
+    let mut answers: BTreeMap<u16, Vec<&JsonValue>> = BTreeMap::new();
+    for exchange in &asked {
+        let held = answers.entry(exchange.status).or_default();
+        held.extend(exchange.answer.as_ref());
+    }
+    let mut responses = JsonMap::new();
+    for (status, bodies) in answers {
+        let is_success = (200..300).contains(&status);
+        let schema = if is_success && let Some(entity) = entity {
+            Some(schema_of_answer(
+                operation, entity, &asked, &bodies, schemas,
+            ))
+        } else if bodies.is_empty() {
+            None
+        } else {
+            Some(schema_of_failure(&bodies, is_success))
+        };
+        let text = http::StatusCode::from_u16(status)
+            .ok()
+            .and_then(|status| status.canonical_reason())
+            .unwrap_or("Answer");
+        let mut response = match schema {
+            Some(schema) if !bodies.is_empty() => answer_with(&schema),
+            _ => json!({}),
+        };
+        response["description"] = text.into();
+        responses.insert(status.to_string(), response);
+    }
+    // There is always an answer that means it worked.
+    if !responses.keys().any(|status| status.starts_with('2')) {
+        responses.insert(
+            "200".to_string(),
+            json!({ "description": "Was not in the recording." }),
+        );
+    }
+    written.insert("responses".to_string(), responses.into());
+    written.into()
+}
+
+fn id_of(operation: &Operation, entity: Option<&Entity>, api: &Api) -> String {
+    let verb = match &operation.role {
+        Role::List => "list",
+        Role::Get => "get",
+        Role::Create => "create",
+        Role::Update if operation.method == "PUT" => "replace",
+        Role::Update => "update",
+        Role::Delete => "delete",
+        Role::Action(_) | Role::Single(_) | Role::Other => "",
+    };
+    let template = operation.template.as_slice();
+    let resource = operation.resource().unwrap_or_default();
+    if let Some(entity) = entity {
+        let item = entity.item.as_deref();
+        let is_home = item == Some(template)
+            || item.and_then(<[Part]>::split_last).map(|(_, list)| list) == Some(template);
+        if is_home && !verb.is_empty() {
+            return format!("{verb}{}", entity.name);
+        }
+        if matches!(operation.role, Role::Action(_)) {
+            return format!("{}{}", lower_first(&pascal(resource)), entity.name);
+        }
+    }
+    let owner = operation.owner().and_then(|owner| {
+        api.entities
+            .iter()
+            .find(|held| held.item.as_deref() == Some(owner))
+    });
+    if let Some(owner) = owner
+        && !verb.is_empty()
+    {
+        return format!("{verb}{}{}", owner.name, pascal(resource));
+    }
+    let mut id = operation.method.to_ascii_lowercase();
+    for part in template {
+        if let Part::Literal(name) = part
+            && !is_prefix(name)
+        {
+            id.push_str(&pascal(name));
+        }
+    }
+    let keys = template.iter().filter(|part| **part == Part::Key).count();
+    if operation.asks_for_one() || keys > 1 {
+        id.push_str("ByKey");
+    }
+    id
+}
+
+/// `v1` and `api` are in front of everything.
+fn is_prefix(name: &str) -> bool {
+    name.eq_ignore_ascii_case("api")
+        || name
+            .strip_prefix('v')
+            .unwrap_or(name)
+            .chars()
+            .all(|c| c.is_ascii_digit() || c == '.')
+}
+
+fn pascal(name: &str) -> String {
+    let mut written = String::new();
+    let mut starts = true;
+    for c in name.chars() {
+        if !c.is_ascii_alphanumeric() {
+            starts = true;
+        } else if std::mem::take(&mut starts) {
+            written.push(c.to_ascii_uppercase());
+        } else {
+            written.push(c);
+        }
+    }
+    written
+}
+
+fn lower_first(name: &str) -> String {
+    let mut name = name.to_string();
+    if let Some(first) = name.get_mut(..1) {
+        first.make_ascii_lowercase();
+    }
+    name
+}
+
+fn query_parameters(
+    operation: &Operation,
+    entity: Option<&Entity>,
+    asked: &[&Exchange<'_>],
+) -> Vec<JsonValue> {
+    let mut seen: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for exchange in asked {
+        for (name, value) in &exchange.query {
+            seen.entry(name).or_default().push(value);
+        }
+    }
+    let paging = Pagination::of(&crate::profile::DefaultProfile);
+    let is_paged = seen.keys().any(|name| paging.pages_by(name));
+    let mut parameters: Vec<JsonValue> = seen
+        .into_iter()
+        .map(|(name, values)| {
+            let mut schema = if values.iter().all(|value| value.parse::<i64>().is_ok()) {
+                json!({ "type": "integer" })
+            } else if values
+                .iter()
+                .all(|value| matches!(*value, "true" | "false"))
+            {
+                json!({ "type": "boolean" })
+            } else {
+                json!({ "type": "string" })
+            };
+            if operation.role == Role::List
+                && paging.limits_by(name)
+                && let Some(usual) = usual_page(asked, name)
+            {
+                schema["default"] = usual.into();
+            }
+            json!({ "name": name, "in": "query", "schema": schema })
+        })
+        .collect();
+    // A list that has more than it shows has pages, also if nobody turned one.
+    if operation.role == Role::List
+        && !is_paged
+        && operation.owner().is_none()
+        && let Some(shown) = usual_page(asked, "")
+        && entity.is_some_and(|entity| entity.total > shown)
+    {
+        for (name, schema) in [
+            ("limit", json!({ "type": "integer", "default": shown })),
+            ("page", json!({ "type": "integer" })),
+        ] {
+            parameters.push(json!({
+                "name": name,
+                "in": "query",
+                "description": "Was not in the recording.",
+                "schema": schema,
+            }));
+        }
+    }
+    parameters
+}
+
+/// How many records there are on a page that was asked for without a number.
+fn usual_page(asked: &[&Exchange<'_>], limit: &str) -> Option<usize> {
+    asked
+        .iter()
+        .filter(|exchange| {
+            exchange.succeeded() && !exchange.query.iter().any(|(name, _)| name == limit)
+        })
+        .filter_map(|exchange| {
+            let (place, records) = records_in(exchange.answer.as_ref()?, None, None)?;
+            place.is_list.then_some(records.len())
+        })
+        .max()
+}
+
+/// An answer about an entity: it, a list, or one of these in a wrapper.
+fn schema_of_answer(
+    operation: &Operation,
+    entity: &Entity,
+    asked: &[&Exchange<'_>],
+    bodies: &[&JsonValue],
+    schemas: &mut JsonMap<String, JsonValue>,
+) -> JsonValue {
+    let Some(place) = &operation.place else {
+        return schema_of(bodies, "answer", false);
+    };
+    // Which fields there are, and which there would be if they were shown.
+    let mut shown: BTreeSet<&str> = BTreeSet::new();
+    let mut known: BTreeSet<&str> = BTreeSet::new();
+    for exchange in asked.iter().filter(|exchange| exchange.succeeded()) {
+        for record in held_in(exchange.answer.as_ref(), place.field.as_deref()) {
+            shown.extend(record.keys().map(String::as_str));
+            let whole = record
+                .get(&entity.key)
+                .and_then(key_text)
+                .and_then(|key| entity.records.get(&key));
+            known.extend(
+                whole
+                    .into_iter()
+                    .flat_map(|whole| whole.keys())
+                    .map(String::as_str),
+            );
+        }
+    }
+    known.extend(entity.hidden.iter().map(String::as_str));
+    let is_part = !shown.is_empty() && known.iter().any(|field| !shown.contains(field));
+    let one = whole_or_part(entity, is_part.then_some(&shown), schemas);
+    let records = if place.is_list {
+        json!({ "type": "array", "items": one })
+    } else {
+        one
+    };
+    let Some(field) = &place.field else {
+        return records;
+    };
+
+    let mut around = schema_of(bodies, "answer", true);
+    if let Some(fields) = around
+        .get_mut("properties")
+        .and_then(JsonValue::as_object_mut)
+    {
+        fields.insert(field.clone(), records);
+    }
+    around
+}
+
+fn held_in<'v>(answer: Option<&'v JsonValue>, field: Option<&str>) -> Vec<&'v Object> {
+    let held = match (answer, field) {
+        (Some(answer), Some(field)) => answer.get(field),
+        (answer, None) => answer,
+        (None, _) => None,
+    };
+    match held {
+        Some(JsonValue::Array(items)) => items.iter().filter_map(JsonValue::as_object).collect(),
+        Some(JsonValue::Object(one)) => vec![one],
+        _ => Vec::new(),
+    }
+}
+
+/// The schema of an entity, or one with only these fields of it.
+fn whole_or_part(
+    entity: &Entity,
+    shown: Option<&BTreeSet<&str>>,
+    schemas: &mut JsonMap<String, JsonValue>,
+) -> JsonValue {
+    let hidden: BTreeSet<&str>;
+    let shown = match shown {
+        Some(shown) => shown,
+        None if entity.hidden.is_empty() => {
+            return json!({ "$ref": format!("{REFERENCE}{}", entity.name) });
+        }
+        None => {
+            hidden = entity
+                .fields
+                .iter()
+                .filter(|field| !entity.hidden.contains(*field))
+                .map(String::as_str)
+                .collect();
+            &hidden
+        }
+    };
+    let Some(whole) = schemas.get(&entity.name).cloned() else {
+        return json!({});
+    };
+    let mut part = json!({ PART_OF: entity.name, "type": "object" });
+    if let Some(required) = whole.get("required").and_then(JsonValue::as_array) {
+        let kept: Vec<&JsonValue> = required
+            .iter()
+            .filter(|name| name.as_str().is_some_and(|name| shown.contains(name)))
+            .collect();
+        if !kept.is_empty() {
+            part["required"] = json!(kept);
+        }
+    }
+    let mut fields = JsonMap::new();
+    for (name, schema) in whole
+        .get("properties")
+        .and_then(JsonValue::as_object)
+        .into_iter()
+        .flatten()
+    {
+        if shown.contains(name.as_str()) {
+            fields.insert(name.clone(), schema.clone());
+        }
+    }
+    part["properties"] = fields.into();
+
+    // Two answers that show the same fields show the same thing.
+    let mut number = 1;
+    loop {
+        let name = match number {
+            1 => format!("{}Summary", entity.name),
+            _ => format!("{}Summary{number}", entity.name),
+        };
+        match schemas.get(&name) {
+            Some(known) if *known != part => number += 1,
+            _ => {
+                let reference = json!({ "$ref": format!("{REFERENCE}{name}") });
+                schemas.insert(name, part);
+                return reference;
+            }
+        }
+    }
+}
+
+fn schema_of_entity(entity: &Entity, api: &Api, exchanges: &[Exchange<'_>]) -> JsonValue {
+    // Each value once for a record, however often it was shown.
+    let mut held: BTreeMap<&str, Vec<&JsonValue>> = BTreeMap::new();
+    let mut seen: BTreeSet<(&str, String, String)> = BTreeSet::new();
+    let mut missing: BTreeSet<&str> = BTreeSet::new();
+    let mut shown_by_any: BTreeSet<&str> = BTreeSet::new();
+    let mut add = |name, key: &str, value| {
+        if seen.insert((name, key.to_string(), JsonValue::to_string(value))) {
+            held.entry(name).or_default().push(value);
+        }
+    };
+    for operation in &api.operations {
+        let is_ours = api
+            .entity(operation.entity)
+            .is_some_and(|held| held.name == entity.name);
+        let Some(place) = operation.place.as_ref().filter(|_| is_ours) else {
+            continue;
+        };
+        let records: Vec<&Object> = operation
+            .asked
+            .iter()
+            .filter_map(|at| exchanges.get(*at))
+            .filter(|exchange| exchange.succeeded())
+            .flat_map(|exchange| held_in(exchange.answer.as_ref(), place.field.as_deref()))
+            .collect();
+        let shown: BTreeSet<&str> = records
+            .iter()
+            .flat_map(|record| record.keys())
+            .map(String::as_str)
+            .collect();
+        for record in &records {
+            let key = record
+                .get(&entity.key)
+                .and_then(key_text)
+                .unwrap_or_default();
+            for (name, value) in *record {
+                add(name, &key, value);
+            }
+            // A list that leaves a field out of every record says nothing of it.
+            missing.extend(shown.iter().filter(|name| !record.contains_key(**name)));
+        }
+        shown_by_any.extend(shown);
+    }
+    for (key, record) in &entity.records {
+        for (name, value) in record {
+            // Where a record is linked, its key is all that is left of it here.
+            if !matches!(entity.links.get(name), Some(Link::Record(..))) {
+                add(name, key, value);
+            }
+        }
+    }
+
+    let mut fields = JsonMap::new();
+    let mut required = vec![JsonValue::from(entity.key.clone())];
+    for name in &entity.fields {
+        if *name != entity.key
+            && shown_by_any.contains(name.as_str())
+            && !missing.contains(name.as_str())
+        {
+            required.push(name.clone().into());
+        }
+        let held = held.remove(name.as_str()).unwrap_or_default();
+        let schema = match entity.links.get(name) {
+            Some(Link::Key(target)) => {
+                let mut schema = schema_of(&held, name, false);
+                if let Some(target) = api.entities.get(*target) {
+                    schema[PART_OF] = target.name.clone().into();
+                }
+                schema
+            }
+            Some(Link::Record(target, shown)) => match api.entities.get(*target) {
+                Some(target) => {
+                    let is_nullable = held.iter().any(|value| value.is_null());
+                    linked(target, shown, is_nullable)
+                }
+                None => schema_of(&held, name, false),
+            },
+            None => schema_of(&held, name, false),
+        };
+        fields.insert(name.clone(), schema);
+    }
+    let mut schema = json!({ "type": "object", "required": required });
+    if entity.key != "id" {
+        schema["x-key"] = entity.key.clone().into();
+    }
+    schema["properties"] = fields.into();
+    schema
+}
+
+/// An embedded record: all of it, or the fields that are shown there.
+fn linked(target: &Entity, shown: &[String], is_nullable: bool) -> JsonValue {
+    let is_whole = target.fields.iter().all(|field| shown.contains(field));
+    let schema = if is_whole {
+        json!({ "$ref": format!("{REFERENCE}{}", target.name) })
+    } else {
+        let mut fields = JsonMap::new();
+        for field in shown {
+            let held: Vec<&JsonValue> = target
+                .records
+                .values()
+                .filter_map(|record| record.get(field))
+                .collect();
+            fields.insert(field.clone(), schema_of(&held, field, false));
+        }
+        json!({ PART_OF: target.name, "type": "object", "properties": fields })
+    };
+    if is_nullable {
+        json!({ "oneOf": [schema, { "type": "null" }] })
+    } else {
+        schema
+    }
+}
+
+fn schema_of_failure(bodies: &[&JsonValue], is_success: bool) -> JsonValue {
+    let mut schema = schema_of(bodies, "answer", true);
+    if let Some(first) = bodies.first()
+        && (is_success || bodies.iter().all(|body| body == first))
+    {
+        schema["example"] = (*first).clone();
+    }
+    schema
+}
+
+/// A schema that all of these fit.
+///
+/// `constant` says of a value that never changed that it does not. It is for
+/// what is around the records, where a `"version": "v2"` always is that.
+fn schema_of(values: &[&JsonValue], name: &str, constant: bool) -> JsonValue {
+    let present: Vec<&JsonValue> = values
+        .iter()
+        .copied()
+        .filter(|held| !held.is_null())
+        .collect();
+    let is_nullable = present.len() < values.len();
+    let all =
+        |is: fn(&JsonValue) -> bool| !present.is_empty() && present.iter().all(|held| is(held));
+
+    let mut schema = if all(JsonValue::is_object) {
+        let objects: Vec<&Object> = present.iter().filter_map(|held| held.as_object()).collect();
+        let mut names: Vec<&String> = Vec::new();
+        for field in objects.iter().flat_map(|object| object.keys()) {
+            if !names.contains(&field) {
+                names.push(field);
+            }
+        }
+        let mut fields = JsonMap::new();
+        let mut required: Vec<&String> = Vec::new();
+        for field in names {
+            let held: Vec<&JsonValue> = objects
+                .iter()
+                .filter_map(|object| object.get(field))
+                .collect();
+            if held.len() == objects.len() {
+                required.push(field);
+            }
+            fields.insert(field.clone(), schema_of(&held, field, constant));
+        }
+        let mut schema = json!({ "type": "object" });
+        if !required.is_empty() {
+            schema["required"] = json!(required);
+        }
+        schema["properties"] = fields.into();
+        schema
+    } else if all(JsonValue::is_array) {
+        let items: Vec<&JsonValue> = present
+            .iter()
+            .filter_map(|held| held.as_array())
+            .flatten()
+            .collect();
+        json!({ "type": "array", "items": schema_of(&items, &singular_of(name), false) })
+    } else if all(JsonValue::is_boolean) {
+        json!({ "type": "boolean" })
+    } else if all(|held| held.is_i64() || held.is_u64()) {
+        json!({ "type": "integer" })
+    } else if all(JsonValue::is_number) {
+        json!({ "type": "number" })
+    } else if all(JsonValue::is_string) {
+        schema_of_texts(&present)
+    } else {
+        // Nothing but null, or one thing here and another there.
+        return present
+            .first()
+            .map_or_else(|| json!({}), |first| json!({ "example": first }));
+    };
+
+    if constant
+        && !is_nullable
+        && present.len() > 1
+        && let Some(first) = present.first()
+        && (first.is_string() || first.is_number() || first.is_boolean())
+        && present.iter().all(|held| held == first)
+        && !says_something_of_a_page(name)
+    {
+        schema["enum"] = json!([first]);
+    }
+    if is_nullable && let Some(kind) = schema.get("type").cloned() {
+        schema["type"] = json!([kind, "null"]);
+    }
+    schema
+}
+
+/// Fields that were the same each time by chance.
+fn says_something_of_a_page(name: &str) -> bool {
+    let flat = flatten(name);
+    [
+        "total", "count", "size", "limit", "page", "offset", "more", "next", "prev", "cursor",
+    ]
+    .iter()
+    .any(|word| flat.contains(word))
+}
+
+fn schema_of_texts(present: &[&JsonValue]) -> JsonValue {
+    let texts: Vec<&str> = present.iter().filter_map(|held| held.as_str()).collect();
+    let all = |is: &dyn Fn(&str) -> bool| texts.iter().all(|text| is(text));
+    let mut schema = json!({ "type": "string" });
+
+    let format = if present.iter().all(|held| is_time(held)) {
+        Some("date-time")
+    } else if all(&|text| text.parse::<jiff::civil::Date>().is_ok() && text.len() == 10) {
+        Some("date")
+    } else if all(&|text| uuid::Uuid::parse_str(text).is_ok() && text.len() == 36) {
+        Some("uuid")
+    } else if all(&|text| text.starts_with("https://") || text.starts_with("http://")) {
+        Some("uri")
+    } else if all(&|text| {
+        text.split_once('@')
+            .is_some_and(|(who, host)| !who.is_empty() && host.contains('.') && !host.contains('@'))
+            && !text.contains(char::is_whitespace)
+    }) {
+        Some("email")
+    } else {
+        None
+    };
+    if let Some(format) = format {
+        schema["format"] = format.into();
+        return schema;
+    }
+
+    let distinct: BTreeSet<&str> = texts.iter().copied().collect();
+    let is_word = |text: &&str| {
+        !text.is_empty()
+            && text.len() <= 32
+            && !text.contains(|c: char| c.is_whitespace() || c == '/')
+    };
+    if distinct.len() >= 2
+        && distinct.len() <= CLOSED_SET
+        && texts.len() >= distinct.len() * SEEN_EACH
+        && distinct.iter().all(is_word)
+    {
+        schema["enum"] = json!(distinct);
+    } else if let Some(first) = texts.first() {
+        schema["example"] = (*first).into();
+    }
+    schema
+}

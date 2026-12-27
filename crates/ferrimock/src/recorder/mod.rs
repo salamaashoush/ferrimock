@@ -52,7 +52,7 @@
 pub mod filters;
 mod formats;
 pub(crate) mod har;
-mod mocks;
+pub(crate) mod mocks;
 mod redact;
 mod session;
 mod store;
@@ -61,6 +61,8 @@ mod types;
 // Re-export the main recorder and public types
 pub use filters::RecordingFilterOptions;
 pub use formats::RecordingFormat;
+#[cfg(all(feature = "spec", feature = "consolidator"))]
+pub(crate) use mocks::mocks_of;
 pub use session::load_interactions;
 pub use types::{
     RecordedInteraction, RecordedRequest, RecordedResponse, RecordedSseEvent, RecordingSession,

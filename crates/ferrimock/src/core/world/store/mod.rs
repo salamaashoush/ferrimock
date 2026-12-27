@@ -1048,6 +1048,13 @@ impl EntityStore {
         self.given = self.export_delta();
     }
 
+    /// The field of `child` that holds the key of the `parent` it belongs to.
+    #[must_use]
+    pub fn owner_field(&self, child: &str, parent: &str) -> Option<LeanString> {
+        let (field, relation) = reciprocal_link(self.graph.get(child)?, parent)?;
+        Some(relation.carrier.key_field(&field.name).clone())
+    }
+
     /// Whether somebody said how many instances of an entity there are.
     #[must_use]
     pub fn is_sized(&self, entity: &str) -> bool {
@@ -1143,17 +1150,21 @@ impl EntityStore {
             .count()
     }
 
-    /// Every visible key of an entity, derived first then created, in a stable
-    /// order.
+    /// Every visible key of an entity in a stable order: the records it was
+    /// given, those that are derived, and then what was created.
     #[must_use]
     pub fn keys(&self, entity: &str) -> Vec<EntityKey> {
-        let mut keys: Vec<EntityKey> = self
-            .census
-            .get(entity)
-            .map_or_default(|c| c.derived.clone());
-        if let Some(created) = self.created.read().keys_of(entity) {
-            keys.extend(created.iter().cloned());
-        }
+        let created = self.created.read();
+        let made = created.keys_of(entity).map_or(&[][..], Vec::as_slice);
+        let (given, made) = made
+            .split_at_checked(self.given_count(entity))
+            .unwrap_or((made, &[]));
+        let derived = self.census.get(entity).map_or(&[][..], |c| &c.derived);
+        let mut keys: Vec<EntityKey> = Vec::with_capacity(given.len() + derived.len() + made.len());
+        keys.extend_from_slice(given);
+        keys.extend_from_slice(derived);
+        keys.extend_from_slice(made);
+        drop(created);
         keys.retain(|key| !self.is_tombstoned(entity, key));
         keys
     }
@@ -1540,31 +1551,31 @@ impl EntityStore {
             let Some(carrier) = &carrier else {
                 continue;
             };
-            children.extend(self.written_keys(member.as_str()).into_iter().filter_map(
-                |child_key| {
-                    let record = self.get(member.as_str(), &child_key)?;
-                    let stated = record
-                        .fields
-                        .get(carrier.as_str())
-                        .and_then(values::key_text)?;
-                    (self.entity_key_of(entity, &stated) == *key).then_some(record)
-                },
-            ));
+            let role = role.as_str();
+            let mut written: Vec<EntityKey> = self
+                .reverse_links
+                .read()
+                .candidates_for(entity, key)
+                .into_iter()
+                .filter(|(child, field, _)| child == member && field == role)
+                .map(|(.., child_key)| child_key)
+                .collect();
+            // As they are listed anywhere else, and not as a hash has them.
+            written.sort_by_cached_key(|child| {
+                let is_made = self.index_of(member.as_str(), child).is_none();
+                let place = self.ordinal_of(member.as_str(), child);
+                (is_made, place, child.clone())
+            });
+            children.extend(written.into_iter().filter_map(|child_key| {
+                let record = self.get(member.as_str(), &child_key)?;
+                let stated = record
+                    .fields
+                    .get(carrier.as_str())
+                    .and_then(values::key_text)?;
+                (self.entity_key_of(entity, &stated) == *key).then_some(record)
+            }));
         }
         children
-    }
-
-    /// Every key of an entity that carries a write.
-    ///
-    /// Its size is the number of writes, not the size of the world, which is
-    /// what lets a collection reconcile writes without walking every record.
-    fn written_keys(&self, entity: &str) -> Vec<EntityKey> {
-        self.delta.get(entity).map_or_default(|map| {
-            map.iter()
-                .filter(|entry| !matches!(entry.value(), Delta::Tombstone))
-                .map(|entry| entry.key().clone())
-                .collect()
-        })
     }
 
     /// Every key of an entity that a write brought into being.
@@ -2186,6 +2197,22 @@ impl EntityStore {
         let base = census.map_or(0, |census| census.derived.len() as u64);
         let scalars = key_scalars(entity);
         let created = self.created.read();
+
+        // Numbers go on from the records that were given.
+        if self.given_count(entity.name.as_str()) > 0
+            && let [(_, scalar)] = scalars.as_slice()
+            && matches!(scalar.kind, ScalarKind::Int)
+        {
+            let known = created.keys_of(entity.name.as_str()).into_iter().flatten();
+            let derived = census.into_iter().flat_map(|census| &census.derived);
+            let last = known
+                .chain(derived)
+                .filter_map(|key| key.parts().next()?.parse::<i64>().ok())
+                .max();
+            if let Some(next) = last.and_then(|last| last.checked_add(1)) {
+                return EntityKey::single(next.to_string());
+            }
+        }
 
         // Probing rather than trusting the arithmetic: `base + sequence` is
         // free the moment it is computed, but a rebuild that grew the entity

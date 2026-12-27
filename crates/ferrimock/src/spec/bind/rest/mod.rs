@@ -151,7 +151,9 @@ fn bind_one(
         .map_or_default(|schema| envelope_of(table, schema, payload_field.as_ref(), lens));
 
     let parent = match &plan {
-        RootPlan::List { entity, .. } => parent_link(operation, graph, entity),
+        RootPlan::List { entity, .. } | RootPlan::Create { entity, .. } => {
+            parent_link(operation, graph, entity)
+        }
         _ => None,
     };
 
@@ -197,6 +199,7 @@ fn bind_one(
         declared,
         projection,
         payload_field,
+        record: classify::record_of(operation),
         sets: classify::sets_of(operation).cloned().unwrap_or_default(),
         envelope,
         parent,

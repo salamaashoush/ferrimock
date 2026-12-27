@@ -7,9 +7,11 @@
 
 use lean_string::LeanString;
 
+use crate::core::world::store::values::key_text;
+
 use crate::core::world::model::EntityGraph;
 use crate::spec::bind::plan::RootPlan;
-use crate::spec::infer::openapi::document::{Operation, OperationTable, SETS, Segment};
+use crate::spec::infer::openapi::document::{Operation, OperationTable, RECORD, SETS, Segment};
 use crate::spec::infer::openapi::entities::{Target, operation_target, subresource_parent};
 
 /// Classify one operation.
@@ -19,7 +21,8 @@ pub fn classify(table: &OperationTable, operation: &Operation, graph: &EntityGra
         return RootPlan::Unclassified;
     };
 
-    let key_arg = item_key(operation);
+    let key_arg =
+        item_key(operation).or_else(|| record_of(operation).map(|_| KEY_OF_RECORD.into()));
     let input_arg = body_envelope(table, operation, graph);
 
     let method = &operation.method;
@@ -34,7 +37,7 @@ pub fn classify(table: &OperationTable, operation: &Operation, graph: &EntityGra
             input_arg,
             payload_field: target.payload_field,
         }
-    } else if *method == http::Method::POST {
+    } else if *method == http::Method::POST && record_of(operation).is_none() {
         if !creates(operation, graph, &target) {
             return RootPlan::Unclassified;
         }
@@ -43,7 +46,7 @@ pub fn classify(table: &OperationTable, operation: &Operation, graph: &EntityGra
             input_arg,
             payload_field: target.payload_field,
         }
-    } else if *method == http::Method::PUT || *method == http::Method::PATCH {
+    } else if [http::Method::PUT, http::Method::PATCH, http::Method::POST].contains(method) {
         key_arg.map_or(RootPlan::Unclassified, |key_arg| RootPlan::Update {
             entity: target.entity,
             key_arg,
@@ -103,6 +106,18 @@ fn creates(operation: &Operation, graph: &EntityGraph, target: &Target) -> bool 
         return true;
     }
     subresource_parent(graph, operation, Some(&target.entity)).is_some()
+}
+
+/// What the key of a path is called that says no key.
+pub const KEY_OF_RECORD: &str = "x-record";
+
+/// The key of the record that an operation is always about.
+#[must_use]
+pub fn record_of(operation: &Operation) -> Option<String> {
+    if operation.path_params().next().is_some() {
+        return None;
+    }
+    key_text(operation.extensions.get(RECORD)?)
 }
 
 /// What an operation is said to change of a record, whatever the request says.

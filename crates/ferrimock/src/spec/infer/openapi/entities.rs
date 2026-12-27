@@ -601,7 +601,7 @@ fn flatten(name: &str) -> String {
         .collect()
 }
 
-fn singular_of(name: &str) -> String {
+pub(crate) fn singular_of(name: &str) -> String {
     if let Some(stem) = name.strip_suffix("ies") {
         return format!("{stem}y");
     }

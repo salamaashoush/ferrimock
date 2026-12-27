@@ -512,14 +512,14 @@ async fn evaluate(
 }
 
 /// What a single replay produced.
-struct Replay {
+pub(crate) struct Replay {
     mock_id: String,
-    status: u16,
-    body: String,
+    pub(crate) status: u16,
+    pub(crate) body: String,
     render_failed: bool,
 }
 
-async fn replay_one(matcher: &MockMatcher, request: &RecordedRequest) -> Option<Replay> {
+pub(crate) async fn replay_one(matcher: &MockMatcher, request: &RecordedRequest) -> Option<Replay> {
     let method = Method::from_bytes(request.method.as_bytes()).ok()?;
     let (path, query) = split_target(request);
     let headers = to_header_map(&request.headers);
@@ -934,7 +934,7 @@ impl Kind {
     }
 }
 
-fn compare_shape(
+pub(crate) fn compare_shape(
     recorded: &JsonValue,
     replayed: &JsonValue,
     options: &FidelityOptions,

@@ -14,13 +14,17 @@ use std::path::Path;
 use std::sync::Arc;
 
 /// A body that has a file of its own, by its name in the folder of the recording.
-pub(super) type BodyFile = (String, Vec<u8>);
+pub(crate) type BodyFile = (String, Vec<u8>);
 
 /// The mocks of these interactions, numbered from `first`, and the files they refer to.
-pub(super) fn mocks_of(
+///
+/// They are for one host each if `is_scoped`, which is what they are by themselves where
+/// there is more than one in them.
+pub(crate) fn mocks_of(
     interactions: &[RecordedInteraction],
     first: usize,
     strip_delay: bool,
+    is_scoped: Option<bool>,
 ) -> (Vec<MockConfig>, Vec<BodyFile>) {
     let origins: FxHashSet<&str> = interactions
         .iter()
@@ -28,7 +32,7 @@ pub(super) fn mocks_of(
         .collect();
     // One server is whichever a client calls. With more of them it matters which.
     let loader = crate::config::HarLoader::with_options(crate::config::HarLoadOptions {
-        url_matching: Some(if origins.len() > 1 {
+        url_matching: Some(if is_scoped.unwrap_or(origins.len() > 1) {
             crate::config::UrlMatchingMode::HostScoped
         } else {
             crate::config::UrlMatchingMode::PathOnly

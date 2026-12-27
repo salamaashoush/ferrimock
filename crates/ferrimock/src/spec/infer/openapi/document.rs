@@ -103,6 +103,10 @@ pub const PART_OF: &str = "x-relation";
 /// such as `x-sets: { status: shipped }` on `POST /orders/{id}/ship`.
 pub const SETS: &str = "x-sets";
 
+/// The extension that says which record a path without a key is about, such as
+/// `x-record: 7` on `GET /me`.
+pub const RECORD: &str = "x-record";
+
 /// Every operation a document declares, plus the schemas they refer to.
 ///
 /// This is what a `serve: rest` mock expands from, so it is kept per schema

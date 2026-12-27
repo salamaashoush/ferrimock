@@ -84,12 +84,15 @@ impl ValidationMode {
 pub struct Behaviour {
     /// `ETag` on a single record, `If-None-Match` answering 304, `If-Match`
     /// answering 412.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub conditional: bool,
     /// A removed record answers 410 rather than 404, which is the difference
     /// between "there is nothing here" and "there was, and it is gone".
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub soft_delete: bool,
     /// Errors as `application/problem+json` (RFC 9457) rather than as this
     /// engine's own envelope.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub problem_json: bool,
     /// How many further writes a created record stays invisible to a list for.
     ///
@@ -98,12 +101,25 @@ pub struct Behaviour {
     /// requests answering differently — and a delta snapshot has nowhere to
     /// keep a timer, so a rebuild would restart every one of them and could
     /// resurrect records that had already become visible.
+    #[serde(skip_serializing_if = "is_zero")]
     pub replica_lag: usize,
     /// Replay the answer an `Idempotency-Key` already got rather than acting
     /// on the request twice.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub idempotency: bool,
     /// OpenAPI contract validation mode (`off`, `strict`, `warn`, `request`, `response`).
+    #[serde(skip_serializing_if = "is_usual")]
     pub validate: ValidationMode,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref, reason = "serde asks for it")]
+fn is_zero(number: &usize) -> bool {
+    *number == 0
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref, reason = "serde asks for it")]
+fn is_usual(mode: &ValidationMode) -> bool {
+    *mode == ValidationMode::default()
 }
 
 impl Behaviour {

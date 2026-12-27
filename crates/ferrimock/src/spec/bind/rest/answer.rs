@@ -241,6 +241,8 @@ pub struct BoundOperation {
     /// What the operation does to the record it is asked for, besides what the
     /// request says: the `x-sets` of its document.
     pub(super) sets: JsonMap<String, JsonValue>,
+    /// The key of the record that the path is about without saying so.
+    pub(super) record: Option<String>,
     /// Property name to what it holds, when a response is wrapped.
     pub(super) envelope: Vec<(LeanString, paging::EnvelopeSlot)>,
     pub(super) parent: Option<ParentLink>,
@@ -483,6 +485,17 @@ impl BoundOperation {
     }
 
     fn answer_plan(&self, ctx: &RequestContext) -> DynamicResponse {
+        let Some(key) = &self.record else {
+            return self.answer_as_planned(ctx);
+        };
+        let mut about = ctx.clone();
+        about
+            .captures
+            .insert(super::classify::KEY_OF_RECORD.to_string(), key.clone());
+        self.answer_as_planned(&about)
+    }
+
+    fn answer_as_planned(&self, ctx: &RequestContext) -> DynamicResponse {
         let world = &self.world;
         match &self.plan {
             RootPlan::Get {
@@ -496,7 +509,22 @@ impl BoundOperation {
             RootPlan::List { entity, .. } => self.answer_list(entity, ctx),
 
             RootPlan::Create { entity, .. } => {
-                let values = self.input_values(ctx);
+                let mut values = self.input_values(ctx);
+                // What is made at `/users/7/posts` is a post of user 7.
+                if let Some(parent) = &self.parent
+                    && let Some(key) = path_param(ctx, parent.param.as_str())
+                    && let Some(field) = world.store().owner_field(entity, &parent.entity)
+                    && let Some(values) = values.as_object_mut()
+                    && !values.contains_key(field.as_str())
+                {
+                    let kind = world
+                        .store()
+                        .graph()
+                        .get(&parent.entity)
+                        .and_then(key_kind_of)
+                        .unwrap_or(ScalarKind::String);
+                    values.insert(field.to_string(), values::key_json(&kind, &key));
+                }
                 match world.create(entity.as_str(), values) {
                     Ok(record) => {
                         let made = record
