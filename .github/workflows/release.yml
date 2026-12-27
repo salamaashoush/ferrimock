@@ -86,12 +86,6 @@ jobs:
           - target: aarch64-unknown-linux-musl
             os: ubuntu-latest
             cross: true
-          - target: x86_64-apple-darwin
-            os: macos-latest
-            cross: false
-          - target: aarch64-apple-darwin
-            os: macos-latest
-            cross: false
           - target: x86_64-pc-windows-msvc
             os: windows-latest
             cross: false
@@ -189,12 +183,6 @@ jobs:
               # toolchain and rust-lld rejects the aarch64-only fixups.
               export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc
               bunx @napi-rs/cli build --platform --release --target aarch64-unknown-linux-gnu
-          - host: macos-latest
-            target: x86_64-apple-darwin
-            build: bunx @napi-rs/cli build --platform --release --target x86_64-apple-darwin
-          - host: macos-latest
-            target: aarch64-apple-darwin
-            build: bunx @napi-rs/cli build --platform --release --target aarch64-apple-darwin
           - host: windows-latest
             target: x86_64-pc-windows-msvc
             build: bunx @napi-rs/cli build --platform --release --target x86_64-pc-windows-msvc
@@ -220,6 +208,78 @@ jobs:
         with:
           name: napi-${{ matrix.settings.target }}
           path: crates/ferrimock-napi/*.node
+          if-no-files-found: error
+
+  # ---------------------------------------------------------------------------
+  # All that needs a Mac, on one. GitHub gives up on a job that no Mac takes
+  # within 15 minutes, and a release that asks for four waits for each.
+  # ---------------------------------------------------------------------------
+  macos:
+    name: CLI and NAPI (macOS)
+    needs: [create-release]
+    runs-on: macos-latest
+    timeout-minutes: 180
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      VERSION: ${{ needs.create-release.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-apple-darwin,aarch64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.5.0"
+      - run: bun install
+
+      - name: Build and package the CLI
+        run: |
+          for target in aarch64-apple-darwin x86_64-apple-darwin; do
+            cargo build --release --target "$target" -p ferrimock-cli
+            archive="ferrimock-$VERSION-$target.tar.gz"
+            tar czf "$archive" -C "target/$target/release" ferrimock
+            shasum -a 256 "$archive" > "$archive.sha256"
+          done
+      - name: Build the native modules
+        working-directory: crates/ferrimock-napi
+        run: |
+          for target in aarch64-apple-darwin x86_64-apple-darwin; do
+            bunx @napi-rs/cli build --platform --release --target "$target"
+          done
+
+      - name: Attest archive provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: ferrimock-*.tar.gz
+      - name: Upload to release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$GITHUB_REF_NAME" ferrimock-*.tar.gz ferrimock-*.tar.gz.sha256 --clobber
+
+      # Under the names that publish-npm looks for, as the jobs above have them.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cli-npm-aarch64-apple-darwin
+          path: target/aarch64-apple-darwin/release/ferrimock
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cli-npm-x86_64-apple-darwin
+          path: target/x86_64-apple-darwin/release/ferrimock
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: napi-aarch64-apple-darwin
+          path: crates/ferrimock-napi/*.darwin-arm64.node
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: napi-x86_64-apple-darwin
+          path: crates/ferrimock-napi/*.darwin-x64.node
           if-no-files-found: error
 
   # ---------------------------------------------------------------------------
@@ -270,7 +330,7 @@ jobs:
   publish-crates:
     name: Publish to crates.io
     # Publishing is irreversible - every build and test must be green first.
-    needs: [create-release, test-rust, test-napi, build-cli, build-napi, build-wasm]
+    needs: [create-release, test-rust, test-napi, build-cli, build-napi, macos, build-wasm]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -319,7 +379,7 @@ jobs:
   # ---------------------------------------------------------------------------
   publish-npm:
     name: Publish to npm
-    needs: [create-release, test-rust, build-cli, build-napi, build-wasm, test-napi]
+    needs: [create-release, test-rust, build-cli, build-napi, macos, build-wasm, test-napi]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -541,7 +601,7 @@ jobs:
   # ---------------------------------------------------------------------------
   publish-release:
     name: Publish release
-    needs: [build-cli, build-napi, test-napi, publish-crates, publish-npm]
+    needs: [build-cli, build-napi, macos, test-napi, publish-crates, publish-npm]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
