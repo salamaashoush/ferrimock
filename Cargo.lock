@@ -81,6 +81,17 @@ dependencies = [
 
 [[package]]
 name = "ahash"
+version = "0.7.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ae442e79f0396cdfccee3e4380cc8d4a9fabbd23dc4a25e1bcc7f960693104ed"
+dependencies = [
+ "getrandom 0.2.17",
+ "once_cell",
+ "version_check",
+]
+
+[[package]]
+name = "ahash"
 version = "0.8.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ee2b2e91eb5db869ce567ad25f44ac14e1e3d1017d9866214b4314c108909860"
@@ -251,7 +262,7 @@ version = "1.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "76a5cf9d05ffa9c878c447b33b069605e890ebcd36d2761f86367873c2ecaa7f"
 dependencies = [
- "windows-sys 0.101.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -262,7 +273,7 @@ checksum = "2c2d00c1b2d84cef823d89d4da02ad8ff1e76c969e029da990b40f16dc834221"
 dependencies = [
  "anstyle",
  "once_cell_polyfill",
- "windows-sys 0.101.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -1448,7 +1459,7 @@ version = "0.22.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b95efc96ba54fda4ccf77d9c78e839be6a80a635a0f9392236c99b0de375736d"
 dependencies = [
- "ahash",
+ "ahash 0.8.17",
  "bytemuck",
  "bytes",
  "cubecl-common",
@@ -1847,7 +1858,7 @@ checksum = "af491d569909a7e4dee0ad7db7f5341fef5c614d5b8ec8cf765732aba3cff681"
 dependencies = [
  "serde",
  "termcolor",
- "unicode-width 0.2.3",
+ "unicode-width 0.1.14",
 ]
 
 [[package]]
@@ -1868,7 +1879,7 @@ version = "3.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "faf9468729b8cbcea668e36183cb69d317348c2e08e994829fb56ebfdfbaac34"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -3186,7 +3197,7 @@ dependencies = [
  "libc",
  "option-ext",
  "redox_users",
- "windows-sys 0.101.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -3460,7 +3471,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -3569,9 +3580,11 @@ dependencies = [
 [[package]]
 name = "ferrijs"
 version = "0.14.0"
-source = "git+file:///Users/sashoush/Workspace/ferrijs?rev=3ae8944c8ac01be9d5d6f271f1f913dee2e484ac#3ae8944c8ac01be9d5d6f271f1f913dee2e484ac"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fceea86cf3c65567e6c7772b9e43fca929334939c90fecca25ccd63ccdf444f7"
 dependencies = [
  "bytes",
+ "dunce",
  "ferrijs-fetch",
  "ferrijs-macros",
  "ferrijs-permissions",
@@ -3592,7 +3605,8 @@ dependencies = [
 [[package]]
 name = "ferrijs-bundle"
 version = "0.14.0"
-source = "git+file:///Users/sashoush/Workspace/ferrijs?rev=3ae8944c8ac01be9d5d6f271f1f913dee2e484ac#3ae8944c8ac01be9d5d6f271f1f913dee2e484ac"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1f3a9b96d72b9b506a46ace8f5f8635192eec03f7dc89442a87bab91e4fce623"
 dependencies = [
  "dunce",
  "ferrijs",
@@ -3611,7 +3625,8 @@ dependencies = [
 [[package]]
 name = "ferrijs-fetch"
 version = "0.14.0"
-source = "git+file:///Users/sashoush/Workspace/ferrijs?rev=3ae8944c8ac01be9d5d6f271f1f913dee2e484ac#3ae8944c8ac01be9d5d6f271f1f913dee2e484ac"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8e9ca103ae4234841d1b039fa47d49aef738bb2c31b9e8d39b05ce9d357580bc"
 dependencies = [
  "bytes",
  "ferrijs-permissions",
@@ -3631,7 +3646,8 @@ dependencies = [
 [[package]]
 name = "ferrijs-macros"
 version = "0.14.0"
-source = "git+file:///Users/sashoush/Workspace/ferrijs?rev=3ae8944c8ac01be9d5d6f271f1f913dee2e484ac#3ae8944c8ac01be9d5d6f271f1f913dee2e484ac"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6fa8fd2dee97dc706a4e3f567ea5ec59bab2765a3134e90c152a86f3f67d9dc7"
 dependencies = [
  "convert_case 0.12.0",
  "proc-macro2",
@@ -3642,12 +3658,14 @@ dependencies = [
 [[package]]
 name = "ferrijs-permissions"
 version = "0.14.0"
-source = "git+file:///Users/sashoush/Workspace/ferrijs?rev=3ae8944c8ac01be9d5d6f271f1f913dee2e484ac#3ae8944c8ac01be9d5d6f271f1f913dee2e484ac"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6f13312373c82387ce31feb235c08d8db0b302ffdd023822d65bd4524ea25285"
 
 [[package]]
 name = "ferrijs-serde"
 version = "0.14.0"
-source = "git+file:///Users/sashoush/Workspace/ferrijs?rev=3ae8944c8ac01be9d5d6f271f1f913dee2e484ac#3ae8944c8ac01be9d5d6f271f1f913dee2e484ac"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "31af533002605b452fc718423a13c00df7183fe891d62f3a45bc896c616eb30e"
 dependencies = [
  "rquickjs",
  "serde",
@@ -3656,7 +3674,8 @@ dependencies = [
 [[package]]
 name = "ferrijs-std"
 version = "0.14.0"
-source = "git+file:///Users/sashoush/Workspace/ferrijs?rev=3ae8944c8ac01be9d5d6f271f1f913dee2e484ac#3ae8944c8ac01be9d5d6f271f1f913dee2e484ac"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5554146b460f01056cc1f1797f3189bb60c7b07331aea20106991c2f0cbc0bb6"
 dependencies = [
  "base64 0.23.1",
  "base64-simd",
@@ -4439,6 +4458,9 @@ name = "hashbrown"
 version = "0.12.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8a9ee70c43aaf417c914396645a0fa852624801b24ebb7ae78fe8272889ac888"
+dependencies = [
+ "ahash 0.7.9",
+]
 
 [[package]]
 name = "hashbrown"
@@ -4446,7 +4468,7 @@ version = "0.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "43a3c133739dddd0d2990f9a4bdf8eb4b21ef50e4851ca85ab661199821d510e"
 dependencies = [
- "ahash",
+ "ahash 0.8.17",
 ]
 
 [[package]]
@@ -5395,7 +5417,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cde48f36530cbd91b65f050101e6c056d6eb743cea2a8f0f19beef69c6742ff8"
 dependencies = [
  "scopeguard",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -6177,7 +6199,7 @@ version = "0.50.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7957b9740744892f114936ab4a57b3f487491bbeafaf8083688b16841a4240e5"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -7139,7 +7161,7 @@ dependencies = [
  "combine",
  "downcast-rs",
  "dyn-clone",
- "hashbrown 0.17.2",
+ "hashbrown 0.12.3",
  "hi_sparse_bitset 0.10.1",
  "indexmap 2.15.0",
  "inventory",
@@ -7543,7 +7565,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -8156,7 +8178,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.101.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -8215,7 +8237,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -8423,7 +8445,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "34d6267b8456f3b735f8b11b9ac358f269f18fddcc948ec588f0fa64cfc230fe"
 dependencies = [
  "annotate-snippets",
- "base64 0.23.1",
+ "base64 0.22.1",
  "encoding_rs_io",
  "granit-parser",
  "nohash-hasher",
@@ -9053,10 +9075,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.4",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix 1.1.7",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -9084,7 +9106,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "230a1b821ccbd75b185820a1f1ff7b14d21da1e442e22c0863ea5f08771a8874"
 dependencies = [
  "rustix 1.1.7",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -9761,7 +9783,7 @@ version = "2.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "86a801b3cea342a06d468c8710662aa29e5e05e4f5c0d62f00bbb7f2ad7941c2"
 dependencies = [
- "rand 0.10.5",
+ "rand 0.9.5",
 ]
 
 [[package]]
@@ -10458,7 +10480,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]

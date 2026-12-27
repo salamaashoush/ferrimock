@@ -285,13 +285,3 @@ opt-level = "z"
 lto = "fat"
 codegen-units = 1
 panic = "abort"
-
-# Until ferrijs is released with the API this is written against.
-[patch.crates-io]
-ferrijs = { git = "file:///Users/sashoush/Workspace/ferrijs", rev = "3ae8944c8ac01be9d5d6f271f1f913dee2e484ac" }
-ferrijs-std = { git = "file:///Users/sashoush/Workspace/ferrijs", rev = "3ae8944c8ac01be9d5d6f271f1f913dee2e484ac" }
-ferrijs-fetch = { git = "file:///Users/sashoush/Workspace/ferrijs", rev = "3ae8944c8ac01be9d5d6f271f1f913dee2e484ac" }
-ferrijs-permissions = { git = "file:///Users/sashoush/Workspace/ferrijs", rev = "3ae8944c8ac01be9d5d6f271f1f913dee2e484ac" }
-ferrijs-bundle = { git = "file:///Users/sashoush/Workspace/ferrijs", rev = "3ae8944c8ac01be9d5d6f271f1f913dee2e484ac" }
-ferrijs-serde = { git = "file:///Users/sashoush/Workspace/ferrijs", rev = "3ae8944c8ac01be9d5d6f271f1f913dee2e484ac" }
-ferrijs-macros = { git = "file:///Users/sashoush/Workspace/ferrijs", rev = "3ae8944c8ac01be9d5d6f271f1f913dee2e484ac" }
