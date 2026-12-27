@@ -3,57 +3,102 @@
 use super::filters;
 use super::formats;
 use super::har;
+use super::mocks::{mocks_of, write_files};
+use super::redact;
 use super::session;
+use super::store::Store;
 
 // Re-export public types
 pub use super::types::{RecordedInteraction, RecordedSseEvent, RecordingSession};
 pub use filters::RecordingFilterOptions;
 pub use formats::RecordingFormat;
 
+use super::types::{RecordedRequest, RecordedResponse};
 use crate::Result;
+use crate::config::MockCollectionConfig;
 use bytes::Bytes;
-use dashmap::DashMap;
-use flate2::read::GzDecoder;
 use http::{HeaderMap, Method, StatusCode};
 use std::collections::VecDeque;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
-use tokio::io::AsyncWriteExt;
-use tokio::sync::Mutex;
+use tokio::sync::Notify;
 use uuid::Uuid;
 
-// HAR format support - use ::har to avoid confusion with local har module
-use ::har::{Har, Spec, v1_2};
+/// One request and its answer, as they went over the wire.
+#[derive(Debug, Clone, Default)]
+pub struct Exchange {
+    pub method: Method,
+    /// Whom it was sent to, such as `https://api.example.com`, where that is known.
+    pub origin: Option<String>,
+    pub path: String,
+    pub query: Option<String>,
+    pub request_headers: HeaderMap,
+    pub request_body: Option<Bytes>,
+    pub status: StatusCode,
+    pub response_headers: HeaderMap,
+    pub response_body: Bytes,
+    /// The events of an answer that was a stream of them.
+    pub sse_events: Option<Vec<RecordedSseEvent>>,
+    pub duration: Duration,
+}
 
 /// Mock recorder for capturing requests and responses
+///
+/// What it is given it keeps in a journal next to the file it is to write, which is
+/// written at the end. A process that is killed leaves the journal behind, and
+/// [`load_interactions`](super::load_interactions) reads that as well.
 pub struct MockRecorder {
-    /// Current session ID
     session_id: String,
-    /// Session name
     session_name: String,
-    /// In-memory storage of interactions
-    interactions: Arc<DashMap<String, RecordedInteraction>>,
-    /// Storage directory for recordings
     storage_dir: PathBuf,
-    /// Recording format
     format: RecordingFormat,
-    /// Active file handle for streaming writes
-    file_handle: Arc<Mutex<Option<tokio::fs::File>>>,
-    /// File path for current recording
-    file_path: Arc<Mutex<Option<PathBuf>>>,
-    /// Recording filter options
+    /// The file that is written to, by its own name, and whether what is in it stays.
+    target: Option<(PathBuf, bool)>,
+    store: Arc<Store>,
+    file_path: Arc<parking_lot::Mutex<Option<PathBuf>>>,
     filter_options: Arc<RecordingFilterOptions>,
-    /// Circular buffer for error context tracking
-    error_context_buffer: Arc<Mutex<VecDeque<RecordedInteraction>>>,
-    /// Counter for pending write tasks
-    pending_writes: Arc<AtomicUsize>,
-    /// Atomic counter for unique sequential recording numbers (avoids DashMap race)
-    recording_counter: Arc<AtomicUsize>,
-    /// Tracks whether the first entry has been written to file (for comma logic)
-    is_first_write: Arc<AtomicBool>,
+    /// The last interactions, for the export that an error sets off.
+    context: Arc<parking_lot::Mutex<VecDeque<RecordedInteraction>>>,
+    /// What was handed over and is not kept yet.
+    pending: Arc<Pending>,
+}
+
+#[derive(Default)]
+struct Pending {
+    count: AtomicUsize,
+    done: Notify,
+}
+
+struct PendingOne(Arc<Pending>);
+
+impl Pending {
+    fn begin(self: &Arc<Self>) -> PendingOne {
+        self.count.fetch_add(1, Ordering::AcqRel);
+        PendingOne(Arc::clone(self))
+    }
+
+    async fn settled(&self) {
+        loop {
+            let done = self.done.notified();
+            tokio::pin!(done);
+            done.as_mut().enable();
+            if self.count.load(Ordering::Acquire) == 0 {
+                return;
+            }
+            done.await;
+        }
+    }
+}
+
+impl Drop for PendingOne {
+    fn drop(&mut self) {
+        if self.0.count.fetch_sub(1, Ordering::AcqRel) == 1 {
+            self.0.done.notify_waiters();
+        }
+    }
 }
 
 impl MockRecorder {
@@ -83,231 +128,159 @@ impl MockRecorder {
         format: RecordingFormat,
         filter_options: RecordingFilterOptions,
     ) -> Self {
-        let buffer_size = filter_options.error_context_requests;
         Self {
             session_id: Uuid::new_v4().to_string(),
             session_name: session_name.into(),
-            interactions: Arc::new(DashMap::new()),
             storage_dir: storage_dir.into(),
             format,
-            file_handle: Arc::new(Mutex::new(None)),
-            file_path: Arc::new(Mutex::new(None)),
+            target: None,
+            store: Arc::new(Store::new()),
+            file_path: Arc::default(),
             filter_options: Arc::new(filter_options),
-            error_context_buffer: Arc::new(Mutex::new(VecDeque::with_capacity(buffer_size))),
-            pending_writes: Arc::new(AtomicUsize::new(0)),
-            recording_counter: Arc::new(AtomicUsize::new(0)),
-            is_first_write: Arc::new(AtomicBool::new(true)),
+            context: Arc::default(),
+            pending: Arc::default(),
         }
     }
 
-    /// Initialize the recording file (call when starting recording session)
-    pub async fn init_file(&self) -> Result<PathBuf> {
-        // Create storage directory if it doesn't exist
-        tokio::fs::create_dir_all(&self.storage_dir).await?;
-
-        // Generate filename
-        let filename = format!(
-            "{}-{}.{}",
-            self.session_name.replace(' ', "-"),
-            self.session_id
-                .split('-')
-                .next()
-                .unwrap_or(&self.session_id),
-            self.format.extension()
-        );
-
-        let path = self.storage_dir.join(&filename);
-
-        // Create the file and write initial structure
-        let mut file = tokio::fs::File::create(&path).await?;
-
-        // Write header/opening based on format - all as mock collections
-        match self.format {
-            RecordingFormat::Json => {
-                // Write initial JSON mock collection structure manually to ensure correct field order
-                // We need name, description, enabled BEFORE mocks array, so we can't rely on serde_json
-                // alphabetical ordering which puts "mocks" before "name"
-                let name_value = format!("Recording: {}", self.session_name);
-                let description_value =
-                    format!("Auto-generated from recording session {}", self.session_id);
-
-                // Manually construct JSON with correct field order: name, description, enabled, mocks
-                let header_json = format!(
-                    "{{\n  \"name\": \"{}\",\n  \"description\": \"{}\",\n  \"enabled\": true,\n  \"mocks\": [",
-                    name_value.replace('\"', "\\\""),
-                    description_value.replace('\"', "\\\"")
-                );
-
-                file.write_all(header_json.as_bytes()).await?;
-                file.flush().await?;
-            }
-            RecordingFormat::Yaml => {
-                // Write YAML mock collection header
-                let header = format!(
-                    "name: \"Recording: {}\"\ndescription: \"Auto-generated from recording session {}\"\nenabled: true\nmocks:\n",
-                    self.session_name, self.session_id
-                );
-                file.write_all(header.as_bytes()).await?;
-                file.flush().await?;
-            }
-            RecordingFormat::Har => {
-                // Write initial HAR structure
-                let har = Har {
-                    log: Spec::V1_2(v1_2::Log {
-                        creator: v1_2::Creator {
-                            name: crate::core::app_name().to_string(),
-                            version: env!("CARGO_PKG_VERSION").to_string(),
-                            comment: None,
-                        },
-                        browser: None,
-                        pages: None,
-                        entries: vec![],
-                        comment: None,
-                    }),
-                };
-
-                let mut json_str = serde_json::to_string_pretty(&har)?;
-
-                // Prepare for streaming by positioning at the entries array
-                // Remove the closing brackets and prepare for appending
-                if let Some(pos) = json_str.rfind(']') {
-                    json_str.truncate(pos);
-                    file.write_all(json_str.as_bytes()).await?;
-                    file.flush().await?;
-                }
-            }
+    /// A recorder that writes to `file` itself, as a cassette is, instead of to a file of
+    /// its own in a folder. With `keep`, what was in it stays and this is added.
+    #[must_use]
+    pub fn into_file(
+        file: &Path,
+        keep: bool,
+        format: RecordingFormat,
+        filter_options: RecordingFilterOptions,
+    ) -> Self {
+        let name = file.file_stem().map(|name| name.to_string_lossy());
+        let folder = file
+            .parent()
+            .filter(|folder| !folder.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        Self {
+            target: Some((file.to_path_buf(), keep)),
+            ..Self::with_filters(name.unwrap_or_default(), folder, format, filter_options)
         }
+    }
 
-        // Store file handle and path
-        *self.file_handle.lock().await = Some(file);
-        *self.file_path.lock().await = Some(path.clone());
+    fn file(&self, format: RecordingFormat) -> PathBuf {
+        if let Some((file, _)) = &self.target {
+            return file.clone();
+        }
+        // A name is one, whatever is in it.
+        let name: String = self
+            .session_name
+            .chars()
+            .map(|c| {
+                if matches!(c, ' ' | '/' | '\\' | ':') {
+                    '-'
+                } else {
+                    c
+                }
+            })
+            .collect();
+        let id = self.session_id.split('-').next().unwrap_or_default();
+        self.storage_dir
+            .join(format!("{name}-{id}.{}", format.extension()))
+    }
 
+    /// Initialize the recording file (call when starting recording session)
+    ///
+    /// The file is there from then on, as a recording of nothing.
+    pub async fn init_file(&self) -> Result<PathBuf> {
+        tokio::fs::create_dir_all(&self.storage_dir).await?;
+        let path = self.file(self.format);
+        if self.target.is_none() {
+            self.write(&path, self.format, &[]).await?;
+        }
+        self.store.journal(&path)?;
+        *self.file_path.lock() = Some(path.clone());
         Ok(path)
     }
 
     /// Finalize the recording file (call when ending recording session)
     pub async fn finalize_file(&self) -> Result<()> {
-        // Wait for all pending write tasks to complete
-        let max_wait = std::time::Duration::from_secs(10);
-        let start = std::time::Instant::now();
+        let Some(path) = self.file_path.lock().clone() else {
+            return Ok(());
+        };
+        self.pending.settled().await;
+        let interactions = self.store.all()?;
+        self.write(&path, self.format, &interactions).await?;
+        self.store.close()
+    }
 
-        loop {
-            let pending = self.pending_writes.load(Ordering::Acquire);
-            if pending == 0 {
-                // All writes completed
-                break;
+    /// Write a recording of these to `path`: whole or not at all.
+    async fn write(
+        &self,
+        path: &Path,
+        format: RecordingFormat,
+        interactions: &[RecordedInteraction],
+    ) -> Result<()> {
+        let is_kept = self.target.as_ref().is_some_and(|(_, keep)| *keep) && path.exists();
+        let content = match format {
+            RecordingFormat::Har => {
+                let known = if is_kept {
+                    let known = tokio::fs::read_to_string(path).await?;
+                    let mut known: serde_json::Value = serde_json::from_str(&known)?;
+                    match known
+                        .pointer_mut("/log/entries")
+                        .map(serde_json::Value::take)
+                    {
+                        Some(serde_json::Value::Array(entries)) => entries,
+                        _ => Vec::new(),
+                    }
+                } else {
+                    Vec::new()
+                };
+                serde_json::to_string_pretty(&self.har_log(known, interactions)?)?
             }
-
-            if start.elapsed() > max_wait {
-                tracing::warn!(
-                    "Timeout waiting for pending writes to complete. {} write(s) still pending.",
-                    pending
-                );
-                break;
-            }
-
-            // Sleep a bit before checking again
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-
-        // Now close the file
-        let mut handle_guard = self.file_handle.lock().await;
-
-        if let Some(mut file) = handle_guard.take() {
-            match self.format {
-                RecordingFormat::Json => {
-                    // Close the JSON array and object
-                    file.write_all(b"\n  ]\n}\n").await?;
-                }
-                RecordingFormat::Har => {
-                    // Close the HAR entries array and log object
-                    file.write_all(b"\n    ]\n  }\n}\n").await?;
-                }
-                RecordingFormat::Yaml => {
-                    // YAML format doesn't need closing
+            format => {
+                let mut known = if is_kept {
+                    MockCollectionConfig::from_file(path.to_path_buf()).await?
+                } else {
+                    self.empty_collection()
+                };
+                let first = known
+                    .mocks
+                    .iter()
+                    .filter_map(|mock| mock.id.strip_prefix("recorded-")?.parse::<usize>().ok())
+                    .max()
+                    .unwrap_or(0)
+                    + 1;
+                let strip_delay = self.filter_options.strip_delay;
+                let (mocks, files) = mocks_of(interactions, first, strip_delay);
+                write_files(&self.storage_dir, &files).await?;
+                known.mocks.extend(mocks);
+                match format {
+                    RecordingFormat::Yaml => crate::yaml::to_string(&known)?,
+                    _ => serde_json::to_string_pretty(&known)?,
                 }
             }
-            file.flush().await?;
-            file.sync_all().await?;
-        }
-
+        };
+        let mut unfinished = path.as_os_str().to_owned();
+        unfinished.push(".tmp");
+        tokio::fs::write(&unfinished, content).await?;
+        tokio::fs::rename(&unfinished, path).await?;
         Ok(())
     }
 
-    /// Decompress gzip-encoded data if needed
-    /// Returns (decompressed_data, was_decompressed)
-    fn decompress_if_gzipped(data: &Bytes, headers: &HeaderMap) -> (Bytes, bool) {
-        // Check if content is gzip-encoded
-        let is_gzipped = headers
-            .get("content-encoding")
-            .and_then(|v| v.to_str().ok())
-            .is_some_and(|v| v.contains("gzip"));
-
-        if !is_gzipped {
-            return (data.clone(), false);
-        }
-
-        // Try to decompress
-        let mut decoder = GzDecoder::new(&data[..]);
-        let mut decompressed = Vec::new();
-        match decoder.read_to_end(&mut decompressed) {
-            Ok(_) => (Bytes::from(decompressed), true),
-            Err(e) => {
-                tracing::warn!("Failed to decompress gzip data: {}, using original", e);
-                (data.clone(), false)
-            }
-        }
-    }
-
-    /// Check if a request should be recorded based on filter options
-    fn should_record(
-        &self,
-        uri: &str,
-        status: StatusCode,
-        duration: Duration,
-        _response_headers: Option<&HeaderMap>,
-    ) -> bool {
-        // Check URL filter (include only matching URLs)
-        if let Some(ref filter_url) = self.filter_options.filter_url
-            && !filter_url.is_match(uri)
-        {
-            return false;
-        }
-
-        // Check exclude patterns (exclude matching URLs)
-        for pattern in &self.filter_options.exclude_patterns {
-            if pattern.is_match(uri) {
-                return false;
-            }
-        }
-
-        // Check status code filters (mutually exclusive)
-        let status_code = status.as_u16();
-        if self.filter_options.capture_errors_only {
-            // Only capture errors (4xx, 5xx)
-            if !(400..=599).contains(&status_code) {
-                return false;
-            }
-        } else if self.filter_options.capture_success_only {
-            // Only capture successful responses (2xx) - default behavior
-            if !(200..=299).contains(&status_code) {
-                return false;
-            }
-        }
-        // If neither flag is set, record all status codes
-
-        // Check minimum duration
-        if let Some(min_duration) = self.filter_options.min_duration
-            && duration < min_duration
-        {
-            return false;
-        }
-
-        true
+    /// Whether the exchange is one that is asked for.
+    fn is_wanted(&self, path: &str, status: StatusCode, duration: Duration) -> bool {
+        let wanted = &self.filter_options;
+        let is_error = status.is_client_error() || status.is_server_error();
+        wanted
+            .filter_url
+            .as_ref()
+            .is_none_or(|url| url.is_match(path))
+            && !wanted.exclude_patterns.iter().any(|url| url.is_match(path))
+            && (!wanted.capture_errors_only || is_error)
+            && (wanted.capture_errors_only || !wanted.capture_success_only || status.is_success())
+            && wanted.min_duration.is_none_or(|least| duration >= least)
     }
 
     /// Record a request/response interaction
     #[allow(clippy::too_many_arguments)]
+    // A host awaits it, as it did when this wrote the file itself.
+    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
     pub async fn record(
         &self,
         method: &Method,
@@ -320,24 +293,26 @@ impl MockRecorder {
         response_body: &Bytes,
         duration: Duration,
     ) -> Result<String> {
-        self.record_internal(
-            method,
-            uri,
-            query,
-            headers,
-            request_body,
+        self.record_exchange(Exchange {
+            method: method.clone(),
+            origin: None,
+            path: uri.to_owned(),
+            query: query.map(str::to_owned),
+            request_headers: headers.clone(),
+            request_body: request_body.cloned(),
             status,
-            response_headers,
-            response_body,
-            None,
+            response_headers: response_headers.clone(),
+            response_body: response_body.clone(),
+            sse_events: None,
             duration,
-        )
-        .await
+        })
     }
 
     /// Record a `text/event-stream` (SSE) request/response interaction with its
     /// parsed events and raw wire bytes.
     #[allow(clippy::too_many_arguments)]
+    // A host awaits it, as it did when this wrote the file itself.
+    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
     pub async fn record_sse(
         &self,
         method: &Method,
@@ -351,223 +326,101 @@ impl MockRecorder {
         sse_events: Vec<RecordedSseEvent>,
         duration: Duration,
     ) -> Result<String> {
-        let events = (!sse_events.is_empty()).then_some(sse_events);
-        self.record_internal(
-            method,
-            uri,
-            query,
-            headers,
-            request_body,
+        self.record_exchange(Exchange {
+            method: method.clone(),
+            origin: None,
+            path: uri.to_owned(),
+            query: query.map(str::to_owned),
+            request_headers: headers.clone(),
+            request_body: request_body.cloned(),
             status,
-            response_headers,
-            raw_body,
-            events,
+            response_headers: response_headers.clone(),
+            response_body: raw_body.clone(),
+            sse_events: (!sse_events.is_empty()).then_some(sse_events),
             duration,
-        )
-        .await
+        })
     }
 
-    #[allow(clippy::too_many_arguments)]
-    async fn record_internal(
-        &self,
-        method: &Method,
-        uri: &str,
-        query: Option<&str>,
-        headers: &HeaderMap,
-        request_body: Option<&Bytes>,
-        status: StatusCode,
-        response_headers: &HeaderMap,
-        response_body: &Bytes,
-        sse_events: Option<Vec<RecordedSseEvent>>,
-        duration: Duration,
-    ) -> Result<String> {
-        // Check if this request should be recorded
-        if !self.should_record(uri, status, duration, Some(response_headers)) {
-            return Ok(String::new()); // Return empty ID for filtered requests
-        }
-
-        let interaction_id = Uuid::new_v4().to_string();
-        let is_error = status.is_client_error() || status.is_server_error();
-
-        // Convert request headers to serializable format
-        let req_headers: Vec<(String, String)> = headers
-            .iter()
-            .filter_map(|(k, v)| v.to_str().ok().map(|v| (k.to_string(), v.to_string())))
-            .collect();
-
-        // Decompress response if gzipped
-        let (decompressed_response, was_decompressed) =
-            Self::decompress_if_gzipped(response_body, response_headers);
-
-        // Convert response headers to serializable format, filtering out problematic headers if decompressed
-        let resp_headers: Vec<(String, String)> = response_headers
-            .iter()
-            .filter_map(|(k, v)| {
-                let key_lower = k.as_str().to_lowercase();
-
-                // Skip content-encoding if we decompressed the response
-                if was_decompressed && key_lower == "content-encoding" {
-                    return None;
-                }
-
-                // Update content-length to match decompressed size if we decompressed
-                if was_decompressed && key_lower == "content-length" {
-                    return Some((k.to_string(), decompressed_response.len().to_string()));
-                }
-
-                v.to_str().ok().map(|v| (k.to_string(), v.to_string()))
-            })
-            .collect();
-
-        // Convert body to string (handle binary data gracefully)
-        let request_body_str = request_body
-            .and_then(|b| String::from_utf8(b.to_vec()).ok())
-            .or(request_body.map(|b| format!("<binary data: {} bytes>", b.len())));
-
-        let response_body_str = if decompressed_response.is_empty()
-            && let Some(ref events) = sse_events
-        {
-            super::types::format_sse_events(events)
-        } else {
-            String::from_utf8(decompressed_response.to_vec())
-                .unwrap_or_else(|_| format!("<binary data: {} bytes>", decompressed_response.len()))
-        };
-
-        let interaction = RecordedInteraction {
-            id: interaction_id.clone(),
-            timestamp: jiff::Timestamp::now(),
-            request: super::types::RecordedRequest {
-                method: method.to_string(),
-                uri: uri.to_string(),
-                query: query.map(String::from),
-                headers: req_headers,
-                body: request_body_str,
-            },
-            response: super::types::RecordedResponse {
-                status: status.as_u16(),
-                headers: resp_headers,
-                body: response_body_str,
-            },
-            duration,
-            sse_events,
-        };
-
-        // Store in memory
-        self.interactions
-            .insert(interaction_id.clone(), interaction.clone());
-
-        // Handle error context tracking for auto-export
-        if self.filter_options.auto_export_on_error
-            && self.filter_options.error_context_requests > 0
-        {
-            let mut buffer = self.error_context_buffer.lock().await;
-
-            if is_error {
-                // Error detected - export context
-                tracing::warn!(
-                    "Error detected (status {}), auto-exporting recording with context",
-                    status.as_u16()
-                );
-
-                // Trigger auto-export in background
-                let recorder_clone = self.clone_for_export();
-                let buffer_snapshot: Vec<RecordedInteraction> = buffer.iter().cloned().collect();
-
-                tokio::spawn(async move {
-                    if let Err(e) = recorder_clone.export_error_context(buffer_snapshot).await {
-                        tracing::error!("Failed to auto-export error context: {}", e);
-                    }
-                });
-
-                // Clear buffer after export
-                buffer.clear();
-            } else {
-                // Normal request - add to circular buffer
-                if buffer.len() >= self.filter_options.error_context_requests {
-                    buffer.pop_front();
-                }
-                buffer.push_back(interaction.clone());
+    /// Record `exchange` off the thread that answers a client. A recording that ends waits
+    /// for it, from this call on.
+    pub fn record_soon(self: &Arc<Self>, exchange: Exchange) {
+        let pending = self.pending.begin();
+        let recorder = Arc::clone(self);
+        tokio::task::spawn_blocking(move || {
+            let (method, path) = (exchange.method.clone(), exchange.path.clone());
+            if let Err(error) = recorder.record_exchange(exchange) {
+                tracing::warn!("recording {method} {path} failed: {error}");
             }
-        }
-
-        // Write to file incrementally (non-blocking)
-        let file_handle = Arc::clone(&self.file_handle);
-        let format = self.format;
-        // Use atomic counter for unique sequential recording numbers.
-        // This avoids the race condition where concurrent calls to record() both read
-        // self.interactions.len() after both inserts, getting the same count value.
-        let recording_number = self.recording_counter.fetch_add(1, Ordering::SeqCst) + 1;
-        let storage_dir = self.storage_dir.clone();
-        let pending_writes = Arc::clone(&self.pending_writes);
-        let strip_delay = self.filter_options.strip_delay;
-        let is_first_write = Arc::clone(&self.is_first_write);
-
-        // Increment pending writes counter
-        pending_writes.fetch_add(1, Ordering::Release);
-
-        // Spawn a task to write asynchronously without blocking the proxy
-        tokio::spawn(async move {
-            if let Err(e) = Self::append_interaction_to_file(
-                file_handle,
-                &interaction,
-                format,
-                recording_number,
-                storage_dir,
-                strip_delay,
-                is_first_write,
-            )
-            .await
-            {
-                tracing::error!("Failed to write interaction to file: {}", e);
-            }
-            // Decrement counter when done
-            pending_writes.fetch_sub(1, Ordering::Release);
+            drop(pending);
         });
-
-        Ok(interaction_id)
     }
 
-    /// Determine if response body should be stored in a file vs inline
-    fn should_use_file_body(body: &str, headers: &[(String, String)]) -> bool {
-        // Size threshold: 100KB
-        const SIZE_THRESHOLD: usize = 100 * 1024;
-
-        // Check size first
-        if body.len() > SIZE_THRESHOLD {
-            return true;
+    /// Record an exchange, and answer with its id, which is empty if it is not one that is
+    /// asked for.
+    ///
+    /// # Errors
+    ///
+    /// When the journal cannot be written.
+    pub fn record_exchange(&self, exchange: Exchange) -> Result<String> {
+        if !self.is_wanted(&exchange.path, exchange.status, exchange.duration) {
+            return Ok(String::new());
         }
+        let id = Uuid::new_v4().to_string();
+        let is_error = exchange.status.is_client_error() || exchange.status.is_server_error();
+        let mut interaction = interaction_of(id.clone(), exchange);
+        if self.filter_options.redact {
+            redact::redact(&mut interaction);
+        }
+        self.note_context(&interaction, is_error);
+        self.store.append(interaction)?;
+        Ok(id)
+    }
 
-        // Check content-type header for binary/large content types
-        let content_type = headers
-            .iter()
-            .find(|(name, _)| name.eq_ignore_ascii_case("content-type"))
-            .map(|(_, value)| value.to_lowercase());
-
-        if let Some(ct) = content_type {
-            // Binary content types that should use files
-            let file_types = [
-                "text/html",
-                "text/css",
-                "image/",
-                "video/",
-                "audio/",
-                "application/pdf",
-                "application/zip",
-                "application/octet-stream",
-                "font/",
-            ];
-
-            // Use file for non-JSON binary types
-            if file_types.iter().any(|ft| ct.contains(ft)) {
-                return true;
+    /// Keep it for an error that may come, or export what came before this one.
+    fn note_context(&self, interaction: &RecordedInteraction, is_error: bool) {
+        let most = self.filter_options.error_context_requests;
+        if !self.filter_options.auto_export_on_error || most == 0 {
+            return;
+        }
+        let mut context = self.context.lock();
+        if context.len() >= most {
+            context.pop_front();
+        }
+        context.push_back(interaction.clone());
+        if !is_error {
+            return;
+        }
+        let interactions: Vec<RecordedInteraction> = context.drain(..).collect();
+        drop(context);
+        tracing::warn!(
+            "Error detected (status {}), auto-exporting recording with context",
+            interaction.response.status
+        );
+        let export = Self::with_filters(
+            session::create_export_session_name(&self.session_name),
+            &self.storage_dir,
+            self.format,
+            (*self.filter_options).clone(),
+        );
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let pending = self.pending.begin();
+        runtime.spawn(async move {
+            let path = export.file(export.format);
+            let written = match tokio::fs::create_dir_all(&export.storage_dir).await {
+                Ok(()) => export.write(&path, export.format, &interactions).await,
+                Err(error) => Err(error.into()),
+            };
+            if let Err(error) = written {
+                tracing::error!("Failed to auto-export error context: {error}");
             }
-        }
-
-        false
+            drop(pending);
+        });
     }
 
     /// Detect if a request is GraphQL and extract operation details
-    fn detect_graphql_request(
+    pub(super) fn detect_graphql_request(
         uri: &str,
         method: &str,
         request_body: Option<&str>,
@@ -754,7 +607,7 @@ impl MockRecorder {
     }
 
     /// Parse recorded MCP JSON or SSE frames into a structured [`crate::config::mcp::McpResponseConfig`].
-    fn extract_mcp_response_config(
+    pub(super) fn extract_mcp_response_config(
         mcp_match: &crate::config::mcp::McpMatchConfig,
         response_body: &str,
         sse_events: Option<&[RecordedSseEvent]>,
@@ -924,7 +777,9 @@ impl MockRecorder {
     }
 
     /// Filter out framing and volatile MCP session headers (such as `mcp-session-id`).
-    fn mcp_extra_headers(headers: &[(String, String)]) -> rustc_hash::FxHashMap<String, String> {
+    pub(super) fn mcp_extra_headers(
+        headers: &[(String, String)],
+    ) -> rustc_hash::FxHashMap<String, String> {
         headers
             .iter()
             .filter(|(k, _)| {
@@ -997,7 +852,7 @@ impl MockRecorder {
     }
 
     /// Build a declarative `SseConfig` from recorded SSE events.
-    fn build_sse_config(
+    pub(super) fn build_sse_config(
         events: &[RecordedSseEvent],
         strip_delay: bool,
     ) -> crate::config::streaming::SseConfig {
@@ -1033,7 +888,9 @@ impl MockRecorder {
     }
 
     /// Filter out framing/SSE-owned headers so `sse:` mocks only carry custom extra headers.
-    fn sse_extra_headers(headers: &[(String, String)]) -> rustc_hash::FxHashMap<String, String> {
+    pub(super) fn sse_extra_headers(
+        headers: &[(String, String)],
+    ) -> rustc_hash::FxHashMap<String, String> {
         headers
             .iter()
             .filter(|(k, _)| {
@@ -1054,292 +911,22 @@ impl MockRecorder {
             .collect()
     }
 
-    /// Append an interaction to the recording file as a mock definition (non-blocking)
-    async fn append_interaction_to_file(
-        file_handle: Arc<Mutex<Option<tokio::fs::File>>>,
-        interaction: &RecordedInteraction,
-        format: RecordingFormat,
-        recording_number: usize,
-        storage_dir: PathBuf,
-        strip_delay: bool,
-        is_first_write: Arc<AtomicBool>,
-    ) -> Result<()> {
-        use crate::config::{MatchConfig, MockConfig, ReturnConfig};
-        use rustc_hash::FxHashMap;
-
-        let mut handle_guard = file_handle.lock().await;
-
-        if let Some(file) = handle_guard.as_mut() {
-            let sse_events = interaction
-                .sse_events
-                .as_deref()
-                .filter(|events| !events.is_empty());
-
-            // Convert interaction to mock config
-            let mock_id = format!("recorded-{recording_number}");
-
-            // Build full URL with query parameters
-            let full_url = if let Some(ref query) = interaction.request.query {
-                format!("{}?{}", interaction.request.uri, query)
-            } else {
-                interaction.request.uri.clone()
-            };
-
-            // Detect if this is a GraphQL, MCP, or AI/LLM request
-            let graphql_config = Self::detect_graphql_request(
-                &interaction.request.uri,
-                &interaction.request.method,
-                interaction.request.body.as_deref(),
-            );
-            let mcp_config = if graphql_config.is_none() {
-                Self::detect_mcp_request(
-                    &interaction.request.method,
-                    interaction.request.body.as_deref(),
-                )
-            } else {
-                None
-            };
-            let ai_config = if graphql_config.is_none() && mcp_config.is_none() {
-                Self::detect_ai_request(
-                    &interaction.request.uri,
-                    interaction.request.query.as_deref(),
-                    &interaction.request.method,
-                    interaction.request.body.as_deref(),
-                )
-            } else {
-                None
-            };
-
-            let (response_config, sse_config, delay) = if let Some(ref mcp_match) = mcp_config
-                && let Some(mcp_resp) = Self::extract_mcp_response_config(
-                    mcp_match,
-                    &interaction.response.body,
-                    sse_events,
-                    strip_delay,
-                ) {
-                let extra_headers = Self::mcp_extra_headers(&interaction.response.headers);
-                let resp = Some(ReturnConfig::Structured {
-                    status: None,
-                    headers: extra_headers,
-                    body: None,
-                    template: None,
-                    file: None,
-                    template_file: None,
-                    json: Box::new(serde_json::Value::Null),
-                    mcp: Some(Box::new(mcp_resp)),
-                    ai: None,
-                });
-                let delay = if strip_delay || sse_events.is_some() {
-                    None
-                } else {
-                    Some(format!("{}ms", interaction.duration.as_millis()))
-                };
-                (resp, None, delay)
-            } else if let Some(events) = sse_events {
-                let extra_headers = Self::sse_extra_headers(&interaction.response.headers);
-                let resp = (!extra_headers.is_empty()).then(|| ReturnConfig::Structured {
-                    status: None,
-                    headers: extra_headers,
-                    body: None,
-                    template: None,
-                    file: None,
-                    template_file: None,
-                    json: Box::new(serde_json::Value::Null),
-                    mcp: None,
-                    ai: None,
-                });
-                (
-                    resp,
-                    Some(Self::build_sse_config(events, strip_delay)),
-                    None,
-                )
-            } else {
-                // Determine if we should use file-based body storage
-                let use_file = Self::should_use_file_body(
-                    &interaction.response.body,
-                    &interaction.response.headers,
-                );
-
-                // Prepare body - write to file if needed
-                let body_str = if use_file {
-                    // Create bodies directory
-                    let bodies_dir = storage_dir.join("bodies");
-                    tokio::fs::create_dir_all(&bodies_dir).await?;
-
-                    // Write body to file
-                    let body_filename = format!("{mock_id}.body");
-                    let body_path = bodies_dir.join(&body_filename);
-                    tokio::fs::write(&body_path, interaction.response.body.as_bytes()).await?;
-
-                    format!("bodies/{body_filename}")
-                } else {
-                    String::new()
-                };
-
-                let use_file_field = !body_str.is_empty();
-                let inline_body = if use_file_field {
-                    None
-                } else {
-                    Some(interaction.response.body.clone())
-                };
-                let file_ref = if use_file_field { Some(body_str) } else { None };
-                let resp_headers: FxHashMap<String, String> = if mcp_config.is_some() {
-                    interaction
-                        .response
-                        .headers
-                        .iter()
-                        .filter(|(k, _)| !k.eq_ignore_ascii_case("mcp-session-id"))
-                        .cloned()
-                        .collect()
-                } else {
-                    interaction.response.headers.iter().cloned().collect()
-                };
-                let resp = Some(ReturnConfig::Structured {
-                    status: Some(interaction.response.status),
-                    headers: resp_headers,
-                    body: inline_body,
-                    template: None,
-                    file: file_ref,
-                    template_file: None,
-                    json: Box::new(serde_json::Value::Null),
-                    mcp: None,
-                    ai: None,
-                });
-                let delay = if strip_delay {
-                    None
-                } else {
-                    Some(format!("{}ms", interaction.duration.as_millis()))
-                };
-                (resp, None, delay)
-            };
-
-            let mock_config = MockConfig {
-                id: mock_id.into(),
-                description: None,
-                // Priority based on URL specificity + recording order
-                // More specific URLs (with IDs, longer paths) get higher priority
-                // Recording order used as tiebreaker (earlier = slightly higher)
-                priority: Self::calculate_priority_from_url(&full_url, recording_number),
-                enabled: true,
-                once: false,
-                scope: None, // Recorded mocks don't belong to a scope by default
-                vars: None,
-                match_config: Some(MatchConfig {
-                    method: None,
-                    methods: vec![interaction.request.method.clone()],
-                    url: None,
-                    urls: vec![full_url],
-                    host: None,
-                    headers: FxHashMap::default(),
-                    query: FxHashMap::default(),
-                    body: FxHashMap::default(),
-                    graphql: graphql_config,
-                    mcp: mcp_config,
-                    ai: ai_config,
-                }),
-                request: None,
-                response_config,
-                patch: None,
-                delay,
-                sse: sse_config,
-                ..Default::default()
-            };
-
-            // Determine if this is the first entry being written to the file.
-            // We use an atomic swap inside the file mutex lock to guarantee that exactly
-            // one writer sees `true` regardless of concurrent task scheduling order.
-            let first = is_first_write.swap(false, Ordering::SeqCst);
-
-            match format {
-                RecordingFormat::Json => {
-                    // Add comma if not first entry
-                    let prefix = if first { "\n" } else { ",\n" };
-
-                    // Serialize mock config with proper indentation
-                    let json_str = serde_json::to_string_pretty(&mock_config)?;
-                    let indented = json_str
-                        .lines()
-                        .map(|line| format!("    {line}"))
-                        .collect::<Vec<_>>()
-                        .join("\n");
-
-                    file.write_all(prefix.as_bytes()).await?;
-                    file.write_all(indented.as_bytes()).await?;
-                }
-                RecordingFormat::Yaml => {
-                    // Write as YAML list item
-                    let yaml_str = crate::yaml::to_string(&mock_config)?;
-                    let indented = yaml_str
-                        .lines()
-                        .enumerate()
-                        .map(|(i, line)| {
-                            if i == 0 {
-                                format!("  - {line}")
-                            } else {
-                                format!("    {line}")
-                            }
-                        })
-                        .collect::<Vec<_>>()
-                        .join("\n");
-
-                    file.write_all(indented.as_bytes()).await?;
-                    file.write_all(b"\n").await?;
-                }
-                RecordingFormat::Har => {
-                    // Add comma if not first entry
-                    let prefix = if first { "\n" } else { ",\n" };
-
-                    // Convert interaction to HAR entry (with `_sseEvents` when SSE)
-                    let har_entry = har::to_har_entry_json(interaction)?;
-
-                    // Serialize HAR entry with proper indentation
-                    let json_str = serde_json::to_string_pretty(&har_entry)?;
-                    let indented = json_str
-                        .lines()
-                        .map(|line| format!("      {line}"))
-                        .collect::<Vec<_>>()
-                        .join("\n");
-
-                    file.write_all(prefix.as_bytes()).await?;
-                    file.write_all(indented.as_bytes()).await?;
-                }
-            }
-
-            // Flush to ensure data is written (but don't sync_all for performance)
-            file.flush().await?;
-        }
-
-        Ok(())
-    }
-
     /// Get the number of recorded interactions
     pub fn count(&self) -> usize {
-        self.interactions.len()
+        self.store.count()
     }
 
-    /// Every interaction, in the order it was recorded.
-    ///
-    /// The backing map is unordered, so this sorts. Order is not cosmetic here:
-    /// mock ids and priorities are assigned by position, and `once` sequencing
-    /// replays a repeated request in the order it was answered -- reading the
-    /// map directly made all three depend on hash iteration order, so saving the
-    /// same session twice produced different files.
+    /// Every interaction, in the order they were asked for.
     pub fn get_all(&self) -> Vec<RecordedInteraction> {
-        let mut interactions: Vec<RecordedInteraction> = self
-            .interactions
-            .iter()
-            .map(|entry| entry.value().clone())
-            .collect();
-        // The id breaks ties between interactions recorded in the same instant,
-        // which only keeps the result deterministic -- it says nothing about
-        // which of the two actually came first.
-        interactions.sort_by(|a, b| a.timestamp.cmp(&b.timestamp).then_with(|| a.id.cmp(&b.id)));
-        interactions
+        self.store.all().unwrap_or_else(|error| {
+            tracing::error!("the journal of the recording cannot be read: {error}");
+            Vec::new()
+        })
     }
 
     /// Get a specific interaction by ID
     pub fn get(&self, id: &str) -> Option<RecordedInteraction> {
-        self.interactions.get(id).map(|entry| entry.value().clone())
+        self.get_all().into_iter().find(|known| known.id == id)
     }
 
     /// Get filter options
@@ -1353,292 +940,40 @@ impl MockRecorder {
     }
 
     /// Get the current file path (if file has been initialized)
+    // A host awaits it, as it did when this wrote the file itself.
+    #[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
     pub async fn get_file_path(&self) -> Option<PathBuf> {
-        self.file_path.lock().await.clone()
+        self.file_path.lock().clone()
     }
 
     /// Clear all recorded interactions
     pub fn clear(&self) {
-        self.interactions.clear();
+        if let Err(error) = self.store.clear() {
+            tracing::error!("the journal of the recording cannot be emptied: {error}");
+        }
     }
 
-    /// Save the recording session to disk as mock collection
+    /// Save what was recorded so far to a file of that format
     pub async fn save(&self, format: RecordingFormat) -> Result<PathBuf> {
-        // Ensure storage directory exists
         tokio::fs::create_dir_all(&self.storage_dir).await?;
-
-        let filename = format!(
-            "{}-{}.{}",
-            self.session_name.replace(' ', "-"),
-            self.session_id
-                .split('-')
-                .next()
-                .unwrap_or(&self.session_id),
-            format.extension()
-        );
-
-        let file_path = self.storage_dir.join(&filename);
-
-        // All formats now save as mock collections
-        match format {
-            RecordingFormat::Json => {
-                let collection = self.create_mock_collection();
-                // Write body files for file-based bodies
-                self.write_body_files(&collection).await?;
-                let content = serde_json::to_string_pretty(&collection)?;
-                tokio::fs::write(&file_path, content).await?;
-            }
-            RecordingFormat::Yaml => {
-                let collection = self.create_mock_collection();
-                // Write body files for file-based bodies
-                self.write_body_files(&collection).await?;
-                let content = crate::yaml::to_string(&collection)?;
-                tokio::fs::write(&file_path, content).await?;
-            }
-            RecordingFormat::Har => {
-                // Create HAR JSON (preserving `_sseEvents` on SSE entries)
-                let har_json = self.create_har_log_json()?;
-                let content = serde_json::to_string_pretty(&har_json)?;
-                tokio::fs::write(&file_path, content).await?;
-            }
-        }
-
-        Ok(file_path)
+        self.pending.settled().await;
+        let path = self.file(format);
+        self.write(&path, format, &self.store.all()?).await?;
+        Ok(path)
     }
 
-    /// Write body files for mocks that use file-based body storage
-    async fn write_body_files(
-        &self,
-        collection: &crate::config::MockCollectionConfig,
-    ) -> Result<()> {
-        // Create bodies directory
-        let bodies_dir = self.storage_dir.join("bodies");
-        tokio::fs::create_dir_all(&bodies_dir).await?;
-
-        let interactions = self.get_all();
-
-        for (mock, interaction) in collection.mocks.iter().zip(interactions.iter()) {
-            if let Some(ref response_config) = mock.response_config
-                && let Some(file_ref) = response_config.file_ref()
-            {
-                let filename = std::path::Path::new(file_ref)
-                    .file_name()
-                    .ok_or_else(|| crate::mp_err!("Invalid body file path: {file_ref}"))?;
-
-                let body_file_path = bodies_dir.join(filename);
-                tokio::fs::write(&body_file_path, &interaction.response.body).await?;
-            }
-        }
-
-        Ok(())
-    }
-
-    /// Build a [`crate::config::MockCollectionConfig`] from all recorded interactions in memory.
+    /// Build a [`MockCollectionConfig`] from all recorded interactions. A body with a file
+    /// of its own is there once the recording is written.
     #[must_use]
-    pub fn to_mock_collection(&self) -> crate::config::MockCollectionConfig {
-        self.create_mock_collection()
+    pub fn to_mock_collection(&self) -> MockCollectionConfig {
+        let strip_delay = self.filter_options.strip_delay;
+        MockCollectionConfig {
+            mocks: mocks_of(&self.get_all(), 1, strip_delay).0,
+            ..self.empty_collection()
+        }
     }
 
-    /// Create a mock collection from recorded interactions
-    fn create_mock_collection(&self) -> crate::config::MockCollectionConfig {
-        use crate::config::{MatchConfig, MockCollectionConfig, MockConfig, ReturnConfig};
-        use rustc_hash::FxHashMap;
-
-        let mut mocks = Vec::new();
-        let interactions = self.get_all();
-
-        for (idx, interaction) in interactions.iter().enumerate() {
-            let mock_id = format!("{}-{}", self.session_name.replace(' ', "-"), idx + 1);
-
-            let sse_events = interaction
-                .sse_events
-                .as_deref()
-                .filter(|events| !events.is_empty());
-
-            // Build full URL with query parameters
-            let full_url = if let Some(ref query) = interaction.request.query {
-                format!("{}?{}", interaction.request.uri, query)
-            } else {
-                interaction.request.uri.clone()
-            };
-
-            // Detect if this is a GraphQL, MCP, or AI/LLM request
-            let graphql_config = Self::detect_graphql_request(
-                &interaction.request.uri,
-                &interaction.request.method,
-                interaction.request.body.as_deref(),
-            );
-            let mcp_config = if graphql_config.is_none() {
-                Self::detect_mcp_request(
-                    &interaction.request.method,
-                    interaction.request.body.as_deref(),
-                )
-            } else {
-                None
-            };
-            let ai_config = if graphql_config.is_none() && mcp_config.is_none() {
-                Self::detect_ai_request(
-                    &interaction.request.uri,
-                    interaction.request.query.as_deref(),
-                    &interaction.request.method,
-                    interaction.request.body.as_deref(),
-                )
-            } else {
-                None
-            };
-
-            let (response_config, sse_config, delay) = if let Some(ref mcp_match) = mcp_config
-                && let Some(mcp_resp) = Self::extract_mcp_response_config(
-                    mcp_match,
-                    &interaction.response.body,
-                    sse_events,
-                    self.filter_options.strip_delay,
-                ) {
-                let extra_headers = Self::mcp_extra_headers(&interaction.response.headers);
-                let resp = Some(ReturnConfig::Structured {
-                    status: None,
-                    headers: extra_headers,
-                    body: None,
-                    template: None,
-                    file: None,
-                    template_file: None,
-                    json: Box::new(serde_json::Value::Null),
-                    mcp: Some(Box::new(mcp_resp)),
-                    ai: None,
-                });
-                let delay = if self.filter_options.strip_delay || sse_events.is_some() {
-                    None
-                } else {
-                    Some(format!("{}ms", interaction.duration.as_millis()))
-                };
-                (resp, None, delay)
-            } else if let Some(events) = sse_events {
-                let extra_headers = Self::sse_extra_headers(&interaction.response.headers);
-                let resp = (!extra_headers.is_empty()).then(|| ReturnConfig::Structured {
-                    status: None,
-                    headers: extra_headers,
-                    body: None,
-                    template: None,
-                    file: None,
-                    template_file: None,
-                    json: Box::new(serde_json::Value::Null),
-                    mcp: None,
-                    ai: None,
-                });
-                (
-                    resp,
-                    Some(Self::build_sse_config(
-                        events,
-                        self.filter_options.strip_delay,
-                    )),
-                    None,
-                )
-            } else {
-                // Determine if we should use file-based body storage
-                let use_file = Self::should_use_file_body(
-                    &interaction.response.body,
-                    &interaction.response.headers,
-                );
-
-                // Prepare body - use file field for external files, body for inline
-                let (inline_body, file_ref) = if use_file {
-                    (None, Some(format!("bodies/{mock_id}.body")))
-                } else {
-                    (Some(interaction.response.body.clone()), None)
-                };
-
-                let resp_headers: FxHashMap<String, String> = if mcp_config.is_some() {
-                    interaction
-                        .response
-                        .headers
-                        .iter()
-                        .filter(|(k, _)| !k.eq_ignore_ascii_case("mcp-session-id"))
-                        .cloned()
-                        .collect()
-                } else {
-                    interaction.response.headers.iter().cloned().collect()
-                };
-
-                let resp = Some(ReturnConfig::Structured {
-                    status: Some(interaction.response.status),
-                    headers: resp_headers,
-                    body: inline_body,
-                    template: None,
-                    file: file_ref,
-                    template_file: None,
-                    json: Box::new(serde_json::Value::Null),
-                    mcp: None,
-                    ai: None,
-                });
-                let delay = if self.filter_options.strip_delay {
-                    None
-                } else {
-                    Some(format!("{}ms", interaction.duration.as_millis()))
-                };
-                (resp, None, delay)
-            };
-
-            let mock_config = MockConfig {
-                id: mock_id.as_str().into(),
-                description: None,
-                priority: 100_u32.saturating_sub(u32::try_from(idx).unwrap_or(u32::MAX)),
-                enabled: true,
-                once: false,
-                scope: None, // Recorded mocks don't belong to a scope by default
-                vars: None,
-                match_config: Some(MatchConfig {
-                    method: None,
-                    methods: vec![interaction.request.method.clone()],
-                    url: None,
-                    urls: vec![full_url],
-                    host: None,
-                    headers: FxHashMap::default(),
-                    query: FxHashMap::default(),
-                    body: FxHashMap::default(),
-                    graphql: graphql_config,
-                    mcp: mcp_config,
-                    ai: ai_config,
-                }),
-                request: None,
-                response_config,
-                patch: None,
-                delay,
-                sse: sse_config,
-                ..Default::default()
-            };
-
-            mocks.push(mock_config);
-        }
-
-        // Recordings that share a request line but not a request body -- three
-        // different searches POSTed to one URL -- are indistinguishable to the
-        // matcher until something from the body is pinned. Mocks that already
-        // carry structured MCP or AI matchers discriminate on protocol fields
-        // instead, so leave them untouched.
-        let mut plain_indices = Vec::new();
-        let mut plain_mocks = Vec::new();
-        let mut plain_bodies = Vec::new();
-        for (idx, (mock, interaction)) in mocks.iter().zip(interactions.iter()).enumerate() {
-            let has_structured_protocol = mock
-                .match_config
-                .as_ref()
-                .is_some_and(|m| m.mcp.is_some() || m.ai.is_some());
-            if !has_structured_protocol {
-                plain_indices.push(idx);
-                plain_mocks.push(mock.clone());
-                plain_bodies.push(interaction.request.body.clone());
-            }
-        }
-        crate::config::request_body_match::discriminate_by_request_body(
-            &mut plain_mocks,
-            &plain_bodies,
-        );
-        for (idx, updated) in plain_indices.into_iter().zip(plain_mocks) {
-            if let Some(slot) = mocks.get_mut(idx) {
-                *slot = updated;
-            }
-        }
-
+    fn empty_collection(&self) -> MockCollectionConfig {
         MockCollectionConfig {
             name: Some(format!("Recording: {}", self.session_name)),
             description: Some(format!(
@@ -1647,20 +982,19 @@ impl MockRecorder {
                 crate::rfc3339::with_utc_offset(jiff::Timestamp::now())
             )),
             enabled: true,
-            vars: None,
-            mocks,
-            ..Default::default()
+            ..MockCollectionConfig::default()
         }
     }
 
-    /// Create a HAR log JSON value from recorded interactions, preserving `_sseEvents`.
-    fn create_har_log_json(&self) -> Result<serde_json::Value> {
-        let interactions = self.get_all();
-        let entries: Vec<serde_json::Value> = interactions
-            .iter()
-            .map(har::to_har_entry_json)
-            .collect::<Result<Vec<_>>>()?;
-
+    /// A HAR of these entries and of what was recorded, preserving `_sseEvents`.
+    fn har_log(
+        &self,
+        mut entries: Vec<serde_json::Value>,
+        interactions: &[RecordedInteraction],
+    ) -> Result<serde_json::Value> {
+        for interaction in interactions {
+            entries.push(har::to_har_entry_json(interaction)?);
+        }
         Ok(serde_json::json!({
             "log": {
                 "version": "1.2",
@@ -1678,74 +1012,90 @@ impl MockRecorder {
     pub async fn load(path: impl AsRef<Path>) -> Result<RecordingSession> {
         session::load_session(path).await
     }
+}
 
-    /// Clone minimal data needed for export (used for auto-export on error)
-    fn clone_for_export(&self) -> Self {
-        Self {
-            session_id: self.session_id.clone(),
-            session_name: session::create_export_session_name(&self.session_name),
-            interactions: Arc::new(DashMap::new()),
-            storage_dir: self.storage_dir.clone(),
-            format: self.format,
-            file_handle: Arc::new(Mutex::new(None)),
-            file_path: Arc::new(Mutex::new(None)),
-            filter_options: Arc::clone(&self.filter_options),
-            error_context_buffer: Arc::new(Mutex::new(VecDeque::new())),
-            pending_writes: Arc::new(AtomicUsize::new(0)),
-            recording_counter: Arc::new(AtomicUsize::new(0)),
-            is_first_write: Arc::new(AtomicBool::new(true)),
+fn interaction_of(id: String, exchange: Exchange) -> RecordedInteraction {
+    let (response_body, response_headers) =
+        decoded(exchange.response_body, &exchange.response_headers);
+    let events = exchange.sse_events.filter(|events| !events.is_empty());
+    let (mut body, base64) = super::types::as_text(&response_body);
+    if body.is_empty()
+        && let Some(events) = &events
+    {
+        body = super::types::format_sse_events(events);
+    }
+    let request_body = exchange.request_body.as_deref().map(super::types::as_text);
+    let (request_body, is_request_base64) =
+        request_body.map_or((None, false), |(text, base64)| (Some(text), base64));
+
+    let now = jiff::Timestamp::now();
+    let took = jiff::SignedDuration::try_from(exchange.duration).unwrap_or_default();
+    RecordedInteraction {
+        id,
+        // When it was asked, which is not when the answer was over.
+        timestamp: now.checked_sub(took).unwrap_or(now),
+        request: RecordedRequest {
+            method: exchange.method.to_string(),
+            origin: exchange.origin,
+            uri: exchange.path,
+            query: exchange.query,
+            headers: header_list(&exchange.request_headers),
+            body: request_body,
+            base64: is_request_base64,
+        },
+        response: RecordedResponse {
+            status: exchange.status.as_u16(),
+            headers: response_headers,
+            body,
+            base64,
+        },
+        duration: exchange.duration,
+        sse_events: events,
+    }
+}
+
+fn header_list(headers: &HeaderMap) -> Vec<(String, String)> {
+    let text = |value: &http::HeaderValue| {
+        // As a client reads one that is not ASCII.
+        value
+            .as_bytes()
+            .iter()
+            .map(|&byte| char::from(byte))
+            .collect()
+    };
+    headers
+        .iter()
+        .map(|(name, value)| (name.to_string(), text(value)))
+        .collect()
+}
+
+/// The body without its compression, and the headers that then describe it. One that is
+/// compressed in a way this does not know stays as it is, and so do its headers.
+fn decoded(body: Bytes, headers: &HeaderMap) -> (Bytes, Vec<(String, String)>) {
+    let mut list = header_list(headers);
+    let encoding = headers.get(http::header::CONTENT_ENCODING);
+    let encoding = encoding.and_then(|encoding| encoding.to_str().ok());
+    let read = |mut from: Box<dyn Read + '_>| {
+        let mut plain = Vec::new();
+        from.read_to_end(&mut plain).ok().map(|_| plain)
+    };
+    let plain = match encoding.map(str::trim) {
+        Some("gzip" | "x-gzip") => read(Box::new(flate2::read::MultiGzDecoder::new(&body[..]))),
+        // It is to be in a zlib wrapper, which not every server knew.
+        Some("deflate") => read(Box::new(flate2::read::ZlibDecoder::new(&body[..])))
+            .or_else(|| read(Box::new(flate2::read::DeflateDecoder::new(&body[..])))),
+        _ => None,
+    };
+    let Some(plain) = plain else {
+        return (body, list);
+    };
+    list.retain(|(name, _)| !name.eq_ignore_ascii_case("content-encoding"));
+    for (name, value) in &mut list {
+        if name.eq_ignore_ascii_case("content-length") {
+            *value = plain.len().to_string();
         }
     }
-
-    /// Export error context to file (includes requests before/after the error)
-    async fn export_error_context(
-        &self,
-        context_interactions: Vec<RecordedInteraction>,
-    ) -> Result<()> {
-        // Add context interactions to this export instance
-        for interaction in context_interactions {
-            self.interactions
-                .insert(interaction.id.clone(), interaction);
-        }
-
-        // Save to file
-        let file_path = self.save(self.format).await?;
-        tracing::debug!("Auto-exported error context to: {}", file_path.display());
-
-        Ok(())
-    }
-
-    /// Calculate priority based on URL specificity
-    /// More specific URLs get higher priority to ensure correct matching
-    fn calculate_priority_from_url(url: &str, recording_order: usize) -> u32 {
-        let mut priority = 500u32; // Base priority (normal tier)
-
-        // Parse URL to extract path
-        let path = url.split('?').next().unwrap_or(url);
-
-        // Higher priority for more specific patterns:
-        // 1. Path depth (more segments = more specific)
-        let path_segments = path.split('/').filter(|s| !s.is_empty()).count();
-        priority += u32::try_from(path_segments)
-            .unwrap_or(u32::MAX)
-            .saturating_mul(10);
-
-        // 2. Presence of numeric IDs (e.g., /api/users/123)
-        let has_numeric_id = path.split('/').any(|seg| seg.parse::<u64>().is_ok());
-        if has_numeric_id {
-            priority += 100; // Paths with IDs are very specific
-        }
-
-        // 3. Longer paths are more specific
-        priority += u32::try_from(path.len()).unwrap_or(u32::MAX).min(100);
-
-        // 4. Recording order as tiebreaker (earlier = slightly higher)
-        // Limit impact to avoid overflow (max 1000 requests before it saturates)
-        let order_penalty = u32::try_from(recording_order).unwrap_or(u32::MAX).min(1000);
-        priority = priority.saturating_sub(order_penalty / 100);
-
-        priority
-    }
+    (plain.into(), list)
 }
 
 #[cfg(test)]
@@ -1763,6 +1113,7 @@ impl MockRecorder {
 )]
 mod tests {
     use super::*;
+    use ::har::{Har, Spec};
     use tempfile::TempDir;
 
     #[test]
@@ -1912,7 +1263,7 @@ mod tests {
         assert!(collection.name.is_some());
         assert_eq!(collection.mocks.len(), 1);
         let first_mock_urls = &collection.mocks[0].match_config.as_ref().unwrap().urls;
-        assert_eq!(first_mock_urls[0], "/api/test");
+        assert_eq!(first_mock_urls[0], "exact:/api/test");
     }
 
     #[tokio::test]

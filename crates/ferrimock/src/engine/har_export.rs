@@ -1104,10 +1104,12 @@ mod tests {
             .as_ref()
             .expect("response_config")
         {
-            ResponseConfig::Structured { headers, body, .. } => {
+            ResponseConfig::Structured { headers, file, .. } => {
                 assert_eq!(headers.get("x-asset").map(String::as_str), Some("logo"));
+                // As a file and not as text, or a client would be given the base64.
+                let content = file.as_deref().and_then(|file| file.split_once(";base64,"));
                 let decoded = base64::engine::general_purpose::STANDARD
-                    .decode(body.as_deref().unwrap())
+                    .decode(content.unwrap().1)
                     .expect("decode base64 PNG");
                 assert_eq!(decoded, png_bytes);
             }
@@ -1141,6 +1143,8 @@ mod tests {
             id: "rec-1".to_string(),
             timestamp: "2026-01-15T10:30:00Z".parse().expect("timestamp"),
             request: RecordedRequest {
+                origin: None,
+                base64: false,
                 method: "POST".to_string(),
                 uri: "/v1/orders".to_string(),
                 query: Some("dry_run=true".to_string()),
@@ -1151,6 +1155,7 @@ mod tests {
                 body: Some(r#"{"sku":"abc"}"#.to_string()),
             },
             response: RecordedResponse {
+                base64: false,
                 status: 201,
                 headers: vec![("X-Order-Id".to_string(), "ord_123".to_string())],
                 body: r#"{"id":"ord_123","status":"created"}"#.to_string(),

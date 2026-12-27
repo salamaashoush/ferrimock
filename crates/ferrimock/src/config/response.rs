@@ -734,6 +734,13 @@ impl ResolvedResponse {
                 // Zero-copy inline content via Bytes (internally ref-counted)
                 BodySource::Inline(bytes::Bytes::from(inline))
             }
+            // The file itself, for what is no text and has no file of its own.
+            BodyConfig::File { file } if file.starts_with("data:") => {
+                let (_, content) = file
+                    .split_once(";base64,")
+                    .ok_or_else(|| crate::mp_err!("a `data:` file has to be base64"))?;
+                BodySource::FileCached(decoded_body(content)?.into())
+            }
             BodyConfig::File { file } => {
                 // Resolve file path relative to config directory if provided
                 let path = if let Some(dir) = config_dir {
@@ -862,6 +869,14 @@ pub fn parse_duration(s: &str) -> crate::Result<Duration> {
 
 fn default_status() -> u16 {
     200
+}
+
+/// The bytes of a base64 body.
+pub(crate) fn decoded_body(text: &str) -> crate::Result<Vec<u8>> {
+    use base64::Engine as _;
+    base64::engine::general_purpose::STANDARD
+        .decode(text.trim())
+        .map_err(|error| crate::mp_err!("a body is no base64: {error}"))
 }
 
 #[cfg(test)]

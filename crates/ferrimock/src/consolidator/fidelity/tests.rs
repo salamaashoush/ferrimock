@@ -19,6 +19,8 @@ fn interaction(
         id: id.to_string(),
         timestamp: jiff::Timestamp::now(),
         request: RecordedRequest {
+            origin: None,
+            base64: false,
             method: method.to_string(),
             uri: uri.to_string(),
             query: query.map(str::to_string),
@@ -26,6 +28,7 @@ fn interaction(
             body: None,
         },
         response: crate::recorder::RecordedResponse {
+            base64: false,
             status,
             headers: vec![("content-type".to_string(), "application/json".to_string())],
             body: body.to_string(),
@@ -834,6 +837,8 @@ fn a_scalar_body_flattens_to_the_root_pointer() {
 #[test]
 fn a_target_splits_the_same_way_however_it_was_recorded() {
     let bare = RecordedRequest {
+        origin: None,
+        base64: false,
         method: "GET".to_string(),
         uri: "/api/users".to_string(),
         query: Some("limit=10".to_string()),

@@ -32,6 +32,7 @@ pub fn kind_of(field_type: &FieldType) -> &'static str {
         // What it is, not how it was written.
         FieldType::Stringified(inner) | FieldType::Nullable { value: inner, .. } => kind_of(inner),
         FieldType::Generated(generator) => generator,
+        FieldType::Affixed { .. } => "affixed",
         FieldType::SequentialNumber { .. } => "sequential_number",
         FieldType::RandomNumber { .. } => "random_number",
         FieldType::RandomFloat { .. } => "random_float",

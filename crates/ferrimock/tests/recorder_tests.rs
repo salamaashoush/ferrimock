@@ -982,27 +982,10 @@ async fn test_binary_data_handling() {
 
     let interaction = recorder.get(&id).unwrap();
 
-    // Binary data should be represented as descriptive string
-    assert!(interaction.request.body.is_some());
-    assert!(
-        interaction
-            .request
-            .body
-            .as_ref()
-            .unwrap()
-            .contains("binary data")
-    );
-    assert!(
-        interaction
-            .request
-            .body
-            .as_ref()
-            .unwrap()
-            .contains("8 bytes")
-    );
-
-    assert!(interaction.response.body.contains("binary data"));
-    assert!(interaction.response.body.contains("6 bytes"));
+    // What is no text is kept as it was, with a word that it is base64
+    assert!(interaction.request.base64 && interaction.response.base64);
+    assert_eq!(interaction.request.body.as_deref(), Some("//79/AABAgM="));
+    assert_eq!(interaction.response.bytes(), binary_response);
 }
 
 #[tokio::test]
@@ -1743,7 +1726,8 @@ fn test_recording_filter_options_default() {
 
     assert!(options.filter_url.is_none());
     assert!(!options.capture_errors_only);
-    assert!(options.capture_success_only); // Default is true for backward compatibility
+    assert!(!options.capture_success_only); // An error is an answer as well
+    assert!(options.redact);
     assert!(!options.auto_export_on_error);
     assert_eq!(options.error_context_requests, 0);
     assert!(!options.exclude_patterns.is_empty()); // Now includes web_static_patterns by default
@@ -2043,8 +2027,12 @@ async fn test_gzip_decompression_invalid_data() {
     let interaction = recorder.get(&id).unwrap();
 
     // Should fall back to original data when decompression fails
-    // The body will be converted to a descriptive string for binary data
-    assert!(interaction.response.body.contains("binary data"));
+    assert_eq!(interaction.response.bytes(), invalid_gzip);
+    // Its headers still say what it was sent as
+    assert_eq!(
+        interaction.response.header("content-encoding"),
+        Some("gzip")
+    );
 }
 
 // ============================================================================
@@ -2270,7 +2258,12 @@ async fn test_har_with_post_data() {
 
     assert!(log.entries[0].request.post_data.is_some());
     let post_data = log.entries[0].request.post_data.as_ref().unwrap();
-    assert_eq!(post_data.text.as_ref().unwrap(), post_body);
+    // All of it but what nobody else is to have
+    assert_eq!(
+        post_data.text.as_ref().unwrap(),
+        r#"{"username":"test","password":"[REDACTED]"}"#
+    );
+    assert!(!content.contains("abc123"));
 }
 
 // ============================================================================
@@ -3375,9 +3368,16 @@ async fn test_mock_priority_ordering() {
     let collection: ferrimock::config::MockCollectionConfig =
         serde_json::from_str(&content).unwrap();
 
-    // Verify priorities decrease (earlier recordings get higher priority)
-    assert!(collection.mocks[0].priority > collection.mocks[1].priority);
-    assert!(collection.mocks[1].priority > collection.mocks[2].priority);
+    // They are in the order of the recording, which decides where nothing else does
+    let urls: Vec<&str> = collection
+        .mocks
+        .iter()
+        .map(|mock| mock.match_config.as_ref().unwrap().urls[0].as_str())
+        .collect();
+    assert_eq!(urls[0], "exact:/api/item/0");
+    assert_eq!(urls[4], "exact:/api/item/4");
+    let first = collection.mocks[0].priority;
+    assert!(collection.mocks.iter().all(|mock| mock.priority == first));
 }
 
 // ============================================================================

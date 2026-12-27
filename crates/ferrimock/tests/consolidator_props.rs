@@ -225,6 +225,8 @@ impl Traffic {
                     id: format!("i{index}"),
                     timestamp: jiff::Timestamp::now(),
                     request: RecordedRequest {
+                        origin: None,
+                        base64: false,
                         method: handler.method().to_string(),
                         uri: handler.uri(*instance),
                         query: handler.query(*instance),
@@ -232,6 +234,7 @@ impl Traffic {
                         body: handler.request_body(*instance),
                     },
                     response: RecordedResponse {
+                        base64: false,
                         status: handler.status,
                         headers: vec![("content-type".to_string(), "application/json".to_string())],
                         body: handler.body(*instance),

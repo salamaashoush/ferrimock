@@ -287,6 +287,12 @@ pub enum FieldType {
     Constant(JsonValue),
     /// What a generator of that name makes, such as `fake_city`
     Generated(&'static str),
+    /// Text of which only a part differs, such as `Project 12` or `/files/7.png`
+    Affixed {
+        prefix: String,
+        suffix: String,
+        value: Box<FieldType>,
+    },
     /// A value that was null in some of the responses, and in which share of them
     Nullable { value: Box<FieldType>, share: f64 },
     /// Array of items with homogeneous structure

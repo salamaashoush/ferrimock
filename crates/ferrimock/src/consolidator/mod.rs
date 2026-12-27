@@ -74,6 +74,85 @@ impl GroupOutcome {
     }
 }
 
+/// The parameters that each request for a path came with.
+struct AskedWith {
+    parameters: Vec<String>,
+    by_mock: FxHashMap<lean_string::LeanString, Vec<String>>,
+}
+
+impl AskedWith {
+    fn of(group: &[MockConfig]) -> Self {
+        let names = |mock: &MockConfig| {
+            let query = MockConsolidator::query_of(mock);
+            let lasting = query
+                .into_iter()
+                .filter(|(name, value)| !pattern::is_volatile_parameter(name, value));
+            let mut names: Vec<String> = lasting.map(|(name, _)| name).collect();
+            names.sort_unstable();
+            names.dedup();
+            names
+        };
+        let by_mock: FxHashMap<_, _> = group
+            .iter()
+            .map(|mock| (mock.id.clone(), names(mock)))
+            .collect();
+        let mut parameters: Vec<String> = by_mock.values().flatten().cloned().collect();
+        parameters.sort_unstable();
+        parameters.dedup();
+        Self {
+            parameters,
+            by_mock,
+        }
+    }
+
+    /// Keep the answers to `/items` and to `/items?page=2` apart, where both were
+    /// recorded: a URL without a query takes one that has a query as well.
+    ///
+    /// What was recorded for the bare path is for requests that ask for no more than
+    /// that. What stands for several pages is for one that asks for a page.
+    fn pin(&self, provenance: &Provenance, mocks: &mut [MockConfig]) {
+        let is_mixed = self.by_mock.values().any(Vec::is_empty) && !self.parameters.is_empty();
+        if !is_mixed {
+            return;
+        }
+        for mock in mocks {
+            let own = [mock.id.clone()];
+            let origins = match provenance.origins(&mock.id) {
+                [] => &own[..],
+                origins => origins,
+            };
+            let asked: Vec<&Vec<String>> = origins
+                .iter()
+                .filter_map(|origin| self.by_mock.get(origin))
+                .collect();
+            let is_bare = asked.iter().all(|names| names.is_empty());
+            let in_all = |name: &&String| asked.iter().all(|names| names.contains(*name));
+            let common = self.parameters.iter().find(in_all);
+            let Some(known) = mock.match_config.as_mut() else {
+                continue;
+            };
+            let has_query = known
+                .urls
+                .iter()
+                .chain(&known.url)
+                .any(|url| url.contains('?'));
+            if asked.is_empty() || has_query {
+                continue;
+            }
+            if is_bare {
+                for name in &self.parameters {
+                    known
+                        .query
+                        .entry(name.clone())
+                        .or_insert_with(|| "!".to_owned());
+                }
+            } else if let Some(name) = common.filter(|_| known.query.is_empty()) {
+                known.query.insert(name.clone(), "?".to_owned());
+            }
+        }
+    }
+}
+
 /// Consolidation statistics
 #[derive(Debug, Clone)]
 pub struct ConsolidationStats {
@@ -276,6 +355,11 @@ impl MockConsolidator {
             .partition(|m| m.sse.is_some() || m.ws.is_some());
 
         let groups = self.pattern_detector.group_similar_mocks_owned(http_mocks);
+        let groups = if self.options.enable_consolidation {
+            PatternDetector::join_named(groups, self.options.min_pattern_threshold)
+        } else {
+            groups
+        };
         let group_count = groups.len();
         tracing::debug!(groups = group_count, "grouped into request patterns");
 
@@ -434,6 +518,124 @@ impl MockConsolidator {
             return Ok(outcome);
         }
 
+        let asked = AskedWith::of(&group);
+        let (conversations, group) = Self::take_conversations(group);
+        if conversations.is_empty() {
+            outcome.mocks = self.process_alike(group_id, group, &asked, &mut outcome)?;
+            return Ok(outcome);
+        }
+        let mut consolidated = match group.len() {
+            0 => Vec::new(),
+            1 if !self.options.generalize => {
+                outcome.record_identity_lineage(&group);
+                group
+            }
+            _ => self.process_alike(group_id, group, &asked, &mut outcome)?,
+        };
+        for conversation in conversations {
+            let mut chain = self.process_conversation(conversation, &mut outcome)?;
+            // It says more than a pattern for its URL does.
+            let floor = consolidated.iter().map(|mock| mock.priority).max();
+            for mock in &mut chain {
+                mock.priority = mock
+                    .priority
+                    .max(floor.map_or(0, |floor| floor.saturating_add(1)));
+            }
+            consolidated.extend(chain);
+        }
+        asked.pin(&outcome.provenance, &mut consolidated);
+        outcome.mocks = consolidated;
+        Ok(outcome)
+    }
+
+    /// Take out the requests that were made again and got another kind of answer: a job
+    /// that is pending and then done, a file that is missing until it is uploaded. What
+    /// matters of those is the order.
+    ///
+    /// One whose answers only differ in their values is no conversation, as a clock is
+    /// not: a template says that better than all it ever said.
+    #[allow(clippy::type_complexity)]
+    fn take_conversations(group: Vec<MockConfig>) -> (Vec<Vec<Vec<MockConfig>>>, Vec<MockConfig>) {
+        /// One that never settles is not kept turn by turn.
+        const MOST_TURNS: usize = 32;
+
+        if !group.iter().any(|mock| mock.once) {
+            return (Vec::new(), group);
+        }
+        let mut order: Vec<String> = Vec::new();
+        let mut asked: FxHashMap<String, Vec<MockConfig>> = FxHashMap::default();
+        for mock in group {
+            let signature = Self::matcher_signature(&mock);
+            let known = asked.entry(signature.clone()).or_default();
+            if known.is_empty() {
+                order.push(signature);
+            }
+            known.push(mock);
+        }
+        let (mut conversations, mut rest) = (Vec::new(), Vec::new());
+        for signature in order {
+            let members = asked.remove(&signature).unwrap_or_default();
+            let mut turns: Vec<Vec<MockConfig>> = Vec::new();
+            for mock in &members {
+                match turns.last_mut() {
+                    Some(turn)
+                        if turn
+                            .first()
+                            .is_some_and(|first| shape::responses_compatible(first, mock)) =>
+                    {
+                        turn.push(mock.clone());
+                    }
+                    _ => turns.push(vec![mock.clone()]),
+                }
+            }
+            if (2..=MOST_TURNS).contains(&turns.len()) {
+                conversations.push(turns);
+            } else {
+                rest.extend(members);
+            }
+        }
+        (conversations, rest)
+    }
+
+    /// Each turn answers as often as it did, and the last from then on.
+    fn process_conversation(
+        &self,
+        turns: Vec<Vec<MockConfig>>,
+        outcome: &mut GroupOutcome,
+    ) -> Result<Vec<MockConfig>> {
+        let last = turns.len().saturating_sub(1);
+        let mut chain = Vec::new();
+        for (at, turn) in turns.into_iter().enumerate() {
+            let asked = u32::try_from(turn.len()).unwrap_or(u32::MAX);
+            let is_alike = PatternDetector::are_duplicates(&turn);
+            let mut answers = if is_alike && turn.len() > 1 {
+                outcome.duplicates_removed += turn.len() - 1;
+                if let Some(first) = turn.first() {
+                    outcome.record_group_lineage(&first.id, &turn);
+                }
+                turn.into_iter().take(1).collect()
+            } else {
+                let partition = shape::PartitionedGroup::of(turn);
+                self.process_partition(partition, outcome)?
+            };
+            // More than one are what was recorded, each of which knows when to retire.
+            if let [answer] = answers.as_mut_slice() {
+                answer.once = at < last && asked == 1;
+                answer.times = (at < last && asked > 1).then_some(asked);
+            }
+            chain.extend(answers);
+        }
+        Ok(chain)
+    }
+
+    /// Consolidate requests that are alike, whose order does not matter.
+    fn process_alike(
+        &self,
+        group_id: usize,
+        group: Vec<MockConfig>,
+        asked: &AskedWith,
+        outcome: &mut GroupOutcome,
+    ) -> Result<Vec<MockConfig>> {
         // Requests that look alike can still have answered very differently --
         // a 404 among the 200s, a payload carrying a field the others lack.
         // Templating those together makes a mock that is wrong for every member,
@@ -455,8 +657,38 @@ impl MockConsolidator {
         // that specificity binding: a lone 404 outranks the `{id}` pattern that
         // would otherwise swallow it, and a rarer response shape is never
         // shadowed by the common one it was split out of.
-        for partition in partitions {
-            let mut processed = self.process_partition(partition, &mut outcome)?;
+        // By the URL and by everything else that was pinned, such as a part of the body.
+        let asked_for: Vec<Vec<(String, String)>> = partitions
+            .iter()
+            .map(|partition| {
+                let asked = |mock| (pattern::request_url(mock), Self::matcher_signature(mock));
+                partition.mocks.iter().map(asked).collect()
+            })
+            .collect();
+        for (at, partition) in partitions.into_iter().enumerate() {
+            let mut others = asked_for
+                .iter()
+                .enumerate()
+                .filter(|(other, _)| *other != at);
+            let is_first = consolidated.is_empty();
+            let covers_others = !is_first && {
+                let pattern = self
+                    .pattern_detector
+                    .generate_smart_url_pattern(&partition.mocks);
+                others.any(|(_, urls)| {
+                    urls.iter().any(|(url, signature)| {
+                        let is_own = |own: &Vec<(String, String)>| {
+                            own.iter().any(|(_, known)| known == signature)
+                        };
+                        Self::covers(&pattern, url) && !asked_for.get(at).is_some_and(is_own)
+                    })
+                })
+            };
+            let mut processed = if covers_others {
+                Self::keep_exact(partition.mocks, outcome)
+            } else {
+                self.process_partition(partition, outcome)?
+            };
             if let Some(floor) = consolidated.iter().map(|mock| mock.priority).max() {
                 for mock in &mut processed {
                     if mock.priority <= floor {
@@ -467,10 +699,52 @@ impl MockConsolidator {
             consolidated.extend(processed);
         }
 
+        // Before that, as what is told apart by it is not the same request.
+        asked.pin(&outcome.provenance, &mut consolidated);
         Self::sequence_identical_matchers(&outcome.provenance, &mut consolidated);
-        outcome.mocks = consolidated;
+        Ok(consolidated)
+    }
 
-        Ok(outcome)
+    /// Whether a mock for `pattern` takes a request for `url`.
+    fn covers(pattern: &str, url: &str) -> bool {
+        let (path, query) = url.split_once('?').unwrap_or((url, ""));
+        let (known, pinned) = pattern.split_once('?').unwrap_or((pattern, ""));
+        let mut parts = path.split('/');
+        let fits = known.split('/').all(|known| {
+            parts
+                .next()
+                .is_some_and(|part| known.starts_with('{') || known == part)
+        });
+        fits && parts.next().is_none() && (pinned.is_empty() || pinned == query)
+    }
+
+    /// The recorded mocks as they are, but one for a request that was made several times.
+    ///
+    /// For a kind of answer that is not the usual one of its endpoint. That three users
+    /// are missing does not make the others go.
+    fn keep_exact(group: Vec<MockConfig>, outcome: &mut GroupOutcome) -> Vec<MockConfig> {
+        let mut kept: Vec<MockConfig> = Vec::new();
+        let mut known: FxHashMap<String, usize> = FxHashMap::default();
+        let mut origins: Vec<Vec<lean_string::LeanString>> = Vec::new();
+        for mock in group {
+            let signature = Self::matcher_signature(&mock);
+            if let Some(&at) = known.get(&signature)
+                && let (Some(first), Some(origins)) = (kept.get_mut(at), origins.get_mut(at))
+                && PatternDetector::are_duplicates(&[first.clone(), mock.clone()])
+            {
+                origins.push(mock.id);
+                first.once = false;
+                outcome.duplicates_removed += 1;
+                continue;
+            }
+            known.insert(signature, kept.len());
+            origins.push(vec![mock.id.clone()]);
+            kept.push(mock);
+        }
+        for (mock, origins) in kept.iter().zip(origins) {
+            outcome.provenance.record(&mock.id, origins);
+        }
+        kept
     }
 
     /// Replay partitions that match on exactly the same thing as the sequence
@@ -587,6 +861,14 @@ impl MockConsolidator {
                     .all(|(narrow, broad)| broad.is_none() || narrow == broad)
         };
 
+        let hosts: Vec<Option<String>> = mocks
+            .iter()
+            .map(|mock| {
+                mock.match_config
+                    .as_ref()
+                    .and_then(|known| known.host.clone())
+            })
+            .collect();
         let known: Vec<(Vec<Path>, Vec<String>)> = mocks
             .iter()
             .map(|mock| (paths(mock), methods(mock)))
@@ -611,7 +893,14 @@ impl MockConsolidator {
             let below: Vec<usize> = known
                 .iter()
                 .enumerate()
-                .filter(|(_, (paths, methods))| {
+                .filter(|(other, (paths, methods))| {
+                    // Of two servers neither takes what is for the other.
+                    let (narrow, broad) = (hosts.get(*other), hosts.get(at));
+                    if let (Some(Some(narrow)), Some(Some(broad))) = (narrow, broad)
+                        && narrow != broad
+                    {
+                        return false;
+                    }
                     let is_asked_for = methods.is_empty()
                         || of_wide.is_empty()
                         || methods.iter().any(|method| of_wide.contains(method));
@@ -686,8 +975,9 @@ impl MockConsolidator {
             .collect();
         body.sort_unstable();
 
+        let host = match_config.host.as_deref().unwrap_or_default();
         format!(
-            "{methods:?}|{urls:?}|{headers:?}|{query:?}|{body:?}|{:?}|{:?}|{:?}",
+            "{host}|{methods:?}|{urls:?}|{headers:?}|{query:?}|{body:?}|{:?}|{:?}|{:?}",
             match_config.graphql, match_config.mcp, match_config.ai
         )
     }
@@ -757,6 +1047,23 @@ impl MockConsolidator {
                 constant = graphql_analysis.constant_variables.len(),
                 "analyzed GraphQL variables"
             );
+        }
+
+        // Two pictures and two texts have nothing in them that varies in a way a template
+        // could say. Each stays the answer to its own request.
+        let differs = |mock: &MockConfig| {
+            let answer = |mock: &MockConfig| {
+                let answer = mock.response_config.as_ref();
+                answer.map(|answer| (answer.body().cloned(), answer.file_ref().cloned()))
+            };
+            answer(mock) != answer(&group[0])
+        };
+        let is_json_object = response_analysis.is_json
+            && (!response_analysis.constant_fields.is_empty()
+                || !response_analysis.varying_fields.is_empty());
+        if !is_json_object && group.iter().any(differs) {
+            outcome.record_identity_lineage(&group);
+            return Ok(group);
         }
 
         if response_analysis.varying_fields.is_empty() {

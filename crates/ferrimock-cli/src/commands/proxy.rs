@@ -8,7 +8,7 @@ use ferrimock::proxy::{
     CA_CERT_FILENAME, ForwardProxyConfig, MitmCa, MitmPolicy, ProxyConfig, RouteConfig, Target,
     TlsConfig, UpstreamConfig, VcrMode,
 };
-use ferrimock::recorder::RecordingFormat;
+use ferrimock::recorder::{RecordingFilterOptions, RecordingFormat};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -42,6 +42,7 @@ pub struct ProxyOptions {
     pub ca_cert: bool,
     pub record: Option<String>,
     pub record_format: String,
+    pub record_secrets: bool,
     pub insecure: bool,
     pub no_http2: bool,
     pub timeout: u64,
@@ -101,6 +102,10 @@ pub struct ProxyArgs {
     /// Format of what is recorded
     #[arg(long, value_enum, value_name = "FORMAT", default_value_t = RecordAs::Json, help_heading = "Recording")]
     pub record_format: RecordAs,
+
+    /// Write passwords, tokens and cookies as they are, instead of `[REDACTED]`
+    #[arg(long, help_heading = "Recording")]
+    pub record_secrets: bool,
 
     /// Recording to answer from, and to add to
     #[arg(long, value_name = "PATH", value_hint = ValueHint::AnyPath, help_heading = "Recording")]
@@ -242,6 +247,7 @@ impl ProxyArgs {
             cassette: self.cassette,
             ca_cert: self.print_ca,
             record: self.record,
+            record_secrets: self.record_secrets,
             record_format: match self.record_format {
                 RecordAs::Json => "json",
                 RecordAs::Yaml => "yaml",
@@ -374,14 +380,21 @@ pub async fn run(options: ProxyOptions) -> Result<()> {
 
 /// Where forwarded traffic goes, if anywhere.
 fn record_into(options: &ProxyOptions, vcr: VcrMode) -> Result<Option<RecordInto>> {
+    let format =
+        RecordingFormat::parse(&options.record_format).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let filters = RecordingFilterOptions {
+        redact: !options.record_secrets,
+        ..RecordingFilterOptions::default()
+    };
+    let into = |directory: PathBuf| RecordInto {
+        directory,
+        session: None,
+        format,
+        file: None,
+        filters,
+    };
     if let Some(directory) = &options.record {
-        let format =
-            RecordingFormat::parse(&options.record_format).map_err(|e| anyhow::anyhow!("{e}"))?;
-        return Ok(Some(RecordInto {
-            directory: directory.into(),
-            session: None,
-            format,
-        }));
+        return Ok(Some(into(directory.into())));
     }
     let Some(cassette) = &options.cassette else {
         return Ok(None);
@@ -389,38 +402,23 @@ fn record_into(options: &ProxyOptions, vcr: VcrMode) -> Result<Option<RecordInto
     if !matches!(vcr, VcrMode::RecordNew | VcrMode::RecordAll) {
         return Ok(None);
     }
-    let (directory, session, format) = resolve_cassette_target(cassette, &options.record_format)?;
-    Ok(Some(RecordInto {
-        directory,
-        session,
-        format,
-    }))
-}
-
-fn resolve_cassette_target(
-    cassette: &Path,
-    default_format: &str,
-) -> Result<(PathBuf, Option<String>, RecordingFormat)> {
+    let into = into(cassette.clone());
     if cassette.is_dir() || cassette.extension().is_none() {
-        let format = RecordingFormat::parse(default_format).map_err(|e| anyhow::anyhow!("{e}"))?;
-        return Ok((cassette.to_path_buf(), None, format));
+        return Ok(Some(into));
     }
-
-    let dir = cassette
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
-    let session_name = cassette
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .map(str::to_string);
     let format = match cassette.extension().and_then(|e| e.to_str()) {
         Some("yaml" | "yml") => RecordingFormat::Yaml,
         Some("json") => RecordingFormat::Json,
         Some("har") => RecordingFormat::Har,
-        _ => RecordingFormat::parse(default_format).map_err(|e| anyhow::anyhow!("{e}"))?,
+        _ => format,
     };
-    Ok((dir, session_name, format))
+    // Everything again is what `record-all` is for.
+    let keep = vcr == VcrMode::RecordNew;
+    Ok(Some(RecordInto {
+        format,
+        file: Some((cassette.clone(), keep)),
+        ..into
+    }))
 }
 
 /// Turn the positional upstream and every `--route` into a route table.

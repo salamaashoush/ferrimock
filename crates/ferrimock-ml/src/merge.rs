@@ -719,6 +719,8 @@ mod tests {
             id: uri.to_string(),
             timestamp: jiff::Timestamp::now(),
             request: ferrimock::recorder::RecordedRequest {
+                origin: None,
+                base64: false,
                 method: "GET".to_string(),
                 uri: uri.to_string(),
                 query: None,
@@ -726,6 +728,7 @@ mod tests {
                 body: None,
             },
             response: ferrimock::recorder::RecordedResponse {
+                base64: false,
                 status: 200,
                 headers: vec![("content-type".to_string(), "application/json".to_string())],
                 body: r#"{"id":"1"}"#.to_string(),

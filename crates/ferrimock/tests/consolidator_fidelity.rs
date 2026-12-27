@@ -73,6 +73,8 @@ fn to_interactions(recorded: Vec<Recorded>) -> Vec<RecordedInteraction> {
             id: format!("i{}", index + 1),
             timestamp: jiff::Timestamp::now(),
             request: RecordedRequest {
+                origin: None,
+                base64: false,
                 method: r.method.to_string(),
                 uri: r.uri,
                 query: r.query,
@@ -80,6 +82,7 @@ fn to_interactions(recorded: Vec<Recorded>) -> Vec<RecordedInteraction> {
                 body: r.request_body,
             },
             response: RecordedResponse {
+                base64: false,
                 status: r.status,
                 headers: vec![("content-type".to_string(), "application/json".to_string())],
                 body: r.body,

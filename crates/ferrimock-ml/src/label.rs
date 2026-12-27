@@ -235,6 +235,7 @@ impl FieldLabel {
             FieldType::Categorical { .. }
             | FieldType::Constant(_)
             | FieldType::Generated(_)
+            | FieldType::Affixed { .. }
             | FieldType::Array(_)
             | FieldType::Object(_) => return None,
         })

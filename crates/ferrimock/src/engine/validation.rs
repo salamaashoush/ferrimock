@@ -660,6 +660,7 @@ impl MockValidator {
 
                 // Validate file (check existence only, no template processing)
                 if let Some(file_ref) = response_config.file_ref()
+                    && !file_ref.starts_with("data:")
                     && let Some(dir) = config_dir
                 {
                     let full_path = dir.join(file_ref);

@@ -345,11 +345,34 @@ struct UrlMatch {
 }
 
 impl UrlMatch {
+    /// An exact pattern that names no query still matches a request that
+    /// carries one, so a recording of the bare endpoint would answer every
+    /// parameterised call to it — and, being recorded earlier, would win the
+    /// tie against the mocks recorded for those calls. Ranking by how much
+    /// of the request line a mock pins puts the specific ones first.
+    fn priority(&self) -> u32 {
+        if self.query.is_some() || !self.pinned.is_empty() {
+            QUERY_MATCH_PRIORITY
+        } else {
+            PATH_MATCH_PRIORITY
+        }
+    }
+
     fn into_request_line(self) -> String {
         match self.query {
             Some(query) => format!("{}?{}", self.base, query),
             None => self.base,
         }
+    }
+}
+
+/// The path and the query of a whole URL, as they were written.
+fn path_of(raw_url: &str) -> &str {
+    let url = raw_url.split('#').next().unwrap_or(raw_url);
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    match rest.find(['/', '?']).and_then(|at| rest.get(at..)) {
+        Some(line) if line.starts_with('/') => line,
+        _ => "/",
     }
 }
 
@@ -465,6 +488,9 @@ pub(crate) fn match_key(mock: &MockConfig) -> Option<MatchKey> {
         .iter()
         .map(|(name, value)| (name.clone(), value.to_string()))
         .collect();
+    // Two tools of one server are called at the same URL.
+    body.extend(m.mcp.iter().map(|asked| ("mcp".into(), json_of(asked))));
+    body.extend(m.ai.iter().map(|asked| ("ai".into(), json_of(asked))));
     body.sort_unstable();
     Some((
         m.host.clone(),
@@ -476,8 +502,34 @@ pub(crate) fn match_key(mock: &MockConfig) -> Option<MatchKey> {
     ))
 }
 
+fn json_of(asked: &impl serde::Serialize) -> String {
+    serde_json::to_value(asked).map_or_else(|_| String::new(), |asked| canonical_json(&asked))
+}
+
+/// What a mock of a recorded request line matches.
+pub(crate) struct RequestLine {
+    pub url: String,
+    pub host: Option<String>,
+    pub query: FxHashMap<String, String>,
+    pub priority: u32,
+}
+
 /// Whether two recordings of the same request were answered the same way.
 fn same_answer(one: &MockConfig, other: &MockConfig) -> bool {
+    let events = |mock: &MockConfig| serde_json::to_value(&mock.sse).ok();
+    // The rest of the headers is of the moment more often than not, as an id of the request.
+    let headers = |mock: &MockConfig| {
+        let headers = mock.response_config.as_ref()?.headers()?;
+        let known = |wanted: &str| {
+            let mut all = headers.iter();
+            all.find(|(name, _)| name.eq_ignore_ascii_case(wanted))
+                .map(|(_, value)| value.clone())
+        };
+        Some((known("content-type"), known("location")))
+    };
+    if events(one) != events(other) || headers(one) != headers(other) {
+        return false;
+    }
     match (one.response_config.as_ref(), other.response_config.as_ref()) {
         (
             Some(ResponseConfig::Structured {
@@ -510,7 +562,7 @@ fn same_answer(one: &MockConfig, other: &MockConfig) -> bool {
 ///
 /// Recordings that were answered identically are left alone: sequencing them
 /// would retire mocks to no visible effect.
-fn sequence_repeated_requests(mocks: &mut [MockConfig]) {
+pub(crate) fn sequence_repeated_requests(mocks: &mut [MockConfig]) {
     let mut groups: std::collections::HashMap<MatchKey, Vec<usize>> =
         std::collections::HashMap::new();
     for (index, mock) in mocks.iter().enumerate() {
@@ -798,10 +850,14 @@ impl HarLoader {
 
     /// Convert HAR structure to mock definitions (simple 1:1 conversion)
     pub async fn convert_har_to_mocks(&self, har: Har) -> Result<Vec<MockConfig>> {
-        let entries = match &har.log {
-            Spec::V1_2(log) => &log.entries,
-            Spec::V1_3(_) => return Err(crate::mp_err!("Unsupported HAR version")),
+        let Spec::V1_2(log) = &har.log else {
+            return Err(crate::mp_err!("Unsupported HAR version"));
         };
+        let entries = &log.entries;
+        // A browser records all that a page is made of. This records what was asked of an
+        // API, where a picture is an answer like any other.
+        let is_own_recording =
+            [crate::core::app_name(), "ferrimock"].contains(&log.creator.name.as_str());
 
         // Create bodies directory if body extraction is enabled
         if let Some(ref output_dir) = self.options.body_output_dir {
@@ -816,12 +872,15 @@ impl HarLoader {
 
         for (idx, entry) in entries.iter().enumerate() {
             // Apply filtering options
-            if self.should_skip_entry(entry) {
+            if self.should_skip_entry(entry, is_own_recording) {
                 continue;
             }
 
             // Convert entry to mock - returns None if domain filtered
-            if let Some(mut mock) = self.convert_entry_to_mock(entry, idx).await? {
+            if let Some(mut mock) = self
+                .convert_entry_to_mock(entry, idx, is_own_recording)
+                .await?
+            {
                 let body = entry
                     .request
                     .post_data
@@ -849,7 +908,7 @@ impl HarLoader {
     }
 
     /// Check if an entry should be skipped based on filtering options
-    fn should_skip_entry(&self, entry: &v1_2::Entries) -> bool {
+    fn should_skip_entry(&self, entry: &v1_2::Entries, is_own_recording: bool) -> bool {
         // Skip OPTIONS preflight requests
         if self.options.exclude_preflight && entry.request.method == "OPTIONS" {
             return true;
@@ -870,11 +929,30 @@ impl HarLoader {
         }
 
         // Skip static assets
-        if self.options.exclude_static_assets && is_static_asset(&entry.request.url) {
+        if self.options.exclude_static_assets
+            && !is_own_recording
+            && is_static_asset(&entry.request.url)
+        {
             return true;
         }
 
         false
+    }
+
+    /// What a mock for that URL matches, whatever filter there is for its domain.
+    pub(crate) fn request_line(&self, url: &str) -> RequestLine {
+        let known = self.url_match(url).unwrap_or_else(|| UrlMatch {
+            host: None,
+            base: url.to_owned(),
+            query: None,
+            pinned: FxHashMap::default(),
+        });
+        RequestLine {
+            priority: known.priority(),
+            host: known.host.clone(),
+            query: known.pinned.clone(),
+            url: known.into_request_line(),
+        }
     }
 
     /// Normalize a URL: convert absolute to relative, strip sensitive query params.
@@ -895,20 +973,23 @@ impl HarLoader {
             {
                 return None;
             }
+            // Not from the parsed URL, which writes some characters anew: a server is
+            // asked for `/{id}` by a client that sends it so.
+            let line = path_of(raw_url);
+            let (line, query) = match line.split_once('?') {
+                Some((line, query)) => (line.to_string(), Some(query.to_string())),
+                None => (line.to_string(), None),
+            };
             let authority = match parsed.port() {
                 Some(port) => format!("{host}:{port}"),
                 None => host.to_string(),
             };
             match self.options.url_matching {
-                Some(UrlMatchingMode::PathOnly) => (
-                    None,
-                    parsed.path().to_string(),
-                    parsed.query().map(str::to_string),
-                ),
+                Some(UrlMatchingMode::PathOnly) => (None, line, query),
                 Some(UrlMatchingMode::HostScoped) => (
                     Some(crate::types::normalize_host(&authority).into_owned()),
-                    parsed.path().to_string(),
-                    parsed.query().map(str::to_string),
+                    line,
+                    query,
                 ),
                 Some(UrlMatchingMode::FullOrigin) => {
                     let origin = extract_raw_origin(raw_url).unwrap_or_else(|| {
@@ -918,22 +999,9 @@ impl HarLoader {
                             authority.to_ascii_lowercase()
                         )
                     });
-                    (
-                        Some(origin),
-                        parsed.path().to_string(),
-                        parsed.query().map(str::to_string),
-                    )
+                    (Some(origin), line, query)
                 }
-                None if self.options.normalize_urls => {
-                    // `Url::path` and `Url::query` both hand back the string as it
-                    // was written, which is what keeps the pattern comparable with
-                    // the request line a server later receives.
-                    (
-                        None,
-                        parsed.path().to_string(),
-                        parsed.query().map(str::to_string),
-                    )
-                }
+                None if self.options.normalize_urls => (None, line, query),
                 None => {
                     let (b, q) = split_request_line(raw_url);
                     (None, b, q)
@@ -1017,6 +1085,7 @@ impl HarLoader {
         &self,
         entry: &v1_2::Entries,
         index: usize,
+        is_own_recording: bool,
     ) -> Result<Option<MockConfig>> {
         let mock_id = format!("har-entry-{}", index + 1);
 
@@ -1032,16 +1101,7 @@ impl HarLoader {
         };
         let matched_host = url_match.host.clone();
         let pinned_query = url_match.pinned.clone();
-        // An exact pattern that names no query still matches a request that
-        // carries one, so a recording of the bare endpoint would answer every
-        // parameterised call to it — and, being recorded earlier, would win the
-        // tie against the mocks recorded for those calls. Ranking by how much
-        // of the request line a mock pins puts the specific ones first.
-        let priority = if url_match.query.is_some() || !url_match.pinned.is_empty() {
-            QUERY_MATCH_PRIORITY
-        } else {
-            PATH_MATCH_PRIORITY
-        };
+        let priority = url_match.priority();
         let url_pattern = format!("exact:{}", url_match.into_request_line());
 
         // Convert headers, stripping based on options
@@ -1050,25 +1110,38 @@ impl HarLoader {
             .headers
             .iter()
             .filter(|h| !self.should_strip_header(&h.name))
+            // A recording has the body unpacked, unless it could not be.
+            .filter(|h| {
+                !h.name.eq_ignore_ascii_case("content-encoding")
+                    || entry.response.content.encoding.as_deref() == Some("base64")
+                        && is_own_recording
+            })
             .map(|h| (h.name.clone(), h.value.clone()))
             .collect();
 
         // Extract response body
-        let body = entry.response.content.text.clone().unwrap_or_default();
+        let (body, is_base64) = crate::recorder::har::content_text(&entry.response.content);
         let content_type = entry.response.content.mime_type.as_deref();
 
         // Determine if body should be extracted to a file
-        let (body_value, file_value) = if self.options.body_output_dir.is_some()
-            && should_use_file_body(&body, content_type, self.options.body_size_threshold)
+        let (body_value, file_value) = if let Some(output_dir) = &self.options.body_output_dir
+            && (is_base64
+                || should_use_file_body(&body, content_type, self.options.body_size_threshold))
         {
             let file_path = format!("bodies/{mock_id}.body");
-            if let Some(ref output_dir) = self.options.body_output_dir {
-                let full_path = output_dir.join(&file_path);
-                tokio::fs::write(&full_path, &body).await.with_context(|| {
-                    format!("Failed to write body file: {}", full_path.display())
-                })?;
-            }
+            let full_path = output_dir.join(&file_path);
+            let bytes = if is_base64 {
+                crate::config::response::decoded_body(&body)?
+            } else {
+                body.into_bytes()
+            };
+            tokio::fs::write(&full_path, &bytes)
+                .await
+                .with_context(|| format!("Failed to write body file: {}", full_path.display()))?;
             (None, Some(file_path))
+        } else if is_base64 {
+            // What is no text has its place in a file, which this is by itself.
+            (None, Some(format!("data:;base64,{body}")))
         } else {
             (Some(body), None)
         };
@@ -1224,6 +1297,14 @@ impl HarLoader {
     /// Check if a header should be stripped
     fn should_strip_header(&self, name: &str) -> bool {
         let lower = name.to_lowercase();
+
+        // How the recorded answer was cut into packets, which this one is not.
+        if matches!(
+            lower.as_str(),
+            "content-length" | "transfer-encoding" | "connection" | "keep-alive"
+        ) {
+            return true;
+        }
 
         // Sensitive headers (auth, cookies)
         if self.options.strip_sensitive_headers
@@ -1768,14 +1849,14 @@ mod tests {
     fn test_skip_static_assets() {
         let loader = HarLoader::new();
         let entry = create_test_entry("GET", "https://cdn.example.com/app.js", 200);
-        assert!(loader.should_skip_entry(&entry));
+        assert!(loader.should_skip_entry(&entry, false));
     }
 
     #[test]
     fn test_keep_api_calls() {
         let loader = HarLoader::new();
         let entry = create_test_entry("GET", "https://api.example.com/v2/users/me", 200);
-        assert!(!loader.should_skip_entry(&entry));
+        assert!(!loader.should_skip_entry(&entry, false));
     }
 
     // -- Header stripping --
@@ -1828,7 +1909,8 @@ mod tests {
     fn test_keep_content_headers() {
         let loader = HarLoader::new();
         assert!(!loader.should_strip_header("content-type"));
-        assert!(!loader.should_strip_header("content-length"));
+        // It is of the recorded answer, and hyper refuses one that is wrong.
+        assert!(loader.should_strip_header("content-length"));
         assert!(!loader.should_strip_header("x-request-id"));
         assert!(!loader.should_strip_header("x-correlation-id"));
     }

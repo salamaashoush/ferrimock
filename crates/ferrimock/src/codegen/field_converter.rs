@@ -31,6 +31,24 @@ pub(super) fn field_type_to_tera_expr_at(
         FieldType::DownloadUrl { .. } if extension.is_some() => {
             field_type_to_tera_expr_with_context(field_name, field_type, extension)
         }
+        FieldType::Affixed {
+            prefix,
+            suffix,
+            value,
+        } => {
+            let of_list = ctx.position.and_then(|position| {
+                let (FieldType::SequentialNumber { start, .. }
+                | FieldType::RandomNumber {
+                    min: Some(start), ..
+                }) = &**value
+                else {
+                    return None;
+                };
+                Some(numbered(*start, position))
+            });
+            let value = of_list.unwrap_or_else(|| field_type_to_tera_expr(field_name, value));
+            format!("\"{prefix}{}{suffix}\"", value.trim_matches('"'))
+        }
         FieldType::Nullable { value, share } => {
             let value = field_type_to_tera_expr_at(field_name, value, path, extension, ctx);
             or_null(&value, *share)
@@ -41,13 +59,17 @@ pub(super) fn field_type_to_tera_expr_at(
         | FieldType::RandomNumber {
             min: Some(start), ..
         } if field_name == "id" && ctx.position.is_some() => {
-            let position = ctx.position.unwrap_or("i");
-            match start {
-                0 => format!("{{{{ {position} }}}}"),
-                start => format!("{{{{ {start} + {position} }}}}"),
-            }
+            numbered(*start, ctx.position.unwrap_or("i"))
         }
         _ => field_type_to_tera_expr(field_name, field_type),
+    }
+}
+
+/// The number of the element at `position` of a list that begins with `start`.
+fn numbered(start: i64, position: &str) -> String {
+    match start {
+        0 => format!("{{{{ {position} }}}}"),
+        start => format!("{{{{ {start} + {position} }}}}"),
     }
 }
 
@@ -115,6 +137,13 @@ pub fn field_type_to_tera_expr(field_name: &str, field_type: &FieldType) -> Stri
             format!("{{{{ fake_float(min={start:?}, max={end:?}, decimals={decimals}) }}}}")
         }
         FieldType::Generated(generator) => format!("\"{{{{ {generator}() }}}}\""),
+        FieldType::Affixed { .. } => field_type_to_tera_expr_at(
+            field_name,
+            field_type,
+            field_name,
+            None,
+            EmitContext::plain(),
+        ),
         FieldType::Nullable { value, share } => {
             or_null(&field_type_to_tera_expr(field_name, value), *share)
         }
@@ -195,9 +224,7 @@ pub fn field_type_to_tera_expr(field_name: &str, field_type: &FieldType) -> Stri
         },
 
         // Constant value
-        FieldType::Constant(value) => {
-            serde_json::to_string(value).unwrap_or_else(|_| "null".to_string())
-        }
+        FieldType::Constant(value) => super::helpers::literal(value),
 
         // A number, timestamp or flag the recording wrote as text. Same
         // generator, quoted, so the client parses the type it recorded.
@@ -212,18 +239,19 @@ pub fn field_type_to_tera_expr(field_name: &str, field_type: &FieldType) -> Stri
 
         // Categorical/enum type
         FieldType::Categorical { values } => {
-            if values.is_empty() {
-                "\"{{ uuid() }}\"".to_string()
-            } else {
-                let args = values
-                    .iter()
-                    .map(|v| {
-                        let escaped = v.replace('\"', "\\\"");
-                        format!("\"{escaped}\"")
-                    })
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                format!("\"{{{{ [{args}] | random_choice }}}}\"")
+            // A template has no way to write a quote inside of quotes.
+            let plain = |value: &&String| {
+                !value.contains(|c: char| c.is_control() || matches!(c, '"' | '\\' | '{' | '}'))
+            };
+            let known: Vec<String> = values
+                .iter()
+                .filter(plain)
+                .map(|value| format!("\"{value}\""))
+                .collect();
+            match (known.is_empty(), values.first()) {
+                (true, Some(value)) => super::helpers::literal(&value.as_str().into()),
+                (true, None) => "\"{{ uuid() }}\"".to_string(),
+                (false, _) => format!("\"{{{{ [{}] | random_choice }}}}\"", known.join(", ")),
             }
         }
 

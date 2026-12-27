@@ -12,411 +12,451 @@ use napi_derive::napi;
 
 // ===== Identity =====
 #[napi(namespace = "fake")]
-pub fn name() -> String {
-    ferrimock::fake_data::fake_name()
+pub fn name() -> Result<String> {
+    text("fake_name", Args::new())
 }
 #[napi(namespace = "fake")]
-pub fn first_name() -> String {
-    ferrimock::fake_data::fake_first_name()
+pub fn first_name() -> Result<String> {
+    text("fake_first_name", Args::new())
 }
 #[napi(namespace = "fake")]
-pub fn last_name() -> String {
-    ferrimock::fake_data::fake_last_name()
+pub fn last_name() -> Result<String> {
+    text("fake_last_name", Args::new())
 }
 #[napi(namespace = "fake")]
-pub fn username() -> String {
-    ferrimock::fake_data::fake_username()
+pub fn username() -> Result<String> {
+    text("fake_username", Args::new())
 }
 #[napi(namespace = "fake")]
-pub fn password() -> String {
-    ferrimock::fake_data::fake_password()
+pub fn password() -> Result<String> {
+    text("fake_password", Args::new())
 }
 #[napi(namespace = "fake")]
-pub fn title() -> String {
-    ferrimock::fake_data::fake_title()
+pub fn title() -> Result<String> {
+    text("fake_title", Args::new())
 }
 #[napi(namespace = "fake")]
-pub fn suffix() -> String {
-    ferrimock::fake_data::fake_suffix()
+pub fn suffix() -> Result<String> {
+    text("fake_suffix", Args::new())
 }
 
 // ===== Contact =====
 #[napi(namespace = "fake")]
-pub fn email() -> String {
-    ferrimock::fake_data::fake_email()
+pub fn email() -> Result<String> {
+    text("fake_email", Args::new())
 }
 #[napi(namespace = "fake")]
-pub fn free_email() -> String {
-    ferrimock::fake_data::fake_free_email()
+pub fn free_email() -> Result<String> {
+    text("fake_free_email", Args::new())
 }
 #[napi(namespace = "fake")]
-pub fn phone() -> String {
-    ferrimock::fake_data::fake_phone()
+pub fn phone() -> Result<String> {
+    text("fake_phone", Args::new())
 }
 #[napi(namespace = "fake")]
-pub fn cell_phone() -> String {
-    ferrimock::fake_data::fake_cell_phone()
+pub fn cell_phone() -> Result<String> {
+    text("fake_cell_phone", Args::new())
 }
 
 // ===== Location =====
 #[napi(namespace = "fake")]
-pub fn street() -> String {
-    ferrimock::fake_data::fake_street()
+pub fn street() -> Result<String> {
+    text("fake_street", Args::new())
 }
 #[napi(namespace = "fake")]
-pub fn street_address() -> String {
-    ferrimock::fake_data::fake_street_address()
+pub fn street_address() -> Result<String> {
+    text("fake_street_address", Args::new())
 }
 #[napi(namespace = "fake")]
-pub fn city() -> String {
-    ferrimock::fake_data::fake_city()
+pub fn city() -> Result<String> {
+    text("fake_city", Args::new())
 }
 #[napi(namespace = "fake")]
-pub fn state() -> String {
-    ferrimock::fake_data::fake_state()
+pub fn state() -> Result<String> {
+    text("fake_state", Args::new())
 }
 #[napi(namespace = "fake")]
-pub fn state_abbr() -> String {
-    ferrimock::fake_data::fake_state_abbr()
+pub fn state_abbr() -> Result<String> {
+    text("fake_state_abbr", Args::new())
 }
 #[napi(namespace = "fake")]
-pub fn zip() -> String {
-    ferrimock::fake_data::fake_zip()
+pub fn zip() -> Result<String> {
+    text("fake_zip", Args::new())
 }
 #[napi(namespace = "fake")]
-pub fn postal_code() -> String {
-    ferrimock::fake_data::fake_postal_code()
+pub fn postal_code() -> Result<String> {
+    text("fake_postal_code", Args::new())
 }
 #[napi(namespace = "fake")]
-pub fn country() -> String {
-    ferrimock::fake_data::fake_country()
+pub fn country() -> Result<String> {
+    text("fake_country", Args::new())
 }
 #[napi(namespace = "fake")]
-pub fn country_code() -> String {
-    ferrimock::fake_data::fake_country_code()
+pub fn country_code() -> Result<String> {
+    text("fake_country_code", Args::new())
 }
 #[napi(namespace = "fake")]
-pub fn latitude() -> String {
-    ferrimock::fake_data::fake_latitude()
+pub fn latitude() -> Result<String> {
+    text("fake_latitude", Args::new())
 }
 #[napi(namespace = "fake")]
-pub fn longitude() -> String {
-    ferrimock::fake_data::fake_longitude()
+pub fn longitude() -> Result<String> {
+    text("fake_longitude", Args::new())
 }
 #[napi(namespace = "fake")]
-pub fn building_number() -> String {
-    ferrimock::fake_data::fake_building_number()
+pub fn building_number() -> Result<String> {
+    text("fake_building_number", Args::new())
 }
 #[napi(namespace = "fake")]
-pub fn secondary_address() -> String {
-    ferrimock::fake_data::fake_secondary_address()
+pub fn secondary_address() -> Result<String> {
+    text("fake_secondary_address", Args::new())
 }
 
 // ===== Company =====
 #[napi(namespace = "fake")]
-pub fn company() -> String {
-    ferrimock::fake_data::fake_company()
+pub fn company() -> Result<String> {
+    text("fake_company", Args::new())
 }
 #[napi(namespace = "fake")]
-pub fn company_suffix() -> String {
-    ferrimock::fake_data::fake_company_suffix()
+pub fn company_suffix() -> Result<String> {
+    text("fake_company_suffix", Args::new())
 }
 #[napi(namespace = "fake")]
-pub fn job_title() -> String {
-    ferrimock::fake_data::fake_job_title()
+pub fn job_title() -> Result<String> {
+    text("fake_job_title", Args::new())
 }
 #[napi(namespace = "fake")]
-pub fn industry() -> String {
-    ferrimock::fake_data::fake_industry()
+pub fn industry() -> Result<String> {
+    text("fake_industry", Args::new())
 }
 #[napi(namespace = "fake")]
-pub fn job_field() -> String {
-    ferrimock::fake_data::fake_job_field()
+pub fn job_field() -> Result<String> {
+    text("fake_job_field", Args::new())
 }
 #[napi(namespace = "fake")]
-pub fn job_position() -> String {
-    ferrimock::fake_data::fake_job_position()
+pub fn job_position() -> Result<String> {
+    text("fake_job_position", Args::new())
 }
 #[napi(namespace = "fake")]
-pub fn job_seniority() -> String {
-    ferrimock::fake_data::fake_job_seniority()
+pub fn job_seniority() -> Result<String> {
+    text("fake_job_seniority", Args::new())
 }
 
 // ===== Internet =====
 #[napi(namespace = "fake")]
-pub fn url() -> String {
-    ferrimock::fake_data::fake_url()
+pub fn url() -> Result<String> {
+    text("fake_url", Args::new())
 }
 #[napi(namespace = "fake")]
-pub fn domain() -> String {
-    ferrimock::fake_data::fake_domain()
+pub fn domain() -> Result<String> {
+    text("fake_domain", Args::new())
 }
 #[napi(namespace = "fake")]
-pub fn ipv4() -> String {
-    ferrimock::fake_data::fake_ipv4()
+pub fn ipv4() -> Result<String> {
+    text("fake_ipv4", Args::new())
 }
 #[napi(namespace = "fake")]
-pub fn ipv6() -> String {
-    ferrimock::fake_data::fake_ipv6()
+pub fn ipv6() -> Result<String> {
+    text("fake_ipv6", Args::new())
 }
 #[napi(namespace = "fake")]
-pub fn mac_address() -> String {
-    ferrimock::fake_data::fake_mac_address()
+pub fn mac_address() -> Result<String> {
+    text("fake_mac_address", Args::new())
 }
 #[napi(namespace = "fake")]
-pub fn user_agent() -> String {
-    ferrimock::fake_data::fake_user_agent()
+pub fn user_agent() -> Result<String> {
+    text("fake_user_agent", Args::new())
 }
 #[napi(namespace = "fake")]
-pub fn user_agent_modern() -> String {
-    ferrimock::fake_data::fake_user_agent_modern()
+pub fn user_agent_modern() -> Result<String> {
+    text("fake_user_agent_modern", Args::new())
 }
 #[napi(namespace = "fake")]
-pub fn hex_color() -> String {
-    ferrimock::fake_data::fake_hex_color()
+pub fn hex_color() -> Result<String> {
+    text("fake_hex_color", Args::new())
 }
 #[napi(namespace = "fake")]
-pub fn rgb_color() -> String {
-    ferrimock::fake_data::fake_rgb_color()
+pub fn rgb_color() -> Result<String> {
+    text("fake_rgb_color", Args::new())
 }
 #[napi(namespace = "fake")]
-pub fn color() -> String {
-    ferrimock::fake_data::fake_color()
+pub fn color() -> Result<String> {
+    text("fake_color", Args::new())
 }
 #[napi(namespace = "fake")]
-pub fn pagination_url() -> String {
-    ferrimock::fake_data::fake_pagination_url()
+pub fn pagination_url() -> Result<String> {
+    text("fake_pagination_url", Args::new())
 }
 #[napi(namespace = "fake")]
-pub fn pagination_url_offset() -> String {
-    ferrimock::fake_data::fake_pagination_url_offset()
+pub fn pagination_url_offset() -> Result<String> {
+    text("fake_pagination_url_offset", Args::new())
 }
 #[napi(namespace = "fake")]
-pub fn search_url() -> String {
-    ferrimock::fake_data::fake_search_url()
+pub fn search_url() -> Result<String> {
+    text("fake_search_url", Args::new())
 }
 #[napi(namespace = "fake")]
-pub fn file_download_url() -> String {
-    ferrimock::fake_data::fake_file_download_url()
+pub fn file_download_url() -> Result<String> {
+    text("fake_file_download_url", Args::new())
 }
 #[napi(namespace = "fake")]
-pub fn api_url() -> String {
-    ferrimock::fake_data::fake_api_url()
+pub fn api_url() -> Result<String> {
+    text("fake_api_url", Args::new())
 }
 #[napi(namespace = "fake")]
-pub fn webhook_url() -> String {
-    ferrimock::fake_data::fake_webhook_url()
+pub fn webhook_url() -> Result<String> {
+    text("fake_webhook_url", Args::new())
 }
 #[napi(namespace = "fake")]
-pub fn api_endpoint() -> String {
-    ferrimock::fake_data::fake_api_endpoint()
+pub fn api_endpoint() -> Result<String> {
+    text("fake_api_endpoint", Args::new())
 }
 #[napi(namespace = "fake")]
-pub fn resource_path() -> String {
-    ferrimock::fake_data::fake_resource_path()
+pub fn resource_path() -> Result<String> {
+    text("fake_resource_path", Args::new())
 }
 
 // ===== Finance =====
 #[napi(namespace = "fake")]
-pub fn credit_card() -> String {
-    ferrimock::fake_data::fake_credit_card()
+pub fn credit_card() -> Result<String> {
+    text("fake_credit_card", Args::new())
 }
 #[napi(namespace = "fake")]
-pub fn currency_code() -> String {
-    ferrimock::fake_data::fake_currency_code()
+pub fn currency_code() -> Result<String> {
+    text("fake_currency_code", Args::new())
 }
 #[napi(namespace = "fake")]
-pub fn currency_name() -> String {
-    ferrimock::fake_data::fake_currency_name()
+pub fn currency_name() -> Result<String> {
+    text("fake_currency_name", Args::new())
 }
 #[napi(namespace = "fake")]
-pub fn currency_symbol() -> String {
-    ferrimock::fake_data::fake_currency_symbol()
+pub fn currency_symbol() -> Result<String> {
+    text("fake_currency_symbol", Args::new())
 }
 #[napi(namespace = "fake")]
-pub fn amount() -> String {
-    ferrimock::fake_data::fake_amount()
+pub fn amount() -> Result<String> {
+    text("fake_amount", Args::new())
 }
 #[napi(namespace = "fake")]
-pub fn price(min: Option<f64>, max: Option<f64>) -> f64 {
-    let (min, max) = ferrimock::fake_data::range::between(min, max, (1.0, 9999.99));
-    ferrimock::fake_data::fake_price(min, max)
+pub fn price(min: Option<f64>, max: Option<f64>) -> Result<f64> {
+    real(
+        "fake_price",
+        given([("min", min.map(Into::into)), ("max", max.map(Into::into))]),
+    )
 }
 
 // ===== Identifiers =====
 #[napi(namespace = "fake")]
-pub fn uuid() -> String {
-    ferrimock::fake_data::fake_uuid()
+pub fn uuid() -> Result<String> {
+    text("fake_uuid", Args::new())
 }
 #[napi(namespace = "fake")]
-pub fn token() -> String {
-    ferrimock::fake_data::fake_token()
+pub fn token() -> Result<String> {
+    text("fake_token", Args::new())
 }
 #[napi(namespace = "fake")]
-pub fn etag() -> String {
-    ferrimock::fake_data::fake_etag()
+pub fn etag() -> Result<String> {
+    text("fake_etag", Args::new())
 }
 #[napi(namespace = "fake")]
-pub fn numeric_id() -> String {
-    ferrimock::fake_data::fake_numeric_id()
+pub fn numeric_id() -> Result<String> {
+    text("fake_numeric_id", Args::new())
 }
 #[napi(namespace = "fake")]
-pub fn short_hash() -> String {
-    ferrimock::fake_data::fake_short_hash()
+pub fn short_hash() -> Result<String> {
+    text("fake_short_hash", Args::new())
 }
 #[napi(namespace = "fake")]
-pub fn sha256() -> String {
-    ferrimock::fake_data::fake_sha256()
+pub fn sha256() -> Result<String> {
+    text("fake_sha256", Args::new())
 }
 #[napi(namespace = "fake")]
-pub fn md5() -> String {
-    ferrimock::fake_data::fake_md5()
+pub fn md5() -> Result<String> {
+    text("fake_md5", Args::new())
 }
 #[napi(namespace = "fake")]
-pub fn base64_data() -> String {
-    ferrimock::fake_data::fake_base64()
+pub fn base64_data() -> Result<String> {
+    text("fake_base64", Args::new())
 }
 #[napi(namespace = "fake")]
-pub fn jwt() -> String {
-    ferrimock::fake_data::fake_jwt()
+pub fn jwt() -> Result<String> {
+    text("fake_jwt", Args::new())
 }
 #[napi(namespace = "fake")]
-pub fn isbn() -> String {
-    ferrimock::fake_data::fake_isbn()
+pub fn isbn() -> Result<String> {
+    text("fake_isbn", Args::new())
 }
 #[napi(namespace = "fake")]
-pub fn isbn13() -> String {
-    ferrimock::fake_data::fake_isbn13()
+pub fn isbn13() -> Result<String> {
+    text("fake_isbn13", Args::new())
 }
 
 // ===== DateTime =====
 #[napi(namespace = "fake")]
-pub fn date() -> String {
-    ferrimock::fake_data::fake_date()
+pub fn date() -> Result<String> {
+    text("fake_date", Args::new())
 }
 #[napi(namespace = "fake")]
-pub fn time() -> String {
-    ferrimock::fake_data::fake_time()
+pub fn time() -> Result<String> {
+    text("fake_time", Args::new())
 }
 #[napi(namespace = "fake")]
-pub fn iso_date() -> String {
-    ferrimock::fake_data::fake_iso_date()
+pub fn iso_date() -> Result<String> {
+    text("fake_iso_date", Args::new())
 }
 #[napi(namespace = "fake")]
-pub fn unix_timestamp() -> i64 {
-    ferrimock::fake_data::fake_unix_timestamp()
+pub fn unix_timestamp() -> Result<i64> {
+    whole("fake_unix_timestamp", Args::new())
 }
 #[napi(namespace = "fake")]
-pub fn relative_time() -> String {
-    ferrimock::fake_data::fake_relative_time()
+pub fn relative_time() -> Result<String> {
+    text("fake_relative_time", Args::new())
 }
 
 // ===== Text =====
 #[napi(namespace = "fake")]
-pub fn word() -> String {
-    ferrimock::fake_data::fake_word()
+pub fn word() -> Result<String> {
+    text("fake_word", Args::new())
 }
 #[napi(namespace = "fake")]
-pub fn words(count: Option<u32>) -> String {
-    ferrimock::fake_data::fake_words(count.unwrap_or(5) as usize)
+pub fn words(count: Option<u32>) -> Result<String> {
+    text("fake_words", given([("count", count.map(Into::into))]))
 }
 #[napi(namespace = "fake")]
-pub fn sentence(word_count: Option<u32>) -> String {
-    ferrimock::fake_data::fake_sentence(word_count.unwrap_or(5) as usize)
+pub fn sentence(word_count: Option<u32>) -> Result<String> {
+    text(
+        "fake_sentence",
+        given([("word_count", word_count.map(Into::into))]),
+    )
 }
 #[napi(namespace = "fake")]
-pub fn paragraph(sentence_count: Option<u32>) -> String {
-    ferrimock::fake_data::fake_paragraph(sentence_count.unwrap_or(3) as usize)
+pub fn paragraph(sentence_count: Option<u32>) -> Result<String> {
+    text(
+        "fake_paragraph",
+        given([("sentence_count", sentence_count.map(Into::into))]),
+    )
 }
 #[napi(namespace = "fake")]
-pub fn slug() -> String {
-    ferrimock::fake_data::fake_slug()
+pub fn slug() -> Result<String> {
+    text("fake_slug", Args::new())
 }
 #[napi(namespace = "fake")]
-pub fn alphanumeric(length: Option<u32>) -> String {
-    ferrimock::fake_data::fake_alphanumeric(length.unwrap_or(10) as usize)
+pub fn alphanumeric(length: Option<u32>) -> Result<String> {
+    text(
+        "fake_alphanumeric",
+        given([("length", length.map(Into::into))]),
+    )
 }
 
 // ===== Web =====
 #[napi(namespace = "fake")]
-pub fn boolean() -> bool {
-    ferrimock::fake_data::fake_boolean()
+pub fn boolean() -> Result<bool> {
+    flag("fake_boolean", Args::new())
 }
 #[napi(namespace = "fake")]
-pub fn filename() -> String {
-    ferrimock::fake_data::fake_filename()
+pub fn filename() -> Result<String> {
+    text("fake_filename", Args::new())
 }
 #[napi(namespace = "fake")]
-pub fn download_url() -> String {
-    ferrimock::fake_data::fake_download_url()
+pub fn download_url() -> Result<String> {
+    text("fake_download_url", Args::new())
 }
 #[napi(namespace = "fake")]
-pub fn mime_type() -> String {
-    ferrimock::fake_data::fake_mime_type()
+pub fn mime_type() -> Result<String> {
+    text("fake_mime_type", Args::new())
 }
 #[napi(namespace = "fake")]
-pub fn file_extension() -> String {
-    ferrimock::fake_data::fake_file_extension()
+pub fn file_extension() -> Result<String> {
+    text("fake_file_extension", Args::new())
 }
 #[napi(namespace = "fake")]
-pub fn status_message() -> String {
-    ferrimock::fake_data::fake_status_message()
+pub fn status_message() -> Result<String> {
+    text("fake_status_message", Args::new())
 }
 #[napi(namespace = "fake")]
-pub fn api_version() -> String {
-    ferrimock::fake_data::fake_api_version()
+pub fn api_version() -> Result<String> {
+    text("fake_api_version", Args::new())
 }
 #[napi(namespace = "fake")]
-pub fn version() -> String {
-    ferrimock::fake_data::fake_version()
+pub fn version() -> Result<String> {
+    text("fake_version", Args::new())
 }
 #[napi(namespace = "fake")]
-pub fn locale() -> String {
-    ferrimock::fake_data::fake_locale()
+pub fn locale() -> Result<String> {
+    text("fake_locale", Args::new())
 }
 #[napi(namespace = "fake")]
-pub fn timezone() -> String {
-    ferrimock::fake_data::fake_timezone()
+pub fn timezone() -> Result<String> {
+    text("fake_timezone", Args::new())
 }
 #[napi(namespace = "fake")]
-pub fn semver() -> String {
-    ferrimock::fake_data::fake_semver()
+pub fn semver() -> Result<String> {
+    text("fake_semver", Args::new())
 }
 #[napi(namespace = "fake")]
-pub fn semver_prerelease() -> String {
-    ferrimock::fake_data::fake_semver_prerelease()
+pub fn semver_prerelease() -> Result<String> {
+    text("fake_semver_prerelease", Args::new())
 }
 #[napi(namespace = "fake")]
-pub fn digit() -> i64 {
-    ferrimock::fake_data::fake_digit()
+pub fn digit() -> Result<i64> {
+    whole("fake_digit", Args::new())
 }
 #[napi(namespace = "fake")]
-pub fn number(min: Option<i64>, max: Option<i64>) -> i64 {
-    let (min, max) = ferrimock::fake_data::range::between_whole(min, max, (1, 1000));
-    ferrimock::fake_data::fake_number(min, max)
+pub fn number(min: Option<i64>, max: Option<i64>) -> Result<i64> {
+    whole(
+        "fake_number",
+        given([("min", min.map(Into::into)), ("max", max.map(Into::into))]),
+    )
 }
 #[napi(namespace = "fake")]
-pub fn float(min: Option<f64>, max: Option<f64>) -> f64 {
-    let (min, max) = ferrimock::fake_data::range::between(min, max, (0.0, 1.0));
-    ferrimock::fake_data::fake_float(min, max)
+pub fn float(min: Option<f64>, max: Option<f64>) -> Result<f64> {
+    real(
+        "fake_float",
+        given([("min", min.map(Into::into)), ("max", max.map(Into::into))]),
+    )
 }
 #[napi(namespace = "fake")]
-pub fn file_size(min: Option<i64>, max: Option<i64>) -> i64 {
-    let (min, max) = ferrimock::fake_data::range::between_whole(min, max, (1024, 1_048_576));
-    ferrimock::fake_data::fake_file_size(min, max)
+pub fn file_size(min: Option<i64>, max: Option<i64>) -> Result<i64> {
+    whole(
+        "fake_file_size",
+        given([("min", min.map(Into::into)), ("max", max.map(Into::into))]),
+    )
 }
 
 // ===== Any generator =====
 type Args = std::collections::HashMap<String, serde_json::Value>;
 
+/// What a generator makes that this has a function for, by its name in a template. Its
+/// defaults are those of the template, as there is no other place that has them.
 fn made(name: &str, args: Args) -> Result<serde_json::Value> {
-    let generator = ferrimock::services::fake_data::find(name)
+    let generator = ferrimock::template::fake_data::generator(name)
         .ok_or_else(|| Error::from_reason(format!("there is no generator `{name}`")))?;
     generator(&args).map_err(|error| Error::from_reason(error.to_string()))
 }
 
 fn text(name: &str, args: Args) -> Result<String> {
-    made(name, args).map(|value| ferrimock::services::fake_data::shown(&value))
+    made(name, args).map(|value| match value {
+        serde_json::Value::String(text) => text,
+        value => value.to_string(),
+    })
+}
+
+/// One that makes something else than its function says is named as such, and not
+/// answered with a zero.
+fn kind<T>(name: &str, value: Option<T>) -> Result<T> {
+    value.ok_or_else(|| Error::from_reason(format!("`{name}` made another kind of value")))
+}
+
+fn real(name: &str, args: Args) -> Result<f64> {
+    kind(name, made(name, args)?.as_f64())
+}
+
+fn whole(name: &str, args: Args) -> Result<i64> {
+    kind(name, made(name, args)?.as_i64())
+}
+
+fn flag(name: &str, args: Args) -> Result<bool> {
+    kind(name, made(name, args)?.as_bool())
 }
 
 /// The arguments that were given.
@@ -433,73 +473,75 @@ fn given<const N: usize>(all: [(&str, Option<serde_json::Value>); N]) -> Args {
     ts_args_type = "name: string, args?: Record<string, unknown>"
 )]
 pub fn generate(name: String, args: Option<Args>) -> Result<serde_json::Value> {
-    made(&name, args.unwrap_or_default())
+    let generator = ferrimock::services::fake_data::find(&name)
+        .ok_or_else(|| Error::from_reason(format!("there is no generator `{name}`")))?;
+    generator(&args.unwrap_or_default()).map_err(|error| Error::from_reason(error.to_string()))
 }
 
 // ===== Records, money, identifiers and formats =====
 /// Somebody whose name, email and username agree.
 #[napi(namespace = "fake")]
 pub fn person(locale: Option<String>) -> Result<serde_json::Value> {
-    made("person", given([("locale", locale.map(Into::into))]))
+    made("fake_person", given([("locale", locale.map(Into::into))]))
 }
 /// An address whose parts belong together.
 #[napi(namespace = "fake")]
 pub fn address(locale: Option<String>) -> Result<serde_json::Value> {
-    made("address", given([("locale", locale.map(Into::into))]))
+    made("fake_address", given([("locale", locale.map(Into::into))]))
 }
 /// An order whose lines, tax and shipping make its total.
 #[napi(namespace = "fake")]
 pub fn order(items: Option<u32>) -> Result<serde_json::Value> {
-    made("order", given([("items", items.map(Into::into))]))
+    made("fake_order", given([("items", items.map(Into::into))]))
 }
 #[napi(namespace = "fake")]
 pub fn product() -> Result<serde_json::Value> {
-    made("product", Args::new())
+    made("fake_product", Args::new())
 }
 #[napi(namespace = "fake")]
 pub fn transaction() -> Result<serde_json::Value> {
-    made("transaction", Args::new())
+    made("fake_transaction", Args::new())
 }
 #[napi(namespace = "fake")]
 pub fn product_name() -> Result<String> {
-    text("product_name", Args::new())
+    text("fake_product_name", Args::new())
 }
 #[napi(namespace = "fake")]
 pub fn sku() -> Result<String> {
-    text("sku", Args::new())
+    text("fake_sku", Args::new())
 }
 /// An IBAN with right check digits.
 #[napi(namespace = "fake")]
 pub fn iban(country: Option<String>) -> Result<String> {
-    text("iban", given([("country", country.map(Into::into))]))
+    text("fake_iban", given([("country", country.map(Into::into))]))
 }
 #[napi(namespace = "fake")]
 pub fn bic() -> Result<String> {
-    text("bic", Args::new())
+    text("fake_bic", Args::new())
 }
 #[napi(namespace = "fake")]
 pub fn card_expiry() -> Result<String> {
-    text("card_expiry", Args::new())
+    text("fake_card_expiry", Args::new())
 }
 #[napi(namespace = "fake")]
 pub fn cvv() -> Result<String> {
-    text("cvv", Args::new())
+    text("fake_cvv", Args::new())
 }
 #[napi(namespace = "fake")]
 pub fn ulid() -> Result<String> {
-    text("ulid", Args::new())
+    text("fake_ulid", Args::new())
 }
 #[napi(namespace = "fake")]
 pub fn uuid_v7() -> Result<String> {
-    text("uuid_v7", Args::new())
+    text("fake_uuid_v7", Args::new())
 }
 #[napi(namespace = "fake")]
 pub fn nanoid(length: Option<u32>) -> Result<String> {
-    text("nanoid", given([("length", length.map(Into::into))]))
+    text("fake_nanoid", given([("length", length.map(Into::into))]))
 }
 #[napi(namespace = "fake")]
 pub fn ean13() -> Result<String> {
-    text("ean13", Args::new())
+    text("fake_ean13", Args::new())
 }
 #[napi(namespace = "fake")]
 pub fn birthdate(min_age: Option<u32>, max_age: Option<u32>) -> Result<String> {
@@ -514,7 +556,10 @@ pub fn birthdate(min_age: Option<u32>, max_age: Option<u32>) -> Result<String> {
 /// Text that a regular expression matches.
 #[napi(namespace = "fake")]
 pub fn pattern(pattern: Option<String>) -> Result<String> {
-    text("pattern", given([("pattern", pattern.map(Into::into))]))
+    text(
+        "fake_pattern",
+        given([("pattern", pattern.map(Into::into))]),
+    )
 }
 /// A table with a generator for each column, such as `id,name,price`.
 #[napi(namespace = "fake")]
@@ -540,7 +585,10 @@ pub fn xml(columns: Option<String>, rows: Option<u32>) -> Result<String> {
 }
 #[napi(namespace = "fake")]
 pub fn html(paragraphs: Option<u32>) -> Result<String> {
-    text("html", given([("paragraphs", paragraphs.map(Into::into))]))
+    text(
+        "fake_html",
+        given([("paragraphs", paragraphs.map(Into::into))]),
+    )
 }
 #[napi(namespace = "fake")]
 pub fn markdown(paragraphs: Option<u32>) -> Result<String> {
@@ -553,7 +601,7 @@ pub fn markdown(paragraphs: Option<u32>) -> Result<String> {
 #[napi(namespace = "fake")]
 pub fn date_between(start: String, end: String) -> Result<String> {
     text(
-        "date_between",
+        "fake_date_between",
         given([("start", Some(start.into())), ("end", Some(end.into()))]),
     )
 }

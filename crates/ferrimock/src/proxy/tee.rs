@@ -89,6 +89,7 @@ impl Body for TeeBody {
                     && let Some(captured) = this.captured.as_mut()
                 {
                     if captured.len() + data.len() > *this.cap {
+                        tracing::warn!("an answer of more than {} bytes is not recorded", this.cap);
                         *this.captured = None;
                     } else {
                         captured.extend_from_slice(data);

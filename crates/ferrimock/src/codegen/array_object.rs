@@ -6,6 +6,7 @@ use crate::type_detector::{ArrayPattern, FieldType, ObjectAnalysis};
 
 use super::field_converter::{field_type_to_tera_expr_at, field_type_to_tera_expr_with_context};
 use super::file_detection::extract_file_extension;
+use super::helpers::{key, literal};
 use super::together::Together;
 use super::types::{EmitContext, child_path, element_path};
 
@@ -85,6 +86,11 @@ fn generate_mixed_elements(pattern: &ArrayPattern, path: &str, ctx: EmitContext<
     }
 
     let element = element_path(path);
+    // They are written one by one, so that there is no turn to count.
+    let ctx = EmitContext {
+        position: None,
+        ..ctx
+    };
     let elements: Vec<String> = pattern
         .element_shapes
         .iter()
@@ -211,12 +217,12 @@ pub(super) fn generate_tera_object_with_extension(
                 _ => field_type_to_tera_expr_at(field, field_type, &field_path, None, ctx),
             }
         };
-        fields.push(format!("\"{field}\": {expr}"));
+        fields.push(format!("{}: {expr}", key(field)));
     }
 
     for (field, value) in &analysis.constant_fields {
-        let value_str = serde_json::to_string(value).unwrap_or_else(|_| "null".to_string());
-        fields.push(format!("\"{field}\": {value_str}"));
+        let value_str = literal(value);
+        fields.push(format!("{}: {value_str}", key(field)));
     }
 
     let fields_str = fields.join(", ");

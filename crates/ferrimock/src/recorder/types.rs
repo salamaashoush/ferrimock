@@ -1,5 +1,6 @@
 //! Types for recording HTTP interactions
 
+use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
@@ -81,6 +82,9 @@ pub struct RecordedInteraction {
 pub struct RecordedRequest {
     /// HTTP method
     pub method: String,
+    /// Whom it was sent to, such as `https://api.example.com`, where that is known
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
     /// Request URI/path
     pub uri: String,
     /// Query string
@@ -89,6 +93,21 @@ pub struct RecordedRequest {
     pub headers: Vec<(String, String)>,
     /// Request body (if any)
     pub body: Option<String>,
+    /// Whether the body is base64, because it is no text
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub base64: bool,
+}
+
+impl RecordedRequest {
+    /// The URL that was asked for: a whole one if it is known whom it was sent to.
+    #[must_use]
+    pub fn url(&self) -> String {
+        let origin = self.origin.as_deref().unwrap_or_default();
+        match &self.query {
+            Some(query) => format!("{origin}{}?{query}", self.uri),
+            None => format!("{origin}{}", self.uri),
+        }
+    }
 }
 
 /// Recorded HTTP response
@@ -100,6 +119,44 @@ pub struct RecordedResponse {
     pub headers: Vec<(String, String)>,
     /// Response body
     pub body: String,
+    /// Whether the body is base64, because it is no text
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub base64: bool,
+}
+
+impl RecordedResponse {
+    /// The first value of a header.
+    #[must_use]
+    pub fn header(&self, name: &str) -> Option<&str> {
+        let known = self
+            .headers
+            .iter()
+            .find(|(known, _)| known.eq_ignore_ascii_case(name));
+        known.map(|(_, value)| value.as_str())
+    }
+
+    /// The body as it was sent.
+    #[must_use]
+    pub fn bytes(&self) -> Vec<u8> {
+        if self.base64 {
+            let decoded = base64::engine::general_purpose::STANDARD.decode(&self.body);
+            if let Ok(bytes) = decoded {
+                return bytes;
+            }
+        }
+        self.body.clone().into_bytes()
+    }
+}
+
+/// Bytes as the text they are, or as base64 with a word that they are that.
+pub fn as_text(bytes: &[u8]) -> (String, bool) {
+    match std::str::from_utf8(bytes) {
+        Ok(text) => (text.to_owned(), false),
+        Err(_) => (
+            base64::engine::general_purpose::STANDARD.encode(bytes),
+            true,
+        ),
+    }
 }
 
 /// Recording session

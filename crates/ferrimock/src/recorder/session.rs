@@ -29,6 +29,15 @@ pub async fn load_session(path: impl AsRef<Path>) -> Result<RecordingSession> {
 /// can say what was asked to produce them.
 pub async fn load_interactions(path: impl AsRef<Path>) -> Result<Vec<RecordedInteraction>> {
     let path = path.as_ref();
+    // What a recording leaves that was killed before its end.
+    if path
+        .extension()
+        .is_some_and(|known| known == super::store::EXTENSION)
+    {
+        let mut interactions = super::store::read_journal(path)?;
+        interactions.sort_by_key(|interaction| interaction.timestamp);
+        return Ok(interactions);
+    }
     let content = if crate::config::is_har_path(path) {
         let raw = tokio::fs::read(path).await?;
         crate::config::har_archive::extract_har_json_from_bytes(&raw, Some(path))?

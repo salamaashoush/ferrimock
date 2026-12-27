@@ -52,7 +52,10 @@
 pub mod filters;
 mod formats;
 pub(crate) mod har;
+mod mocks;
+mod redact;
 mod session;
+mod store;
 mod types;
 
 // Re-export the main recorder and public types
@@ -66,4 +69,5 @@ pub use types::{
 
 // Re-export the main recorder
 mod mock_recorder;
-pub use mock_recorder::MockRecorder;
+pub use mock_recorder::{Exchange, MockRecorder};
+pub(crate) use types::as_text;

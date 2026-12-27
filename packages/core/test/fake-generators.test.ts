@@ -25,6 +25,23 @@ describe("fake", () => {
     expect(() => fake.pattern("(")).toThrow();
   });
 
+  test("a function gives what the generator of its name gives in a template", () => {
+    // They share one table, so that a seed makes the same of both.
+    const made = (make: () => unknown) => {
+      fake.setSeed(7);
+      return make();
+    };
+    try {
+      for (const name of ["name", "email", "price", "words", "alphanumeric", "number", "float", "file_size", "digit", "boolean"]) {
+        const own = name.replace(/_(\w)/g, (_, letter) => letter.toUpperCase()) as "name";
+        expect(made(() => fake[own]())).toEqual(made(() => fake.generate(name)));
+      }
+      expect(fake.number(5000)).toBeGreaterThanOrEqual(5000);
+    } finally {
+      fake.setSeed(null);
+    }
+  });
+
   test("generate() calls every generator there is by its name", () => {
     const all = services.listGenerators().filter(({ category }) => !["image", "pdf"].includes(category));
     expect(all.length).toBeGreaterThan(120);

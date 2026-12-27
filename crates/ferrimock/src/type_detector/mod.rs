@@ -241,6 +241,7 @@ impl TypeDetector {
             detect_from_semantic_context(field_name, values, &self.context())
         {
             let strings: Vec<&str> = values.iter().filter_map(|value| value.as_str()).collect();
+            let field_type = affixed(&strings, &field_type).unwrap_or(field_type);
             return (keep_kind(refine(field_type, &strings), values), confidence);
         }
 
@@ -314,6 +315,9 @@ impl TypeDetector {
 
             // Run priority-ordered pattern detection
             let (field_type, confidence) = detect_from_patterns(values, &features, &self.context());
+            if let Some(affixed) = affixed(&strs, &field_type) {
+                return (affixed, 0.8);
+            }
             // One of the few that keep coming says more than letters without a meaning.
             if matches!(field_type, FieldType::RandomString)
                 && let Some(known) = features::recurring(&strs)
@@ -325,6 +329,95 @@ impl TypeDetector {
             (FieldType::RandomString, 0.5)
         }
     }
+}
+
+/// The part that differs, where the values are the same around it.
+///
+/// Only for what has no better reading: a date is the same around its day as well.
+fn affixed(values: &[&str], known: &FieldType) -> Option<FieldType> {
+    let is_open = matches!(
+        known,
+        FieldType::RandomString
+            | FieldType::Name
+            | FieldType::Sentence
+            | FieldType::Url
+            | FieldType::ImageUrl
+            | FieldType::DownloadUrl { .. }
+            | FieldType::FileName
+            | FieldType::FilePath
+            | FieldType::ApiEndpoint
+    );
+    let (first, rest) = values.split_first()?;
+    if !is_open || rest.len() < 2 {
+        return None;
+    }
+    let shared = |ends: fn(&str, &str) -> usize| {
+        rest.iter()
+            .map(|value| ends(first, value))
+            .min()
+            .unwrap_or(0)
+    };
+    let before = shared(|one, other| {
+        let same = one.chars().zip(other.chars()).take_while(|(a, b)| a == b);
+        same.map(|(letter, _)| letter.len_utf8()).sum()
+    });
+    // `Order 10` and `Order 11` share the `1` as well, which is not a part of the text.
+    let is_part = |letter: char| letter.is_alphanumeric();
+    let prefix = first.get(..before)?.trim_end_matches(is_part);
+    let after = shared(|one, other| {
+        let same = one
+            .chars()
+            .rev()
+            .zip(other.chars().rev())
+            .take_while(|(a, b)| a == b);
+        same.map(|(letter, _)| letter.len_utf8()).sum()
+    });
+    let after = after.min(first.len() - prefix.len());
+    let suffix = first
+        .get(first.len() - after..)?
+        .trim_start_matches(is_part);
+    let is_plain = |text: &str| !text.contains(['"', '\\', '{', '}', '\n', '\r', '\t']);
+    let letters = prefix
+        .chars()
+        .chain(suffix.chars())
+        .filter(|c| c.is_alphanumeric());
+    if letters.count() < 2 || !is_plain(prefix) || !is_plain(suffix) {
+        return None;
+    }
+    let parts: Option<Vec<&str>> = values
+        .iter()
+        .map(|value| value.strip_prefix(prefix)?.strip_suffix(suffix))
+        .collect();
+    let parts = parts?;
+    let numbers: Option<Vec<i64>> = parts
+        .iter()
+        .map(|part| {
+            let is_number = part.len() < 16 && (*part == "0" || !part.starts_with(['0', '+', '-']));
+            part.parse().ok().filter(|_| is_number)
+        })
+        .collect();
+    let value = if let Some(numbers) = numbers {
+        analyzers::analyze_integers(&numbers).0
+    } else if parts
+        .iter()
+        .all(|part| constants::UUID_REGEX.is_match(part))
+    {
+        FieldType::Uuid
+    } else if parts.iter().all(|part| {
+        let mut letters = part.chars();
+        letters.next().is_some_and(|c| c.is_ascii_lowercase())
+            && letters.all(|c| c.is_ascii_lowercase() || c == '-')
+    }) {
+        // `Ada Lovelace` and `Ada King` are of the same shape, and are names.
+        FieldType::Generated("fake_word")
+    } else {
+        return None;
+    };
+    Some(FieldType::Affixed {
+        prefix: prefix.to_owned(),
+        suffix: suffix.to_owned(),
+        value: Box::new(value),
+    })
 }
 
 /// The type of a field that some of the responses left null.

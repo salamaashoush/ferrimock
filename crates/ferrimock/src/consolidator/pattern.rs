@@ -242,6 +242,117 @@ impl PatternDetector {
         groups
     }
 
+    /// Put together what differs in one part of the path that the answer repeats.
+    ///
+    /// `/products/red-shoe` looks like an endpoint of its own. That its answer says
+    /// `"slug": "red-shoe"`, and the one of `/products/blue-hat` says `blue-hat` in the
+    /// same place, is what shows that they are products.
+    pub(super) fn join_named(groups: Vec<Vec<MockConfig>>, least: usize) -> Vec<Vec<MockConfig>> {
+        /// Where a path has its name, and where the answer repeats it.
+        type Named = (Vec<String>, usize, Vec<String>);
+
+        fn named(group: &[MockConfig]) -> Vec<Named> {
+            // The same page several times is one of them.
+            let Some((mock, rest)) = group.split_first() else {
+                return Vec::new();
+            };
+            if rest
+                .iter()
+                .any(|other| request_url(other) != request_url(mock))
+            {
+                return Vec::new();
+            }
+            let Some(known) = mock.match_config.as_ref().filter(|known| {
+                known.graphql.is_none() && known.mcp.is_none() && known.ai.is_none()
+            }) else {
+                return Vec::new();
+            };
+            let url = request_url(mock);
+            let Some(body) = mock
+                .response_config
+                .as_ref()
+                .and_then(|answer| answer.body())
+            else {
+                return Vec::new();
+            };
+            let Ok(serde_json::Value::Object(fields)) = serde_json::from_str(body) else {
+                return Vec::new();
+            };
+            if url.contains('?') {
+                return Vec::new();
+            }
+            let parts: Vec<&str> = url.split('/').collect();
+            let mut shape: Vec<&String> = fields.keys().collect();
+            shape.sort_unstable();
+            let mut all = Vec::new();
+            for (at, part) in parts
+                .iter()
+                .enumerate()
+                .filter(|(_, part)| !part.is_empty())
+            {
+                let part = urlencoding::decode(part).unwrap_or_default();
+                let echoes: Vec<String> = fields
+                    .iter()
+                    .filter(|(_, value)| value.as_str() == Some(&*part))
+                    .map(|(name, _)| name.clone())
+                    .collect();
+                if echoes.is_empty() {
+                    continue;
+                }
+                let mut around: Vec<String> = parts.iter().map(|&part| part.to_owned()).collect();
+                if let Some(name) = around.get_mut(at) {
+                    name.clear();
+                }
+                around.push(format!("{:?} {:?} {shape:?}", known.host, known.methods));
+                all.push((around, at, echoes));
+            }
+            all
+        }
+
+        let mut alike: FxHashMap<(Vec<String>, usize, String), Vec<usize>> = FxHashMap::default();
+        for (index, group) in groups.iter().enumerate() {
+            for (around, at, echoes) in named(group) {
+                for echo in echoes {
+                    alike
+                        .entry((around.clone(), at, echo))
+                        .or_default()
+                        .push(index);
+                }
+            }
+        }
+        let mut found: Vec<Vec<usize>> = alike
+            .into_values()
+            .filter(|members| members.len() >= least.max(2))
+            .collect();
+        // The most of them first, and in the order of the recording.
+        found.sort_by(|one, other| other.len().cmp(&one.len()).then_with(|| one.cmp(other)));
+
+        let mut into: FxHashMap<usize, usize> = FxHashMap::default();
+        for members in found {
+            if members.iter().any(|member| into.contains_key(member)) {
+                continue;
+            }
+            if let Some(&first) = members.first() {
+                into.extend(members.iter().map(|&member| (member, first)));
+            }
+        }
+        if into.is_empty() {
+            return groups;
+        }
+        let mut joined: Vec<Vec<MockConfig>> = Vec::with_capacity(groups.len());
+        let mut placed: FxHashMap<usize, usize> = FxHashMap::default();
+        for (index, group) in groups.into_iter().enumerate() {
+            let first = into.get(&index).copied().unwrap_or(index);
+            if let Some(known) = placed.get(&first).and_then(|&at| joined.get_mut(at)) {
+                known.extend(group);
+            } else {
+                placed.insert(first, joined.len());
+                joined.push(group);
+            }
+        }
+        joined
+    }
+
     /// Extract a pattern key for grouping similar requests
     /// Groups by: method + normalized_path + resource + priority_tier + enabled_state
     fn extract_pattern_key(&self, mock: &MockConfig) -> String {
@@ -294,8 +405,11 @@ impl PatternDetector {
                 .resource_key(&path)
                 .unwrap_or(std::borrow::Cow::Borrowed(""));
 
+            // The same path on two servers is two endpoints.
+            let host = match_config.host.as_deref().unwrap_or_default();
+
             format!(
-                "{}:{}:{}:{}:{}:{}",
+                "{}:{host}{}:{}:{}:{}:{}",
                 method,
                 self.normalize_path_for_grouping(&path),
                 resource,

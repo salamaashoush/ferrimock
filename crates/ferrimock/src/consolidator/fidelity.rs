@@ -32,6 +32,7 @@ use crate::config::MockCollectionConfig;
 use crate::consolidator::provenance::Provenance;
 use crate::engine::{MockAction, MockMatcher, MockRegistry};
 use crate::recorder::{RecordedInteraction, RecordedRequest};
+use crate::types::MockRequest;
 use http::{HeaderMap, HeaderName, HeaderValue, Method};
 use lean_string::LeanString;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -239,7 +240,7 @@ pub async fn verify(
 
     let base_dir = options.base_dir.as_deref();
     let original_matcher = build_matcher(original, base_dir).await?;
-    let origins = resolve_origins(&original_matcher, interactions);
+    let origins = resolve_origins(&original_matcher, original, interactions);
 
     let identity = identity_provenance(original);
     let baseline = evaluate(
@@ -524,9 +525,8 @@ async fn replay_one(matcher: &MockMatcher, request: &RecordedRequest) -> Option<
     let headers = to_header_map(&request.headers);
     let body = request.body.as_ref().map(String::as_bytes);
 
-    let action = matcher
-        .try_match_parts(&method, &path, query.as_deref(), &headers, body)
-        .await?;
+    let asked = MockRequest::new(&method, &path, query.as_deref(), &headers, body);
+    let action = matcher.try_match_request(&to_host(asked, request)).await?;
 
     match action {
         MockAction::FullMock(response) => {
@@ -538,7 +538,8 @@ async fn replay_one(matcher: &MockMatcher, request: &RecordedRequest) -> Option<
                 .unwrap_or_default()
                 .to_string();
             let render_failed = response.headers().contains_key(MOCK_ERROR_HEADER);
-            let body = String::from_utf8_lossy(response.body()).into_owned();
+            // Bytes that are no text are compared as the recording has them.
+            let (body, _) = crate::recorder::as_text(response.body());
             Some(Replay {
                 mock_id,
                 status,
@@ -555,6 +556,15 @@ async fn replay_one(matcher: &MockMatcher, request: &RecordedRequest) -> Option<
     }
 }
 
+/// The request as the server it was recorded from would have it.
+fn to_host<'a>(asked: MockRequest<'a>, request: &'a RecordedRequest) -> MockRequest<'a> {
+    let origin = request.origin.as_deref();
+    match origin.and_then(|origin| origin.split_once("://")) {
+        Some((scheme, host)) => asked.with_scheme(scheme).with_host(host),
+        None => asked,
+    }
+}
+
 /// Which mock in the unconsolidated collection each interaction belongs to.
 ///
 /// Uses [`MockMatcher::find_match`] rather than a full replay: lineage only
@@ -562,8 +572,36 @@ async fn replay_one(matcher: &MockMatcher, request: &RecordedRequest) -> Option<
 /// effects.
 fn resolve_origins(
     matcher: &MockMatcher,
+    original: &MockCollectionConfig,
     interactions: &[RecordedInteraction],
 ) -> Vec<Option<LeanString>> {
+    // Of several for the same request each answers in its turn, and matching alone does
+    // not make them take turns.
+    let mut turns: std::collections::HashMap<
+        crate::config::har::MatchKey,
+        Vec<(LeanString, bool)>,
+    > = std::collections::HashMap::new();
+    let mut key_of = FxHashMap::default();
+    for mock in &original.mocks {
+        if let Some(key) = crate::config::har::match_key(mock) {
+            let all = turns.entry(key.clone()).or_default();
+            // Behind one that stays nobody has a turn.
+            if all.last().is_none_or(|(_, retires)| *retires) {
+                all.push((mock.id.clone(), mock.once));
+            }
+            key_of.insert(mock.id.clone(), key);
+        }
+    }
+    let mut asked_before: FxHashMap<LeanString, usize> = FxHashMap::default();
+    let mut in_turn = |found: LeanString| {
+        let Some(all) = key_of.get(&found).and_then(|key| turns.get(key)) else {
+            return found;
+        };
+        let count = asked_before.entry(found.clone()).or_default();
+        let turn = all.get(*count).or(all.last()).cloned();
+        *count += 1;
+        turn.map_or(found, |(id, _)| id)
+    };
     interactions
         .iter()
         .map(|interaction| {
@@ -572,9 +610,10 @@ fn resolve_origins(
             let (path, query) = split_target(request);
             let headers = to_header_map(&request.headers);
             let body = request.body.as_ref().map(String::as_bytes);
+            let asked = MockRequest::new(&method, &path, query.as_deref(), &headers, body);
             matcher
-                .find_match(&method, &path, query.as_deref(), &headers, body)
-                .map(|m| m.mock.id.clone())
+                .find_match_request(&to_host(asked, request), &[])
+                .map(|m| in_turn(m.mock.id.clone()))
         })
         .collect()
 }

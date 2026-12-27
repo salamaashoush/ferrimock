@@ -129,19 +129,31 @@ impl ProxyState {
             return Err(crate::mp_err!("recording is already in progress"));
         }
 
-        let session = session_name.unwrap_or_else(|| {
-            jiff::Timestamp::now()
-                .strftime("recording-%Y%m%d-%H%M%S")
-                .to_string()
-        });
+        let session = session_name.unwrap_or_else(self::session_name);
 
+        self.record_with(MockRecorder::with_format(
+            &session,
+            storage_dir.into(),
+            format,
+        ))
+        .await?;
+        Ok(session)
+    }
+
+    /// Record forwarded traffic with a recorder of the caller's, such as one that adds to a
+    /// cassette.
+    ///
+    /// # Errors
+    /// As [`Self::start_recording`].
+    pub async fn record_with(&self, recorder: MockRecorder) -> crate::Result<()> {
+        if self.recorder.read().is_some() {
+            return Err(crate::mp_err!("recording is already in progress"));
+        }
         // The file is created before the lock is taken, so a failure leaves
         // the proxy in the state it was already in.
-        let recorder = MockRecorder::with_format(&session, storage_dir.into(), format);
         recorder.init_file().await?;
         *self.recorder.write() = Some(Arc::new(recorder));
-
-        Ok(session)
+        Ok(())
     }
 
     /// Stop recording and finalize the session file.
@@ -158,6 +170,13 @@ impl ProxyState {
         recorder.finalize_file().await?;
         Ok(recorder.get_file_path().await)
     }
+}
+
+/// What a recording is called that was given no name.
+pub(super) fn session_name() -> String {
+    jiff::Timestamp::now()
+        .strftime("recording-%Y%m%d-%H%M%S")
+        .to_string()
 }
 
 impl std::fmt::Debug for ProxyState {

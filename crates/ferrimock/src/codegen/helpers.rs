@@ -2,6 +2,7 @@
 
 use super::types::ResponseStructure;
 use crate::type_detector::FieldType;
+use serde_json::Value as JsonValue;
 
 /// Detect which field is the pagination results array (results, items, data, etc.)
 ///
@@ -34,4 +35,21 @@ pub(super) fn detect_results_array_field(analysis: &ResponseStructure) -> Option
         (Some((field, _)), None) => Some(field.clone()),
         _ => None,
     }
+}
+
+/// Recorded JSON as it can stand in a template: whatever is in it, it says only itself.
+///
+/// `{{` in a text would be read as the begin of an expression. JSON has another way to
+/// write a brace, which a client reads as the same.
+pub(super) fn literal(value: &JsonValue) -> String {
+    value
+        .to_string()
+        .replace("{{", "{\\u007b")
+        .replace("{%", "\\u007b%")
+        .replace("{#", "\\u007b#")
+}
+
+/// The name of a field, in quotes.
+pub(super) fn key(name: &str) -> String {
+    literal(&JsonValue::from(name))
 }

@@ -30,6 +30,20 @@ pub struct PartitionedGroup {
     pub parsed_bodies: Vec<Option<JsonValue>>,
 }
 
+impl PartitionedGroup {
+    /// A group that is known to be one.
+    pub(super) fn of(mocks: Vec<MockConfig>) -> Self {
+        let parsed_bodies = mocks
+            .iter()
+            .map(|mock| parse_mock_body(mock).1.into_parts().1)
+            .collect();
+        Self {
+            mocks,
+            parsed_bodies,
+        }
+    }
+}
+
 /// Pre-parsed body representation so each mock's JSON is parsed at most ONCE
 /// during `partition_by_response_owned` (instead of twice per pair comparison
 /// and again during analysis/merge scoring).

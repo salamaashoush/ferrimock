@@ -34,6 +34,8 @@ pub struct PaginationInfo {
     pub link_base: Option<String>,
     /// The query parameter the client sends a cursor back in.
     pub cursor_param: Option<String>,
+    /// Whether the next page is told by its number and not by a link.
+    pub links_are_numbers: bool,
     /// The field that says which page this is.
     pub page_field: Option<String>,
     /// How the client spells the page, the size of one, and the offset.

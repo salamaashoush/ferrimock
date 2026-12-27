@@ -10,7 +10,7 @@ pub struct RecordingFilterOptions {
     pub filter_url: Option<Regex>,
     /// Only record requests with error status codes (4xx, 5xx)
     pub capture_errors_only: bool,
-    /// Only record successful responses (2xx) - default behavior for backward compatibility
+    /// Only record successful responses (2xx)
     pub capture_success_only: bool,
     /// Automatically export recording when an error occurs
     pub auto_export_on_error: bool,
@@ -23,6 +23,8 @@ pub struct RecordingFilterOptions {
     pub min_duration: Option<Duration>,
     /// Strip delay information from recorded mocks
     pub strip_delay: bool,
+    /// Put `[REDACTED]` for passwords, tokens and cookies (default: true)
+    pub redact: bool,
 }
 
 impl Default for RecordingFilterOptions {
@@ -30,12 +32,13 @@ impl Default for RecordingFilterOptions {
         Self {
             filter_url: None,
             capture_errors_only: false,
-            capture_success_only: true, // Default: only record successful responses
+            capture_success_only: false,
             auto_export_on_error: false,
             error_context_requests: 0,
             exclude_patterns: Self::web_static_patterns(),
             min_duration: None,
             strip_delay: false,
+            redact: true,
         }
     }
 }

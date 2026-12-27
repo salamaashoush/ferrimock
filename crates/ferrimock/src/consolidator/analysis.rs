@@ -51,6 +51,8 @@ pub struct PaginationPattern {
     /// The query parameter the client sends a cursor back in, when the
     /// recordings showed one.
     pub cursor_param: Option<String>,
+    /// Whether the next page is told by its number and not by a link.
+    pub links_are_numbers: bool,
     /// The field that says which page this is.
     pub page_field: Option<String>,
     /// How the client spells the page, the size of one, and the offset.
@@ -184,6 +186,7 @@ impl From<&PaginationPattern> for crate::codegen::PaginationInfo {
             static_query_params: pattern.static_query_params.clone(),
             link_base: pattern.link_base.clone(),
             cursor_param: pattern.cursor_param.clone(),
+            links_are_numbers: pattern.links_are_numbers,
             page_field: pattern.page_field.clone(),
             page_param: pattern.page_param.clone(),
             limit_param: pattern.limit_param.clone(),
@@ -500,7 +503,7 @@ fn record_request_value(
 ) {
     // A name that cannot be spelled inside a single-quoted subscript cannot be
     // read back by a template.
-    if name.is_empty() || value.is_empty() || name.contains(['\'', '\\']) {
+    if name.is_empty() || value.is_empty() || name.contains(['\'', '\\', '{', '}']) {
         return;
     }
 
@@ -749,6 +752,9 @@ impl ResponseAnalyzer {
             // A query the converter pinned parameter by parameter rather than
             // leaving in the URL.
             for (name, value) in &match_config.query {
+                if value == "!" || value == "?" {
+                    continue;
+                }
                 record_request_value(&mut carried, EchoSource::Query, name, value.clone());
             }
 
@@ -1212,39 +1218,26 @@ impl ResponseAnalyzer {
             return None;
         }
 
-        // Determine pagination type based on fields and their values
-        let pagination_type = if next_field.is_some() || prev_field.is_some() {
-            // Check if next/prev contain URLs (page-based) vs cursors/tokens
-            if let Some(ref next_f) = next_field {
-                if let Some(val) = objects[0].get(next_f) {
-                    if let Some(next_str) = val.as_str() {
-                        // If next field contains a URL, it's page-based pagination
-                        if next_str.starts_with("http://")
-                            || next_str.starts_with("https://")
-                            || next_str.contains("?page=")
-                        {
-                            PaginationType::Page
-                        } else {
-                            // Otherwise it's cursor-based (tokens, markers, etc.)
-                            PaginationType::Cursor
-                        }
-                    } else if val.is_number() {
-                        PaginationType::Page
-                    } else {
-                        PaginationType::Cursor
-                    }
-                } else {
-                    PaginationType::Cursor
-                }
-            } else {
-                PaginationType::Offset
+        // By the first page that leads to another one: the last does not.
+        let sample = [&next_field, &prev_field]
+            .into_iter()
+            .flatten()
+            .flat_map(|field| objects.iter().filter_map(move |object| object.get(field)))
+            .find(|value| !value.is_null());
+        let pagination_type = match sample {
+            Some(JsonValue::Number(_)) if offset_field.is_some() => PaginationType::Offset,
+            Some(JsonValue::Number(_)) => PaginationType::Page,
+            Some(JsonValue::String(link)) if link.contains("offset=") => PaginationType::Offset,
+            Some(JsonValue::String(link))
+                if link.contains("://") || link.contains("?page=") || link.contains("&page=") =>
+            {
+                PaginationType::Page
             }
-        } else if offset_field.is_some() {
-            PaginationType::Offset
-        } else {
-            // Has limit but no offset/next/prev - assume offset-based
-            PaginationType::Offset
+            // A token or a marker, or a page that was the only one.
+            _ if next_field.is_some() => PaginationType::Cursor,
+            _ => PaginationType::Offset,
         };
+        let links_are_numbers = sample.is_some_and(JsonValue::is_number);
 
         // Calculate the maximum total seen across all responses (not just first)
         let sample_total = total_field.as_ref().and_then(|field| {
@@ -1279,6 +1272,7 @@ impl ResponseAnalyzer {
             let end = Self::recorded_end(&pages, &pagination_type, fields);
 
             Some(PaginationPattern {
+                links_are_numbers,
                 page_field: Self::page_field(&pages),
                 page_param: names.page,
                 limit_param: names.limit,

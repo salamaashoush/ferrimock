@@ -8,11 +8,7 @@ use har::v1_2;
 /// Convert RecordedInteraction to HAR Entry
 pub fn to_har_entry(interaction: &RecordedInteraction) -> v1_2::Entries {
     // Build request URL (combine uri + query)
-    let url = if let Some(ref query) = interaction.request.query {
-        format!("{}?{}", interaction.request.uri, query)
-    } else {
-        interaction.request.uri.clone()
-    };
+    let url = interaction.request.url();
 
     // Convert headers to HAR format
     let request_headers: Vec<v1_2::Headers> = interaction
@@ -87,14 +83,20 @@ pub fn to_har_entry(interaction: &RecordedInteraction) -> v1_2::Entries {
         interaction.response.body.clone()
     };
 
-    let response_body_size = i64::try_from(effective_body.len()).unwrap_or(i64::MAX);
-
-    // Detect if binary data (contains our sentinel string)
-    let (response_text, response_encoding) = if effective_body.starts_with("<binary data:") {
-        (String::new(), Some("base64".to_string()))
+    let response_body_size = if interaction.response.base64 {
+        interaction.response.bytes().len()
     } else {
-        (effective_body, None)
+        effective_body.len()
     };
+    let response_body_size = i64::try_from(response_body_size).unwrap_or(i64::MAX);
+
+    let encoding = interaction.response.base64.then(|| "base64".to_string());
+    let request_type = interaction
+        .request
+        .headers
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("content-type"))
+        .map_or("application/octet-stream", |(_, value)| value.as_str());
 
     v1_2::Entries {
         pageref: None,
@@ -112,10 +114,11 @@ pub fn to_har_entry(interaction: &RecordedInteraction) -> v1_2::Entries {
                 .body
                 .as_ref()
                 .map(|body| v1_2::PostData {
-                    mime_type: "application/octet-stream".to_string(),
+                    mime_type: request_type.to_string(),
                     params: None,
                     text: Some(body.clone()),
-                    comment: None,
+                    // The format has a word for this in an answer only.
+                    comment: interaction.request.base64.then(|| "base64".to_string()),
                 }),
             headers_size: -1,
             body_size: request_body_size,
@@ -131,8 +134,8 @@ pub fn to_har_entry(interaction: &RecordedInteraction) -> v1_2::Entries {
                 size: response_body_size,
                 compression: None,
                 mime_type: Some(mime_type),
-                text: Some(response_text),
-                encoding: response_encoding,
+                text: Some(effective_body),
+                encoding,
                 comment: None,
             },
             redirect_url: Some(String::new()),
@@ -180,9 +183,10 @@ pub fn to_har_entry_json(interaction: &RecordedInteraction) -> crate::Result<ser
 /// response, which makes it the only one a replay can be checked against. The
 /// entry index stands in for the interaction id, since HAR carries none.
 pub fn from_har_entry(index: usize, entry: &v1_2::Entries) -> RecordedInteraction {
-    let (uri, query) = match entry.request.url.split_once('?') {
+    let (origin, line) = origin_of(&entry.request.url);
+    let (uri, query) = match line.split_once('?') {
         Some((uri, query)) => (uri.to_string(), Some(query.to_string())),
-        None => (entry.request.url.clone(), None),
+        None => (line.to_string(), None),
     };
 
     let request_headers = entry
@@ -210,7 +214,7 @@ pub fn from_har_entry(index: usize, entry: &v1_2::Entries) -> RecordedInteractio
         std::time::Duration::ZERO
     };
 
-    let response_body = entry.response.content.text.clone().unwrap_or_default();
+    let (response_body, is_base64) = content_text(&entry.response.content);
     let is_sse = entry
         .response
         .content
@@ -256,6 +260,7 @@ pub fn from_har_entry(index: usize, entry: &v1_2::Entries) -> RecordedInteractio
         timestamp,
         request: RecordedRequest {
             method: entry.request.method.clone(),
+            origin,
             uri,
             query,
             headers: request_headers,
@@ -264,14 +269,45 @@ pub fn from_har_entry(index: usize, entry: &v1_2::Entries) -> RecordedInteractio
                 .post_data
                 .as_ref()
                 .and_then(|post| post.text.clone()),
+            base64: entry
+                .request
+                .post_data
+                .as_ref()
+                .is_some_and(|post| post.comment.as_deref() == Some("base64")),
         },
         response: RecordedResponse {
             status: u16::try_from(entry.response.status).unwrap_or(0),
             headers: response_headers,
             body: response_body,
+            base64: is_base64,
         },
         duration,
         sse_events,
+    }
+}
+
+/// `https://api.example.com` and `/users?page=2` of one URL, or no origin where the URL is
+/// only the path.
+fn origin_of(url: &str) -> (Option<String>, &str) {
+    let Some(host) = url.find("://").map(|scheme| scheme + 3) else {
+        return (None, url);
+    };
+    let path = url.get(host..).and_then(|rest| rest.find(['/', '?']));
+    let (origin, line) = path.map_or((url, "/"), |path| url.split_at(host + path));
+    (Some(origin.to_string()), line)
+}
+
+/// The body of an answer as text, and whether that is base64. A browser writes some texts
+/// as base64 as well, which are read as what they are.
+pub fn content_text(content: &v1_2::Content) -> (String, bool) {
+    use base64::Engine as _;
+    let text = content.text.clone().unwrap_or_default();
+    if content.encoding.as_deref() != Some("base64") {
+        return (text, false);
+    }
+    match base64::engine::general_purpose::STANDARD.decode(text.trim()) {
+        Ok(bytes) => super::types::as_text(&bytes),
+        Err(_) => (text, false),
     }
 }
 

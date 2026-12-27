@@ -325,6 +325,7 @@ ferrimock proxy --forward --mitm all --vcr replay-strict --cassette cassettes/ch
 | `--no-mocks` | Use no mocks, only forward |
 | `--record <DIR>` | Write forwarded traffic into this directory |
 | `--record-format <FORMAT>` | Format of what is recorded: `json`, `yaml`, `har` (default: `json`) |
+| `--record-secrets` | Write passwords, tokens and cookies as they are, instead of `[REDACTED]` |
 | `--cassette <PATH>` | Recording to answer from, and to add to |
 | `--vcr <MODE>` | How to use the cassette: `passthrough`, `replay-strict`, `record-new`, `record-all` (default: `passthrough`) |
 | `--strip-prefix` | Take the matched path of a route off before forwarding |

@@ -195,6 +195,7 @@ fn format_external_references(
                 );
             }
             if let Some(ref_path) = response_config.file_ref()
+                && !ref_path.starts_with("data:")
                 && let Err(e) = format_external_file(mock_dir, ref_path, false, check)
             {
                 let mock_id = &mock.id;

@@ -68,9 +68,9 @@ impl MockRecorderConsolidationExt for MockRecorder {
             });
         }
 
-        let original = crate::config::MockCollectionConfig::from_file(file_path.clone())
-            .await
-            .map_err(|e| crate::mp_err!("Failed to load recording for consolidation: {e}"))?;
+        // From what was recorded and not from the file, which does not say what the
+        // requests had in their bodies.
+        let original = self.to_mock_collection();
 
         let mut consolidator = MockConsolidator::with_options(consolidator_options);
 

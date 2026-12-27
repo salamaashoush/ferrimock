@@ -438,12 +438,21 @@ async fn forward(
         .flatten();
     let should_capture = recorder.is_some() || hot_insert_registry.is_some();
 
-    let request_body = should_capture
-        .then(|| match &pending {
-            PendingBody::Buffered(bytes) => Some(bytes.clone()),
-            PendingBody::Stream(_) | PendingBody::Chained { .. } => None,
-        })
-        .flatten();
+    // What was asked for is as much of a recording as the answer. One that is too large to
+    // keep is forwarded all the same, and recorded without its body.
+    let mut pending = pending;
+    let request_body = if should_capture {
+        let body = pending.bytes(state.config.max_buffered_request).await;
+        if body.is_none() {
+            tracing::warn!(
+                "{} {path}: the request body is too large to record",
+                parts.method
+            );
+        }
+        body.filter(|body| !body.is_empty())
+    } else {
+        None
+    };
 
     let mut upstream_headers = parts.headers;
     headers::strip_hop_by_hop(&mut upstream_headers);
@@ -457,6 +466,9 @@ async fn forward(
     );
     if should_capture {
         headers::request_identity_encoding(&mut upstream_headers);
+        // An answer that nothing changed since has no body to record.
+        upstream_headers.remove(header::IF_NONE_MATCH);
+        upstream_headers.remove(header::IF_MODIFIED_SINCE);
     }
 
     let recorded_request_headers = should_capture.then(|| upstream_headers.clone());
@@ -502,6 +514,11 @@ async fn forward(
         let tap = RecordingTap {
             recorder,
             hot_insert,
+            origin: format!(
+                "{}://{}",
+                route.target.scheme.as_str(),
+                route.target.authority
+            ),
             method: parts.method,
             path,
             query,
@@ -542,6 +559,8 @@ struct HotInsertPlan {
 struct RecordingTap {
     recorder: Option<Arc<MockRecorder>>,
     hot_insert: Option<HotInsertPlan>,
+    /// The server that was asked.
+    origin: String,
     method: Method,
     path: String,
     query: Option<String>,
@@ -559,9 +578,9 @@ impl RecordingTap {
     fn commit(self, response_body: Bytes) {
         let elapsed = self.started.elapsed();
 
-        if let Some(plan) = self.hot_insert {
+        if let Some(plan) = &self.hot_insert {
             let mock_def = build_http_mock_definition(
-                plan.mock_id,
+                plan.mock_id.clone(),
                 plan.pin_host.as_deref(),
                 &self.method,
                 &self.path,
@@ -573,26 +592,31 @@ impl RecordingTap {
             plan.registry.add_mock(mock_def);
         }
 
-        if let Some(recorder) = self.recorder {
-            tokio::spawn(async move {
-                if let Err(error) = recorder
-                    .record(
-                        &self.method,
-                        &self.path,
-                        self.query.as_deref(),
-                        &self.request_headers,
-                        self.request_body.as_ref(),
-                        self.status,
-                        &self.response_headers,
-                        &response_body,
-                        elapsed,
-                    )
-                    .await
-                {
-                    tracing::warn!("recording {} {} failed: {error}", self.method, self.path);
-                }
-            });
-        }
+        self.record(response_body, None, elapsed);
+    }
+
+    fn record(
+        self,
+        response_body: Bytes,
+        sse_events: Option<Vec<RecordedSseEvent>>,
+        duration: std::time::Duration,
+    ) {
+        let Some(recorder) = self.recorder else {
+            return;
+        };
+        recorder.record_soon(crate::recorder::Exchange {
+            method: self.method,
+            origin: Some(self.origin),
+            path: self.path,
+            query: self.query,
+            request_headers: self.request_headers,
+            request_body: self.request_body,
+            status: self.status,
+            response_headers: self.response_headers,
+            response_body,
+            sse_events,
+            duration,
+        });
     }
 
     /// Hand a completed (or interrupted-with-events) SSE stream to the
@@ -603,9 +627,9 @@ impl RecordingTap {
         }
         let elapsed = self.started.elapsed();
 
-        if let Some(plan) = self.hot_insert {
+        if let Some(plan) = &self.hot_insert {
             let mock_def = build_sse_mock_definition(
-                plan.mock_id,
+                plan.mock_id.clone(),
                 plan.pin_host.as_deref(),
                 &self.method,
                 &self.path,
@@ -617,31 +641,7 @@ impl RecordingTap {
             plan.registry.add_mock(mock_def);
         }
 
-        if let Some(recorder) = self.recorder {
-            tokio::spawn(async move {
-                if let Err(error) = recorder
-                    .record_sse(
-                        &self.method,
-                        &self.path,
-                        self.query.as_deref(),
-                        &self.request_headers,
-                        self.request_body.as_ref(),
-                        self.status,
-                        &self.response_headers,
-                        &raw,
-                        events,
-                        elapsed,
-                    )
-                    .await
-                {
-                    tracing::warn!(
-                        "recording SSE {} {} failed: {error}",
-                        self.method,
-                        self.path
-                    );
-                }
-            });
-        }
+        self.record(raw, Some(events), elapsed);
     }
 }
 

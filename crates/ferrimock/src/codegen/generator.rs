@@ -9,7 +9,7 @@ use rustc_hash::FxHashSet;
 use super::array_object::{generate_tera_array_with_limit, list_range};
 use super::field_converter::{field_type_to_tera_expr_at, field_type_to_tera_expr_with_context};
 use super::file_detection::extract_file_extension_from_response;
-use super::helpers::detect_results_array_field;
+use super::helpers::{detect_results_array_field, key, literal};
 use super::pagination::{
     generate_cursor_pagination_preamble, generate_offset_pagination_preamble,
     generate_page_pagination_preamble, generate_pagination_fields,
@@ -170,14 +170,14 @@ impl TemplateGenerator {
                         ctx,
                     )
                 };
-                fields.push(format!("  \"{field}\": {expr}"));
+                fields.push(format!("  {}: {expr}", key(field)));
             }
         }
 
         for (field, value) in &analysis.constant_fields {
             if !pagination_fields.contains(field) {
-                let value_str = serde_json::to_string(value).unwrap_or_else(|_| "null".to_string());
-                fields.push(format!("  \"{field}\": {value_str}"));
+                let value_str = literal(value);
+                fields.push(format!("  {}: {value_str}", key(field)));
             }
         }
 
@@ -289,14 +289,14 @@ impl TemplateGenerator {
                 } else {
                     field_type_to_tera_expr_at(field, field_type, field, None, ctx)
                 };
-                fields.push(format!("  \"{field}\": {expr}"));
+                fields.push(format!("  {}: {expr}", key(field)));
             }
         }
 
         for (field, value) in &analysis.constant_fields {
             if !pagination_fields.contains(field) {
-                let value_str = serde_json::to_string(value).unwrap_or_else(|_| "null".to_string());
-                fields.push(format!("  \"{field}\": {value_str}"));
+                let value_str = literal(value);
+                fields.push(format!("  {}: {value_str}", key(field)));
             }
         }
 
@@ -329,12 +329,12 @@ impl TemplateGenerator {
                 .filter(|_| ctx.echo(&path).is_none());
             let expr = shared
                 .unwrap_or_else(|| field_type_to_tera_expr_at(field, field_type, &path, None, ctx));
-            fields.push(format!("    \"{field}\": {expr}"));
+            fields.push(format!("    {}: {expr}", key(field)));
         }
 
         for (field, value) in &analysis.constant_fields {
-            let value_str = serde_json::to_string(value).unwrap_or_else(|_| "null".to_string());
-            fields.push(format!("    \"{field}\": {value_str}"));
+            let value_str = literal(value);
+            fields.push(format!("    {}: {value_str}", key(field)));
         }
 
         format!(

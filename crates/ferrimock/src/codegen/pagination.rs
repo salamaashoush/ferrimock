@@ -3,6 +3,7 @@
 //! This module handles generation of pagination-related templates including
 //! preambles, field generation, and URL construction for offset, cursor, and page-based pagination.
 
+use super::helpers::key;
 use super::types::{PaginationInfo, PaginationType, access};
 use rustc_hash::FxHashSet;
 use std::fmt::Write;
@@ -156,35 +157,36 @@ pub(super) fn generate_pagination_fields(
 
     if let Some(ref total_field) = pagination.total_field {
         pagination_fields.insert(total_field.clone());
-        fields.push(format!("  \"{total_field}\": {{{{ total }}}}"));
+        fields.push(format!("  {}: {{{{ total }}}}", key(total_field)));
     }
 
     if let Some(ref offset_field) = pagination.offset_field {
         pagination_fields.insert(offset_field.clone());
         if pagination.pagination_type == PaginationType::Offset {
-            fields.push(format!("  \"{offset_field}\": {{{{ offset }}}}"));
+            fields.push(format!("  {}: {{{{ offset }}}}", key(offset_field)));
         } else if pagination.pagination_type == PaginationType::Cursor {
             fields.push(format!(
-                "  \"{offset_field}\": {{{{ (page_num - 1) * limit }}}}"
+                "  {}: {{{{ (page_num - 1) * limit }}}}",
+                key(offset_field)
             ));
         }
     }
 
     if let Some(ref limit_field) = pagination.limit_field {
         pagination_fields.insert(limit_field.clone());
-        fields.push(format!("  \"{limit_field}\": {{{{ limit }}}}"));
+        fields.push(format!("  {}: {{{{ limit }}}}", key(limit_field)));
     }
 
     if let Some(ref page_field) = pagination.page_field
         && pagination.pagination_type == PaginationType::Page
     {
         pagination_fields.insert(page_field.clone());
-        fields.push(format!("  \"{page_field}\": {{{{ page }}}}"));
+        fields.push(format!("  {}: {{{{ page }}}}", key(page_field)));
     }
 
     if let Some(ref has_more_field) = pagination.has_more_field {
         pagination_fields.insert(has_more_field.clone());
-        fields.push(format!("  \"{has_more_field}\": {{{{ has_more }}}}"));
+        fields.push(format!("  {}: {{{{ has_more }}}}", key(has_more_field)));
     }
 
     if let Some(ref next_field) = pagination.next_field {
@@ -221,6 +223,20 @@ fn link_field(field: &str, pagination: &PaginationInfo, is_next: bool) -> String
         (PaginationType::Cursor, false) => "page_num > 1",
         (PaginationType::Page, false) => "page > 1",
     };
+    if pagination.links_are_numbers {
+        let other = match (&pagination.pagination_type, is_next) {
+            (PaginationType::Offset, true) => "offset + limit",
+            (PaginationType::Offset, false) => "offset - limit if offset > limit else 0",
+            (PaginationType::Cursor, true) => "page_num + 1",
+            (PaginationType::Cursor, false) => "page_num - 1",
+            (PaginationType::Page, true) => "page + 1",
+            (PaginationType::Page, false) => "page - 1",
+        };
+        return format!(
+            "  {}: {{% if {there} %}}{{{{ {other} }}}}{{% else %}}null{{% endif %}}",
+            key(field)
+        );
+    }
     let target = match (&pagination.pagination_type, is_next) {
         (PaginationType::Cursor, _) => {
             let page = if is_next {
@@ -239,7 +255,10 @@ fn link_field(field: &str, pagination: &PaginationInfo, is_next: bool) -> String
         (PaginationType::Page, true) => link(pagination, "page", "page + 1"),
         (PaginationType::Page, false) => link(pagination, "page", "page - 1"),
     };
-    format!("  \"{field}\": {{% if {there} %}}\"{target}\"{{% else %}}null{{% endif %}}")
+    format!(
+        "  {}: {{% if {there} %}}\"{target}\"{{% else %}}null{{% endif %}}",
+        key(field)
+    )
 }
 
 /// The URL of another page, in the client's own spelling.

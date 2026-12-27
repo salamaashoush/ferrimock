@@ -187,6 +187,11 @@ pub struct RecordInto {
     /// Name of the session, or one made from the time.
     pub session: Option<String>,
     pub format: crate::recorder::RecordingFormat,
+    /// The file to write to by its own name, as a cassette is, and whether what is in it
+    /// stays. Without it the recording has a file of its own in the directory.
+    pub file: Option<(std::path::PathBuf, bool)>,
+    /// What to record, and whether secrets are left out of it.
+    pub filters: crate::recorder::RecordingFilterOptions,
 }
 
 /// [`start`], recording from the first request on.
@@ -221,9 +226,14 @@ pub async fn start_recording_into(
 
     let state = Arc::new(ProxyState::new(config, matcher)?);
     if let Some(into) = record {
-        state
-            .start_recording(into.directory, into.session, into.format)
-            .await?;
+        use crate::recorder::MockRecorder;
+        let recorder = if let Some((file, keep)) = &into.file {
+            MockRecorder::into_file(file, *keep, into.format, into.filters)
+        } else {
+            let session = into.session.unwrap_or_else(state::session_name);
+            MockRecorder::with_filters(session, into.directory, into.format, into.filters)
+        };
+        state.record_with(recorder).await?;
     }
     let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
 

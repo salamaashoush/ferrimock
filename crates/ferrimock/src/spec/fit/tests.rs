@@ -42,6 +42,8 @@ fn recorded(bodies: &[JsonValue]) -> Vec<RecordedInteraction> {
             id: at.to_string(),
             timestamp: jiff::Timestamp::now(),
             request: RecordedRequest {
+                origin: None,
+                base64: false,
                 method: "GET".to_string(),
                 uri: "/orders".to_string(),
                 query: None,
@@ -49,6 +51,7 @@ fn recorded(bodies: &[JsonValue]) -> Vec<RecordedInteraction> {
                 body: None,
             },
             response: RecordedResponse {
+                base64: false,
                 status: 200,
                 headers: Vec::new(),
                 body: body.to_string(),
