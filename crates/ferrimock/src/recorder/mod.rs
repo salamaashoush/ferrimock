@@ -72,4 +72,5 @@ pub use types::{
 // Re-export the main recorder
 mod mock_recorder;
 pub use mock_recorder::{Exchange, MockRecorder};
+#[cfg(feature = "consolidator")]
 pub(crate) use types::as_text;

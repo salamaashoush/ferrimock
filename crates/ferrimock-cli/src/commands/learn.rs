@@ -20,7 +20,7 @@ use super::ui;
 /// Examples:
 ///   ferrimock learn session.har
 ///   ferrimock learn recordings/ -o mocks --domain api.example.com
-///   ferrimock proxy https://api.example.com --learn mocks
+///   ferrimock proxy http://localhost:8080 --learn mocks
 #[derive(Args, Debug, Clone)]
 #[command(verbatim_doc_comment)]
 pub struct LearnArgs {

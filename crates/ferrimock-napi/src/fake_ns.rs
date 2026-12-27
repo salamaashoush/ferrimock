@@ -546,7 +546,7 @@ pub fn ean13() -> Result<String> {
 #[napi(namespace = "fake")]
 pub fn birthdate(min_age: Option<u32>, max_age: Option<u32>) -> Result<String> {
     text(
-        "birthdate",
+        "fake_birthdate",
         given([
             ("min_age", min_age.map(Into::into)),
             ("max_age", max_age.map(Into::into)),
@@ -565,7 +565,7 @@ pub fn pattern(pattern: Option<String>) -> Result<String> {
 #[napi(namespace = "fake")]
 pub fn csv(columns: Option<String>, rows: Option<u32>) -> Result<String> {
     text(
-        "csv",
+        "fake_csv",
         given([
             ("columns", columns.map(Into::into)),
             ("rows", rows.map(Into::into)),
@@ -576,7 +576,7 @@ pub fn csv(columns: Option<String>, rows: Option<u32>) -> Result<String> {
 #[napi(namespace = "fake")]
 pub fn xml(columns: Option<String>, rows: Option<u32>) -> Result<String> {
     text(
-        "xml",
+        "fake_xml",
         given([
             ("columns", columns.map(Into::into)),
             ("rows", rows.map(Into::into)),
@@ -593,7 +593,7 @@ pub fn html(paragraphs: Option<u32>) -> Result<String> {
 #[napi(namespace = "fake")]
 pub fn markdown(paragraphs: Option<u32>) -> Result<String> {
     text(
-        "markdown",
+        "fake_markdown",
         given([("paragraphs", paragraphs.map(Into::into))]),
     )
 }

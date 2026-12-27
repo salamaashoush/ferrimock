@@ -289,7 +289,7 @@ fn cursor_at(skip: usize) -> String {
     URL_SAFE_NO_PAD.encode(format!("at:{skip}"))
 }
 
-/// Where a cursor made by [`cursor_at`] points.
+/// Where a cursor that a list was answered with points.
 #[must_use]
 pub fn position_in(cursor: &str) -> Option<usize> {
     let held = URL_SAFE_NO_PAD.decode(cursor).ok()?;
