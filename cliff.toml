@@ -39,6 +39,8 @@ commit_parsers = [
     { message = "^style", group = "Styling" },
     { message = "^test", group = "Testing" },
     { message = "^ci", group = "CI" },
+    # A pin that a later one replaces says nothing about the release.
+    { message = "^chore\\(deps\\): ferrijs at ", skip = true },
     { message = "^chore", group = "Miscellaneous" },
     { message = "^build", group = "Build" },
 ]
