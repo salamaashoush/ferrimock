@@ -661,7 +661,7 @@ async fn respond_single(
         // Explaining a miss walks the whole registry, so only developer-facing
         // servers opt in; a proxy forwarding misses upstream must not pay it.
         if !via_passthrough && matcher.explains_unmatched() {
-            let report = matcher.explain(method, path, query, headers, req_body);
+            let report = matcher.explain_closest(method, path, query, headers, req_body, 3);
             let near: Vec<serde_json::Value> = report
                 .near_misses(3)
                 .iter()

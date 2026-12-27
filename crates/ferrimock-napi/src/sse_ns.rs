@@ -141,7 +141,8 @@ pub fn sse(
     let (mut mock, pattern) = if let Some((source, flags)) = as_regexp(env, &path)? {
         let regex = compile_js_regex(&source, &flags)?;
         let mut mock = ferrimock::handler::http::get("*", bridge.handler_fn.clone());
-        mock.request.url_patterns = smallvec::SmallVec::from_elem(UrlPattern::HrefRegex(regex), 1);
+        mock.request.url_patterns =
+            smallvec::SmallVec::from_elem(UrlPattern::HrefRegex(regex.into()), 1);
         (mock, format!("/{source}/{flags}"))
     } else {
         // SAFETY: not a RegExp, so the value must be the path string.

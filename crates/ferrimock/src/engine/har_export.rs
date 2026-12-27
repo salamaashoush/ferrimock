@@ -480,7 +480,7 @@ fn build_synthetic_request_context(
     let mut captures = FxHashMap::default();
     for pattern in &mock.request.url_patterns {
         if let UrlPattern::Regex(re) | UrlPattern::HrefRegex(re) = pattern {
-            for name in re.capture_names().flatten() {
+            for name in re.names() {
                 captures
                     .entry(name.to_string())
                     .or_insert_with(|| "sample".to_string());

@@ -203,6 +203,8 @@ pub struct RoutingSnapshot {
     pub all_sorted: Vec<CompiledMock>,
     /// Pre-built `Arc<Vec<Arc<MockDefinition>>>` for zero-cost `get_enabled_mocks_arc()`.
     pub all_sorted_defs: Arc<Vec<Arc<MockDefinition>>>,
+    /// Those that are switched off, by priority: a report of what matched has them too.
+    pub disabled_defs: Vec<Arc<MockDefinition>>,
     /// Method-partitioned routing buckets (`[GET, POST, PUT, DELETE, PATCH, HEAD, OPTIONS, OTHER]`).
     pub buckets: [MethodBucket; METHOD_BUCKET_COUNT],
     /// True if any enabled mock has header/query/body/graphql matchers.
@@ -226,6 +228,7 @@ impl RoutingSnapshot {
             epoch: u64::MAX,
             all_sorted: Vec::new(),
             all_sorted_defs: Arc::new(Vec::new()),
+            disabled_defs: Vec::new(),
             buckets: std::array::from_fn(|_| MethodBucket::default()),
             has_conditional_mocks: false,
             has_body_dependent_mocks: false,
@@ -581,6 +584,7 @@ impl RoutingSnapshot {
             epoch,
             all_sorted,
             all_sorted_defs,
+            disabled_defs: Vec::new(),
             buckets,
             has_conditional_mocks: has_conditional,
             has_body_dependent_mocks: has_body_dependent,

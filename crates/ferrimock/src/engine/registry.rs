@@ -1451,12 +1451,12 @@ impl MockRegistry {
             return;
         }
 
-        let mut mocks: Vec<Arc<MockDefinition>> = self
+        let (mut mocks, mut disabled): (Vec<_>, Vec<_>) = self
             .mocks
             .iter()
             .map(|r| Arc::clone(r.value()))
-            .filter(|m| m.enabled)
-            .collect();
+            .partition(|m| m.enabled);
+        disabled.sort_by(|a, b| b.priority.cmp(&a.priority).then_with(|| a.id.cmp(&b.id)));
 
         // Sort by priority (highest first), then registration order
         // (first registered wins ties — MSW handler-order semantics).
@@ -1475,7 +1475,7 @@ impl MockRegistry {
                 .then_with(|| a.id.cmp(&b.id))
         });
 
-        let snapshot = RoutingSnapshot::build(
+        let mut snapshot = RoutingSnapshot::build(
             epoch,
             mocks,
             |id| {
@@ -1506,6 +1506,7 @@ impl MockRegistry {
                 }
             },
         );
+        snapshot.disabled_defs = disabled;
         self.routing_snapshot.store(Arc::new(snapshot));
     }
 

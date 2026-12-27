@@ -296,3 +296,95 @@ fn near_misses_rank_by_shared_path_not_registration_order() {
     );
     assert!(report.summary().contains("recents"), "{}", report.summary());
 }
+
+/// What a server says of a request that nothing answers is what the whole report has first.
+#[test]
+fn the_closest_are_those_of_the_whole_report() {
+    let registry = MockRegistry::new();
+    let paths = [
+        "/api/users/:id",
+        "/api/users/:id/posts",
+        "/api/users/me",
+        "/api/orders",
+        "/files/*",
+        "~^/api/v[0-9]+$",
+        "/",
+    ];
+    for (index, path) in paths.iter().cycle().take(210).enumerate() {
+        let mut one = mock(
+            &format!("m{index}"),
+            [100, 50, 100, 200][index % 4],
+            [smallvec![Method::GET], smallvec![Method::POST], smallvec![]][index % 3].clone(),
+            smallvec![ferrimock::config::parse_url_pattern(path).unwrap()],
+            smallvec![],
+            smallvec![],
+            (index % 5 == 0).then(|| BodyMatcher::Contains("x".into())),
+        );
+        if index % 7 == 0 {
+            one.request
+                .query_matchers
+                .push(QueryMatcher::exact("page", "2"));
+        }
+        one.enabled = index % 11 != 0;
+        registry.add_mock(one);
+    }
+    let matcher = MockMatcher::new(registry);
+    let headers = HeaderMap::new();
+    let requests = [
+        ("/api/users/7/likes", None, None),
+        ("/api/users/7", Some("page=1"), Some("x")),
+        ("/api/v2", None, Some("y")),
+        ("/nowhere/at/all", Some("page=2"), None),
+        ("/api/orders", None, None),
+    ];
+    for method in [Method::GET, Method::DELETE] {
+        for (path, query, body) in requests {
+            let body = body.map(str::as_bytes);
+            let whole = matcher.explain(&method, path, query, &headers, body);
+            for limit in [0, 1, 3, 500] {
+                let short = matcher.explain_closest(&method, path, query, &headers, body, limit);
+                let said = |report: &ferrimock::engine::MatchReport| -> Vec<String> {
+                    let nearest = report.near_misses(limit);
+                    nearest.iter().map(ToString::to_string).collect()
+                };
+                assert_eq!(said(&short), said(&whole), "{method} {path} {limit}");
+                assert_eq!(
+                    short.matched().map(|attempt| &attempt.mock_id),
+                    whole.matched().map(|attempt| &attempt.mock_id)
+                );
+                if limit > 0 {
+                    assert_eq!(short.summary(), whole.summary());
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_route_with_parameters_is_close_to_what_its_path_says() {
+    let registry = MockRegistry::new();
+    for (id, path) in [
+        ("orders", "/api/orders"),
+        ("post", "/api/users/:id/posts/:post"),
+    ] {
+        let pattern = ferrimock::config::parse_url_pattern(path).unwrap();
+        registry.add_mock(mock(
+            id,
+            100,
+            smallvec![Method::GET],
+            smallvec![pattern],
+            smallvec![],
+            smallvec![],
+            None,
+        ));
+    }
+    let report = MockMatcher::new(registry).explain_closest(
+        &Method::GET,
+        "/api/users/7/posts",
+        None,
+        &HeaderMap::new(),
+        None,
+        1,
+    );
+    assert_eq!(report.near_misses(1)[0].mock_id, "post");
+}

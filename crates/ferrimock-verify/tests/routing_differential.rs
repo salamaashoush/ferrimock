@@ -217,7 +217,7 @@ fn an_approximated_blocker_never_makes_a_mock_dead() {
     let mut crossed = get(vec![UrlPattern::exact("/a")]);
     crossed.host = Some(origin("http", "one.test"));
     let href = get(vec![UrlPattern::HrefRegex(
-        regex::Regex::new("^wss?://one.test/a$").unwrap(),
+        ferrimock::types::UrlRegex::new("^wss?://one.test/a$").unwrap(),
     )]);
     for blocker in [paired, href] {
         let report = check(&[

@@ -323,6 +323,84 @@ fn body_excerpt(body: Option<&[u8]>) -> String {
     }
 }
 
+/// A request as every mock is asked about it.
+struct Probe<'a> {
+    method: &'a Method,
+    path: &'a str,
+    query: Option<&'a str>,
+    headers: &'a HeaderMap,
+    body: Option<&'a [u8]>,
+    host: Option<&'a str>,
+    parsed_query: rustc_hash::FxHashMap<String, String>,
+    parsed_body_json: Option<serde_json::Value>,
+}
+
+impl<'a> Probe<'a> {
+    fn new(
+        method: &'a Method,
+        path: &'a str,
+        query: Option<&'a str>,
+        headers: &'a HeaderMap,
+        body: Option<&'a [u8]>,
+    ) -> Self {
+        Self {
+            method,
+            path,
+            query,
+            headers,
+            body,
+            host: headers
+                .get(http::header::HOST)
+                .and_then(|host| host.to_str().ok()),
+            parsed_query: crate::types::QueryMatcher::parse_query(query),
+            parsed_body_json: body.and_then(|body| serde_json::from_slice(body).ok()),
+        }
+    }
+
+    fn line(&self) -> String {
+        match self.query {
+            Some(query) if !query.is_empty() => format!("{} {}?{query}", self.method, self.path),
+            _ => format!("{} {}", self.method, self.path),
+        }
+    }
+}
+
+/// One thing that a mock asks of a request.
+enum Check<'m> {
+    Method,
+    Host(&'m crate::types::HostMatcher),
+    Url,
+    Header(&'m crate::types::HeaderMatcher),
+    Query(&'m crate::types::QueryMatcher),
+    GraphQl(&'m GraphQLMatcher),
+    Mcp(&'m crate::types::McpMatcher),
+    Ai(&'m crate::types::AiMatcher),
+    Body(&'m BodyMatcher),
+}
+
+/// Whether, and in how much, a mock failed to match. The least is the closest.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct Distance {
+    failed: usize,
+    passed: std::cmp::Reverse<usize>,
+    shared_path_segments: std::cmp::Reverse<usize>,
+    priority: std::cmp::Reverse<u32>,
+}
+
+/// Every check a mock declares, in evaluation order.
+fn checks(mock: &MockDefinition) -> impl Iterator<Item = Check<'_>> {
+    let request = &mock.request;
+    std::iter::once(Check::Method)
+        .chain(request.host.as_ref().map(Check::Host))
+        .chain(std::iter::once(Check::Url))
+        .chain(request.header_matchers.iter().map(Check::Header))
+        .chain(request.query_matchers.iter().map(Check::Query))
+        .chain(request.graphql_matcher.as_ref().map(Check::GraphQl))
+        .chain(request.mcp_matcher.as_ref().map(Check::Mcp))
+        .chain(request.ai_matcher.as_ref().map(Check::Ai))
+        .chain(request.body_matcher.as_ref().map(Check::Body))
+}
+
 impl MockMatcher {
     /// Evaluate a request against every mock and report criterion by criterion.
     ///
@@ -337,183 +415,198 @@ impl MockMatcher {
         headers: &HeaderMap,
         body: Option<&[u8]>,
     ) -> MatchReport {
-        let request = match query {
-            Some(q) if !q.is_empty() => format!("{method} {path}?{q}"),
-            _ => format!("{method} {path}"),
-        };
-
-        let registry = self.registry();
-        let mut candidates = registry.get_enabled_mocks();
-        let mut disabled: Vec<Arc<MockDefinition>> = registry
-            .get_all_mocks()
-            .into_iter()
-            .filter(|m| !m.enabled)
-            .collect();
-        disabled.sort_by_key(|m| std::cmp::Reverse(m.priority));
-        candidates.extend(disabled);
-
-        let parsed_query = crate::types::QueryMatcher::parse_query(query);
-        let parsed_body_json =
-            body.and_then(|b| serde_json::from_slice::<serde_json::Value>(b).ok());
-
-        let attempts = candidates
+        let probe = Probe::new(method, path, query, headers, body);
+        let snapshot = self.registry().snapshot();
+        let mocks = snapshot
+            .all_sorted_defs
             .iter()
-            .map(|mock| {
-                self.explain_mock(
-                    mock,
-                    method,
-                    path,
-                    query,
-                    headers,
-                    body,
-                    &parsed_query,
-                    parsed_body_json.as_ref(),
-                )
-            })
-            .collect();
-
-        MatchReport { request, attempts }
+            .chain(&snapshot.disabled_defs);
+        MatchReport {
+            request: probe.line(),
+            attempts: mocks.map(|mock| self.explain_mock(mock, &probe)).collect(),
+        }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn explain_mock(
+    /// [`Self::explain`] with the mock that matches, if one does, and only the `limit`
+    /// that came closest, best first. The others are looked at and not written about, so
+    /// that a server can say it of every request that nothing answers.
+    #[must_use]
+    pub fn explain_closest(
         &self,
-        mock: &MockDefinition,
         method: &Method,
         path: &str,
         query: Option<&str>,
         headers: &HeaderMap,
         body: Option<&[u8]>,
-        parsed_query: &rustc_hash::FxHashMap<String, String>,
-        parsed_body_json: Option<&serde_json::Value>,
-    ) -> MatchAttempt {
-        let mut outcomes = Vec::new();
-
-        outcomes.push(CriterionOutcome {
-            criterion: Criterion::Method,
-            passed: self.matches_method(mock, method),
-            expected: if mock.request.methods.is_empty() {
-                "any method".to_string()
-            } else {
-                mock.request
-                    .methods
-                    .iter()
-                    .map(Method::as_str)
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            },
-            actual: method.to_string(),
-        });
-
-        if let Some(host_matcher) = &mock.request.host {
-            let actual_host = headers
-                .get(http::header::HOST)
-                .and_then(|v| v.to_str().ok());
-            let passed = actual_host.is_some_and(|h| host_matcher.matches(h));
-            let expected = describe_host_matcher(host_matcher);
-            outcomes.push(CriterionOutcome {
-                criterion: Criterion::Host,
-                passed,
-                expected,
-                actual: actual_host.map_or_else(|| "(absent)".to_string(), quote),
-            });
-        }
-
-        outcomes.push(CriterionOutcome {
-            criterion: Criterion::Url,
-            passed: self.matches_url(
-                mock,
-                path,
-                query,
-                headers
-                    .get(http::header::HOST)
-                    .and_then(|host| host.to_str().ok()),
-                None,
-            ),
-            expected: if mock.request.url_patterns.is_empty() {
-                "any url".to_string()
-            } else {
-                mock.request
-                    .url_patterns
-                    .iter()
-                    .map(ToString::to_string)
-                    .collect::<Vec<_>>()
-                    .join(" or ")
-            },
-            actual: quote(path),
-        });
-
-        for matcher in &mock.request.header_matchers {
-            outcomes.push(CriterionOutcome {
-                criterion: Criterion::Header(matcher.name.to_string()),
-                passed: matcher.matches(headers),
-                expected: describe_header_pattern(&matcher.pattern),
-                actual: header_value(headers, &matcher.name),
-            });
-        }
-
-        for matcher in &mock.request.query_matchers {
-            outcomes.push(CriterionOutcome {
-                criterion: Criterion::Query(matcher.name.clone()),
-                passed: matcher.matches_parsed(parsed_query),
-                expected: describe_query_pattern(&matcher.pattern),
-                actual: parsed_query
-                    .get(&matcher.name)
-                    .map_or_else(|| "(absent)".to_string(), |v| quote(v)),
-            });
-        }
-
-        if let Some(graphql) = &mock.request.graphql_matcher {
-            let operation = parsed_body_json
-                .and_then(|json| json.get("query"))
-                .and_then(serde_json::Value::as_str)
-                .and_then(Self::operation_name_from_query)
-                .map_or_else(|| "(no operation)".to_string(), quote);
-            outcomes.push(CriterionOutcome {
-                criterion: Criterion::GraphQl,
-                passed: self.matches_graphql(mock, body, parsed_body_json),
-                expected: describe_graphql_matcher(graphql),
-                actual: operation,
-            });
-        }
-
-        if let Some(mcp_matcher) = &mock.request.mcp_matcher {
-            outcomes.push(CriterionOutcome {
-                criterion: Criterion::Mcp,
-                passed: mcp_matcher.matches(method, parsed_body_json),
-                expected: mcp_matcher.describe(),
-                actual: crate::types::McpMatcher::describe_actual(method, parsed_body_json),
-            });
-        }
-
-        if let Some(ai_matcher) = &mock.request.ai_matcher {
-            outcomes.push(CriterionOutcome {
-                criterion: Criterion::Ai,
-                passed: ai_matcher.matches(path, query, parsed_body_json),
-                expected: ai_matcher.describe(),
-                actual: crate::types::AiMatcher::describe_actual(path, query, parsed_body_json),
-            });
-        }
-
-        if let Some(matcher) = &mock.request.body_matcher {
-            outcomes.push(CriterionOutcome {
-                criterion: Criterion::Body,
-                passed: self.matches_body(mock, body, parsed_body_json),
-                expected: describe_body_matcher(matcher),
-                actual: body_excerpt(body),
-            });
-        }
-
-        let mut captures = if outcomes.iter().all(|o| o.passed) {
-            self.extract_url_captures(mock, path)
-        } else {
-            rustc_hash::FxHashMap::default()
-        };
-        if outcomes.iter().all(|o| o.passed)
-            && let Some(mcp_matcher) = &mock.request.mcp_matcher
-            && let Some(mcp_caps) = mcp_matcher.matches_with_captures(method, parsed_body_json)
+        limit: usize,
+    ) -> MatchReport {
+        let probe = Probe::new(method, path, query, headers, body);
+        let snapshot = self.registry().snapshot();
+        let mut matched = None;
+        let mut closest: Vec<(Distance, &Arc<MockDefinition>)> = Vec::with_capacity(limit + 1);
+        for mock in snapshot
+            .all_sorted_defs
+            .iter()
+            .chain(&snapshot.disabled_defs)
         {
-            captures.extend(mcp_caps);
+            let farthest = (closest.len() >= limit)
+                .then(|| closest.last().map_or(0, |(distance, _)| distance.failed));
+            let (mut passed, mut failed) = (0, 0);
+            for check in checks(mock) {
+                if self.passes(mock, &check, &probe) {
+                    passed += 1;
+                } else {
+                    failed += 1;
+                    if farthest.is_some_and(|most| failed > most) {
+                        break;
+                    }
+                }
+            }
+            if failed == 0 && mock.enabled {
+                matched.get_or_insert(mock);
+                continue;
+            }
+            if farthest.is_some_and(|most| failed > most) {
+                continue;
+            }
+            let distance = Distance {
+                failed,
+                passed: std::cmp::Reverse(passed),
+                shared_path_segments: std::cmp::Reverse(shared_path_segments(mock, path)),
+                priority: std::cmp::Reverse(mock.priority),
+            };
+            // Behind those that are as close, which come first in the registry.
+            let place = closest.partition_point(|(other, _)| *other <= distance);
+            if place < limit {
+                closest.insert(place, (distance, mock));
+                closest.truncate(limit);
+            }
+        }
+        let mocks = matched
+            .into_iter()
+            .chain(closest.iter().map(|(_, mock)| *mock));
+        MatchReport {
+            request: probe.line(),
+            attempts: mocks.map(|mock| self.explain_mock(mock, &probe)).collect(),
+        }
+    }
+
+    fn passes(&self, mock: &MockDefinition, check: &Check<'_>, probe: &Probe<'_>) -> bool {
+        let json = probe.parsed_body_json.as_ref();
+        match check {
+            Check::Method => self.matches_method(mock, probe.method),
+            Check::Host(matcher) => probe.host.is_some_and(|host| matcher.matches(host)),
+            Check::Url => self.matches_url(mock, probe.path, probe.query, probe.host, None),
+            Check::Header(matcher) => matcher.matches(probe.headers),
+            Check::Query(matcher) => matcher.matches_parsed(&probe.parsed_query),
+            Check::GraphQl(_) => self.matches_graphql(mock, probe.body, json),
+            Check::Mcp(matcher) => matcher.matches(probe.method, json),
+            Check::Ai(matcher) => matcher.matches(probe.path, probe.query, json),
+            Check::Body(_) => self.matches_body(mock, probe.body, json),
+        }
+    }
+
+    /// The criterion, what the mock requires and what the request carried.
+    fn describe(
+        mock: &MockDefinition,
+        check: &Check<'_>,
+        probe: &Probe<'_>,
+    ) -> (Criterion, String, String) {
+        let json = probe.parsed_body_json.as_ref();
+        let absent = || "(absent)".to_string();
+        let any_or = |parts: Vec<String>, any: &str, between: &str| {
+            if parts.is_empty() {
+                any.to_string()
+            } else {
+                parts.join(between)
+            }
+        };
+        match check {
+            Check::Method => {
+                let methods = mock.request.methods.iter().map(ToString::to_string);
+                (
+                    Criterion::Method,
+                    any_or(methods.collect(), "any method", ", "),
+                    probe.method.to_string(),
+                )
+            }
+            Check::Host(matcher) => (
+                Criterion::Host,
+                describe_host_matcher(matcher),
+                probe.host.map_or_else(absent, quote),
+            ),
+            Check::Url => {
+                let patterns = mock.request.url_patterns.iter().map(ToString::to_string);
+                (
+                    Criterion::Url,
+                    any_or(patterns.collect(), "any url", " or "),
+                    quote(probe.path),
+                )
+            }
+            Check::Header(matcher) => (
+                Criterion::Header(matcher.name.to_string()),
+                describe_header_pattern(&matcher.pattern),
+                header_value(probe.headers, &matcher.name),
+            ),
+            Check::Query(matcher) => (
+                Criterion::Query(matcher.name.clone()),
+                describe_query_pattern(&matcher.pattern),
+                probe
+                    .parsed_query
+                    .get(&matcher.name)
+                    .map_or_else(absent, |value| quote(value)),
+            ),
+            Check::GraphQl(matcher) => (
+                Criterion::GraphQl,
+                describe_graphql_matcher(matcher),
+                json.and_then(|json| json.get("query"))
+                    .and_then(serde_json::Value::as_str)
+                    .and_then(Self::operation_name_from_query)
+                    .map_or_else(|| "(no operation)".to_string(), quote),
+            ),
+            Check::Mcp(matcher) => (
+                Criterion::Mcp,
+                matcher.describe(),
+                crate::types::McpMatcher::describe_actual(probe.method, json),
+            ),
+            Check::Ai(matcher) => (
+                Criterion::Ai,
+                matcher.describe(),
+                crate::types::AiMatcher::describe_actual(probe.path, probe.query, json),
+            ),
+            Check::Body(matcher) => (
+                Criterion::Body,
+                describe_body_matcher(matcher),
+                body_excerpt(probe.body),
+            ),
+        }
+    }
+
+    fn explain_mock(&self, mock: &MockDefinition, probe: &Probe<'_>) -> MatchAttempt {
+        let outcomes: Vec<CriterionOutcome> = checks(mock)
+            .map(|check| {
+                let (criterion, expected, actual) = Self::describe(mock, &check, probe);
+                CriterionOutcome {
+                    criterion,
+                    passed: self.passes(mock, &check, probe),
+                    expected,
+                    actual,
+                }
+            })
+            .collect();
+
+        let mut captures = rustc_hash::FxHashMap::default();
+        if outcomes.iter().all(|outcome| outcome.passed) {
+            captures = self.extract_url_captures(mock, probe.path);
+            let matcher = mock.request.mcp_matcher.as_ref();
+            captures.extend(
+                matcher
+                    .and_then(|matcher| {
+                        matcher.matches_with_captures(probe.method, probe.parsed_body_json.as_ref())
+                    })
+                    .into_iter()
+                    .flatten(),
+            );
         }
 
         MatchAttempt {
@@ -522,7 +615,7 @@ impl MockMatcher {
             enabled: mock.enabled,
             outcomes,
             captures,
-            shared_path_segments: shared_path_segments(mock, path),
+            shared_path_segments: shared_path_segments(mock, probe.path),
         }
     }
 }
@@ -538,7 +631,9 @@ fn shared_path_segments(mock: &MockDefinition, path: &str) -> usize {
         .map(|pattern| {
             let literal = match pattern {
                 UrlPattern::Exact(s) | UrlPattern::Prefix(s) | UrlPattern::Suffix(s) => s.as_str(),
-                UrlPattern::Regex(re) | UrlPattern::HrefRegex(re) => re.as_str(),
+                UrlPattern::Regex(re) | UrlPattern::HrefRegex(re) => {
+                    return re.shared_segments(path);
+                }
                 UrlPattern::Glob(g) => g.glob().glob(),
             };
             // A recorded pattern may carry the query it was captured with; only

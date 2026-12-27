@@ -92,12 +92,13 @@ pub fn suggest(matcher: &MockMatcher, unmatched: &[UnmatchedRequest]) -> Vec<Sug
         let Ok(method) = request.method.parse::<Method>() else {
             continue;
         };
-        let report = matcher.explain(
+        let report = matcher.explain_closest(
             &method,
             &request.path,
             request.query.as_deref(),
             &headers,
             None,
+            CANDIDATES_PER_REQUEST,
         );
 
         for attempt in report.near_misses(CANDIDATES_PER_REQUEST) {

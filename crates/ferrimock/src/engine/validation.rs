@@ -1327,7 +1327,7 @@ impl MockValidator {
                     re.is_match(crate::types::normalize_host(authority.as_str()).as_ref())
                 }
                 (HostMatcher::Regex(r1), HostMatcher::Regex(r2)) => {
-                    !MockValidator::regexes_provably_disjoint(r1, r2)
+                    !MockValidator::regexes_provably_disjoint(r1.as_str(), r2.as_str())
                 }
                 _ => true,
             }
@@ -1414,7 +1414,7 @@ impl MockValidator {
                     // (e.g. `^/users/[^/]+$` vs `^/posts/[^/]+$`) do not emit
                     // false overlap warnings.
                     (UrlPattern::Regex(r1), UrlPattern::Regex(r2)) => {
-                        if !Self::regexes_provably_disjoint(r1, r2) {
+                        if !Self::regexes_provably_disjoint(r1.as_str(), r2.as_str()) {
                             return true;
                         }
                     }
@@ -1578,7 +1578,7 @@ impl MockValidator {
         let re2 = v2.as_str().and_then(|s| s.strip_prefix('~'));
         match (re1, re2) {
             (Some(p1), Some(p2)) => match (Regex::new(p1), Regex::new(p2)) {
-                (Ok(r1), Ok(r2)) => Self::regexes_provably_disjoint(&r1, &r2),
+                (Ok(r1), Ok(r2)) => Self::regexes_provably_disjoint(r1.as_str(), r2.as_str()),
                 _ => false,
             },
             (Some(pat), None) => match v2.as_str() {
@@ -1719,7 +1719,7 @@ impl MockValidator {
                     crate::types::json_path_lookup(doc, path) != Some(value)
                 }
                 (BodyMatcher::Regex(r1), BodyMatcher::Regex(r2)) => {
-                    MockValidator::regexes_provably_disjoint(r1, r2)
+                    MockValidator::regexes_provably_disjoint(r1.as_str(), r2.as_str())
                 }
                 _ => false,
             }
@@ -1772,7 +1772,7 @@ impl MockValidator {
                             return true;
                         }
                         (HeaderMatchPattern::Regex(r1), HeaderMatchPattern::Regex(r2))
-                            if Self::regexes_provably_disjoint(r1, r2) =>
+                            if Self::regexes_provably_disjoint(r1.as_str(), r2.as_str()) =>
                         {
                             return true;
                         }
@@ -1821,7 +1821,7 @@ impl MockValidator {
                             return true;
                         }
                         (QueryMatchPattern::Regex(r1), QueryMatchPattern::Regex(r2))
-                            if Self::regexes_provably_disjoint(r1, r2) =>
+                            if Self::regexes_provably_disjoint(r1.as_str(), r2.as_str()) =>
                         {
                             return true;
                         }
@@ -1967,10 +1967,10 @@ impl MockValidator {
 
     /// Sound static disjointness test for two regular expressions: returns
     /// `true` ONLY when no string can match both `r1` and `r2`.
-    fn regexes_provably_disjoint(r1: &Regex, r2: &Regex) -> bool {
+    fn regexes_provably_disjoint(r1: &str, r2: &str) -> bool {
         if let (Some(p1), Some(p2)) = (
-            Self::anchored_literal_prefix(r1.as_str()),
-            Self::anchored_literal_prefix(r2.as_str()),
+            Self::anchored_literal_prefix(r1),
+            Self::anchored_literal_prefix(r2),
         ) && !p1.starts_with(&p2)
             && !p2.starts_with(&p1)
         {
@@ -1978,8 +1978,8 @@ impl MockValidator {
         }
 
         if let (Some(segs1), Some(segs2)) = (
-            Self::anchored_path_segments(r1.as_str()),
-            Self::anchored_path_segments(r2.as_str()),
+            Self::anchored_path_segments(r1),
+            Self::anchored_path_segments(r2),
         ) {
             if segs1.len() != segs2.len() {
                 return true;

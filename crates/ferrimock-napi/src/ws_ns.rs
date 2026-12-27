@@ -377,7 +377,7 @@ fn build_ws_mock(env: &Env, url: &Unknown) -> Result<(MockDefinition, Option<Str
     let (mut mock, upstream_url, display) = if let Some((source, flags)) = as_regexp(env, url)? {
         let regex = compile_js_regex(&source, &flags)?;
         let mut mock = ferrimock::handler::http::get("*", placeholder);
-        mock.request.url_patterns = SmallVec::from_elem(UrlPattern::HrefRegex(regex), 1);
+        mock.request.url_patterns = SmallVec::from_elem(UrlPattern::HrefRegex(regex.into()), 1);
         (mock, None, format!("/{source}/{flags}"))
     } else {
         // SAFETY: not a RegExp, so the value must be the URL string.

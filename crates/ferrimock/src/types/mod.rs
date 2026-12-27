@@ -3,10 +3,13 @@
 pub mod ai;
 pub mod mcp;
 pub mod streaming;
+mod url_regex;
 
 pub use ai::*;
 pub use mcp::*;
 pub use streaming::*;
+pub use url_regex::UrlRegex;
+pub(crate) use url_regex::params_of;
 
 use bytes::Bytes;
 use globset::{Glob, GlobMatcher};
@@ -884,11 +887,11 @@ pub enum UrlPattern {
     /// Suffix match
     Suffix(String),
     /// Regular expression match
-    Regex(Regex),
+    Regex(UrlRegex),
     /// Regular expression tested against the bare path AND against
     /// the whole URL of the request. Backs the RegExp predicates of MSW
     /// (`http.get(RegExp)`, `ws.link(RegExp)`), which match the full href.
-    HrefRegex(Regex),
+    HrefRegex(UrlRegex),
     /// Glob pattern match
     Glob(GlobMatcher),
 }
@@ -1020,9 +1023,7 @@ impl UrlPattern {
     #[must_use]
     pub fn matches_path_only(&self) -> bool {
         match self {
-            UrlPattern::Regex(re) => {
-                re.capture_names().flatten().next().is_some() && !re.as_str().contains(r"\?")
-            }
+            UrlPattern::Regex(re) => re.names().next().is_some() && !re.as_str().contains(r"\?"),
             _ => false,
         }
     }
@@ -1066,32 +1067,8 @@ impl UrlPattern {
     pub fn extract_captures(&self, path: &str) -> Option<FxHashMap<String, String>> {
         match self {
             UrlPattern::Regex(re) | UrlPattern::HrefRegex(re) => {
-                if re.captures_len() <= 1 {
-                    return None;
-                }
-                if let Some(caps) = re.captures(path) {
-                    let mut captures = FxHashMap::default();
-
-                    // Get named captures
-                    for name in re.capture_names().flatten() {
-                        if let Some(value) = caps.name(name) {
-                            // A zero-segment `:name*` participates with an
-                            // empty match — MSW omits the param entirely.
-                            if value.as_str().is_empty() && repeat_capture_name(name).is_some() {
-                                continue;
-                            }
-                            captures.insert(
-                                capture_param_key(name).to_string(),
-                                value.as_str().to_string(),
-                            );
-                        }
-                    }
-
-                    if !captures.is_empty() {
-                        return Some(captures);
-                    }
-                }
-                None
+                let captures = params_of(re.named(path)?);
+                (!captures.is_empty()).then_some(captures)
             }
             // Other pattern types don't support captures
             UrlPattern::Exact(_)
@@ -1118,7 +1095,7 @@ impl UrlPattern {
 
     /// Create a regex match pattern
     pub fn regex(pattern: &str) -> Result<Self, regex::Error> {
-        Ok(UrlPattern::Regex(Regex::new(pattern)?))
+        Ok(UrlPattern::Regex(UrlRegex::new(pattern)?))
     }
 
     /// Create a glob match pattern

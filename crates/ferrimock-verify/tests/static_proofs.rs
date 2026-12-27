@@ -1314,7 +1314,7 @@ fn mcp_output_schema_drift_and_href_regex_host_clash() {
         methods: SmallVec::from_vec(vec![Method::GET]),
         host: Some(HostMatcher::exact("ws.alpha.com")),
         url_patterns: SmallVec::from_vec(vec![UrlPattern::HrefRegex(
-            regex::Regex::new(r"^wss://ws\.beta\.com/stream/[0-9]+$").unwrap(),
+            ferrimock::types::UrlRegex::new(r"^wss://ws\.beta\.com/stream/[0-9]+$").unwrap(),
         )]),
         ..RequestMatcher::default()
     };

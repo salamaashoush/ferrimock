@@ -375,7 +375,9 @@ async fn href_regex_matches_reconstructed_ws_urls() {
         Err(ferrimock::FerrimockError::msg("ws stub"))
     });
     mock.request.url_patterns = smallvec::SmallVec::from_elem(
-        UrlPattern::HrefRegex(regex::Regex::new(r"wss?://chat\.example\.com/live").expect("re")),
+        UrlPattern::HrefRegex(
+            ferrimock::types::UrlRegex::new(r"wss?://chat\.example\.com/live").expect("re"),
+        ),
         1,
     );
     mock.request
@@ -425,7 +427,7 @@ async fn href_regex_respects_a_known_scheme() {
     });
     mock.request.url_patterns = smallvec::SmallVec::from_elem(
         UrlPattern::HrefRegex(
-            regex::Regex::new(r"^ws://chat\.example\.com/live(/.*)?$").expect("re"),
+            ferrimock::types::UrlRegex::new(r"^ws://chat\.example\.com/live(/.*)?$").expect("re"),
         ),
         1,
     );

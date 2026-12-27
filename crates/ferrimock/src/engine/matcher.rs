@@ -832,25 +832,12 @@ impl MockMatcher {
         for pattern in &mock.request.url_patterns {
             match pattern {
                 crate::types::UrlPattern::Regex(re) | crate::types::UrlPattern::HrefRegex(re) => {
-                    if re.captures_len() <= 1 {
+                    if !re.has_groups() {
                         if re.is_match(path) {
                             return UrlMatchOutcome::Matched(None);
                         }
-                    } else if let Some(caps) = re.captures(path) {
-                        let mut map = FxHashMap::default();
-                        for name in re.capture_names().flatten() {
-                            if let Some(value) = caps.name(name) {
-                                if value.as_str().is_empty()
-                                    && crate::types::repeat_capture_name(name).is_some()
-                                {
-                                    continue;
-                                }
-                                map.insert(
-                                    crate::types::capture_param_key(name).to_string(),
-                                    value.as_str().to_string(),
-                                );
-                            }
-                        }
+                    } else if let Some(taken) = re.named(path) {
+                        let map = crate::types::params_of(taken);
                         return UrlMatchOutcome::Matched((!map.is_empty()).then_some(map));
                     }
                 }

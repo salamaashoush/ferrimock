@@ -360,7 +360,8 @@ pub(super) async fn vcr_miss_response(
 
     if let Some(matcher) = state.matcher.as_ref() {
         let req_body = pending.bytes(state.config.max_buffered_request).await;
-        let report = matcher.explain(method, path, query, request_headers, req_body.as_deref());
+        let report =
+            matcher.explain_closest(method, path, query, request_headers, req_body.as_deref(), 5);
         let near: Vec<serde_json::Value> = report
             .near_misses(5)
             .iter()

@@ -175,10 +175,10 @@ fn build_mock_def(spec: &SpecMock) -> MockDefinition {
         SpecUrl::Exact(s) => UrlPattern::Exact(s.clone()),
         SpecUrl::ExpressParam(expr) => {
             let re_str = convert_express_to_regex(expr);
-            UrlPattern::Regex(regex::Regex::new(&re_str).unwrap())
+            UrlPattern::Regex(ferrimock::types::UrlRegex::new(&re_str).unwrap())
         }
         SpecUrl::Glob(g) => UrlPattern::glob(g).unwrap(),
-        SpecUrl::Regex(r) => UrlPattern::Regex(regex::Regex::new(r).unwrap()),
+        SpecUrl::Regex(r) => UrlPattern::Regex(ferrimock::types::UrlRegex::new(r).unwrap()),
     };
 
     let host = spec.host.as_ref().map(|h| match h {

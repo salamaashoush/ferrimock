@@ -54,8 +54,10 @@ pub(super) fn build_mock(realm: &Realm, spec: ScriptMockSpec) -> Result<MockDefi
                 _ => handler::http::all(&pattern, handler_fn),
             };
             if let Some(re) = regex {
-                mock.request.url_patterns =
-                    smallvec::SmallVec::from_elem(crate::types::UrlPattern::HrefRegex(re), 1);
+                mock.request.url_patterns = smallvec::SmallVec::from_elem(
+                    crate::types::UrlPattern::HrefRegex(re.into()),
+                    1,
+                );
             }
             mock
         }
@@ -115,8 +117,10 @@ pub(super) fn build_mock(realm: &Realm, spec: ScriptMockSpec) -> Result<MockDefi
             };
             let mut mock = handler::http::get(&pattern, streaming_stub("sse"));
             if let Some(re) = regex {
-                mock.request.url_patterns =
-                    smallvec::SmallVec::from_elem(crate::types::UrlPattern::HrefRegex(re), 1);
+                mock.request.url_patterns = smallvec::SmallVec::from_elem(
+                    crate::types::UrlPattern::HrefRegex(re.into()),
+                    1,
+                );
             }
             mock.streaming = Some(crate::types::StreamingResponse::SseHandler(handler));
             mock
@@ -147,8 +151,10 @@ pub(super) fn build_mock(realm: &Realm, spec: ScriptMockSpec) -> Result<MockDefi
             );
             let mut mock = handler::http::get(&pattern, streaming_stub("ws"));
             if let Some(re) = href_regex {
-                mock.request.url_patterns =
-                    smallvec::SmallVec::from_elem(crate::types::UrlPattern::HrefRegex(re), 1);
+                mock.request.url_patterns = smallvec::SmallVec::from_elem(
+                    crate::types::UrlPattern::HrefRegex(re.into()),
+                    1,
+                );
             }
             let upgrade =
                 crate::types::HeaderMatcher::regex(http::header::UPGRADE, "(?i)^websocket$")
