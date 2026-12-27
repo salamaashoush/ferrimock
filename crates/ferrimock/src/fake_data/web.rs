@@ -48,7 +48,7 @@ pub fn fake_filename() -> String {
 
 /// Generate a random file size in bytes (min, max)
 pub fn fake_file_size(min: i64, max: i64) -> i64 {
-    rng().random_range(min..=max)
+    rng().random_range(min.min(max)..=max.max(min))
 }
 
 /// Generate a realistic long download URL
@@ -58,7 +58,7 @@ pub fn fake_download_url() -> String {
         "https://dl.example.com/d/1/{}/?token={}&expires={}",
         token.get(..16).unwrap_or(&token),
         token.get(16..).unwrap_or_default(),
-        jiff::Timestamp::now().as_second() + 3600
+        super::datetime::anchor().as_second() + 3600
     )
 }
 
@@ -256,12 +256,12 @@ pub fn fake_digit() -> i64 {
 
 /// Generate a random integer between min and max (inclusive)
 pub fn fake_number(min: i64, max: i64) -> i64 {
-    rng().random_range(min..=max)
+    rng().random_range(min.min(max)..=max.max(min))
 }
 
 /// Generate a random float between min and max
 pub fn fake_float(min: f64, max: f64) -> f64 {
-    rng().random_range(min..=max)
+    rng().random_range(min.min(max)..=max.max(min))
 }
 
 #[cfg(test)]

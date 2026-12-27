@@ -64,7 +64,10 @@ pub fn generate_single(
     words: Option<usize>,
     length: Option<usize>,
 ) -> Result<String, crate::FerrimockError> {
+    use crate::fake_data::range::{between, between_whole};
     use crate::fake_data::*;
+
+    let whole = |given: Option<f64>| given.map(|given| given as i64);
 
     let lower = generator.to_ascii_lowercase();
     let result = match normalize_generator(&lower) {
@@ -156,14 +159,12 @@ pub fn generate_single(
 
         // Numbers
         "number" | "integer" | "int" => {
-            let min_val = min.map_or(0, |v| v as i64);
-            let max_val = max.map_or(1000, |v| v as i64);
-            fake_number(min_val, max_val).to_string()
+            let (min, max) = between_whole(whole(min), whole(max), (0, 1000));
+            fake_number(min, max).to_string()
         }
         "float" | "decimal" => {
-            let min_val = min.unwrap_or(0.0);
-            let max_val = max.unwrap_or(1000.0);
-            fake_float(min_val, max_val).to_string()
+            let (min, max) = between(min, max, (0.0, 1000.0));
+            fake_float(min, max).to_string()
         }
 
         // Location (extended)
@@ -175,31 +176,36 @@ pub fn generate_single(
         "building_number" => fake_building_number(),
 
         // Finance / web (extended)
-        "price" => format!(
-            "{:.2}",
-            fake_price(min.unwrap_or(1.0), max.unwrap_or(999.99))
-        ),
+        "price" => {
+            let (min, max) = between(min, max, (1.0, 999.99));
+            format!("{:.2}", fake_price(min, max))
+        }
         "file_size" => {
-            let min_val = min.map_or(1024, |v| v as i64);
-            let max_val = max.map_or(1_048_576, |v| v as i64);
-            fake_file_size(min_val, max_val).to_string()
+            let (min, max) = between_whole(whole(min), whole(max), (1024, 1_048_576));
+            fake_file_size(min, max).to_string()
         }
 
         // Composite objects
-        "user" => serde_json::to_string_pretty(&serde_json::json!({
-            "id": fake_uuid(),
-            "name": fake_name(),
-            "email": fake_email(),
-            "username": fake_username(),
-            "created_at": fake_iso_date(),
-        }))?,
-        "address" => serde_json::to_string_pretty(&serde_json::json!({
-            "street": fake_street_address(),
-            "city": fake_city(),
-            "state": fake_state(),
-            "zip": fake_zip(),
-            "country": fake_country(),
-        }))?,
+        "user" => {
+            let (first, last) = (fake_first_name(), fake_last_name());
+            serde_json::to_string_pretty(&serde_json::json!({
+                "id": fake_uuid(),
+                "name": format!("{first} {last}"),
+                "email": fake_email_of(&first, &last),
+                "username": fake_username_of(&first, &last),
+                "created_at": fake_iso_date(),
+            }))?
+        }
+        "address" => {
+            let (state, zip) = fake_state_and_zip();
+            serde_json::to_string_pretty(&serde_json::json!({
+                "street": fake_street_address(),
+                "city": fake_city(),
+                "state": state,
+                "zip": zip,
+                "country": "United States",
+            }))?
+        }
 
         other => crate::mp_bail!("Unknown generator: {other}"),
     };
@@ -295,7 +301,7 @@ fn scalar_and_composite_generators() -> Vec<GeneratorInfo> {
         generator_info("first_name", "identity", "First name only", "John", ""),
         generator_info("last_name", "identity", "Last name only", "Smith", ""),
         generator_info("username", "identity", "Username", "john_smith42", ""),
-        generator_info("password", "identity", "Random password", "xK9#mP2$vL", ""),
+        generator_info("password", "identity", "Random password", "xK9*mP2_vL", ""),
         generator_info("title", "identity", "Title (Mr., Mrs., Dr.)", "Mr.", ""),
         generator_info(
             "suffix",
@@ -319,12 +325,12 @@ fn scalar_and_composite_generators() -> Vec<GeneratorInfo> {
             "john.smith@gmail.com",
             "",
         ),
-        generator_info("phone", "contact", "Phone number", "(555) 123-4567", ""),
+        generator_info("phone", "contact", "Phone number", "(415) 555-0137", ""),
         generator_info(
             "cell_phone",
             "contact",
             "Cell phone number",
-            "(555) 987-6543",
+            "(628) 555-0184",
             "",
         ),
         // Company
@@ -358,16 +364,22 @@ fn scalar_and_composite_generators() -> Vec<GeneratorInfo> {
             "url",
             "internet",
             "Full URL",
-            "https://example.com/page",
+            "https://harbor.example.com/north-summit",
             "",
         ),
-        generator_info("domain", "internet", "Domain name", "example.com", ""),
+        generator_info(
+            "domain",
+            "internet",
+            "Domain name",
+            "harbor.example.com",
+            "",
+        ),
         generator_info("ipv4", "internet", "IPv4 address", "192.168.1.1", ""),
         generator_info(
             "ipv6",
             "internet",
             "IPv6 address",
-            "2001:0db8:85a3::8a2e:0370:7334",
+            "2001:db8:85a3:8d3:1319:8a2e:370:7348",
             "",
         ),
         generator_info(
@@ -428,7 +440,7 @@ fn scalar_and_composite_generators() -> Vec<GeneratorInfo> {
             "street_address",
             "location",
             "Full street address",
-            "123 Main St",
+            "4821 Harbor Lane",
             "",
         ),
         generator_info("city", "location", "City name", "New York", ""),
@@ -437,12 +449,18 @@ fn scalar_and_composite_generators() -> Vec<GeneratorInfo> {
         generator_info("zip", "location", "ZIP code", "90210", ""),
         generator_info("country", "location", "Country name", "United States", ""),
         generator_info("country_code", "location", "Country code", "US", ""),
-        generator_info("latitude", "location", "Geographic latitude", "40.7128", ""),
+        generator_info(
+            "latitude",
+            "location",
+            "Geographic latitude",
+            "40.712800",
+            "",
+        ),
         generator_info(
             "longitude",
             "location",
             "Geographic longitude",
-            "-74.0060",
+            "-74.006000",
             "",
         ),
         // Text
@@ -520,10 +538,22 @@ fn scalar_and_composite_generators() -> Vec<GeneratorInfo> {
             "SGVsbG8gV29ybGQ=",
             "",
         ),
-        generator_info("jwt", "identifiers", "JWT-like token", "eyJhbGciOi...", ""),
-        generator_info("isbn", "identifiers", "ISBN-10", "0-123-45678-9", ""),
+        generator_info(
+            "jwt",
+            "identifiers",
+            "JSON Web Token that decodes",
+            "eyJhbGciOi...",
+            "",
+        ),
+        generator_info("isbn", "identifiers", "ISBN-10", "0-306-40615-2", ""),
         generator_info("isbn13", "identifiers", "ISBN-13", "978-0-123-45678-6", ""),
-        generator_info("etag", "identifiers", "HTTP ETag", "\"abc123def456\"", ""),
+        generator_info(
+            "etag",
+            "identifiers",
+            "Opaque part of an HTTP ETag",
+            "3f2a9c1be07d4456",
+            "",
+        ),
         // Web
         generator_info("boolean", "web", "Random boolean", "true", ""),
         generator_info(
@@ -666,16 +696,16 @@ fn image_generators() -> Vec<GeneratorInfo> {
         generator_info(
             "qr",
             "image",
-            "QR-shaped module matrix with finders",
-            "not decodable",
-            "size, cells",
+            "QR code that scans, of a text or an example URL",
+            "https://harbor.example.com",
+            "size, cells, text",
         ),
         generator_info(
             "barcode",
             "image",
-            "Code 128-shaped bars and a number",
+            "Code 128 label that scans, of a text or a number",
             "12 digits",
-            "width, height, points",
+            "width, height, points, text",
         ),
         generator_info(
             "identicon",

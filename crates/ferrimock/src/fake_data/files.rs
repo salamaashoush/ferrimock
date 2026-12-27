@@ -518,7 +518,7 @@ fn parse_color(hex: &str) -> image::Rgba<u8> {
 // ---------------------------------------------------------------------------
 
 /// Encode an RGBA buffer as base64 PNG, the shape every generator here returns.
-fn encode_png(img: &image::RgbaImage) -> String {
+pub(super) fn encode_png(img: &image::RgbaImage) -> String {
     let mut buffer = Vec::new();
     if img
         .write_to(
@@ -928,113 +928,6 @@ pub fn fake_image_chart(
     encode_png(&img)
 }
 
-/// A square matrix of modules with the three finder squares a QR code carries.
-///
-/// It is not a decodable QR code and encodes nothing; it is what a fixture
-/// needs when the test only looks at it.
-#[must_use]
-pub fn fake_image_qr(size: Option<u32>, modules: Option<u32>) -> String {
-    let size = size.unwrap_or(320).max(21);
-    let modules = modules.unwrap_or(25).clamp(21, 81);
-    let mut rng = rng();
-
-    let cells: Vec<bool> = (0..modules * modules)
-        .map(|_| rng.random_range(0..2u8) == 0)
-        .collect();
-    let scale = f64::from(size) / f64::from(modules);
-
-    let finder = |mx: u32, my: u32| -> Option<bool> {
-        for (ox, oy) in [(0, 0), (modules - 7, 0), (0, modules - 7)] {
-            if mx >= ox && mx < ox + 7 && my >= oy && my < oy + 7 {
-                let rx = mx - ox;
-                let ry = my - oy;
-                let ring = rx == 0 || rx == 6 || ry == 0 || ry == 6;
-                let core = (2..=4).contains(&rx) && (2..=4).contains(&ry);
-                return Some(ring || core);
-            }
-        }
-        None
-    };
-
-    let img = image::RgbaImage::from_fn(size, size, |x, y| {
-        let mx = ((f64::from(x) / scale).floor() as u32).min(modules - 1);
-        let my = ((f64::from(y) / scale).floor() as u32).min(modules - 1);
-        let dark = finder(mx, my).unwrap_or_else(|| {
-            cells
-                .get((my * modules + mx) as usize)
-                .copied()
-                .unwrap_or(false)
-        });
-        if dark {
-            Rgba([17, 17, 17, 255])
-        } else {
-            Rgba([255, 255, 255, 255])
-        }
-    });
-
-    encode_png(&img)
-}
-
-/// Variable-width bars with a quiet zone and a human-readable number, the shape
-/// a Code 128 label has.
-#[must_use]
-pub fn fake_image_barcode(width: Option<u32>, height: Option<u32>, digits: Option<u32>) -> String {
-    let width = width.unwrap_or(480).max(40);
-    let height = height.unwrap_or(160).max(24);
-    let mut rng = rng();
-    let digit_count = digits.unwrap_or(12).clamp(4, 24);
-
-    let number: String = (0..digit_count)
-        .map(|_| char::from_digit(rng.random_range(0..10u32), 10).unwrap_or('0'))
-        .collect();
-
-    let quiet = f64::from(width) * 0.06;
-    let bar_area = f64::mul_add(quiet, -2.0, f64::from(width));
-    let bars: Vec<(f64, f64)> = {
-        let mut placed = Vec::new();
-        let mut cursor = 0.0;
-        let unit = bar_area / f64::from(digit_count * 11);
-        // A bar and its gap are at least two units, so the symbol budget is
-        // half the units available.
-        for _ in 0..(digit_count * 11 / 2) {
-            if cursor >= bar_area {
-                break;
-            }
-            let bar = unit * f64::from(rng.random_range(1..4u32));
-            let gap = unit * f64::from(rng.random_range(1..4u32));
-            placed.push((cursor, bar.min(bar_area - cursor).max(0.0)));
-            cursor += bar + gap;
-        }
-        placed
-    };
-
-    let bar_bottom = f64::from(height) * 0.76;
-    let img = image::RgbaImage::from_fn(width, height, |x, y| {
-        let fx = f64::from(x);
-        let fy = f64::from(y);
-        if fy <= bar_bottom && fx >= quiet && fx <= quiet + bar_area {
-            let at = fx - quiet;
-            if bars
-                .iter()
-                .any(|(start, run)| at >= *start && at <= start + run)
-            {
-                return Rgba([12, 12, 12, 255]);
-            }
-        }
-        Rgba([255, 255, 255, 255])
-    });
-
-    let mut img = img;
-    let label_size = (f64::from(height) * 0.16) as f32;
-    draw_centred_text(
-        &mut img,
-        &number,
-        f64::mul_add(f64::from(height), 0.03, bar_bottom),
-        label_size,
-    );
-    encode_png(&img)
-}
-
 /// A symmetric block identicon derived from `seed`, the avatar a service shows
 /// before anyone uploads a picture.
 #[must_use]
@@ -1411,7 +1304,7 @@ pub fn fake_image_blueprint(width: Option<u32>, height: Option<u32>) -> String {
 }
 
 /// Draw `text` centred horizontally with its top at `top`, in the embedded font.
-fn draw_centred_text(img: &mut image::RgbaImage, text: &str, top: f64, size: f32) {
+pub(super) fn draw_centred_text(img: &mut image::RgbaImage, text: &str, top: f64, size: f32) {
     let Some(font) = Font::embedded() else {
         return;
     };

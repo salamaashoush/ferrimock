@@ -50,10 +50,10 @@ fn read_env_seed() {
 
 fn install_seed(seed: u64) {
     GLOBAL_SEED.store(seed, Ordering::Relaxed);
-    GLOBAL_SEED_SET.store(true, Ordering::Relaxed);
     *GLOBAL_STREAM.lock() = Some(Xoshiro256PlusPlus::seed_from_u64(derive_seed(
         seed, "<global>", 0,
     )));
+    GLOBAL_SEED_SET.store(true, Ordering::Relaxed);
 }
 
 /// Set (or clear, with `None`) the process-wide seed.
@@ -206,6 +206,16 @@ impl Drop for SeedScope {
 // Each draw falls through the innermost source available: the thread's scoped
 // stream, else the process-wide seeded stream, else OS entropy.
 
+/// Draw from the process-wide stream, which there is only with a seed. Without one its
+/// lock is left alone: every value of every request would wait for it.
+#[inline]
+fn from_global<T>(draw: impl FnOnce(&mut Xoshiro256PlusPlus) -> T) -> Option<T> {
+    if !GLOBAL_SEED_SET.load(Ordering::Relaxed) {
+        return None;
+    }
+    GLOBAL_STREAM.lock().as_mut().map(draw)
+}
+
 #[inline]
 fn next_u32_impl() -> u32 {
     if let Some(value) =
@@ -213,10 +223,7 @@ fn next_u32_impl() -> u32 {
     {
         return value;
     }
-    if let Some(stream) = GLOBAL_STREAM.lock().as_mut() {
-        return stream.next_u32();
-    }
-    rand::rng().next_u32()
+    from_global(Xoshiro256PlusPlus::next_u32).unwrap_or_else(|| rand::rng().next_u32())
 }
 
 #[inline]
@@ -226,10 +233,7 @@ fn next_u64_impl() -> u64 {
     {
         return value;
     }
-    if let Some(stream) = GLOBAL_STREAM.lock().as_mut() {
-        return stream.next_u64();
-    }
-    rand::rng().next_u64()
+    from_global(Xoshiro256PlusPlus::next_u64).unwrap_or_else(|| rand::rng().next_u64())
 }
 
 #[inline]
@@ -240,11 +244,9 @@ fn fill_bytes_impl(dst: &mut [u8]) {
     {
         return;
     }
-    if let Some(stream) = GLOBAL_STREAM.lock().as_mut() {
-        stream.fill_bytes(dst);
-        return;
+    if from_global(|stream| stream.fill_bytes(dst)).is_none() {
+        rand::rng().fill_bytes(dst);
     }
-    rand::rng().fill_bytes(dst);
 }
 
 /// The random source every generator draws from.

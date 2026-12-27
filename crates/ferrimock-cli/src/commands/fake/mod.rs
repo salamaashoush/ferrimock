@@ -200,7 +200,7 @@ pub struct FakeImageArgs {
     #[arg(long, value_name = "N", default_value_t = 85)]
     pub quality: u8,
 
-    /// Text on it: placeholder, text
+    /// Text on it: placeholder, text; what a qr or barcode says
     #[arg(long, value_name = "TEXT", help_heading = "Content")]
     pub text: Option<String>,
 

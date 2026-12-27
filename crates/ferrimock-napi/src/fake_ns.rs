@@ -238,7 +238,8 @@ pub fn amount() -> String {
 }
 #[napi(namespace = "fake")]
 pub fn price(min: Option<f64>, max: Option<f64>) -> f64 {
-    ferrimock::fake_data::fake_price(min.unwrap_or(1.0), max.unwrap_or(9999.99))
+    let (min, max) = ferrimock::fake_data::range::between(min, max, (1.0, 9999.99));
+    ferrimock::fake_data::fake_price(min, max)
 }
 
 // ===== Identifiers =====
@@ -390,15 +391,18 @@ pub fn digit() -> i64 {
 }
 #[napi(namespace = "fake")]
 pub fn number(min: Option<i64>, max: Option<i64>) -> i64 {
-    ferrimock::fake_data::fake_number(min.unwrap_or(1), max.unwrap_or(1000))
+    let (min, max) = ferrimock::fake_data::range::between_whole(min, max, (1, 1000));
+    ferrimock::fake_data::fake_number(min, max)
 }
 #[napi(namespace = "fake")]
 pub fn float(min: Option<f64>, max: Option<f64>) -> f64 {
-    ferrimock::fake_data::fake_float(min.unwrap_or(0.0), max.unwrap_or(1.0))
+    let (min, max) = ferrimock::fake_data::range::between(min, max, (0.0, 1.0));
+    ferrimock::fake_data::fake_float(min, max)
 }
 #[napi(namespace = "fake")]
 pub fn file_size(min: Option<i64>, max: Option<i64>) -> i64 {
-    ferrimock::fake_data::fake_file_size(min.unwrap_or(1024), max.unwrap_or(1_048_576))
+    let (min, max) = ferrimock::fake_data::range::between_whole(min, max, (1024, 1_048_576));
+    ferrimock::fake_data::fake_file_size(min, max)
 }
 
 // ===== Determinism =====

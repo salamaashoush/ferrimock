@@ -11,7 +11,7 @@ members = [
 resolver = "2"
 
 [workspace.package]
-version = "0.14.0"
+version = "0.15.0"
 authors = ["Salama Ashoush <salamaashoush@gmail.com>"]
 edition = "2024"
 # Verified floor for the stable feature set. `scripting` (ferrijs plus
@@ -221,6 +221,8 @@ rand = "0.10"
 
 # Image/PDF generation
 swash = { version = "0.2", default-features = false, features = ["std", "scale", "render"] }
+qrcode = { version = "0.15", default-features = false }
+rqrr = { version = "0.11", default-features = false }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 # default-features pull lopdf's datetime integrations (time/jiff/chrono
 # interop, currently broken against newer `time`); fake_pdf only writes
@@ -240,9 +242,9 @@ tera = "2.4"
 # oxc + oxc_resolver bundler; ferrimock adds only its MSW-shaped host bindings.
 # `fetch` is compiled in for `Request`, `Response` and `Headers`;
 # the runtime itself is built `without_fetch`.
-ferrijs = { version = "0.14.0", default-features = false, features = ["fetch"] }
-ferrijs-bundle = "0.14.0"
-ferrijs-serde = "0.14.0"
+ferrijs = { version = "0.15.0", default-features = false, features = ["fetch"] }
+ferrijs-bundle = "0.15.0"
+ferrijs-serde = "0.15.0"
 # canonicalize without Windows \\?\ verbatim prefixes (module resolvers can
 # fail to normalize them as entry paths)
 dunce = "1"

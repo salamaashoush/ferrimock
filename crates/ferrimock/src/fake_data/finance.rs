@@ -1,39 +1,119 @@
 //! Finance and commerce generators
 
 use super::rng::rng;
-use fake::Fake;
-use fake::faker::creditcard::en::*;
-use fake::faker::currency::en::*;
 use rand::RngExt;
+use rand::seq::IndexedRandom;
 
-/// Generate a random credit card number
+/// Currencies in circulation: the code of ISO 4217, the name and how it is written.
+const CURRENCIES: [(&str, &str, &str); 40] = [
+    ("USD", "US Dollar", "$"),
+    ("EUR", "Euro", "€"),
+    ("GBP", "British Pound", "£"),
+    ("JPY", "Japanese Yen", "¥"),
+    ("CNY", "Chinese Yuan", "¥"),
+    ("CHF", "Swiss Franc", "CHF"),
+    ("CAD", "Canadian Dollar", "CA$"),
+    ("AUD", "Australian Dollar", "A$"),
+    ("NZD", "New Zealand Dollar", "NZ$"),
+    ("SEK", "Swedish Krona", "kr"),
+    ("NOK", "Norwegian Krone", "kr"),
+    ("DKK", "Danish Krone", "kr"),
+    ("PLN", "Polish Zloty", "zł"),
+    ("CZK", "Czech Koruna", "Kč"),
+    ("HUF", "Hungarian Forint", "Ft"),
+    ("RON", "Romanian Leu", "lei"),
+    ("TRY", "Turkish Lira", "₺"),
+    ("ILS", "Israeli New Shekel", "₪"),
+    ("AED", "UAE Dirham", "د.إ"),
+    ("SAR", "Saudi Riyal", "ر.س"),
+    ("EGP", "Egyptian Pound", "E£"),
+    ("ZAR", "South African Rand", "R"),
+    ("NGN", "Nigerian Naira", "₦"),
+    ("KES", "Kenyan Shilling", "KSh"),
+    ("INR", "Indian Rupee", "₹"),
+    ("PKR", "Pakistani Rupee", "₨"),
+    ("BDT", "Bangladeshi Taka", "৳"),
+    ("THB", "Thai Baht", "฿"),
+    ("VND", "Vietnamese Dong", "₫"),
+    ("IDR", "Indonesian Rupiah", "Rp"),
+    ("MYR", "Malaysian Ringgit", "RM"),
+    ("SGD", "Singapore Dollar", "S$"),
+    ("HKD", "Hong Kong Dollar", "HK$"),
+    ("TWD", "New Taiwan Dollar", "NT$"),
+    ("KRW", "South Korean Won", "₩"),
+    ("PHP", "Philippine Peso", "₱"),
+    ("BRL", "Brazilian Real", "R$"),
+    ("MXN", "Mexican Peso", "MX$"),
+    ("CLP", "Chilean Peso", "CLP$"),
+    ("COP", "Colombian Peso", "COP$"),
+];
+
+fn currency() -> (&'static str, &'static str, &'static str) {
+    let drawn = CURRENCIES.choose(&mut rng()).copied();
+    drawn.unwrap_or(("USD", "US Dollar", "$"))
+}
+
+/// Generate a random credit card number: of Visa, Mastercard, Discover or American
+/// Express, as long as theirs are, and with the check digit that it has to have
 pub fn fake_credit_card() -> String {
-    CreditCardNumber().fake_with_rng(&mut rng())
+    let (prefix, length) = match rng().random_range(0..10) {
+        0..=4 => (4, 16),
+        5..=7 => (rng().random_range(51..=55), 16),
+        8 => (6011, 16),
+        _ => ([34, 37].choose(&mut rng()).copied().unwrap_or(37), 15),
+    };
+    let mut number: String = prefix.to_string();
+    while number.len() < length - 1 {
+        number.push(char::from(b'0' + rng().random_range(0..10_u8)));
+    }
+    let doubled = number.bytes().rev().enumerate().map(|(at, digit)| {
+        let digit = u32::from(digit - b'0');
+        match digit * 2 {
+            _ if at % 2 == 1 => digit,
+            twice @ 10.. => twice - 9,
+            twice => twice,
+        }
+    });
+    let check = (10 - doubled.sum::<u32>() % 10) % 10;
+    format!("{number}{check}")
 }
 
 /// Generate a random currency code (USD, EUR, GBP, etc.)
 pub fn fake_currency_code() -> String {
-    CurrencyCode().fake_with_rng(&mut rng())
+    currency().0.to_string()
 }
 
 /// Generate a random currency name
 pub fn fake_currency_name() -> String {
-    CurrencyName().fake_with_rng(&mut rng())
+    currency().1.to_string()
 }
 
 /// Generate a random currency symbol
 pub fn fake_currency_symbol() -> String {
-    CurrencySymbol().fake_with_rng(&mut rng())
+    currency().2.to_string()
 }
 
-/// Generate a random price between min and max
+/// Generate a random price between min and max, in cents as prices are
 pub fn fake_price(min: f64, max: f64) -> f64 {
-    rng().random_range(min..=max)
+    let (min, max) = if min <= max { (min, max) } else { (max, min) };
+    let price = rng().random_range(min..=max);
+    // To the nearest cent, unless there is none between the two.
+    let cents = (price * 100.0).round() / 100.0;
+    if (min..=max).contains(&cents) {
+        cents
+    } else {
+        price
+    }
 }
 
-/// Generate a random amount with 2 decimal places
+/// Generate a random amount with 2 decimal places and commas between the thousands
 pub fn fake_amount() -> String {
-    format!("{:.2}", fake_price(1.0, 9999.99))
+    let cents = rng().random_range(100..=9_999_999);
+    let (whole, rest) = (cents / 100, cents % 100);
+    if whole < 1000 {
+        return format!("{whole}.{rest:02}");
+    }
+    format!("{},{:03}.{rest:02}", whole / 1000, whole % 1000)
 }
 
 #[cfg(test)]

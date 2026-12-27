@@ -46,6 +46,7 @@ fake-media = [
   "fake-data",
   "dep:swash",
   "dep:image",
+  "dep:qrcode",
   "dep:lopdf",
 ]
 
@@ -179,6 +180,7 @@ fake = { workspace = true, optional = true }
 rand = { workspace = true, optional = true }
 swash = { workspace = true, optional = true }
 image = { workspace = true, optional = true }
+qrcode = { workspace = true, optional = true }
 lopdf = { workspace = true, optional = true }
 
 # Server (server feature)
@@ -222,6 +224,7 @@ send_wrapper = { version = "0.6", features = ["futures"] }
 wasm-bindgen-futures = "0.4"
 
 [dev-dependencies]
+rqrr = { workspace = true }
 anyhow = { workspace = true }
 regex = { workspace = true }
 proptest = { workspace = true }

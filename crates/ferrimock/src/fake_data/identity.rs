@@ -3,6 +3,8 @@
 use super::rng::rng;
 use fake::Fake;
 use fake::faker::name::en::*;
+use rand::RngExt;
+use rand::seq::{IndexedRandom, SliceRandom};
 
 /// Generate a random full name
 pub fn fake_name() -> String {
@@ -25,10 +27,26 @@ pub fn fake_username() -> String {
     Username().fake_with_rng(&mut rng())
 }
 
-/// Generate a random password (8-16 characters)
+/// Generate a random password (8-16 characters) that the usual rules accept: both cases, a
+/// digit and a sign
 pub fn fake_password() -> String {
-    use fake::faker::internet::en::Password;
-    Password(8..16).fake_with_rng(&mut rng())
+    // None that a JSON string, a URL or a shell in quotes would take for its own.
+    const KINDS: [&[u8]; 4] = [
+        b"abcdefghijkmnopqrstuvwxyz",
+        b"ABCDEFGHJKLMNPQRSTUVWXYZ",
+        b"23456789",
+        b"!*-_.@",
+    ];
+    let length = rng().random_range(8..=16);
+    let mut password: Vec<u8> = (0..length)
+        .filter_map(|at| {
+            // One of each, and then of any.
+            let kind = KINDS.get(at).or_else(|| KINDS.choose(&mut rng()))?;
+            kind.choose(&mut rng()).copied()
+        })
+        .collect();
+    password.shuffle(&mut rng());
+    password.into_iter().map(char::from).collect()
 }
 
 /// Generate a random title (Mr., Mrs., Dr., etc.)

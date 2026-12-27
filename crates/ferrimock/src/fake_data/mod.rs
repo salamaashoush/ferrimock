@@ -28,6 +28,8 @@
 // lose; the lint cannot see the clamp.
 #![allow(clippy::cast_sign_loss)]
 
+#[cfg(feature = "fake-media")]
+pub mod codes;
 pub mod company;
 pub mod contact;
 pub mod datetime;
@@ -47,11 +49,14 @@ pub mod location;
 pub mod pdf;
 pub mod place;
 pub mod prose;
+pub mod range;
 pub mod rng;
 pub mod text;
 pub mod web;
 
 // Re-export commonly used functions
+#[cfg(feature = "fake-media")]
+pub use codes::*;
 pub use company::*;
 pub use contact::*;
 pub use datetime::*;

@@ -92,9 +92,17 @@ thread_local! {
 /// Other output is never decoded: `pong` and most ids of four, eight or twelve
 /// characters are base64 as well.
 fn template_may_produce_base64(template: &str) -> bool {
-    ["fake_pdf(", "fake_png(", "fake_jpeg(", "fake_image_"]
-        .iter()
-        .any(|generator| template.contains(generator))
+    [
+        "fake_pdf(",
+        "fake_png(",
+        "fake_jpeg(",
+        "fake_image_",
+        "fake_document(",
+        "fake_placeholder(",
+        "fake_avatar(",
+    ]
+    .iter()
+    .any(|generator| template.contains(generator))
 }
 
 /// Determine at compile time whether a template could produce a structured
@@ -572,6 +580,34 @@ pub fn try_render_fast(
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
+
+    /// One that is not recognised answers with the text of a file.
+    #[test]
+    #[cfg(feature = "fake-media")]
+    fn every_generator_of_a_file_is_known() {
+        use base64::Engine as _;
+        for (name, generate) in crate::template::fake_data::registry() {
+            let args = [
+                ("text", "x"),
+                ("initials", "AB"),
+                ("seed", "x"),
+                ("type", "word"),
+            ];
+            let args = args
+                .map(|(key, value)| (key.to_owned(), value.into()))
+                .into();
+            let Ok(serde_json::Value::String(text)) = generate(&args) else {
+                continue;
+            };
+            let bytes = base64::engine::general_purpose::STANDARD.decode(text);
+            let is_file = bytes.is_ok_and(|bytes| {
+                let starts: [&[u8]; 3] = [b"%PDF", b"\x89PNG", b"\xff\xd8\xff"];
+                starts.iter().any(|start| bytes.starts_with(start))
+            });
+            let template = format!("{{{{ {name}() }}}}");
+            assert_eq!(template_may_produce_base64(&template), is_file, "{name}");
+        }
+    }
 
     #[test]
     fn compiles_literal_fast_and_tera_tiers() {

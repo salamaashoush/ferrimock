@@ -16,6 +16,15 @@ break a working setup.
 - **Rust: `WsConnection` gained `dial` and `ready`**, for hosts that connect to the real server themselves. Set them to `None` to keep what there was.
 - **Scripts: an optional argument may be `undefined`**, as in `http.get(url, resolver, undefined)`, which threw. `request.url` is the URL as it was asked for where the host knows it, with repeated query parameters.
 - **Scripts: `ws.link()` has `clients`, `broadcast` and `broadcastExcept`**, and the `ferrimock` module exports `machine`, `RequestHandler` and `isCommonAssetRequest`.
+- **Scripts: `error.stack` begins with the name and the message**, as in Node, and a class of the runtime throws when it is called without `new`. They come with ferrijs 0.15, which compiles bytecode that 0.14 cached again.
+- **Fake data is what it is named for.** Some generators gave what no client would take: a street address without a number, a longitude of 263, a ZIP code of three digits, `io` for a domain, a price with thirteen decimals, a JWT that did not decode, a credit card number of a length no issuer has used for years. They are valid now, a sentence is written as one, and telephone numbers, domains and IPv6 addresses are of those that are kept for examples. A seed gives other values than before for these.
+- **A `user` and an `address` of `ferrimock fake data` agree with themselves**: the email and the username are of the name, and the ZIP code is of the state.
+- **A generator given `min` alone or `max` alone keeps to it.** `fake_number(min=5000)` ended the request, since the usual most is 1000. A size of more than 100,000 items or 10,000,000 characters is an error of the template.
+- **`fake_array` takes any generator**, and an unknown `type` is an error where it was the text `[unknown type: ...]`.
+- **`fake_avatar()`, `fake_placeholder()` and `fake_document()` answer with the file**, as the other images do. They answered with its base64.
+- **`fake_image_qr` and `fake_image_barcode` make codes that scan**, of `text` where it is given. They drew what only looked like one. In Rust they take the text and return a `Result`.
+- **Rust: `UrlPattern::Regex` and `HrefRegex` hold a `UrlRegex`**, which `UrlRegex::new` and `Regex::into` make. A route such as `/users/:id` is told by its segments and no longer compiled, which takes a third of the memory. `MockMatcher::explain_closest` is `explain` for the few mocks that came closest.
+- **The server and the proxy listen on `::1` as well as on `127.0.0.1`**, on the same port, so `localhost` answers however it resolves.
 
 ## 0.13.0 to 0.14.0
 

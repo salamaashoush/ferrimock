@@ -256,8 +256,8 @@ pub fn render_png_base64(request: &FakeImageRequest) -> Result<String, crate::Fe
             request.points,
             bg_color,
         ),
-        "qr" => fake_image_qr(Some(width.min(height)), request.cells),
-        "barcode" => fake_image_barcode(Some(width), Some(height), request.points),
+        "qr" => fake_image_qr(Some(width.min(height)), request.cells, text)?,
+        "barcode" => fake_image_barcode(Some(width), Some(height), request.points, text)?,
         "identicon" => fake_image_identicon(
             request.seed.as_deref(),
             Some(width.min(height)),

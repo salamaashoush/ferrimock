@@ -59,6 +59,15 @@ impl Place {
     #[must_use]
     pub fn phone(&self) -> String {
         let mut source = rng();
+        // The numbers that these two keep for examples.
+        match self.country_code {
+            "US" => {
+                let area = super::contact::area_code();
+                return format!("+1 {area} 555 01{:02}", source.random_range(0..100));
+            }
+            "GB" => return format!("+44 20 7946 0{:03}", source.random_range(0..1000)),
+            _ => {}
+        }
         let area = source.random_range(100..999);
         let line = source.random_range(1000..9999);
         let tail = source.random_range(100..999);

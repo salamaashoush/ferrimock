@@ -101,8 +101,8 @@ Enabled by default via the `fake-media` Cargo feature (omit with `--no-default-f
 | `photo` | `fake_image_photo(width, height)` | Procedural landscape (sky, sun, layered hills) |
 | `scan` | `fake_image_scan(width, height, lines)` | Scanned document page (ruled text, speckle, vignette) |
 | `chart` | `fake_image_chart(width, height, kind, points, color)` | Bar, line, or area chart (`--kind`, `--points`) |
-| `qr` | `fake_image_qr(size, modules)` | QR-shaped module matrix with finder patterns |
-| `barcode` | `fake_image_barcode(width, height, digits)` | Code 128-shaped bars and digits |
+| `qr` | `fake_image_qr(size, modules, text)` | QR code that scans, of `text` or an example URL (`--text`) |
+| `barcode` | `fake_image_barcode(width, height, digits, text)` | Code 128 label that scans, of `text` or a random number (`--text`) |
 | `identicon` | `fake_image_identicon(seed, size, cells)` | Symmetric block avatar derived from `--for` |
 | `screenshot` | `fake_image_screenshot(width, height, dark)` | App window chrome, sidebar, and dashboard cards (`--dark`) |
 | `heatmap` | `fake_image_heatmap(width, height, columns, rows)` | Cell grid over a blue-to-red ramp (`--cells`, `--rows`) |

@@ -6,25 +6,43 @@ use fake::faker::internet::en::*;
 use rand::RngExt;
 use rand::seq::IndexedRandom;
 
-/// Generate a random URL
+/// Generate a random URL, of a [domain](fake_domain) that belongs to nobody
 pub fn fake_url() -> String {
-    let domain: String = DomainSuffix().fake_with_rng(&mut rng());
-    format!("https://example.{domain}")
+    format!("https://{}/{}", fake_domain(), super::text::fake_slug())
 }
 
-/// Generate a random domain name
+/// Generate a random domain name under those that are kept for examples (RFC 2606)
 pub fn fake_domain() -> String {
-    DomainSuffix().fake_with_rng(&mut rng())
+    let name = super::text::slug_stems().choose(&mut rng()).copied();
+    let parent = ["example.com", "example.net", "example.org"]
+        .choose(&mut rng())
+        .copied();
+    format!(
+        "{}.{}",
+        name.unwrap_or("www"),
+        parent.unwrap_or("example.com")
+    )
 }
 
 /// Generate a random IPv4 address
 pub fn fake_ipv4() -> String {
-    IPv4().fake_with_rng(&mut rng())
+    // A host's own: neither this network, loopback, link-local, multicast nor reserved.
+    let first = loop {
+        let first = rng().random_range(1..=223_u8);
+        if first != 127 && first != 169 {
+            break first;
+        }
+    };
+    let [second, third] = [(); 2].map(|()| rng().random_range(0..=255_u8));
+    format!("{first}.{second}.{third}.{}", rng().random_range(1..=254))
 }
 
-/// Generate a random IPv6 address
+/// Generate a random IPv6 address of the range for documentation (RFC 3849)
 pub fn fake_ipv6() -> String {
-    IPv6().fake_with_rng(&mut rng())
+    let mut segments = [(); 8].map(|()| rng().random::<u16>());
+    segments[0] = 0x2001;
+    segments[1] = 0x0db8;
+    std::net::Ipv6Addr::from(segments).to_string()
 }
 
 /// Generate a random MAC address
@@ -34,12 +52,12 @@ pub fn fake_mac_address() -> String {
 
 /// Generate a random user agent string
 pub fn fake_user_agent() -> String {
-    UserAgent().fake_with_rng(&mut rng())
+    fake_user_agent_modern()
 }
 
 /// Generate a random color hex code
 pub fn fake_color() -> String {
-    format!("#{:06x}", rng().random_range(0..0x00FF_FFFF))
+    format!("#{:06x}", rng().random_range(0..=0x00FF_FFFF))
 }
 
 /// Generate a pagination URL with page parameter
@@ -58,19 +76,20 @@ pub fn fake_pagination_url_offset() -> String {
 
 /// Generate a search/filter URL with query parameters
 pub fn fake_search_url() -> String {
-    let queries = ["status=active", "type=user", "sort=desc", "filter=new"];
-    let query = queries
-        .choose(&mut rng())
-        .copied()
-        .unwrap_or("status=active");
-    format!("https://api.example.com/v1/search?q={query}")
+    let filters = ["status=active", "type=user", "sort=desc", "filter=new"];
+    let filter = filters.choose(&mut rng()).copied();
+    format!(
+        "https://api.example.com/v1/search?q={}&{}",
+        super::text::fake_word(),
+        filter.unwrap_or("status=active")
+    )
 }
 
 /// Generate a file download URL
 pub fn fake_file_download_url() -> String {
     let file_id = super::rng::uuid_v4().to_string().replace('-', "");
     let token = super::rng::uuid_v4().to_string().replace('-', "");
-    let expires = jiff::Timestamp::now().as_second() + 3600;
+    let expires = super::datetime::anchor().as_second() + 3600;
     format!(
         "https://cdn.example.com/files/{}/download?token={}&expires={}",
         file_id.get(..16).unwrap_or(&file_id),
@@ -117,20 +136,26 @@ pub fn fake_resource_path() -> String {
     format!("/{resource}/{id}")
 }
 
-/// Generate a user agent string
+/// Generate the user agent of a browser of today
 pub fn fake_user_agent_modern() -> String {
-    let browsers = [
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-    ];
-    browsers
-    .choose(&mut rng())
-    .copied()
-    .unwrap_or(
-      "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-    )
-    .to_string()
+    const WINDOWS: &str = "Windows NT 10.0; Win64; x64";
+    const MAC: &str = "Macintosh; Intel Mac OS X 10_15_7";
+    const LINUX: &str = "X11; Linux x86_64";
+
+    let system = [WINDOWS, MAC, LINUX].choose(&mut rng()).copied();
+    let system = system.unwrap_or(WINDOWS);
+    let version = rng().random_range(130..=143);
+    let chrome = format!(
+        "Mozilla/5.0 ({system}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{version}.0.0.0 Safari/537.36"
+    );
+    match rng().random_range(0..4) {
+        0 | 1 => chrome,
+        2 => format!("{chrome} Edg/{version}.0.0.0"),
+        _ => format!(
+            "Mozilla/5.0 ({MAC}) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.{} Safari/605.1.15",
+            rng().random_range(0..=6)
+        ),
+    }
 }
 
 #[cfg(test)]

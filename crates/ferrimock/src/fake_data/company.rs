@@ -17,7 +17,13 @@ pub fn fake_company_suffix() -> String {
 
 /// Generate a random profession/job title
 pub fn fake_job_title() -> String {
-    Profession().fake_with_rng(&mut rng())
+    let profession: String = Profession().fake_with_rng(&mut rng());
+    let words = profession.split(' ').map(|word| {
+        let mut chars = word.chars();
+        let first = chars.next().map(|first| first.to_uppercase().to_string());
+        format!("{}{}", first.unwrap_or_default(), chars.as_str())
+    });
+    words.collect::<Vec<_>>().join(" ")
 }
 
 /// Generate a random industry name

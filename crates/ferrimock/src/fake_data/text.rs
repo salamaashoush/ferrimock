@@ -3,6 +3,7 @@
 use super::rng::rng;
 use fake::Fake;
 use fake::faker::lorem::en::*;
+use rand::RngExt;
 
 /// Generate random words (count specified)
 pub fn fake_words(count: usize) -> String {
@@ -12,16 +13,19 @@ pub fn fake_words(count: usize) -> String {
 
 /// Generate a random sentence with specified word count (default: 5)
 pub fn fake_sentence(word_count: usize) -> String {
-    let count = word_count.max(1);
-    let words: Vec<String> = Words(count..count + 1).fake_with_rng(&mut rng());
-    words.join(" ")
+    let words = fake_words(word_count.max(1));
+    let mut chars = words.chars();
+    let first = chars.next().map(|first| first.to_uppercase().to_string());
+    format!("{}{}.", first.unwrap_or_default(), chars.as_str())
 }
 
 /// Generate a random paragraph with specified sentence count (default: 3)
 pub fn fake_paragraph(sentence_count: usize) -> String {
-    let count = sentence_count.max(1);
-    let paragraph: Vec<String> = Sentences(count..count + 1).fake_with_rng(&mut rng());
-    paragraph.join(" ")
+    let sentences = (0..sentence_count.max(1)).map(|_| {
+        let words = rng().random_range(5..=12);
+        fake_sentence(words)
+    });
+    sentences.collect::<Vec<_>>().join(" ")
 }
 
 /// Generate a random word
@@ -165,7 +169,6 @@ pub fn slug_stems() -> &'static [&'static str] {
 
 /// Generate a slug (URL-friendly string)
 pub fn fake_slug() -> String {
-    use rand::RngExt as _;
     use rand::seq::IndexedRandom;
 
     let stems = slug_stems();

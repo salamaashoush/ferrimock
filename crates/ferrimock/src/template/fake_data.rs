@@ -172,6 +172,48 @@ pub type Generator = fn(&Args) -> Result<Value>;
 
 type Result<T> = std::result::Result<T, FerrimockError>;
 
+/// More than this no field of a mock has. It would be built in memory for each request.
+const MOST_ITEMS: u64 = 100_000;
+const MOST_CHARACTERS: u64 = 10_000_000;
+
+/// How many of something, which a template may write as `5` or `5.0`.
+fn size(args: &Args, key: &str, default: usize, most: u64) -> Result<usize> {
+    let Some(given) = args.get(key).filter(|given| !given.is_null()) else {
+        return Ok(default);
+    };
+    // It is whole and no less than zero, and beyond the range `as` gives the end of it.
+    #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
+    let whole = given.as_u64().or_else(|| {
+        let given = given.as_f64()?;
+        (given >= 0.0 && given.fract() == 0.0).then_some(given as u64)
+    });
+    match whole.and_then(|whole| usize::try_from(whole).ok().filter(|_| whole <= most)) {
+        Some(whole) => Ok(whole),
+        None => Err(FerrimockError::Template(format!(
+            "`{key}` is a whole number of at most {most}, not {given}"
+        ))),
+    }
+}
+
+/// `min` and `max`, or what is usual.
+fn bounds(args: &Args, usual: (f64, f64)) -> (f64, f64) {
+    let given = |key: &str| args.get(key).and_then(Value::as_f64);
+    crate::fake_data::range::between(given("min"), given("max"), usual)
+}
+
+/// [`bounds`] of whole numbers, which a template may write as `5` or `5.0`.
+fn whole_bounds(args: &Args, usual: (i64, i64)) -> (i64, i64) {
+    // The fraction goes, and beyond the range `as` gives the end of it.
+    #[allow(clippy::cast_possible_truncation)]
+    let given = |key: &str| {
+        let given = args.get(key)?;
+        given
+            .as_i64()
+            .or_else(|| given.as_f64().map(|given| given as i64))
+    };
+    crate::fake_data::range::between_whole(given("min"), given("max"), usual)
+}
+
 /// Look up a generator by name.
 pub fn generator(name: &str) -> Option<Generator> {
     registry().get(name).copied()
@@ -405,22 +447,19 @@ fn build_registry() -> HashMap<&'static str, Generator> {
 
     // ========== Text & Content ==========
     register("fake_words", |args: &Args| -> Result<Value> {
-        let count = args.get("count").and_then(Value::as_u64).unwrap_or(5) as usize;
+        let count = size(args, "count", 5, MOST_ITEMS)?;
         Ok(Value::from(crate::fake_data::text::fake_words(count)))
     });
 
     register("fake_sentence", |args: &Args| -> Result<Value> {
-        let word_count = args.get("word_count").and_then(Value::as_u64).unwrap_or(5) as usize;
+        let word_count = size(args, "word_count", 5, MOST_ITEMS)?;
         Ok(Value::from(crate::fake_data::text::fake_sentence(
             word_count,
         )))
     });
 
     register("fake_paragraph", |args: &Args| -> Result<Value> {
-        let sentence_count = args
-            .get("sentence_count")
-            .and_then(Value::as_u64)
-            .unwrap_or(3) as usize;
+        let sentence_count = size(args, "sentence_count", 3, MOST_ITEMS)?;
         Ok(Value::from(crate::fake_data::text::fake_paragraph(
             sentence_count,
         )))
@@ -435,7 +474,7 @@ fn build_registry() -> HashMap<&'static str, Generator> {
     });
 
     register("fake_alphanumeric", |args: &Args| -> Result<Value> {
-        let length = args.get("length").and_then(Value::as_u64).unwrap_or(10) as usize;
+        let length = size(args, "length", 10, MOST_CHARACTERS)?;
         Ok(Value::from(crate::fake_data::text::fake_alphanumeric(
             length,
         )))
@@ -461,8 +500,7 @@ fn build_registry() -> HashMap<&'static str, Generator> {
     });
 
     register("fake_price", |args: &Args| -> Result<Value> {
-        let min = args.get("min").and_then(Value::as_f64).unwrap_or(1.0);
-        let max = args.get("max").and_then(Value::as_f64).unwrap_or(9999.99);
+        let (min, max) = bounds(args, (1.0, 9999.99));
         let price = crate::fake_data::finance::fake_price(min, max);
         Ok(Value::from(price))
     });
@@ -612,8 +650,7 @@ fn build_registry() -> HashMap<&'static str, Generator> {
     });
 
     register("fake_file_size", |args: &Args| -> Result<Value> {
-        let min = args.get("min").and_then(Value::as_i64).unwrap_or(1024);
-        let max = args.get("max").and_then(Value::as_i64).unwrap_or(1_048_576);
+        let (min, max) = whole_bounds(args, (1024, 1_048_576));
         Ok(Value::from(crate::fake_data::web::fake_file_size(min, max)))
     });
 
@@ -670,14 +707,12 @@ fn build_registry() -> HashMap<&'static str, Generator> {
     });
 
     register("fake_number", |args: &Args| -> Result<Value> {
-        let min = args.get("min").and_then(Value::as_i64).unwrap_or(1);
-        let max = args.get("max").and_then(Value::as_i64).unwrap_or(1000);
+        let (min, max) = whole_bounds(args, (1, 1000));
         Ok(Value::from(crate::fake_data::web::fake_number(min, max)))
     });
 
     register("fake_float", |args: &Args| -> Result<Value> {
-        let min = args.get("min").and_then(Value::as_f64).unwrap_or(0.0);
-        let max = args.get("max").and_then(Value::as_f64).unwrap_or(1.0);
+        let (min, max) = bounds(args, (0.0, 1.0));
         let float_val = crate::fake_data::web::fake_float(min, max);
         Ok(Value::from(float_val))
     });
@@ -823,18 +858,16 @@ fn build_registry() -> HashMap<&'static str, Generator> {
                 .get("modules")
                 .and_then(Value::as_u64)
                 .map(|v| v as u32);
-            Ok(Value::from(crate::fake_data::files::fake_image_qr(
-                size, modules,
-            )))
+            let text = args.get("text").and_then(Value::as_str);
+            crate::fake_data::fake_image_qr(size, modules, text).map(Value::from)
         });
 
         register("fake_image_barcode", |args: &Args| -> Result<Value> {
             let width = args.get("width").and_then(Value::as_u64).map(|v| v as u32);
             let height = args.get("height").and_then(Value::as_u64).map(|v| v as u32);
             let digits = args.get("digits").and_then(Value::as_u64).map(|v| v as u32);
-            Ok(Value::from(crate::fake_data::files::fake_image_barcode(
-                width, height, digits,
-            )))
+            let text = args.get("text").and_then(Value::as_str);
+            crate::fake_data::fake_image_barcode(width, height, digits, text).map(Value::from)
         });
 
         register("fake_image_identicon", |args: &Args| -> Result<Value> {
@@ -1054,42 +1087,31 @@ fn build_registry() -> HashMap<&'static str, Generator> {
     // ========== Array Generation Helper ==========
 
     // fake_array(type="name", count=5) - Generate an array of fake data
-    // Supported types: name, email, uuid, company, city, phone, url, word,
-    //   sentence, number, boolean, date, username, job_title, ipv4
+    // The type is any generator by its name, with or without `fake_`.
     // Example: {{ fake_array(type="name", count=3) }} -> ["John Doe", "Jane Smith", "Bob Wilson"]
-    // Example: {{ fake_array(type="email", count=2) }} -> ["john@example.com", "jane@test.org"]
     register("fake_array", |args: &Args| -> Result<Value> {
-        let data_type = args.get("type").and_then(Value::as_str).ok_or_else(|| {
+        let kind = args.get("type").and_then(Value::as_str).ok_or_else(|| {
             FerrimockError::Template("fake_array requires 'type' parameter".to_string())
         })?;
-        let count = args.get("count").and_then(Value::as_u64).unwrap_or(5) as usize;
-
-        let items: Vec<Value> = (0..count)
-            .map(|_| match data_type {
-                "name" => Value::from(crate::fake_data::identity::fake_name()),
-                "first_name" => Value::from(crate::fake_data::identity::fake_first_name()),
-                "last_name" => Value::from(crate::fake_data::identity::fake_last_name()),
-                "username" => Value::from(crate::fake_data::identity::fake_username()),
-                "email" => Value::from(crate::fake_data::contact::fake_email()),
-                "phone" => Value::from(crate::fake_data::contact::fake_phone()),
-                "company" => Value::from(crate::fake_data::company::fake_company()),
-                "job_title" => Value::from(crate::fake_data::company::fake_job_title()),
-                "city" => Value::from(crate::fake_data::location::fake_city()),
-                "country" => Value::from(crate::fake_data::location::fake_country()),
-                "url" => Value::from(crate::fake_data::internet::fake_url()),
-                "domain" => Value::from(crate::fake_data::internet::fake_domain()),
-                "ipv4" => Value::from(crate::fake_data::internet::fake_ipv4()),
-                "uuid" => Value::from(crate::fake_data::identifiers::fake_uuid()),
-                "word" => Value::from(crate::fake_data::text::fake_word()),
-                "sentence" => Value::from(crate::fake_data::text::fake_sentence(5)),
-                "date" => Value::from(crate::fake_data::datetime::fake_iso_date()),
-                "number" => Value::from(crate::fake_data::web::fake_number(1, 1000)),
-                "boolean" => Value::from(crate::fake_data::web::fake_boolean()),
-                other => Value::from(format!("[unknown type: {other}]")),
-            })
-            .collect();
-
-        Ok(Value::Array(items))
+        let name = match kind.strip_prefix("fake_").unwrap_or(kind) {
+            // A day, as it was before there were moments.
+            "date" => "iso_date",
+            name => name,
+        };
+        let one = (name != "array")
+            .then(|| generator(&format!("fake_{name}")))
+            .flatten()
+            .ok_or_else(|| {
+                FerrimockError::Template(format!("fake_array knows no generator `{kind}`"))
+            })?;
+        let count = size(args, "count", 5, MOST_ITEMS)?;
+        let mut rest = args.clone();
+        rest.remove("type");
+        rest.remove("count");
+        (0..count)
+            .map(|_| one(&rest))
+            .collect::<Result<Vec<_>>>()
+            .map(Value::Array)
     });
 
     generators

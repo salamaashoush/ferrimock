@@ -442,7 +442,7 @@ ferrimock fake image identicon --for ada -o ada.png
 | `--size <WxH>` | Size in pixels, as `800x600` or `256` (default: `200`) |
 | `-f, --format <FORMAT>` | Format (default: from the file name, then png): `png`, `jpeg` |
 | `--quality <N>` | JPEG quality, 1 to 100 (default: `85`) |
-| `--text <TEXT>` | Text on it: placeholder, text |
+| `--text <TEXT>` | Text on it: placeholder, text; what a qr or barcode says |
 | `--initials <LETTERS>` | Letters: avatar |
 | `--background <COLOR>` | Background, as `#1e293b` |
 | `--text-color <COLOR>` | Text color |

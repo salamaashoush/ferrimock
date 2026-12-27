@@ -10,7 +10,6 @@ pub fn fake_uuid() -> String {
     super::rng::uuid_v4().to_string()
 }
 
-/// Generate a random ISBN
 /// A ULID: a millisecond timestamp then randomness, in Crockford base32.
 ///
 /// The point is the ordering. A v4 uuid carries nothing, so sorting a
@@ -57,8 +56,24 @@ pub fn id_prefix(entity: &str) -> String {
     }
 }
 
+/// Generate a random ISBN of ten digits, the last of which checks the others
 pub fn fake_isbn() -> String {
-    Isbn().fake_with_rng(&mut rng())
+    let mut digits = [0_u32; 9].map(|_| rng().random_range(0..10));
+    // English, as `0` and `1` are.
+    digits[0] %= 2;
+    let sum: u32 = (2..=10)
+        .rev()
+        .zip(digits)
+        .map(|(weight, digit)| weight * digit)
+        .sum();
+    let check = match (11 - sum % 11) % 11 {
+        10 => "X".to_string(),
+        check => check.to_string(),
+    };
+    let text: String = digits.iter().map(ToString::to_string).collect();
+    let (group, rest) = text.split_at(1);
+    let (publisher, title) = rest.split_at(3);
+    format!("{group}-{publisher}-{title}-{check}")
 }
 
 /// Generate a random ISBN13
@@ -71,10 +86,10 @@ pub fn fake_token() -> String {
     super::rng::uuid_v4().to_string().replace('-', "")
 }
 
-/// Generate an HTTP ETag value
+/// Generate the opaque part of an HTTP `ETag`. A header has it in quotes, which are left to
+/// the mock, since a field of a JSON body has quotes of its own
 pub fn fake_etag() -> String {
-    let version = rng().random_range(0..100);
-    format!("{version}")
+    fake_hex(16, false)
 }
 
 /// Generate a numeric string ID (like database IDs)
@@ -85,7 +100,7 @@ pub fn fake_numeric_id() -> String {
 
 /// Generate a short hash (like Git short SHA)
 pub fn fake_short_hash() -> String {
-    format!("{:x}", rng().random_range(0x0010_0000..=0x00FF_FFFF))
+    fake_hex(7, false)
 }
 
 /// Generate a full SHA-256 hash
@@ -141,12 +156,24 @@ pub fn fake_base64() -> String {
     general_purpose::STANDARD.encode(&bytes)
 }
 
-/// Generate a JWT-like token
+/// Generate a JSON Web Token that decodes, to someone who is signed in for a day. What
+/// signs it is random, so none verifies
 pub fn fake_jwt() -> String {
-    let header = fake_base64();
-    let payload = fake_base64();
-    let signature = fake_base64();
-    format!("{header}.{payload}.{signature}")
+    use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+    let issued = super::datetime::anchor().as_second() - rng().random_range(0..3600);
+    let payload = serde_json::json!({
+        "sub": fake_uuid(),
+        "name": super::identity::fake_name(),
+        "iat": issued,
+        "exp": issued + 86_400,
+    });
+    let signature = [(); 32].map(|()| rng().random::<u8>());
+    format!(
+        "{}.{}.{}",
+        URL_SAFE_NO_PAD.encode(r#"{"alg":"HS256","typ":"JWT"}"#),
+        URL_SAFE_NO_PAD.encode(payload.to_string()),
+        URL_SAFE_NO_PAD.encode(signature)
+    )
 }
 
 #[cfg(test)]

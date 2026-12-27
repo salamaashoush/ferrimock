@@ -45,8 +45,8 @@ ferrimock fake data email -n 5
 |---|---|---|---|
 | `email` | `fake_email()` | Email address | `john.smith@example.com` |
 | `free_email` | `fake_free_email()` | Free email (gmail, yahoo) | `john.smith@gmail.com` |
-| `phone` | `fake_phone()` | Phone number | `(555) 123-4567` |
-| `cell_phone` | `fake_cell_phone()` | Cell phone number | `(555) 987-6543` |
+| `phone` | `fake_phone()` | Phone number | `(415) 555-0137` |
+| `cell_phone` | `fake_cell_phone()` | Cell phone number | `(628) 555-0184` |
 
 ### Datetime
 
@@ -80,10 +80,10 @@ ferrimock fake data email -n 5
 | `sha256` | `fake_sha256()` | SHA-256 hash | `3f78c4d0f5e6a7b8...` |
 | `md5` | `fake_md5()` | MD5 hash | `d41d8cd98f00b204...` |
 | `base64` | `fake_base64()` | Base64 string | `SGVsbG8gV29ybGQ=` |
-| `jwt` | `fake_jwt()` | JWT-like token | `eyJhbGciOi...` |
-| `isbn` | `fake_isbn()` | ISBN-10 | `0-123-45678-9` |
+| `jwt` | `fake_jwt()` | JSON Web Token that decodes | `eyJhbGciOi...` |
+| `isbn` | `fake_isbn()` | ISBN-10 | `0-306-40615-2` |
 | `isbn13` | `fake_isbn13()` | ISBN-13 | `978-0-123-45678-6` |
-| `etag` | `fake_etag()` | HTTP ETag | `"abc123def456"` |
+| `etag` | `fake_etag()` | Opaque part of an HTTP ETag | `3f2a9c1be07d4456` |
 
 ### Identity
 
@@ -93,7 +93,7 @@ ferrimock fake data email -n 5
 | `first_name` | `fake_first_name()` | First name only | `John` |
 | `last_name` | `fake_last_name()` | Last name only | `Smith` |
 | `username` | `fake_username()` | Username | `john_smith42` |
-| `password` | `fake_password()` | Random password | `xK9#mP2$vL` |
+| `password` | `fake_password()` | Random password | `xK9*mP2_vL` |
 | `title` | `fake_title()` | Title (Mr., Mrs., Dr.) | `Mr.` |
 | `suffix` | `fake_suffix()` | Name suffix (Jr., Sr., III) | `Jr.` |
 
@@ -101,10 +101,10 @@ ferrimock fake data email -n 5
 
 | Name | Function | What | Example |
 |---|---|---|---|
-| `url` | `fake_url()` | Full URL | `https://example.com/page` |
-| `domain` | `fake_domain()` | Domain name | `example.com` |
+| `url` | `fake_url()` | Full URL | `https://harbor.example.com/north-summit` |
+| `domain` | `fake_domain()` | Domain name | `harbor.example.com` |
 | `ipv4` | `fake_ipv4()` | IPv4 address | `192.168.1.1` |
-| `ipv6` | `fake_ipv6()` | IPv6 address | `2001:0db8:85a3::8a2e:0370:7334` |
+| `ipv6` | `fake_ipv6()` | IPv6 address | `2001:db8:85a3:8d3:1319:8a2e:370:7348` |
 | `mac_address` | `fake_mac_address()` | MAC address | `00:1A:2B:3C:4D:5E` |
 | `user_agent` | `fake_user_agent()` | Browser user agent | `Mozilla/5.0...` |
 | `color` | `fake_color()` | Hex color code | `#FF5722` |
@@ -114,15 +114,15 @@ ferrimock fake data email -n 5
 | Name | Function | What | Example |
 |---|---|---|---|
 | `street` | `fake_street()` | Street name | `Main Street` |
-| `street_address` | `fake_street_address()` | Full street address | `123 Main St` |
+| `street_address` | `fake_street_address()` | Full street address | `4821 Harbor Lane` |
 | `city` | `fake_city()` | City name | `New York` |
 | `state` | `fake_state()` | State name | `California` |
 | `state_abbr` | `fake_state_abbr()` | State abbreviation | `CA` |
 | `zip` | `fake_zip()` | ZIP code | `90210` |
 | `country` | `fake_country()` | Country name | `United States` |
 | `country_code` | `fake_country_code()` | Country code | `US` |
-| `latitude` | `fake_latitude()` | Geographic latitude | `40.7128` |
-| `longitude` | `fake_longitude()` | Geographic longitude | `-74.0060` |
+| `latitude` | `fake_latitude()` | Geographic latitude | `40.712800` |
+| `longitude` | `fake_longitude()` | Geographic longitude | `-74.006000` |
 
 ### Text
 
