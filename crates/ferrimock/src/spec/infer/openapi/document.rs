@@ -104,6 +104,18 @@ pub const PART_OF: &str = "x-relation";
 /// such as `x-sets: { status: shipped }` on `POST /orders/{id}/ship`.
 pub const SETS: &str = "x-sets";
 
+/// The extension that says which field identifies a record, when that is not
+/// `id` and no path shows it.
+pub const KEY: &str = "x-key";
+
+/// The extension that names other fields of a record that a path may have in
+/// place of its key, such as `x-aliases: [name]`.
+pub const ALIASES: &str = "x-aliases";
+
+/// The extension that says that a `PUT` keeps what the request leaves out, as
+/// `x-merges: true`. A record is replaced by it otherwise.
+pub const MERGES: &str = "x-merges";
+
 /// The extension that says which record a path without a key is about, such as
 /// `x-record: 7` on `GET /me`.
 pub const RECORD: &str = "x-record";

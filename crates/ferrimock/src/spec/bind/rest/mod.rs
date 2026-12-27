@@ -16,7 +16,7 @@ use rustc_hash::FxHashSet;
 use std::sync::Arc;
 
 use crate::config::serve::Behaviour;
-use answer::{BoundOperation, Coverage, PageSize, ParentLink, filterable_fields};
+use answer::{Acknowledgement, BoundOperation, Coverage, PageSize, ParentLink, filterable_fields};
 use classify::classify;
 use paging::{Pagination, envelope_of};
 
@@ -27,7 +27,7 @@ use crate::spec::bind::plan::RootPlan;
 use crate::spec::infer::openapi::document::{
     Operation, OperationTable, ParamIn, Parameter, SchemaKind, SchemaRef,
 };
-use crate::spec::infer::openapi::entities::{operation_target, subresource_parent};
+use crate::spec::infer::openapi::entities::{operation_target, subresource_parent, target_of};
 use crate::spec::infer::openapi::schema::{Lens, answer_spec_of};
 use crate::spec::validate::ContractValidator;
 
@@ -150,6 +150,26 @@ fn bind_one(
         .and_then(|response| response.schema.as_ref())
         .map_or_default(|schema| envelope_of(table, schema, payload_field.as_ref(), lens));
 
+    let acknowledges = match (&plan, response.and_then(|r| r.schema.as_ref())) {
+        (
+            RootPlan::Create { .. } | RootPlan::Update { .. } | RootPlan::Delete { .. },
+            Some(schema),
+        ) if target_of(&table.schemas, schema, &|name| graph.contains(name)).is_none() => {
+            let node = table.schemas.effective(schema);
+            // A schema that says nothing leaves it open what comes back.
+            node.filter(|node| node.effective_kind() != SchemaKind::Any)
+                .map(|node| match node.examples.first() {
+                    Some(example) => Acknowledgement::Example(example.clone()),
+                    None => Acknowledgement::Shape(Arc::new(answer_spec_of(
+                        lens,
+                        schema,
+                        operation.id.as_str(),
+                    ))),
+                })
+        }
+        _ => None,
+    };
+
     let parent = match &plan {
         RootPlan::List { entity, .. } | RootPlan::Create { entity, .. } => {
             parent_link(operation, graph, entity)
@@ -199,6 +219,8 @@ fn bind_one(
         declared,
         projection,
         payload_field,
+        replaces: classify::replaces(operation),
+        acknowledges,
         record: classify::record_of(operation),
         sets: classify::sets_of(operation).cloned().unwrap_or_default(),
         envelope,

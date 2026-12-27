@@ -1,6 +1,18 @@
-# New in 0.13
+# What's New
 
-What 0.13 adds, by topic. [Upgrading](/upgrading) has everything that changed for existing setups, with what to do about it.
+What the last releases add, by topic. [Upgrading](/upgrading) has everything that changed for existing setups, with what to do about it.
+
+## New in 0.15
+
+**An API from its traffic.** `ferrimock proxy https://api.example.com --learn mocks` records while you use an application, and writes down the API behind it: entities, how they belong together, what is done to them, and the records that were seen. The mocks remember. What a client creates is in the next list, and what it deletes is gone. The recording is replayed against the result, and what would answer otherwise is repeated as it was recorded. [Learn an API From Its Traffic](/concepts/learn)
+
+**Records of your own** in a world with `world: { records: ... }`, beside those that are made up. Lists have pages that end. [Records of your own](/concepts/serve-and-world#records-of-your-own)
+
+**Fake data that agrees with itself.** An email is of the name beside it, a ZIP code of its state, QR codes scan, and there is one table of [generators](/concepts/generators) for templates, scripts, the command line and Node, in several languages.
+
+**Recordings that can be trusted.** What was recorded is answered again byte for byte, in its order, and without its passwords. [Proxy, VCR, HAR & Diff](/concepts/proxy-vcr-har)
+
+## New in 0.13
 
 ## Prove your backend
 

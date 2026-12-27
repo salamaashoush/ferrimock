@@ -11,6 +11,11 @@
   },
   {
     "type": "file",
+    "name": "learn",
+    "label": "Learn an API From Traffic"
+  },
+  {
+    "type": "file",
     "name": "state-machines",
     "label": "State Machines"
   },

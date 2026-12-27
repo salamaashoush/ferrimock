@@ -324,6 +324,7 @@ ferrimock proxy --forward --mitm all --vcr replay-strict --cassette cassettes/ch
 | `-w, --watch` | Reload mocks when their files change |
 | `--no-mocks` | Use no mocks, only forward |
 | `--record <DIR>` | Write forwarded traffic into this directory |
+| `--learn <DIR>` | Record, and learn the API into this directory when stopped |
 | `--record-format <FORMAT>` | Format of what is recorded: `json`, `yaml`, `har` (default: `json`) |
 | `--record-secrets` | Write passwords, tokens and cookies as they are, instead of `[REDACTED]` |
 | `--cassette <PATH>` | Recording to answer from, and to add to |
@@ -342,6 +343,27 @@ ferrimock proxy --forward --mitm all --vcr replay-strict --cassette cassettes/ch
 | `--bypass <HOST>` | Never open connections to this host (repeatable) |
 | `--ca-dir <DIR>` | Directory of the certificate authority that opens them |
 | `--print-ca` | Print that authority's certificate and exit |
+
+### `ferrimock learn`
+
+Reads recordings, and writes an OpenAPI document, records and a mock file that [remember what a client does](/concepts/learn).
+
+```bash
+ferrimock learn session.har -o mocks
+ferrimock learn mocks/recordings --domain example.com --dry-run
+ferrimock proxy http://localhost:8080 --learn mocks
+```
+
+| | |
+|---|---|
+| `<RECORDING>` | Recordings, or directories with them: sessions and HAR files |
+| `-o, --output <DIR>` | Directory to write into (default: ./mocks) |
+| `--name <NAME>` | Name of the files, instead of one made from the host |
+| `--domain <HOST>` | Only requests to this host and its subdomains (repeatable) |
+| `--force` | Write over files that were changed since they were learned |
+| `--dry-run` | Only say what would be learned |
+| `--fail-under <RATIO>` | Fail when less than this share of the replay is right, such as 0.95 |
+| `-f, --format <FORMAT>` | How to print the report: `text`, `json` (default: `text`) |
 
 ### `ferrimock import`
 

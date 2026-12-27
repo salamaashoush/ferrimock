@@ -2,7 +2,7 @@
 
 Instead of hand-writing dozens of brittle static stubs, point `world:` at your OpenAPI 3.0/3.1, GraphQL SDL, or MCP manifests and mount them with `serve: rest`, `serve: graphql`, or `serve: mcp`. `ferrimock` compiles your schemas into a deterministic, relational **Entity World** (`EntityStore`) shared across every protocol, template, and script in the process.
 
-No specification yet? [Describe the records yourself](/concepts/records), in YAML or with Zod.
+No specification yet? [Learn it from traffic](/concepts/learn), or [describe the records yourself](/concepts/records), in YAML or with Zod.
 
 ## One Shared World Across REST, GraphQL & MCP
 
@@ -30,7 +30,8 @@ world:
     User: 25
     Folder: 200
   lenient: false                    # set true to repair malformed schemas instead of rejecting them
-  cascade_delete: true              # true = ON DELETE CASCADE; false = refuse orphan-creating deletes
+  records: ./filestore.records.yaml # records it starts with, in a file or right here
+  cascade_delete: true              # true = ON DELETE CASCADE; false = refuse orphan-creating deletes; required = keep what may be without it
   viewer: User                      # entity backing caller-identity roots (`viewer`, `me`, `currentUser`)
   persistence: ./world-delta.json   # persists writes laid over the seed
   fields:
@@ -97,6 +98,47 @@ Key `fields:` by `Entity.field` (highest precedence) or `*.field` / bare `field`
 | Enum choices | `{ one_of: ["USD", "EUR", "GBP"] }` | Seeded choice from explicit list |
 | Constant value | `{ constant: "ADD_METADATA" }` | Fixed JSON value |
 | Regex pattern | `{ pattern: "^ORD-[0-9]{6}$" }` | Seeded string matching regex pattern |
+
+### Records of your own
+
+`records:` puts records in the world that are answered as you wrote them, before any that are made up. `counts` says how many there are in all, with these among them; without it there are only these. A reset brings them back. They can be in the mock file, or in one whose name ends in `.records.yaml` or `.records.json`:
+
+```yaml
+world:
+  types:
+    Customer: { id: integer, name: string }
+    Order: { id: integer, status: string, customer_id: integer }
+  counts: { Order: 40 }
+  records:
+    Customer:
+      - { id: 7, name: Ada Lovelace }
+    Order:
+      - { id: 1041, status: paid, customer_id: 7 }
+mocks:
+  - id: shop
+    match: { url: / }
+    serve: rest
+```
+
+### Pages
+
+A list answers what its document says about pages from the page it is on, also in an object such as `meta` or `pagination`: `total`, `page`, `total_pages`, `has_more`, `next_cursor`, `next` and their usual spellings. A client that follows them sees each record once. The parameters are `limit`, `offset`, `page`, `cursor`, `starting_after` and the like, and the `default` of the limit is the length of a page.
+
+### Errors
+
+An error is answered as the document describes it for that status: with its `example`, or with one of its schema whose `message` and `status` are filled in. Without a description it is `{ "error": { "status": 404, "message": "..." } }`.
+
+### What OpenAPI has no words for
+
+| Extension | On | |
+|---|---|---|
+| `x-relation: Customer` | A string or number | It holds the key of a `Customer`, where its name does not say so |
+| | An object | It is a `Customer` with these fields only, as lists often have them |
+| `x-key: sku` | A schema | The field that identifies one |
+| `x-aliases: [name]` | A schema | Other fields that a path may have in place of the key |
+| `x-sets: { status: shipped }` | An operation | What `POST /orders/{id}/ship` does to the order |
+| `x-record: 7` | An operation | The record that `/me` is about |
+| `x-merges: true` | A `PUT` | It keeps what the request leaves out |
 
 ## Real-Service `behaviour:` Options
 

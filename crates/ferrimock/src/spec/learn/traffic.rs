@@ -118,6 +118,9 @@ const IDENTITY: [&str; 16] = [
 /// How many of them can be told without being asked for by their value.
 const PLAIN_IDENTITY: usize = 7;
 
+/// How many of them hold a word that a path may have.
+const WORDS: usize = 12;
+
 /// Whether a field of that name identifies an instance of `resource`.
 fn identifies(field: &str, resource: Option<&str>) -> Option<usize> {
     let flat = flatten(field);
@@ -165,9 +168,12 @@ pub(super) fn records_in<'v>(
     answer: &'v JsonValue,
     resource: Option<&str>,
     asked: Option<&str>,
+    keys: &[String],
 ) -> Option<(Place, Vec<&'v Object>)> {
     let is_record = |object: &Object| {
-        identity(object, resource, asked).is_some() || identity(object, resource, None).is_some()
+        identity(object, resource, asked).is_some()
+            || identity(object, resource, None).is_some()
+            || keys.iter().any(|key| object.contains_key(key))
     };
     let listed = |value: &'v JsonValue| -> Option<Vec<&'v Object>> {
         let items = value.as_array().filter(|items| !items.is_empty())?;
@@ -234,11 +240,10 @@ pub(super) fn templates(exchanges: &[Exchange<'_>]) -> Vec<Vec<Part>> {
                 _ => None,
             };
             let is_key = |segment: &str, at: &[usize]| {
-                if looks_like_version(segment) || !follows_name {
+                if looks_like_version(segment) || depth == 0 {
                     return false;
                 }
-                looks_like_key(segment)
-                    || known.contains(segment)
+                (follows_name && (looks_like_key(segment) || known.contains(segment)))
                     || at
                         .iter()
                         .filter_map(|at| exchanges.get(*at))
@@ -262,6 +267,18 @@ pub(super) fn templates(exchanges: &[Exchange<'_>]) -> Vec<Vec<Part>> {
                         .all(|exchange| exchange.status == 404);
                     missing.then_some(*segment)
                 }));
+                // Beside keys that are words, one that was never asked for by
+                // itself is such a key too: `/repos/acme/log/issues`.
+                let words = keys.iter().filter(|key| !looks_like_key(key)).count();
+                if words * 2 > keys.len() {
+                    keys.extend(asked.iter().filter_map(|(segment, at)| {
+                        let goes_on = at
+                            .iter()
+                            .filter_map(|at| exchanges.get(*at))
+                            .all(|exchange| exchange.segments.len() > depth + 1);
+                        (goes_on && !looks_like_version(segment)).then_some(*segment)
+                    }));
+                }
             }
             for (segment, at) in asked {
                 let part = if keys.contains(segment) {
@@ -301,11 +318,13 @@ fn known_keys(exchanges: &[Exchange<'_>]) -> BTreeSet<String> {
         while let Some(value) = pending.pop() {
             match value {
                 JsonValue::Object(object) => {
-                    if let Some((field, text)) = identity(object, None, None)
-                        && object.get(&field).is_some_and(JsonValue::is_string)
-                        && object.len() > 1
-                    {
-                        found.insert(text);
+                    for (field, value) in object {
+                        if identifies(field, None).is_some_and(|rank| rank < WORDS)
+                            && object.len() > 1
+                            && let Some(text) = value.as_str().filter(|text| !text.is_empty())
+                        {
+                            found.insert(text.to_string());
+                        }
                     }
                     pending.extend(object.values());
                 }
@@ -324,7 +343,7 @@ fn looks_like_version(segment: &str) -> bool {
 }
 
 /// Whether nobody would call a part of an API that.
-fn looks_like_key(segment: &str) -> bool {
+pub(super) fn looks_like_key(segment: &str) -> bool {
     let digits = segment.chars().filter(char::is_ascii_digit).count();
     if digits == segment.len() && digits > 0 {
         return true;

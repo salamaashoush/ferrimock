@@ -11,7 +11,9 @@ use crate::core::world::store::values::key_text;
 
 use crate::core::world::model::EntityGraph;
 use crate::spec::bind::plan::RootPlan;
-use crate::spec::infer::openapi::document::{Operation, OperationTable, RECORD, SETS, Segment};
+use crate::spec::infer::openapi::document::{
+    MERGES, Operation, OperationTable, RECORD, SETS, Segment,
+};
 use crate::spec::infer::openapi::entities::{Target, operation_target, subresource_parent};
 
 /// Classify one operation.
@@ -124,6 +126,16 @@ pub fn record_of(operation: &Operation) -> Option<String> {
 #[must_use]
 pub fn sets_of(operation: &Operation) -> Option<&serde_json::Map<String, serde_json::Value>> {
     operation.extensions.get(SETS)?.as_object()
+}
+
+/// Whether an update replaces the record, and does not only change it.
+#[must_use]
+pub fn replaces(operation: &Operation) -> bool {
+    let merges = operation
+        .extensions
+        .get(MERGES)
+        .and_then(serde_json::Value::as_bool);
+    operation.method == http::Method::PUT && merges != Some(true)
 }
 
 /// The path parameter addressing the record of an action, `/orders/{id}/ship`,

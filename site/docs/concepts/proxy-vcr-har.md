@@ -23,6 +23,16 @@ ferrimock proxy --ca-dir ~/.ferrimock-ca --print-ca > ferrimock-ca.pem
 - **Selective `CONNECT` MITM (`--mitm selective | all | off`):** In `selective` mode (default), `ferrimock` consults `MockRegistry::should_intercept_host` and only performs TLS termination for hosts that loaded mocks can match — everything else is blind-tunneled untouched. Use `--bypass <HOST>` (repeatable) to pin hosts to blind-tunnel always.
 - **Live SSE Recording (`SseTeeBody`):** When recording `text/event-stream` upstream responses, `SseTeeBody` tees SSE frames incrementally as they flow downstream without blocking the client, preserving event boundaries, `id:`, `event:`, and inter-event timings.
 
+### What a recording keeps
+
+`--record DIR` writes a session as it goes. If the process is killed, a `.journal` file has what was recorded until then, and `learn`, `world fit` and `consolidate --verify` read it like any recording.
+
+- Every status is recorded, and requests that were repeated answer in the order they did. Bodies that are not text are kept as base64 or in a file of their own, byte for byte.
+- Passwords, tokens, cookies and `Authorization` are written as `[REDACTED]`. `--record-secrets` keeps them.
+- With more than one server, a mock is for the host it was recorded from.
+
+To get a backend that remembers what a client does, and not only its answers, [learn the API](/concepts/learn) with `--learn DIR`.
+
 ## VCR Cassette Modes (`--vcr` & `--cassette`)
 
 | Mode (`--vcr`) | On Mock Hit | On Mock Miss |

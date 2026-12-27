@@ -12,6 +12,7 @@
 ## Highlights
 
 - **Unified 3-Verb Grammar (`match`, `response`, `serve`) across 4 Protocols** — Mock HTTP/SSE/WebSockets, GraphQL (AST-parsed + GET/batching/APQ/subscriptions), first-class **MCP `2026-07-28` and earlier** (Streamable HTTP & `stdio`), and **AI/LLM streaming** (OpenAI Chat, OpenAI Responses, Anthropic Messages, Google Gemini).
+- **Learn an API from its traffic** — `ferrimock proxy URL --learn mocks` or `ferrimock learn session.har` writes an OpenAPI document, the records that were seen, and mocks that remember what a client creates, changes and deletes. Checked by replaying the recording. [Guide](https://salamaashoush.github.io/ferrimock/concepts/learn).
 - **HAR Archive Replay & Declarative Consolidation Profiles** — Load plain `.har`, gzipped `.har.gz`, and Playwright `.har.zip` archives directly into Rust, Node/Bun, or Playwright (`preserveLatency: false`, `urlMatching: "hostScoped"`). Consolidate large recordings in linear `O(N)` time using YAML/JSON declarative profiles (`literal_segments`, `placeholder_rules`, `field_type_overrides`, `redact_fields`).
 - **Spec-Driven Live `World`** — Point `world.schemas` at OpenAPI 3.0/3.1, GraphQL SDL, or MCP manifests and serve a shared, seeded relational backend (`serve: rest | graphql | mcp`) with optional `ETag` conditionals, soft delete (`410`), RFC 9457 Problem JSON, `Idempotency-Key`, replica lag, and strict OpenAPI contract validation.
 - **In the browser too** — `setupWorker` from `ferrimock/browser` runs the same engine as WebAssembly: handlers, YAML mocks, and whole OpenAPI or GraphQL backends inside the page, 2 to 3 times faster per request than MSW 2. [Guide](https://salamaashoush.github.io/ferrimock/guide/browser).
@@ -64,6 +65,10 @@ npm install -g @ferrimock/cli              # Prebuilt native binary
 
 # Serve YAML/JSON/HAR/TS mocks with hot reload & deterministic fake data
 ferrimock serve ./mocks --port 3006 --watch --seed 42
+
+# Learn an API from its traffic, and serve it with a memory
+ferrimock proxy https://api.example.com --learn ./mocks
+ferrimock learn session.har -o ./mocks
 
 # Consolidate HAR archives with a declarative YAML/JSON profile
 ferrimock consolidate session.har.zip -o mocks/api.yaml --profile profile.yaml

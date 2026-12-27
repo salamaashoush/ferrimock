@@ -2510,35 +2510,29 @@
       "properties": {
         "conditional": {
           "type": "boolean",
-          "description": "`ETag` on a single record, `If-None-Match` answering 304, `If-Match`\nanswering 412.",
-          "default": false
+          "description": "`ETag` on a single record, `If-None-Match` answering 304, `If-Match`\nanswering 412."
         },
         "soft_delete": {
           "type": "boolean",
-          "description": "A removed record answers 410 rather than 404, which is the difference\nbetween \"there is nothing here\" and \"there was, and it is gone\".",
-          "default": false
+          "description": "A removed record answers 410 rather than 404, which is the difference\nbetween \"there is nothing here\" and \"there was, and it is gone\"."
         },
         "problem_json": {
           "type": "boolean",
-          "description": "Errors as `application/problem+json` (RFC 9457) rather than as this\nengine's own envelope.",
-          "default": false
+          "description": "Errors as `application/problem+json` (RFC 9457) rather than as this\nengine's own envelope."
         },
         "replica_lag": {
           "type": "integer",
           "format": "uint",
           "minimum": 0,
-          "description": "How many further writes a created record stays invisible to a list for.\n\nCounted in *writes*, not seconds. Wall-clock lag would make `keys()`,\n`count()` and every page total functions of the clock — two identical\nrequests answering differently — and a delta snapshot has nowhere to\nkeep a timer, so a rebuild would restart every one of them and could\nresurrect records that had already become visible.",
-          "default": 0
+          "description": "How many further writes a created record stays invisible to a list for.\n\nCounted in *writes*, not seconds. Wall-clock lag would make `keys()`,\n`count()` and every page total functions of the clock — two identical\nrequests answering differently — and a delta snapshot has nowhere to\nkeep a timer, so a rebuild would restart every one of them and could\nresurrect records that had already become visible."
         },
         "idempotency": {
           "type": "boolean",
-          "description": "Replay the answer an `Idempotency-Key` already got rather than acting\non the request twice.",
-          "default": false
+          "description": "Replay the answer an `Idempotency-Key` already got rather than acting\non the request twice."
         },
         "validate": {
           "$ref": "#/$defs/ValidationMode",
-          "description": "OpenAPI contract validation mode (`off`, `strict`, `warn`, `request`, `response`).",
-          "default": "request"
+          "description": "OpenAPI contract validation mode (`off`, `strict`, `warn`, `request`, `response`)."
         }
       },
       "description": "What a mount asked the serve layer to do beyond answering."
@@ -3192,6 +3186,17 @@
           },
           "description": "Per-entity instance counts."
         },
+        "records": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RecordsSchema"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Records the world starts with, by entity: written here, or the name of\na `.records.json` or `.records.yaml` file with them.\n\nThey are answered as they are written. `counts` says how many records an\nentity has in all, with these among them; without it there are only these."
+        },
         "persistence": {
           "type": [
             "string",
@@ -3204,11 +3209,15 @@
           "description": "Repair malformed schemas rather than refusing them."
         },
         "cascade_delete": {
-          "type": [
-            "boolean",
-            "null"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CascadeDelete"
+            },
+            {
+              "type": "null"
+            }
           ],
-          "description": "Whether removing a record also removes what points at it.\n\nOn, a `DELETE` takes the children with it, the way a database with\n`ON DELETE CASCADE` would. Off, a delete that would orphan children is\nrefused — which is what an API enforcing referential integrity does, and\nwhat a test asserting on that behaviour needs."
+          "description": "What becomes of the records that refer to one that is removed.\n\n`true`, which is the default, removes them too, the way a database with\n`ON DELETE CASCADE` would. `false` refuses to remove what is still\nreferred to, as an API does that enforces referential integrity.\n\n`required` takes only the records along that cannot be without it. Where\na schema says that the link may be missing, the record stays and loses\nit, except for a `parent`: a branch goes with all that is on it."
         },
         "fields": {
           "type": [
@@ -3245,6 +3254,44 @@
         }
       },
       "description": "A collection's contribution to the entity world."
+    },
+    "RecordsSchema": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": true
+            }
+          }
+        }
+      ]
+    },
+    "CascadeDelete": {
+      "anyOf": [
+        {
+          "type": "boolean",
+          "description": "All of them go too, or none may be there."
+        },
+        {
+          "$ref": "#/$defs/CascadeWhere"
+        }
+      ],
+      "description": "What becomes of the records that refer to one that is removed."
+    },
+    "CascadeWhere": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "required",
+          "description": "Those whose link to it is required."
+        }
+      ]
     },
     "StatesConfig": {
       "anyOf": [

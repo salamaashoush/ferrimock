@@ -411,9 +411,11 @@ fn record_into(options: &ProxyOptions, vcr: VcrMode) -> Result<Option<RecordInto
         filters,
     };
     if let Some(directory) = &options.learn {
-        return Ok(Some(into(
-            directory.join(ferrimock::services::learn::RECORDINGS),
-        )));
+        return Ok(Some(RecordInto {
+            // It has what was asked, and not only what a mock would answer.
+            format: RecordingFormat::Har,
+            ..into(directory.join(ferrimock::services::learn::RECORDINGS))
+        }));
     }
     if let Some(directory) = &options.record {
         return Ok(Some(into(directory.into())));

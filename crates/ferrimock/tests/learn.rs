@@ -55,7 +55,7 @@ fn exchange(
         response: RecordedResponse {
             status,
             headers: vec![("content-type".to_string(), "application/json".to_string())],
-            body: answer.map(ToString::to_string).unwrap_or_default(),
+            body: answer.map_or_default(ToString::to_string),
             base64: false,
         },
         duration: std::time::Duration::from_millis(3),
@@ -536,12 +536,87 @@ async fn two_apis_are_two_and_what_a_page_is_made_of_is_none() {
     let (_dir, _) = served(&learned).await;
 
     let options = LearnOptions {
-        hosts: vec!["*.shop.example".to_string()],
+        domains: vec!["shop.example".to_string()],
         name: Some("store".to_string()),
     };
     let one = learn(&traffic.0, &options).await.unwrap();
     assert_eq!(one.report.apis.len(), 1);
     assert_eq!(one.files[0].name, "store.yaml");
+}
+
+#[tokio::test]
+async fn numbers_in_common_do_not_make_two_things_one() {
+    let mut traffic = Traffic::default();
+    let user = |id: i64| json!({ "id": id, "name": format!("u{id}"), "score": id % 3 });
+    let post = |id: i64| json!({ "userId": 1, "id": id, "title": format!("p{id}"), "body": "b" });
+    let todo = |id: i64| json!({ "userId": 1, "id": id, "title": format!("t{id}"), "done": false });
+    traffic
+        .get("/users", (1..=5).map(user).collect())
+        .get("/users/1", user(1))
+        .get("/posts/1", post(1))
+        .get("/posts?userId=1", (1..=4).map(post).collect())
+        .get("/users/1/todos", (1..=4).map(todo).collect())
+        .get("/todos/3", todo(3))
+        .get(
+            "/albums/1/photos",
+            json!([{ "albumId": 1, "id": 1, "url": "https://example.com/1" }]),
+        )
+        .say("DELETE", "/posts/1", None, 200, json!({}))
+        .say("PUT", "/posts/2", json!({ "title": "x" }), 200, {
+            let mut kept = post(2);
+            kept["title"] = "x".into();
+            kept
+        });
+    let learned = learned(&traffic).await;
+    let all = traffic.0.len();
+    assert_eq!(learned.report.remembered(), all, "{}", summary(&learned));
+    assert_eq!(
+        learned.report.replayed(),
+        (all, all),
+        "{}",
+        summary(&learned)
+    );
+    for entity in &learned.report.apis[0].entities {
+        let links: Vec<&str> = entity.links.values().map(String::as_str).collect();
+        match entity.name.as_str() {
+            "Post" | "Todo" => assert_eq!(links, ["User"], "{}", entity.name),
+            _ => assert!(links.is_empty(), "{}: {links:?}", entity.name),
+        }
+    }
+
+    let (_dir, api) = served(&learned).await;
+    assert_eq!(
+        ask(&api, "DELETE", "/posts/3", None).await,
+        (200, json!({}))
+    );
+    assert_eq!(ask(&api, "GET", "/posts/3", None).await.0, 404);
+    let (_, put) = ask(&api, "PUT", "/posts/4", Some(json!({ "title": "y" }))).await;
+    assert_eq!((&put["title"], &put["body"]), (&"y".into(), &"b".into()));
+}
+
+#[tokio::test]
+async fn one_is_found_by_its_number_and_by_its_name() {
+    let mut traffic = Traffic::default();
+    let kind = |id: i64, name: &str| json!({ "id": id, "name": name, "power": id * 7 });
+    let repo = |name: &str| json!({ "id": 5, "name": name, "stars": 9, "owner": { "login": "acme", "id": 3 } });
+    traffic
+        .get("/api/v2/type/3", kind(3, "flying"))
+        .get("/api/v2/type/electric", kind(13, "electric"))
+        .get("/repos/acme/one", repo("one"))
+        .get("/repos/acme/two", repo("two"))
+        .get(
+            "/repos/acme/log/issues",
+            json!([{ "id": 900, "number": 1, "title": "broken" }]),
+        );
+    let learned = learned(&traffic).await;
+    assert_eq!(learned.report.remembered(), 5, "{}", summary(&learned));
+    operation(&learned, "GET", "/repos/{repo_owner}/{repoName}/issues");
+
+    let (_dir, api) = served(&learned).await;
+    for path in ["/api/v2/type/3", "/api/v2/type/flying"] {
+        assert_eq!(ask(&api, "GET", path, None).await, (200, kind(3, "flying")));
+    }
+    assert_eq!(ask(&api, "GET", "/api/v2/type/water", None).await.0, 404);
 }
 
 #[tokio::test]
@@ -555,16 +630,16 @@ async fn a_file_shows_whether_somebody_changed_it() {
 
 /// What did not go as it should.
 fn summary(learned: &Learned) -> String {
-    let mut lines = String::new();
+    let mut lines = Vec::new();
     for held in learned.report.apis.iter().flat_map(|api| &api.operations) {
         if held.right < held.requests || held.reason.is_some() {
-            lines += &format!(
-                "\n{} {} {:?}: {} of {}, {:?}",
+            lines.push(format!(
+                "{} {} {:?}: {} of {}, {:?}",
                 held.method, held.path, held.query, held.right, held.requests, held.reason
-            );
+            ));
         }
     }
-    lines
+    lines.join("\n")
 }
 
 /// How an API writes what it says.
@@ -609,7 +684,7 @@ impl Server {
             let owner = server.people[n * 7 % people]["id"].clone();
             let state = ["open", "closed", "waiting"][n % 3];
             server.add(
-                json!({ "title": format!("Ticket {n}"), "state": state }),
+                &json!({ "title": format!("Ticket {n}"), "state": state }),
                 &owner,
             );
         }
@@ -640,7 +715,7 @@ impl Server {
         }
     }
 
-    fn add(&mut self, sent: JsonValue, owner: &JsonValue) -> JsonValue {
+    fn add(&mut self, sent: &JsonValue, owner: &JsonValue) -> JsonValue {
         let id = self.key("tic");
         let (owner_field, created) = (self.owner_field(), self.field("created_at", "createdAt"));
         let ticket = json!({
@@ -689,7 +764,7 @@ impl Server {
         }
     }
 
-    fn missing(&self) -> (u16, Option<JsonValue>) {
+    fn missing() -> (u16, Option<JsonValue>) {
         (
             404,
             Some(json!({ "code": "missing", "message": "There is none." })),
@@ -708,13 +783,12 @@ impl Server {
             .find_map(|pair| pair.strip_prefix("page="))
             .map_or(1, |page| page.parse().unwrap());
         let path: Vec<&str> = path.trim_start_matches("/api/").split('/').collect();
-        let is =
-            |record: &JsonValue, key: &str| record["id"] == key || record["id"].to_string() == key;
+        let is = |record: &JsonValue, key: &str| key_of(record) == key;
         match (method, path.as_slice()) {
             ("GET", ["people"]) => (200, Some(self.list(&self.people, page))),
             ("GET", ["people", key]) => match self.people.iter().find(|one| is(one, key)) {
                 Some(person) => (200, Some(self.one(person.clone()))),
-                None => self.missing(),
+                None => Self::missing(),
             },
             ("GET", ["people", key, "tickets"]) => {
                 let field = self.owner_field();
@@ -745,12 +819,12 @@ impl Server {
                     JsonValue::Object(owner) => owner["id"].clone(),
                     owner => owner.clone(),
                 };
-                let made = self.add(sent.clone(), &owner);
+                let made = self.add(sent, &owner);
                 (201, Some(self.one(self.shown(&made))))
             }
             (_, ["tickets", key, rest @ ..]) => {
                 let Some(at) = self.tickets.iter().position(|one| is(one, key)) else {
-                    return self.missing();
+                    return Self::missing();
                 };
                 match (method, rest) {
                     ("DELETE", []) => {
@@ -770,6 +844,11 @@ impl Server {
             _ => panic!("{method} {url}"),
         }
     }
+}
+
+fn key_of(record: &JsonValue) -> String {
+    let id = &record["id"];
+    id.as_str().map_or_else(|| id.to_string(), str::to_string)
 }
 
 /// What a client does next. Numbers are picked from what it knows by then.

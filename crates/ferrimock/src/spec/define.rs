@@ -13,7 +13,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use crate::core::{World, WorldSettings};
-use crate::spec::infer::openapi::document::PART_OF;
+use crate::spec::infer::openapi::document::{KEY, PART_OF};
 
 /// Types by name, as [`World::define_types`] takes them.
 pub type Types = BTreeMap<String, Value>;
@@ -28,9 +28,6 @@ pub struct Options {
     /// `Order.customerId` to `User`, `Order.products` to `Product[]`.
     pub relations: BTreeMap<String, String>,
 }
-
-/// Where a type says which of its fields identifies it, when that is not `id`.
-const KEY: &str = "x-key";
 
 const REFERENCE: &str = "#/components/schemas/";
 

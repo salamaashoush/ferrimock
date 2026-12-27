@@ -62,15 +62,63 @@ pub fn parse_har(content: &str) -> Result<Har> {
     }
 
     let value: serde_json::Value = serde_json::from_str(content)?;
-    let log = value
+    let mut log = value
         .get("log")
         .cloned()
         .ok_or_else(|| crate::mp_err!("HAR file has no `log` object"))?;
+    add_what_is_missing(&mut log);
     let log: v1_2::Log =
         serde_json::from_value(log).map_err(|e| crate::mp_err!("Failed to parse HAR log: {e}"))?;
     Ok(Har {
         log: Spec::V1_2(log),
     })
+}
+
+/// The fields that a HAR file has to have by its specification, where a tool
+/// left out what it had no use for. None of them says what was answered.
+fn add_what_is_missing(log: &mut serde_json::Value) {
+    use serde_json::json;
+
+    fn fill(object: Option<&mut serde_json::Value>, usual: serde_json::Value) {
+        if let (Some(serde_json::Value::Object(fields)), serde_json::Value::Object(usual)) =
+            (object, usual)
+        {
+            for (name, value) in usual {
+                fields.entry(name).or_insert(value);
+            }
+        }
+    }
+
+    fill(
+        Some(log),
+        json!({ "version": "1.2", "creator": { "name": "", "version": "" }, "entries": [] }),
+    );
+    let entries = log
+        .get_mut("entries")
+        .and_then(serde_json::Value::as_array_mut);
+    for entry in entries.into_iter().flatten() {
+        fill(
+            Some(entry),
+            json!({
+                "startedDateTime": "1970-01-01T00:00:00.000Z",
+                "time": 0,
+                "cache": {},
+                "timings": { "send": 0, "wait": 0, "receive": 0 },
+            }),
+        );
+        let message = json!({
+            "httpVersion": "HTTP/1.1", "cookies": [], "headers": [], "headersSize": -1, "bodySize": -1,
+        });
+        fill(entry.get_mut("request"), message.clone());
+        fill(entry.get_mut("request"), json!({ "queryString": [] }));
+        fill(entry.get_mut("response"), message);
+        fill(
+            entry.get_mut("response"),
+            json!({ "statusText": "", "redirectURL": "", "content": { "size": 0 } }),
+        );
+        let content = entry.pointer_mut("/response/content");
+        fill(content, json!({ "size": 0, "mimeType": "" }));
+    }
 }
 
 /// Default body size threshold for extraction (100 KB)
@@ -2491,6 +2539,23 @@ mod tests {
         buf.extend_from_slice(&0u16.to_le_bytes()); // comment len
 
         buf
+    }
+
+    /// Tools write what they have. Only what was asked and answered is needed.
+    #[test]
+    fn a_har_that_lacks_what_nobody_reads_is_read() {
+        let har = parse_har(
+            r#"{ "log": { "entries": [{
+                "request": { "method": "GET", "url": "https://api.example.com/a" },
+                "response": { "status": 200, "content": { "text": "{}" } }
+            }] } }"#,
+        )
+        .unwrap();
+        let Spec::V1_2(log) = har.log else {
+            panic!("not 1.2");
+        };
+        assert_eq!(log.entries[0].response.content.text.as_deref(), Some("{}"));
+        assert!(parse_har(r#"{ "log": { "entries": [{}] } }"#).is_err());
     }
 
     #[tokio::test]

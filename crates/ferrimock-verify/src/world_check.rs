@@ -1460,9 +1460,12 @@ fn check_relation_and_cascade_cycles(
     let mandatory = mandatory_links(graph);
     let mut reported_unsat = false;
     for cut in &order.broken_cycles {
+        // A user has todos and a todo has a user, which is a circle, but one that
+        // a user without todos ends.
         let is_mandatory = mandatory
             .iter()
-            .any(|(from, field, _)| *from == cut.from.as_str() && *field == cut.field.as_str());
+            .any(|(from, field, _)| *from == cut.from.as_str() && *field == cut.field.as_str())
+            && leads_to(&mandatory, cut.to.as_str(), cut.from.as_str());
         if cut.is_unsatisfiable() && is_mandatory {
             reported_unsat = true;
             let self_rel = cut.from == cut.to;
@@ -1566,6 +1569,22 @@ fn mandatory_links(graph: &EntityGraph) -> Vec<(&str, &str, &str)> {
                 })
         })
         .collect()
+}
+
+/// Whether one entity cannot be there without another one, by these links.
+fn leads_to(links: &[(&str, &str, &str)], from: &str, to: &str) -> bool {
+    let mut seen: BTreeSet<&str> = BTreeSet::new();
+    let mut pending = vec![from];
+    while let Some(entity) = pending.pop() {
+        if entity == to {
+            return true;
+        }
+        if seen.insert(entity) {
+            let next = links.iter().filter(|(of, ..)| *of == entity);
+            pending.extend(next.map(|(_, _, target)| *target));
+        }
+    }
+    false
 }
 
 /// The length of the longest mandatory chain below each entity, which strictly

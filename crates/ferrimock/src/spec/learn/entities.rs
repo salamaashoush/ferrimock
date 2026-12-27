@@ -6,7 +6,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::Value as JsonValue;
 
 use super::traffic::{
-    Exchange, Object, Part, Place, flatten, identity, records_in, singular_of, type_name,
+    Exchange, Object, Part, Place, flatten, identity, looks_like_key, records_in, singular_of,
+    type_name,
 };
 use crate::core::world::store::values::key_text;
 
@@ -15,7 +16,7 @@ const ALIKE: f64 = 0.6;
 
 /// Words that name whom a record belongs to, when they hold a number that could
 /// as well be an amount.
-const ROLES: [&str; 14] = [
+const ROLES: [&str; 17] = [
     "owner",
     "author",
     "creator",
@@ -25,11 +26,19 @@ const ROLES: [&str; 14] = [
     "reviewer",
     "sender",
     "recipient",
-    "parent",
     "customer",
     "buyer",
     "seller",
     "user",
+    "created",
+    "updated",
+    "approved",
+    "assigned",
+];
+
+/// Whom these words name.
+const PEOPLE: [&str; 9] = [
+    "user", "person", "member", "account", "customer", "employee", "contact", "profile", "author",
 ];
 
 /// What an operation does.
@@ -59,6 +68,10 @@ pub(super) struct Operation {
     /// The entity it is about, by its place among them.
     pub entity: Option<usize>,
     pub place: Option<Place>,
+    /// Whether a `PUT` kept what it was not sent.
+    pub merges: bool,
+    /// Fields that identify what is listed here, as asking for one showed.
+    pub keys: Vec<String>,
 }
 
 impl Operation {
@@ -96,6 +109,8 @@ pub(super) enum Link {
 pub(super) struct Entity {
     pub name: String,
     pub key: String,
+    /// Other fields that one was asked for by.
+    pub aliases: Vec<String>,
     /// The path that one is asked for by.
     pub item: Option<Vec<Part>>,
     /// Every field that was seen, in the order they came.
@@ -125,6 +140,27 @@ impl Entity {
         }
     }
 
+    /// Go by the field that a list has too, of those that one was asked for by.
+    fn settle_key(&mut self, listed: &[&Object]) {
+        let is_in_all = |key: &str| listed.iter().all(|record| record.contains_key(key));
+        if is_in_all(&self.key) {
+            return;
+        }
+        let Some(alias) = self
+            .aliases
+            .iter_mut()
+            .find(|alias| is_in_all(alias.as_str()))
+        else {
+            return;
+        };
+        std::mem::swap(&mut self.key, alias);
+        let held = std::mem::take(&mut self.records);
+        self.records = held
+            .into_values()
+            .filter_map(|record| Some((record.get(&self.key).and_then(key_text)?, record)))
+            .collect();
+    }
+
     /// Whether these are records of this entity: known ones, that agree.
     fn includes(&self, records: &[&Object]) -> bool {
         let mut known = 0_usize;
@@ -138,11 +174,13 @@ impl Entity {
             let Some(held) = self.records.get(&key) else {
                 continue;
             };
-            let agree = record
-                .iter()
-                .filter(|(name, value)| **name != self.key && held.get(*name) == Some(*value))
-                .count();
-            if agree > 0 || record.len() == 1 {
+            // Two things with the number 1 may both be of user 1.
+            let told = record.iter().filter(|(name, _)| **name != self.key);
+            let told = told.filter_map(|(name, value)| Some(held.get(name)? == value));
+            let (agree, differ) = told.fold((0, 0), |(agree, differ), same| {
+                (agree + usize::from(same), differ + usize::from(!same))
+            });
+            if (agree > differ) || record.len() == 1 {
                 known += 1;
             }
         }
@@ -183,7 +221,7 @@ fn records_of<'v>(
         Some(_) if operation.method != "GET" => None,
         _ => operation.resource(),
     };
-    records_in(exchange.answer.as_ref()?, resource, asked)
+    records_in(exchange.answer.as_ref()?, resource, asked, &operation.keys)
 }
 
 impl Api {
@@ -233,6 +271,11 @@ impl Api {
                 let [record] = records.as_slice() else {
                     continue;
                 };
+                // The orders of customer 7 are not a customer, also if there is
+                // one of them and it has the number 7.
+                if found.is_list {
+                    continue;
+                }
                 let asked = exchange.last_segment();
                 let Some((key, _)) = identity(record, Some(&resource), Some(asked)) else {
                     continue;
@@ -241,14 +284,19 @@ impl Api {
                 fields.learn_fields(record);
                 place.get_or_insert(found);
             }
-            let Some((key, _)) = keys.into_iter().max_by_key(|(_, times)| *times) else {
+            let mut keys: Vec<(String, usize)> = keys.into_iter().collect();
+            keys.sort_by_key(|(_, times)| std::cmp::Reverse(*times));
+            let mut keys = keys.into_iter().map(|(key, _)| key);
+            let Some(key) = keys.next() else {
                 continue;
             };
+            let aliases: Vec<String> = keys.collect();
             let template = operation.template.clone();
             let entity = self.by_item(&template).unwrap_or_else(|| {
                 self.entities.push(Entity {
                     name: type_name(&resource),
                     key,
+                    aliases,
                     item: Some(template),
                     ..Entity::default()
                 });
@@ -324,6 +372,19 @@ impl Api {
 
     /// Lists of what is known already, and of what is only ever listed.
     fn find_lists(&mut self, exchanges: &[Exchange<'_>]) {
+        for operation in &mut self.operations {
+            let item = operation.template.iter().chain(std::iter::once(&Part::Key));
+            let known = self.entities.iter().find(|entity| {
+                let path = entity.item.as_ref();
+                path.is_some_and(|path| path.iter().eq(item.clone()))
+            });
+            if let Some(entity) = known {
+                operation.keys = std::iter::once(&entity.key)
+                    .chain(&entity.aliases)
+                    .cloned()
+                    .collect();
+            }
+        }
         for at in 0..self.operations.len() {
             let Some(operation) = self.operations.get(at) else {
                 continue;
@@ -374,6 +435,7 @@ impl Api {
                     Some(self.entities.len() - 1)
                 });
             if let Some(held) = entity.and_then(|at| self.entities.get_mut(at)) {
+                held.settle_key(&records);
                 for record in &records {
                     held.learn_fields(record);
                     if let Some(key) = record.get(&held.key).and_then(key_text) {
@@ -637,9 +699,34 @@ impl Api {
             }
         }
 
+        for operation in &mut self.operations {
+            let Some(entity) = operation.entity.and_then(|at| self.entities.get(at)) else {
+                continue;
+            };
+            operation.merges = operation.method == "PUT"
+                && operation
+                    .asked
+                    .iter()
+                    .filter_map(|at| exchanges.get(*at))
+                    .any(|exchange| {
+                        let sent = exchange.sent.as_ref();
+                        records_of(operation, exchange).is_some_and(|(_, records)| {
+                            records
+                                .iter()
+                                .flat_map(|record| record.iter())
+                                .any(|(name, value)| {
+                                    *name != entity.key
+                                        && !value.is_null()
+                                        && !is_time(value)
+                                        && sent.is_some_and(|sent| sent.get(name).is_none())
+                                })
+                        })
+                    });
+        }
+
         for (at, operation) in self.operations.iter_mut().enumerate() {
             if let Role::Action(sets) = &mut operation.role {
-                *sets = always(done.remove(&at).unwrap_or_default());
+                *sets = always(&done.remove(&at).unwrap_or_default());
                 // It changes nothing that anybody saw, so what it does is not known.
                 if sets.is_empty() {
                     operation.role = Role::Other;
@@ -808,7 +895,7 @@ impl Api {
                 }
                 let link = self
                     .record_link(field, &held)
-                    .or_else(|| self.key_link(field, &held));
+                    .or_else(|| self.key_link(at, field, &held));
                 if let Some(link) = link {
                     links.push((at, field.clone(), link));
                 }
@@ -844,37 +931,50 @@ impl Api {
         Some(Link::Record(target, shown))
     }
 
-    fn key_link(&self, field: &str, held: &[&JsonValue]) -> Option<Link> {
+    /// The entity whose keys these are.
+    ///
+    /// A number is in any list of numbers by chance, so there the name of the
+    /// field has to say what it is of. Something that nobody can read, such as
+    /// `usr_8Kq2Lm`, is a key of one thing only.
+    fn key_link(&self, about: usize, field: &str, held: &[&JsonValue]) -> Option<Link> {
         let keys: Vec<String> = held.iter().filter_map(|value| key_text(value)).collect();
         if keys.len() != held.len() {
             return None;
         }
-        let flat = flatten(field);
-        let is_number = held.iter().all(|value| value.is_number());
-        self.entities
+        let stem = ["_id", "Id", "_by", "By", "_ID", "ID"]
             .iter()
-            .position(|entity| {
-                let known = keys
-                    .iter()
-                    .filter(|key| entity.records.contains_key(*key))
-                    .count();
-                let is_named = flat == flatten(&entity.name)
-                    || flat == format!("{}{}", flatten(&entity.name), flatten(&entity.key));
-                let points = field.ends_with("_id")
-                    || field.ends_with("Id")
-                    || field.ends_with("_by")
-                    || field.ends_with("By")
-                    || ROLES.contains(&flat.as_str());
-                // A number is in any list of numbers by chance, and a key that
-                // is a word is one only here.
-                let is_told = if is_number {
-                    points
-                } else {
-                    points || keys.iter().all(|key| key.len() >= 6)
-                };
-                (is_named && known > 0) || (is_told && known * 2 > keys.len())
+            .find_map(|ending| field.strip_suffix(ending))
+            .unwrap_or(field);
+        let stem = flatten(stem);
+        let is_opaque = keys
+            .iter()
+            .all(|key| looks_like_key(key) && key.contains(|c: char| c.is_ascii_alphabetic()));
+        let is_role = ROLES.iter().any(|role| stem.ends_with(role));
+        let names = |entity: &Entity| {
+            let name = flatten(&entity.name);
+            stem == name || stem == format!("{name}{}", flatten(&entity.key)) || {
+                // `parent_folder_id`, `billing_address_id`
+                name.len() > 3 && stem.ends_with(&name)
+            }
+        };
+        let known = |entity: &Entity| {
+            keys.iter()
+                .filter(|key| entity.records.contains_key(*key))
+                .count()
+        };
+        let candidates = || self.entities.iter().enumerate();
+        candidates()
+            .find(|(_, entity)| names(entity) && known(entity) > 0)
+            .or_else(|| {
+                let of_itself = stem.starts_with("parent");
+                candidates().find(|(at, entity)| {
+                    let is_told = is_opaque
+                        || (of_itself && *at == about)
+                        || (is_role && PEOPLE.contains(&flatten(&entity.name).as_str()));
+                    is_told && known(entity) * 2 > keys.len()
+                })
             })
-            .map(Link::Key)
+            .map(|(at, _)| Link::Key(at))
     }
 
     /// An embedded record is one of its entity too, and is known from there on.
@@ -1017,6 +1117,8 @@ fn operations(exchanges: &[Exchange<'_>], templates: &[Vec<Part>]) -> Vec<Operat
             role: Role::Other,
             entity: None,
             place: None,
+            merges: false,
+            keys: Vec::new(),
         })
         .collect()
 }
@@ -1045,9 +1147,9 @@ fn changes_of(before: &Object, after: &Object, sent: Option<&JsonValue>) -> Obje
 /// What an action leaves behind each time, of all that it was seen to change.
 ///
 /// A ticket that is closed already does not change when it is closed.
-fn always(done: Vec<(Object, &Object)>) -> Object {
+fn always(done: &[(Object, &Object)]) -> Object {
     let mut same = Object::new();
-    for (changes, _) in &done {
+    for (changes, _) in done {
         for (name, value) in changes {
             same.entry(name.clone()).or_insert_with(|| value.clone());
         }

@@ -27,6 +27,13 @@ break a working setup.
 - **`fake_avatar()`, `fake_placeholder()` and `fake_document()` answer with the file**, as the other images do. They answered with its base64.
 - **`fake_image_qr` and `fake_image_barcode` make codes that scan**, of `text` where it is given. They drew what only looked like one. In Rust they take the text and return a `Result`.
 - **Rust: `UrlPattern::Regex` and `HrefRegex` hold a `UrlRegex`**, which `UrlRegex::new` and `Regex::into` make. A route such as `/users/:id` is told by its segments and no longer compiled, which takes a third of the memory. `MockMatcher::explain_closest` is `explain` for the few mocks that came closest.
+- **A recording leaves secrets out.** Passwords, tokens, cookies and `Authorization` are `[REDACTED]` in what `proxy --record` and a cassette write, and every status is recorded, not only `2xx`. `--record-secrets` keeps them. A cassette keeps the name you gave it, and a recording that is cut short is in a `.journal` file.
+- **Lists of `serve: rest` say the truth about their pages.** `has_more`, `next_cursor`, `next` and `total_pages` were made up from their type, so a client that followed them did not stop. The `default` of a limit in the document is the length of a page. A list that has no parameter for pages answers with all records where `counts` or `records` says how many there are.
+- **Errors of `serve: rest` look as the document says**, where it describes that status. They were `{ "error": { "status", "message" } }` always.
+- **`GET` answers with the wrapper the document has**, such as `{ "data": { ... } }`. It was left out, with all fields that the wrapper does not have. A write that is answered with something else than the record, such as `{ "ok": true }`, is answered so.
+- **A record made at `/users/7/posts` belongs to user 7.** It belonged to anybody.
+- **The proxy reaches servers that speak HTTP/2.** Every request to one over HTTPS broke off, and small answers were missing from the recording.
+- **Rust: `WorldConfig::cascade_delete` is a `CascadeDelete`**, `WorldSettings` has `records` and `keep_loose`, `Parameter` has `default`, and `Relation` has `shows`. `RecordInto` has `file` and `filters`, `RecordedRequest` has `origin` and `base64`, and `MockRecorder` takes an `Exchange`.
 - **The server and the proxy listen on `::1` as well as on `127.0.0.1`**, on the same port, so `localhost` answers however it resolves.
 
 ## 0.13.0 to 0.14.0

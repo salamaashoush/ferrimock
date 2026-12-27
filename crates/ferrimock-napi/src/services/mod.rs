@@ -8,6 +8,7 @@ pub mod fake_data;
 pub mod fake_image;
 pub mod fake_pdf;
 pub mod format;
+pub mod learn;
 pub mod list;
 pub mod serve;
 pub mod show;

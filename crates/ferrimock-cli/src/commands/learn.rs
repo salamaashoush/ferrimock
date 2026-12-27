@@ -19,7 +19,7 @@ use super::ui;
 ///
 /// Examples:
 ///   ferrimock learn session.har
-///   ferrimock learn recordings/ -o mocks --host api.example.com
+///   ferrimock learn recordings/ -o mocks --domain api.example.com
 ///   ferrimock proxy https://api.example.com --learn mocks
 #[derive(Args, Debug, Clone)]
 #[command(verbatim_doc_comment)]
@@ -36,9 +36,9 @@ pub struct LearnArgs {
     #[arg(long, value_name = "NAME")]
     pub name: Option<String>,
 
-    /// Learn the traffic to this host only, such as `*.example.com` (repeatable)
-    #[arg(long = "host", value_name = "HOST")]
-    pub hosts: Vec<String>,
+    /// Only requests to this host and its subdomains (repeatable)
+    #[arg(long = "domain", value_name = "HOST")]
+    pub domains: Vec<String>,
 
     /// Write over files that were changed since they were learned
     #[arg(long)]
@@ -71,7 +71,7 @@ pub async fn execute(args: LearnArgs) -> Result<()> {
         recordings: args.recordings,
         output: (!args.dry_run).then_some(output.clone()),
         name: args.name,
-        hosts: args.hosts,
+        domains: args.domains,
         force: args.force,
     };
     let learned = Box::pin(learn_from(&request))

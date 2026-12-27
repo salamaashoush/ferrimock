@@ -333,5 +333,5 @@ pub(super) fn shows_records(exchange: &Exchange<'_>) -> bool {
     exchange
         .answer
         .as_ref()
-        .is_some_and(|answer| records_in(answer, None, None).is_some())
+        .is_some_and(|answer| records_in(answer, None, None, &[]).is_some())
 }

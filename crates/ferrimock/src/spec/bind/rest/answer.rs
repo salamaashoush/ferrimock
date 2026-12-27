@@ -217,6 +217,14 @@ fn takes_what_it_answers(table: &OperationTable, operation: &Operation) -> bool 
     })
 }
 
+/// What a write is answered with that does not answer with a record.
+#[derive(Debug, Clone)]
+pub enum Acknowledgement {
+    /// The example of the document, which is what it always is.
+    Example(JsonValue),
+    Shape(Arc<ValueSpec>),
+}
+
 /// One operation, ready to answer.
 pub struct BoundOperation {
     pub id: LeanString,
@@ -241,6 +249,8 @@ pub struct BoundOperation {
     /// What the operation does to the record it is asked for, besides what the
     /// request says: the `x-sets` of its document.
     pub(super) sets: JsonMap<String, JsonValue>,
+    pub(super) replaces: bool,
+    pub(super) acknowledges: Option<Acknowledgement>,
     /// The key of the record that the path is about without saying so.
     pub(super) record: Option<String>,
     /// Property name to what it holds, when a response is wrapped.
@@ -531,7 +541,7 @@ impl BoundOperation {
                             .get("id")
                             .and_then(JsonValue::as_str)
                             .map(str::to_string);
-                        let mut answered = self.ok(&self.wrap_one(entity, record));
+                        let mut answered = self.done(|| self.wrap_one(entity, record));
                         // Where the thing that was just made now lives. A
                         // client that follows it is doing what the status code
                         // told it to.
@@ -566,7 +576,7 @@ impl BoundOperation {
                 .flatten();
                 // PUT replaces, PATCH merges. The two are the same call with a
                 // different mutation, which is the whole difference.
-                let mutation = if self.method == http::Method::PUT {
+                let mutation = if self.replaces {
                     Mutation::Replace {
                         key: entity_key,
                         values,
@@ -598,7 +608,7 @@ impl BoundOperation {
                         "the representation has moved on since the tag you named",
                     ),
                     Ok(ConditionalWrite::Applied(Written::Updated(record))) => {
-                        self.ok(&self.wrap_one(entity, JsonValue::Object(record.fields)))
+                        self.done(|| self.wrap_one(entity, JsonValue::Object(record.fields)))
                     }
                     Ok(_) => {
                         self.failure(StatusCode::INTERNAL_SERVER_ERROR, "unexpected write result")
@@ -667,12 +677,12 @@ impl BoundOperation {
                             ..DynamicResponse::default()
                         }
                     }
-                    Ok(ConditionalWrite::Applied(_)) => {
+                    Ok(ConditionalWrite::Applied(_)) => self.done(|| {
                         let expanded = removed.map_or(JsonValue::Null, |record| {
                             self.expand_with(&store, entity.as_str(), record, 0)
                         });
-                        self.ok(&self.wrap_payload(expanded))
-                    }
+                        self.wrap_payload(expanded)
+                    }),
                     Err(crate::FerrimockError::Conflict(why)) => {
                         self.failure(StatusCode::CONFLICT, &why)
                     }
@@ -844,7 +854,22 @@ impl BoundOperation {
             return path_param(ctx, key_arg.as_str()).map(|key| EntityKey::single(key.as_str()));
         };
         if definition.key.len() <= 1 {
-            return path_param(ctx, key_arg.as_str()).map(|key| EntityKey::single(key.as_str()));
+            let asked = path_param(ctx, key_arg.as_str())?;
+            let key = EntityKey::single(asked.as_str());
+            if definition.aliases.is_empty() || store.get(entity, &key).is_some() {
+                return Some(key);
+            }
+            let is_it = |record: &Record| {
+                definition.aliases.iter().any(|name| {
+                    record
+                        .get(name)
+                        .and_then(key_text)
+                        .is_some_and(|held| held == asked)
+                })
+            };
+            let mut known = store.keys(entity).into_iter();
+            let found = known.find(|key| store.get(entity, key).is_some_and(|held| is_it(&held)));
+            return Some(found.unwrap_or(key));
         }
 
         let mut parts = Vec::with_capacity(definition.key.len());
@@ -1363,6 +1388,16 @@ impl BoundOperation {
     /// serves the thing it made at `/folders/{id}`.
     fn created_at(&self, key: &str) -> String {
         format!("{}/{key}", self.path.trim_end_matches('/'))
+    }
+
+    /// The answer to a write: the record, or what the document has instead, such
+    /// as `{ "ok": true }`.
+    fn done(&self, record: impl FnOnce() -> JsonValue) -> DynamicResponse {
+        match &self.acknowledges {
+            Some(Acknowledgement::Example(example)) => self.ok(example),
+            Some(Acknowledgement::Shape(shape)) => self.ok(&self.invent(self.id.as_str(), shape)),
+            None => self.ok(&record()),
+        }
     }
 
     fn ok(&self, body: &JsonValue) -> DynamicResponse {

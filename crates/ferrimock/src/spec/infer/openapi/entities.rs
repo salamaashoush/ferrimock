@@ -29,8 +29,8 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use std::sync::Arc;
 
 use super::document::{
-    Operation, OperationTable, PART_OF, Property, SchemaBook, SchemaKind, SchemaNode, SchemaRef,
-    Segment,
+    ALIASES, KEY, Operation, OperationTable, PART_OF, Property, SchemaBook, SchemaKind, SchemaNode,
+    SchemaRef, Segment,
 };
 use super::schema::{Lens, fields_of};
 use crate::core::world::model::{
@@ -110,6 +110,14 @@ pub fn to_entity_graph_with(
             Provenance::new(key.rule, key.detail.clone()),
         );
         entity.typename = Some(name.clone());
+        entity.aliases = node
+            .extensions
+            .get(ALIASES)
+            .and_then(serde_json::Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|name| name.as_str().map(LeanString::from))
+            .collect();
         entity.fields = fields_of(&lens, &node, name.as_str());
 
         apply_foreign_keys(&mut entity, &names, &node, key);
@@ -470,6 +478,10 @@ fn identifier_property(node: &SchemaNode) -> Option<LeanString> {
         !matches!(&property.schema, SchemaRef::Inline(inner)
             if inner.kind == Some(SchemaKind::Array))
     };
+    let stated = node.extensions.get(KEY).and_then(serde_json::Value::as_str);
+    if let Some(property) = stated.and_then(|name| node.property(name)) {
+        return Some(property.name.clone());
+    }
     node.properties
         .iter()
         .filter(addresses_one)

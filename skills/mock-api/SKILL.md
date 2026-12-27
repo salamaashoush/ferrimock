@@ -7,7 +7,7 @@ description: Stand up a mock of an HTTP, GraphQL, MCP or LLM API with ferrimock.
 
 Pick the first source that exists. Each is closer to the real API than the next:
 
-1. **A recording is possible** (the API runs somewhere): `ferrimock proxy URL --record recordings/`, make the calls you need through it, stop it, and turn what it wrote into mocks with `ferrimock consolidate FILE -o mocks/api.yaml`. Look through the result for tokens and personal data before it is committed.
+1. **A recording is possible** (the API runs somewhere): `ferrimock proxy URL --learn mocks/`, make the calls you need through it, create, change and delete something, and stop it with Ctrl-C. A HAR file works too: `ferrimock learn session.har -o mocks/`. The result remembers what a client does, and the report says what it only repeats. Put changes into a file of your own beside it. Look through `*.records.yaml` for personal data before it is committed.
 2. **There is a description**: `ferrimock serve api.yaml`, or `schema.graphql`. That is a working backend with linked, repeatable data. `POST` creates a record that `GET` then finds, and requests the description does not allow get a 400.
 3. **The code has types** of the records (Zod, ArkType, Valibot): `world.define({ User, Order })` makes linked records of them, and a mock with `serve: rest` gives them routes. In a mock file, write the types as `world: { types: { User: { id: string, email: email } } }`.
 4. **None of these**: write the mocks.

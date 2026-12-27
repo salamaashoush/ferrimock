@@ -8,7 +8,7 @@ use super::entities::{Api, Entity, Link, Operation, Role, is_time, key_value};
 use super::traffic::{Exchange, Object, Part, flatten, records_in, singular_of, type_name};
 use crate::core::world::store::values::key_text;
 use crate::spec::bind::rest::paging::Pagination;
-use crate::spec::infer::openapi::document::{PART_OF, RECORD, SETS};
+use crate::spec::infer::openapi::document::{ALIASES, KEY, MERGES, PART_OF, RECORD, SETS};
 
 /// A field with more distinct values than this holds anything.
 const CLOSED_SET: usize = 6;
@@ -40,9 +40,16 @@ pub(super) fn write(title: &str, api: &Api, exchanges: &[Exchange<'_>]) -> JsonV
             .or_default()
             .insert(operation.method.to_ascii_lowercase(), written);
     }
-    // One is asked for by its key, whether or not somebody did.
-    for entity in &api.entities {
+    // What an entity is shows where one is read. Where a client only wrote to
+    // it, that is a path that nobody asked.
+    for (at, entity) in api.entities.iter().enumerate() {
         let Some(item) = &entity.item else { continue };
+        let is_read = api.operations.iter().any(|held| {
+            held.entity == Some(at) && held.method == "GET" && !matches!(held.role, Role::Single(_))
+        });
+        if is_read && !paths.contains_key(&path_of(item, &parameters)) {
+            continue;
+        }
         let methods = paths.entry(path_of(item, &parameters)).or_default();
         if !methods.contains_key("get") {
             methods.insert(
@@ -108,13 +115,18 @@ fn path_of(template: &[Part], parameters: &Parameters) -> String {
 /// where an order has a `customer_id` as well.
 fn name_parameters(api: &Api) -> Parameters {
     let mut parameters = Parameters::new();
-    for operation in &api.operations {
-        for (at, part) in operation.template.iter().enumerate() {
-            let prefix = operation.template.get(..=at).unwrap_or_default();
+    let asked = api.operations.iter().map(|operation| &operation.template);
+    let items = api
+        .entities
+        .iter()
+        .filter_map(|entity| entity.item.as_ref());
+    for template in asked.chain(items) {
+        for (at, part) in template.iter().enumerate() {
+            let prefix = template.get(..=at).unwrap_or_default();
             if *part != Part::Key || parameters.contains_key(prefix) {
                 continue;
             }
-            let resource = operation.template.get(..at).unwrap_or_default();
+            let resource = template.get(..at).unwrap_or_default();
             let resource = resource.iter().rev().find_map(|part| match part {
                 Part::Literal(name) => Some(singular_of(name)),
                 Part::Key => None,
@@ -138,6 +150,10 @@ fn name_parameters(api: &Api) -> Parameters {
                             && other.key.eq_ignore_ascii_case(name))
                 });
                 in_path || is_field
+            };
+            let key = match template.get(at + 1) {
+                Some(Part::Key) => "owner",
+                _ => key,
             };
             let whole = if flatten(key).starts_with(&flatten(&resource)) {
                 key.to_string()
@@ -234,6 +250,9 @@ fn write_operation(
         "operationId".to_string(),
         id_of(operation, entity, api).into(),
     );
+    if operation.merges {
+        written.insert(MERGES.to_string(), true.into());
+    }
     match &operation.role {
         Role::Action(sets) => {
             written.insert(SETS.to_string(), sets.clone().into());
@@ -459,7 +478,7 @@ fn usual_page(asked: &[&Exchange<'_>], paging: &Pagination) -> Option<usize> {
         })
         .filter_map(|exchange| {
             let answer = exchange.answer.as_ref()?;
-            let (place, records) = records_in(answer, None, None)?;
+            let (place, records) = records_in(answer, None, None, &[])?;
             let is_full = place.is_list && says_more(answer, records.len());
             is_full.then_some(records.len())
         })
@@ -525,7 +544,8 @@ fn schema_of_answer(
     schemas: &mut JsonMap<String, JsonValue>,
 ) -> JsonValue {
     let Some(place) = &operation.place else {
-        return schema_of(bodies, "answer", false);
+        // It says that something was done, and always the same.
+        return schema_of_failure(bodies, true);
     };
     // Which fields there are, and which there would be if they were shown.
     let mut shown: BTreeSet<&str> = BTreeSet::new();
@@ -736,7 +756,10 @@ fn schema_of_entity(entity: &Entity, api: &Api, exchanges: &[Exchange<'_>]) -> J
     }
     let mut schema = json!({ "type": "object", "required": required });
     if entity.key != "id" {
-        set(&mut schema, "x-key", entity.key.clone());
+        set(&mut schema, KEY, entity.key.clone());
+    }
+    if !entity.aliases.is_empty() {
+        set(&mut schema, ALIASES, entity.aliases.clone());
     }
     set(&mut schema, "properties", fields);
     schema
@@ -892,10 +915,16 @@ fn schema_of_texts(present: &[&JsonValue]) -> JsonValue {
     }
 
     let distinct: BTreeSet<&str> = texts.iter().copied().collect();
+    // `in_transit` and `USD` are names that a program gives. `Portland` is one of
+    // more than were seen.
     let is_word = |text: &&str| {
-        !text.is_empty()
+        let is_plain = text
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'));
+        let has = |is: fn(&char) -> bool| text.chars().any(|c| is(&c));
+        is_plain
             && text.len() <= 32
-            && !text.contains(|c: char| c.is_whitespace() || c == '/')
+            && has(char::is_ascii_lowercase) != has(char::is_ascii_uppercase)
     };
     if distinct.len() >= 2
         && distinct.len() <= CLOSED_SET

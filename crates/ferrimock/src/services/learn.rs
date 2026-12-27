@@ -17,8 +17,8 @@ pub struct LearnRequest {
     pub output: Option<PathBuf>,
     /// The name of the files, instead of one that is made from the host.
     pub name: Option<String>,
-    /// Learn the traffic to these hosts only.
-    pub hosts: Vec<String>,
+    /// Learn the traffic to these hosts and their subdomains only.
+    pub domains: Vec<String>,
     /// Write over files that somebody changed.
     pub force: bool,
 }
@@ -44,7 +44,7 @@ pub async fn learn_from(request: &LearnRequest) -> crate::Result<LearnResult> {
     }
     let options = LearnOptions {
         name: request.name.clone(),
-        hosts: request.hosts.clone(),
+        domains: request.domains.clone(),
     };
     let learned = Box::pin(learn(&interactions, &options)).await?;
     let written = match &request.output {

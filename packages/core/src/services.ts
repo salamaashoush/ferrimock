@@ -85,6 +85,67 @@ export interface ConsolidateResult {
   outputSize: number;
 }
 
+export interface LearnOptions {
+  /** Recorded sessions and HAR files, or directories with them. */
+  recordings: string[];
+  /** Directory to write the files into. Left out, none are written. */
+  output?: string;
+  /** Name of the files, instead of one made from the host. */
+  name?: string;
+  /** Learn the traffic to these hosts and their subdomains only. */
+  domains?: string[];
+  /** Write over files that were changed since they were learned. */
+  force?: boolean;
+}
+
+export interface LearnedEntity {
+  name: string;
+  /** The field that identifies one. */
+  key: string;
+  /** Records that were in the recording. */
+  records: number;
+  /** How many there are, with those that are made up. */
+  count: number;
+  /** Fields that refer to another entity, with its name. */
+  links: Record<string, string>;
+}
+
+export interface LearnedOperation {
+  method: string;
+  path: string;
+  /** Query parameters that it is only this for. */
+  query?: string[];
+  /** `"world"` remembers what is changed, `"recording"` answers the same each time. */
+  answeredBy: "world" | "recording";
+  does: "list" | "get" | "create" | "update" | "delete" | "action" | "other";
+  entity?: string;
+  requests: number;
+  /** Requests that are answered as they were recorded. */
+  right: number;
+  /** Errors in the recording that nothing answers with now. */
+  refused?: number;
+  /** Why the world does not answer it. */
+  reason?: string;
+}
+
+export interface LearnResult {
+  report: {
+    apis: {
+      name: string;
+      origin?: string;
+      entities: LearnedEntity[];
+      operations: LearnedOperation[];
+    }[];
+    /** Requests that were read. */
+    requests: number;
+    /** Requests that are part of a page and not of an API. */
+    assets: number;
+  };
+  files: { name: string; content: Buffer }[];
+  /** Where the files are, when they were written. */
+  written: string[];
+}
+
 export interface FakeDataOptions {
   generator: string;
   count?: number;
@@ -286,6 +347,14 @@ export const services = {
       ...rest,
       ...(serializedProfile !== undefined ? { profile: serializedProfile } : {}),
     });
+  },
+
+  /**
+   * Learn an API from recordings of its traffic: an OpenAPI document, the records
+   * that were seen, and a mock file that serves them and remembers what is changed.
+   */
+  async learn(input: LearnOptions): Promise<LearnResult> {
+    return (await nativeServices.learn(input)) as LearnResult;
   },
 
   /** Generate one or more values from the unified fake data catalogue. */

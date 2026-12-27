@@ -27,7 +27,9 @@ use crate::config::parser::{
     CascadeDelete, CascadeWhere, MockCollectionConfig, MockConfig, RecordsConfig, WorldConfig,
 };
 use crate::config::serve::{Behaviour, ValidationMode};
-use crate::config::{FieldOverride, MatchConfig, NumberRange, ServeConfig, ShapedOverride};
+use crate::config::{
+    FieldOverride, MatchConfig, NumberRange, ResponseConfig, ServeConfig, ShapedOverride,
+};
 use crate::consolidator::MockConsolidator;
 use crate::core::World;
 use crate::core::world::store::Records;
@@ -43,8 +45,8 @@ use traffic::Exchange;
 pub struct LearnOptions {
     /// The name of the files, instead of one that is made from the host.
     pub name: Option<String>,
-    /// Learn the traffic to these hosts only.
-    pub hosts: Vec<String>,
+    /// Learn the traffic to these hosts and their subdomains only.
+    pub domains: Vec<String>,
 }
 
 /// A file that was learned.
@@ -63,6 +65,7 @@ pub struct Learned {
 
 /// What was learned of the traffic, and what was not.
 #[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Report {
     pub apis: Vec<LearnedApi>,
     /// Requests that were read.
@@ -72,6 +75,7 @@ pub struct Report {
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct LearnedApi {
     pub name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -81,6 +85,7 @@ pub struct LearnedApi {
 }
 
 #[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct LearnedEntity {
     pub name: String,
     pub key: String,
@@ -102,6 +107,7 @@ pub enum AnsweredBy {
 }
 
 #[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct LearnedOperation {
     pub method: String,
     pub path: String,
@@ -164,14 +170,16 @@ pub async fn learn(
     for interaction in interactions {
         let origin = interaction.request.origin.as_deref();
         let host = origin.map(|origin| origin.split_once("://").map_or(origin, |(_, host)| host));
-        if !options.hosts.is_empty()
-            && !host.is_some_and(|host| options.hosts.iter().any(|known| is_host(known, host)))
+        if !options.domains.is_empty()
+            && !host.is_some_and(|host| options.domains.iter().any(|known| is_host(known, host)))
         {
             continue;
         }
+        // A request that was cancelled has a status of `-1` or `0`, and no answer.
+        let is_answered = (200..600).contains(&interaction.response.status);
         if is_asset(interaction) {
             assets += 1;
-        } else if !interaction.request.method.eq_ignore_ascii_case("OPTIONS") {
+        } else if is_answered && !interaction.request.method.eq_ignore_ascii_case("OPTIONS") {
             kept.push(interaction);
         }
     }
@@ -225,11 +233,12 @@ pub async fn learn(
     Ok(learned)
 }
 
-fn is_host(known: &str, host: &str) -> bool {
-    match known.strip_prefix("*.") {
-        Some(domain) => host == domain || host.ends_with(&format!(".{domain}")),
-        None => host == known || host.split_once(':').is_some_and(|(name, _)| name == known),
-    }
+fn is_host(domain: &str, host: &str) -> bool {
+    let name = host.split_once(':').map_or(host, |(name, _)| name);
+    host == domain
+        || name
+            .strip_suffix(domain)
+            .is_some_and(|rest| rest.is_empty() || rest.ends_with('.'))
 }
 
 /// What a page is made of. Those are files, and no API answers with them.
@@ -326,7 +335,7 @@ async fn learn_api(
     let mut reasons: BTreeMap<Unit, String> = BTreeMap::new();
     while !api.entities.is_empty() {
         let served = collection(&names, origin, Some(world.clone()), Vec::new(), &api);
-        let matcher = load(&names, &document, served).await?;
+        let matcher = load(&names, &document, served, &[]).await?;
         let outcomes = replay::replay(&matcher, &api, &exchanges, &turns, &left_out).await;
         let failed: Vec<(Unit, String)> = outcomes
             .iter()
@@ -351,16 +360,30 @@ async fn learn_api(
     }
 
     let remembers = turns.iter().any(|(_, unit)| !left_out.contains(unit));
-    let (recorded, files) =
-        recorded_mocks(traffic, &exchanges, &turns, &left_out, origin.is_some())?;
     let world = remembers.then_some(world);
-    let all = collection(&names, origin, world.clone(), recorded, &api);
 
     // Once more, with the recorded answers beside it: neither may get in the
-    // way of the other.
-    let matcher = load(&names, &document, all.clone()).await?;
-    let nothing = BTreeSet::new();
-    let last = replay::replay(&matcher, &api, &exchanges, &turns, &nothing).await;
+    // way of the other. Answers that a pattern gets wrong are kept one by one.
+    let mut one_by_one: BTreeSet<Unit> = BTreeSet::new();
+    let (all, files, last) = loop {
+        let scoped = origin.is_some();
+        let (recorded, files) =
+            recorded_mocks(traffic, &exchanges, &turns, &left_out, &one_by_one, scoped)?;
+        let all = collection(&names, origin, world.clone(), recorded, &api);
+        let matcher = load(&names, &document, all.clone(), &files).await?;
+        let last = replay::replay(&matcher, &api, &exchanges, &turns, &BTreeSet::new()).await;
+        let known = one_by_one.len();
+        let wrong = last.iter().filter(|(_, outcome)| outcome.wrong > 0);
+        one_by_one.extend(
+            wrong
+                .map(|(unit, _)| unit)
+                .filter(|unit| left_out.contains(*unit))
+                .cloned(),
+        );
+        if one_by_one.len() == known {
+            break (all, files, last);
+        }
+    };
 
     let report = report(
         name, origin, &api, &exchanges, &turns, &left_out, &reasons, &last,
@@ -530,6 +553,7 @@ async fn load(
     names: &Names,
     document: &JsonValue,
     mut collection: MockCollectionConfig,
+    files: &[BodyFile],
 ) -> crate::Result<MockMatcher> {
     let registry = MockRegistry::isolated();
     let world: &Arc<World> = registry.world();
@@ -541,6 +565,13 @@ async fn load(
     }
     for mock in &mut collection.mocks {
         mock.delay = None;
+        if let Some(ResponseConfig::Structured { body, file, .. }) = &mut mock.response_config
+            && let Some((_, held)) = files.iter().find(|(name, _)| file.as_ref() == Some(name))
+            && let Ok(text) = std::str::from_utf8(held)
+        {
+            *body = Some(text.to_string());
+            *file = None;
+        }
     }
     registry
         .load_collection(collection, Path::new(&names.mocks))
@@ -556,6 +587,7 @@ fn recorded_mocks(
     exchanges: &[Exchange<'_>],
     turns: &[(usize, Unit)],
     left_out: &BTreeSet<Unit>,
+    one_by_one: &BTreeSet<Unit>,
     is_scoped: bool,
 ) -> crate::Result<(Vec<MockConfig>, Vec<BodyFile>)> {
     let served: BTreeSet<usize> = turns
@@ -577,7 +609,7 @@ fn recorded_mocks(
         let Some(exchange) = exchanges.get(*at).filter(|_| left_out.contains(unit)) else {
             continue;
         };
-        if served.contains(&unit.0) {
+        if served.contains(&unit.0) || one_by_one.contains(unit) {
             exact.push(exchange.source.clone());
         } else {
             free.push(exchange.source.clone());

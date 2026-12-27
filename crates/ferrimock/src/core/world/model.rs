@@ -208,6 +208,9 @@ pub struct EntityType {
     pub typename: Option<LeanString>,
     /// How many instances to seed. `None` takes the store's default.
     pub seed_count: Option<usize>,
+    /// Other fields that one can be asked for by, as an API does that takes a
+    /// number and a name in the same place.
+    pub aliases: Vec<LeanString>,
     pub provenance: Provenance,
 }
 
@@ -220,6 +223,7 @@ impl EntityType {
             fields: Vec::new(),
             typename: None,
             seed_count: None,
+            aliases: Vec::new(),
             provenance,
         }
     }
@@ -256,6 +260,11 @@ impl EntityType {
         }
         if self.typename.is_none() {
             self.typename.clone_from(&other.typename);
+        }
+        for alias in &other.aliases {
+            if !self.aliases.contains(alias) {
+                self.aliases.push(alias.clone());
+            }
         }
         if self.seed_count.is_none() {
             self.seed_count = other.seed_count;

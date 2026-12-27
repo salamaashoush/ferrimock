@@ -87,6 +87,10 @@ Monorepo with Cargo workspace (3 Rust crates) + bun workspaces (3 JS packages).
   Deliberately holds no state: the world lives in `core`. `define` turns types
   written by hand (`world.types`, `world.define`) into an OpenAPI document, so
   that they go through the same inference. Nothing else may know of them.
+  `learn` goes from a recording to such a document and the records in it. It
+  states what it found in the document, as OpenAPI or one of our `x-`
+  extensions, and has no way of its own to serve anything: what a world cannot
+  do is a gap in `bind`, and what it does wrong shows in the replay.
 
 **ferrimock-napi** (cdylib) -- Node.js NAPI bindings:
 - `http_ns.rs` - `http.get/post/put/delete/patch/head/options/all` with RegExp, absolute URLs, `{ once }`
