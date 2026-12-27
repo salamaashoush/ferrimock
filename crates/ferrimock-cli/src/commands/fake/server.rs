@@ -284,7 +284,7 @@ pub async fn serve_fake_data(
     if open_browser {
         let _ = open::that(&address);
     }
-    axum::serve(listener, app)
+    ferrimock::server::serve_with_graceful_shutdown(listener, app, std::future::pending())?
         .await
         .map_err(|e| anyhow::anyhow!("Server error: {e}"))?;
 

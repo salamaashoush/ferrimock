@@ -27,7 +27,7 @@ Optional. The CLI reads `./ferrimock.toml`, then `~/.config/ferrimock/config.tom
 ```toml
 collections_dir = "mocks"   # where commands look for mocks; the MOCKS_DIR variable wins
 port = 3006                 # for `ferrimock serve`
-host = "127.0.0.1"
+host = "127.0.0.1"          # and [::1], which `localhost` may be; any other address is served alone
 ```
 
 ## Node.js & Bun

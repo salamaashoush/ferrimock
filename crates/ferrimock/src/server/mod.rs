@@ -3,6 +3,7 @@
 //! Provides infrastructure for running ferrimock as an HTTP server:
 //! - `MockState` - Mock system state (registry + matcher + recorder)
 //! - `HotReloadManager` - Automatic mock reloading on file changes
+//! - `Listeners` - The sockets of a server, both loopback addresses for `localhost`
 //! - `serve_with_graceful_shutdown` - HTTP server with graceful shutdown
 
 #[cfg(feature = "hot-reload")]
@@ -13,6 +14,7 @@ pub mod file_watcher;
 pub mod graphql_sub;
 #[cfg(feature = "hot-reload")]
 pub mod hot_reload;
+pub mod listen;
 pub mod serve;
 pub mod sse;
 pub mod state;
@@ -24,5 +26,6 @@ pub use debouncer::{DebouncedEvent, EventDebouncer};
 pub use file_watcher::{FileEvent, FileEventFilter, FileWatcher};
 #[cfg(feature = "hot-reload")]
 pub use hot_reload::{HotReloadConfig, HotReloadManager};
+pub use listen::Listeners;
 pub use serve::serve_with_graceful_shutdown;
 pub use state::{ConsolidateOptions, MockState, StopRecordingResult};

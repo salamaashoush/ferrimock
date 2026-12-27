@@ -179,10 +179,13 @@ pub async fn start(input: ServeInput) -> Result<ServeHandle, crate::FerrimockErr
     matcher.set_track_unmatched(true);
 
     // Bind listener
-    let addr = format!("{}:{}", input.host, input.port);
-    let listener = tokio::net::TcpListener::bind(&addr).await?;
-    let actual_port = listener.local_addr()?.port();
-    let url = format!("http://{}:{}", input.host, actual_port);
+    let listeners = crate::server::Listeners::bind(&input.host, input.port).await?;
+    let actual_port = listeners.local_addr()?.port();
+    let url = if input.host.contains(':') && !input.host.starts_with('[') {
+        format!("http://[{}]:{actual_port}", input.host)
+    } else {
+        format!("http://{}:{actual_port}", input.host)
+    };
 
     // Build router
     let app = build_router(
@@ -196,13 +199,9 @@ pub async fn start(input: ServeInput) -> Result<ServeHandle, crate::FerrimockErr
     let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
 
     // Spawn server
-    tokio::spawn(async move {
-        let _ = axum::serve(listener, app)
-            .with_graceful_shutdown(async {
-                let _ = shutdown_rx.await;
-            })
-            .await;
-    });
+    crate::server::serve_with_graceful_shutdown(listeners, app, async {
+        let _ = shutdown_rx.await;
+    })?;
 
     Ok(ServeHandle {
         registry,

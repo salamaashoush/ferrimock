@@ -898,11 +898,11 @@ impl FerrimockServer {
 
         let matcher = self.matcher.clone();
 
-        let listener = tokio::net::TcpListener::bind(format!("127.0.0.1:{port}"))
+        let listeners = ferrimock::server::Listeners::bind("127.0.0.1", port)
             .await
             .map_err(|e| Error::from_reason(format!("Failed to bind: {e}")))?;
 
-        let actual_port = listener
+        let actual_port = listeners
             .local_addr()
             .map_err(|e| Error::from_reason(format!("Failed to get address: {e}")))?
             .port();
@@ -914,14 +914,10 @@ impl FerrimockServer {
 
         let app = axum::Router::new().fallback(mock_handler).with_state(state);
 
-        tokio::spawn(async move {
-            axum::serve(listener, app)
-                .with_graceful_shutdown(async {
-                    let _ = shutdown_rx.await;
-                })
-                .await
-                .ok();
-        });
+        ferrimock::server::serve_with_graceful_shutdown(listeners, app, async {
+            let _ = shutdown_rx.await;
+        })
+        .map_err(|e| Error::from_reason(format!("Failed to serve: {e}")))?;
 
         *self.shutdown_tx.lock() = Some(shutdown_tx);
         Ok(format!("http://127.0.0.1:{actual_port}"))

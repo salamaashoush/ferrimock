@@ -71,6 +71,7 @@ pub use tee::{OnComplete, OnSseComplete, SseTeeBody, TeeBody};
 use axum::Router;
 use axum::extract::{ConnectInfo, State};
 use axum::routing::any;
+use futures_util::FutureExt;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use tokio::task::JoinHandle;
@@ -215,8 +216,8 @@ pub async fn start_recording_into(
     };
     let has_tls = config.tls.is_some();
 
-    let listener = tokio::net::TcpListener::bind(config.listen).await?;
-    let local_addr = listener.local_addr()?;
+    let listeners = crate::server::Listeners::at(config.listen).await?;
+    let local_addr = listeners.local_addr()?;
 
     let state = Arc::new(ProxyState::new(config, matcher)?);
     if let Some(into) = record {
@@ -226,79 +227,24 @@ pub async fn start_recording_into(
     }
     let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
 
-    let task = if forward_enabled {
-        let state_for_task = Arc::clone(&state);
-        tokio::spawn(async move {
-            connect::serve(
+    let shutdown = shutdown_rx.map(drop).boxed().shared();
+    let app = (!forward_enabled).then(|| router(Arc::clone(&state), has_tls));
+    let servers: Vec<_> = listeners
+        .into_iter()
+        .map(|listener| match &app {
+            None => connect::serve(
                 listener,
-                state_for_task,
-                outer_tls_server_config,
-                shutdown_rx,
+                Arc::clone(&state),
+                outer_tls_server_config.clone(),
+                shutdown.clone(),
             )
-            .await;
-        })
-    } else {
-        let app = router(Arc::clone(&state), has_tls);
-        let shutdown = async move {
-            let _ = shutdown_rx.await;
-        };
-
-        match axum_tls {
-            // axum::serve does not terminate TLS, so the TLS arm goes through
-            // axum-server, which does and keeps the same Router.
-            Some(tls) => {
-                let std_listener = listener.into_std()?;
-                std_listener.set_nonblocking(true)?;
-                tokio::spawn(async move {
-                    let handle = axum_server::Handle::new();
-                    tokio::spawn({
-                        let handle = handle.clone();
-                        async move {
-                            shutdown.await;
-                            handle.graceful_shutdown(None);
-                        }
-                    });
-                    // 0.8 builds the server fallibly: the listener is adopted
-                    // here rather than at the first accept, so a socket that
-                    // cannot be taken over is an error before anything serves.
-                    let server = match axum_server::from_tcp_rustls(std_listener, tls) {
-                        Ok(server) => server,
-                        Err(error) => {
-                            tracing::error!("proxy TLS listener error: {error}");
-                            return;
-                        }
-                    };
-                    if let Err(error) = server
-                        .handle(handle)
-                        .serve(app.into_make_service_with_connect_info::<SocketAddr>())
-                        .await
-                    {
-                        tracing::error!("proxy TLS server error: {error}");
-                    }
-                })
+            .boxed(),
+            Some(app) => {
+                serve_router(listener, app.clone(), axum_tls.clone(), shutdown.clone()).boxed()
             }
-            None => tokio::spawn(async move {
-                // Nagle holds a small write back waiting for the next one, which
-                // on a proxy means holding a complete response until the following
-                // request arrives.
-                let listener = axum::serve::ListenerExt::tap_io(
-                    listener,
-                    |stream: &mut tokio::net::TcpStream| {
-                        let _ = stream.set_nodelay(true);
-                    },
-                );
-                if let Err(error) = axum::serve(
-                    listener,
-                    app.into_make_service_with_connect_info::<SocketAddr>(),
-                )
-                .with_graceful_shutdown(shutdown)
-                .await
-                {
-                    tracing::error!("proxy server error: {error}");
-                }
-            }),
-        }
-    };
+        })
+        .collect();
+    let task = tokio::spawn(futures_util::future::join_all(servers).map(drop));
 
     Ok(ProxyHandle {
         state,
@@ -307,4 +253,53 @@ pub async fn start_recording_into(
         shutdown: Some(shutdown_tx),
         task: Some(task),
     })
+}
+
+/// Answer what arrives on `listener` with `app` until `shutdown`.
+async fn serve_router(
+    listener: tokio::net::TcpListener,
+    app: axum::Router,
+    tls: Option<axum_server::tls_rustls::RustlsConfig>,
+    shutdown: impl Future<Output = ()> + Send + 'static,
+) {
+    let app = app.into_make_service_with_connect_info::<SocketAddr>();
+    // axum::serve does not terminate TLS, so the TLS arm goes through
+    // axum-server, which does and keeps the same Router.
+    let Some(tls) = tls else {
+        // Nagle holds a small write back waiting for the next one, which
+        // on a proxy means holding a complete response until the following
+        // request arrives.
+        let listener =
+            axum::serve::ListenerExt::tap_io(listener, |stream: &mut tokio::net::TcpStream| {
+                let _ = stream.set_nodelay(true);
+            });
+        if let Err(error) = axum::serve(listener, app)
+            .with_graceful_shutdown(shutdown)
+            .await
+        {
+            tracing::error!("proxy server error: {error}");
+        }
+        return;
+    };
+
+    let handle = axum_server::Handle::new();
+    tokio::spawn({
+        let handle = handle.clone();
+        async move {
+            shutdown.await;
+            handle.graceful_shutdown(None);
+        }
+    });
+    // Adopting the listener is fallible, so a socket that cannot be taken over
+    // is an error before anything serves.
+    let server = listener
+        .into_std()
+        .and_then(|listener| axum_server::from_tcp_rustls(listener, tls));
+    let served = match server {
+        Ok(server) => server.handle(handle).serve(app).await,
+        Err(error) => Err(error),
+    };
+    if let Err(error) = served {
+        tracing::error!("proxy TLS server error: {error}");
+    }
 }

@@ -25,17 +25,18 @@ use tokio::net::{TcpListener, TcpStream};
 
 const PROXY_CONNECTION: HeaderName = HeaderName::from_static("proxy-connection");
 
-/// Run the forward-capable Hyper listener until `shutdown_rx` fires.
+/// Run the forward-capable Hyper listener until `shutdown`.
 pub(super) async fn serve(
     listener: TcpListener,
     state: Arc<ProxyState>,
     outer_tls: Option<Arc<rustls::ServerConfig>>,
-    mut shutdown_rx: tokio::sync::oneshot::Receiver<()>,
+    shutdown: impl Future<Output = ()>,
 ) {
+    let mut shutdown = std::pin::pin!(shutdown);
     loop {
         let accepted = tokio::select! {
             result = listener.accept() => result,
-            _ = &mut shutdown_rx => break,
+            () = &mut shutdown => break,
         };
 
         let (stream, peer) = match accepted {

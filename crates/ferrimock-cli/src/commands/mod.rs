@@ -38,9 +38,9 @@ pub(crate) async fn address_of(host: &str, port: u16) -> anyhow::Result<std::net
         .ok_or_else(|| anyhow::anyhow!("{host} has no address"))
 }
 
-/// Listen on a host name or address.
-pub(crate) async fn listen(host: &str, port: u16) -> anyhow::Result<tokio::net::TcpListener> {
-    tokio::net::TcpListener::bind(address_of(host, port).await?)
+/// Listen on a host name or address, for the loopback on both of its addresses.
+pub(crate) async fn listen(host: &str, port: u16) -> anyhow::Result<ferrimock::server::Listeners> {
+    ferrimock::server::Listeners::bind(host, port)
         .await
         .map_err(|e| anyhow::anyhow!("cannot listen on {host}:{port}: {e}"))
 }
