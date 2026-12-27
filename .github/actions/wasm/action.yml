@@ -10,9 +10,16 @@ runs:
       with:
         key: wasm
         save-if: ${{ github.ref == 'refs/heads/main' }}
+    # The one that Cargo.lock has: any other refuses what the build makes.
+    - name: Version of wasm-bindgen
+      id: bindgen
+      shell: bash
+      run: |
+        version=$(sed -n '/^name = "wasm-bindgen"$/{n;s/version = "\(.*\)"/\1/p;}' Cargo.lock)
+        echo "version=$version" >> "$GITHUB_OUTPUT"
     - uses: taiki-e/install-action@v2
       with:
-        tool: wasm-bindgen@0.2.130
+        tool: wasm-bindgen@${{ steps.bindgen.outputs.version }}
     - name: Build
       shell: bash
       run: |
