@@ -16,8 +16,11 @@ fn run(arguments: &[&str]) -> Output {
         .unwrap()
 }
 
-fn consolidated(folder: &Path) -> PathBuf {
-    let recording = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/small_api.har");
+fn consolidated(folder: &Path, recording: &str) -> PathBuf {
+    let recording = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(recording);
+    let recording = recording.to_str().unwrap();
     let out = folder.join("out.yaml");
     let path = out.to_str().unwrap();
     // Random answers, so that one good replay may be luck.
@@ -41,14 +44,16 @@ fn consolidated(folder: &Path) -> PathBuf {
 
 #[test]
 fn what_it_writes_passes_the_check() {
-    let folder = tempfile::tempdir().unwrap();
-    let mocks = consolidated(folder.path());
-    let done = run(&["check", mocks.to_str().unwrap()]);
-    assert!(
-        done.status.success(),
-        "{}",
-        String::from_utf8_lossy(&done.stdout)
-    );
+    for recording in ["small_api.har", "paged_api.har"] {
+        let folder = tempfile::tempdir().unwrap();
+        let mocks = consolidated(folder.path(), recording);
+        let done = run(&["check", mocks.to_str().unwrap()]);
+        assert!(
+            done.status.success(),
+            "{}",
+            String::from_utf8_lossy(&done.stdout)
+        );
+    }
 }
 
 /// The template of the mock for a URL, filled in for a request.
@@ -77,7 +82,8 @@ impl Mocks {
         url.clone_into(&mut request.path);
         request.body_json = body;
         for (name, value) in captures {
-            let place = if *name == "page" || *name == "limit" {
+            let is_asked = ["page", "limit", "offset", "per_page", "cursor"].contains(name);
+            let place = if is_asked {
                 &mut request.query
             } else {
                 &mut request.captures
@@ -93,7 +99,7 @@ impl Mocks {
 async fn the_mocks_answer_what_was_never_recorded_as_the_api_would() {
     let folder = tempfile::tempdir().unwrap();
     let mocks = Mocks(
-        MockCollectionConfig::from_file(consolidated(folder.path()))
+        MockCollectionConfig::from_file(consolidated(folder.path(), "small_api.har"))
             .await
             .unwrap(),
     );
@@ -165,7 +171,7 @@ async fn the_mocks_answer_what_was_never_recorded_as_the_api_would() {
 #[tokio::test]
 async fn a_url_goes_before_the_pattern_that_takes_it_too() {
     let folder = tempfile::tempdir().unwrap();
-    let collection = MockCollectionConfig::from_file(consolidated(folder.path()))
+    let collection = MockCollectionConfig::from_file(consolidated(folder.path(), "small_api.har"))
         .await
         .unwrap();
     let priority = |url: &str| {
@@ -177,4 +183,49 @@ async fn a_url_goes_before_the_pattern_that_takes_it_too() {
     };
     assert!(priority("exact:/v1/users/me") > priority("/v1/users/{id}"));
     assert!(priority("exact:/v1/users/999") > priority("/v1/users/{id}"));
+}
+
+#[tokio::test]
+async fn pages_are_walked_as_the_client_walked_them() {
+    let folder = tempfile::tempdir().unwrap();
+    let mocks = consolidated(folder.path(), "paged_api.har");
+    let mocks = Mocks(MockCollectionConfig::from_file(mocks).await.unwrap());
+
+    let mut seen = Vec::new();
+    for offset in ["0", "3", "6", "9"] {
+        let asked = [("offset", offset), ("per_page", "3")];
+        let page = mocks.answer("GET", "/customers", None, &asked);
+        assert_eq!(page["total"], 7);
+        for customer in page["customers"].as_array().unwrap() {
+            seen.push(customer["id"].as_i64().unwrap());
+            let address = &customer["address"];
+            assert_eq!(address["country_code"], "US");
+            let tags = customer["tags"].as_array().unwrap();
+            assert!(
+                tags.iter().all(|tag| tag == "a" || tag == "b"),
+                "{customer}"
+            );
+        }
+    }
+    assert_eq!(seen, [0, 1, 2, 3, 4, 5, 6]);
+
+    let (mut cursor, mut events) = (String::new(), 0);
+    loop {
+        let asked = [("cursor", cursor.as_str()), ("limit", "2")];
+        let page = mocks.answer("GET", "/events", None, &asked);
+        events += page["data"].as_array().unwrap().len();
+        assert_eq!(page["has_more"], !page["next_cursor"].is_null());
+        match page["next_cursor"].as_str() {
+            Some(next) => next.clone_into(&mut cursor),
+            None => break,
+        }
+    }
+    assert_eq!(events, 5);
+
+    for nickname in [Value::Null, "zed".into()] {
+        let sent = serde_json::json!({ "email": "a@example.com", "nickname": nickname });
+        let customer = mocks.answer("PUT", "/customers/{id}", Some(sent), &[("id", "5")]);
+        assert_eq!(customer["nickname"], nickname);
+        assert_eq!(customer["email"], "a@example.com");
+    }
 }

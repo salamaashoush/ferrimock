@@ -216,6 +216,11 @@ where
                 return true;
             }
             let sample: Vec<&JsonValue> = arr.iter().take(5).collect();
+            // Two words are too few to tell that they are two of three.
+            let is_text = |value: &&JsonValue| value.is_string();
+            if sample.iter().all(is_text) && element_samples.iter().all(is_text) {
+                return true;
+            }
             let (detected, _) = detect_type_from_values(&sample);
             std::mem::discriminant(&detected) == std::mem::discriminant(&element_type)
         });

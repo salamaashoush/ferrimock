@@ -314,6 +314,12 @@ impl TypeDetector {
 
             // Run priority-ordered pattern detection
             let (field_type, confidence) = detect_from_patterns(values, &features, &self.context());
+            // One of the few that keep coming says more than letters without a meaning.
+            if matches!(field_type, FieldType::RandomString)
+                && let Some(known) = features::recurring(&strs)
+            {
+                return (FieldType::Categorical { values: known }, 0.6);
+            }
             (keep_kind(refine(field_type, &strs), values), confidence)
         } else {
             (FieldType::RandomString, 0.5)

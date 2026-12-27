@@ -12,9 +12,12 @@ Ded = "Ded"
 # The stem a field-name matcher looks for, so `surname` is found the way
 # `givenName` and `familyName` are
 sur = "sur"
-# Codes of the regions Bretagne and Grand Est
+# Codes of the regions Bahia, Bretagne and Grand Est
+BA = "BA"
 BRE = "BRE"
 GES = "GES"
+# A street in Spain
+Calle = "Calle"
 # First-Order Linear Temporal Logic (`FO-LTL`)
 FO = "FO"
 # Conformance test method by Luo, Petrenko and von Bochmann

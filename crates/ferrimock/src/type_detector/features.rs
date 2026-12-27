@@ -202,6 +202,16 @@ pub fn extract_features(values: &[&str]) -> TypeFeatures {
     }
 }
 
+/// The values that recur, where there are only a few and no more than half of the samples
+/// had one of its own.
+pub(super) fn recurring(values: &[&str]) -> Option<Vec<String>> {
+    let known: std::collections::BTreeSet<&str> = values.iter().copied().collect();
+    let is_plain = |value: &&str| value.len() <= 40 && !value.contains(['"', '\\', '{', '}']);
+    let is_few = (2..=8).contains(&known.len()) && known.len() < values.len();
+    (is_few && known.len() * 3 <= values.len() * 2 && known.iter().all(is_plain))
+        .then(|| known.into_iter().map(str::to_owned).collect())
+}
+
 /// Check if values represent a categorical/enum type (low cardinality)
 #[allow(clippy::cast_precision_loss)]
 pub fn check_categorical(values: &[&str]) -> Option<(super::types::FieldType, f64)> {

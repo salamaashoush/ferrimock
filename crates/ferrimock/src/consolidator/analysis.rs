@@ -452,6 +452,15 @@ struct RecordedValue {
     quoted: bool,
 }
 
+impl RecordedValue {
+    /// What a field held that was null. No text has it, so only another null is the same.
+    const NULL: &'static str = "\0null";
+
+    fn is_null(&self) -> bool {
+        self.text == Self::NULL
+    }
+}
+
 /// How long a value must be before one recording alone can bind a field to it.
 ///
 /// With several recordings agreeing there is no need for a floor: coincidence
@@ -638,13 +647,12 @@ fn collect_recorded(value: &JsonValue, path: &mut String, depth: usize, out: &mu
             }
             path.truncate(parent);
         }
-        JsonValue::String(_) | JsonValue::Number(_) => {
-            // A boolean or a null says nothing about which request it answered.
-            let Some(recorded) = scalar_text(value).map(|text| RecordedValue {
-                text,
+        JsonValue::String(_) | JsonValue::Number(_) | JsonValue::Null => {
+            // A boolean says nothing about which request it answered, and a null only
+            // where that sent one.
+            let recorded = RecordedValue {
+                text: scalar_text(value).unwrap_or_else(|| RecordedValue::NULL.to_owned()),
                 quoted: value.is_string(),
-            }) else {
-                return;
             };
             match out.get_mut(path.as_str()) {
                 Some(slot) => {
@@ -657,7 +665,7 @@ fn collect_recorded(value: &JsonValue, path: &mut String, depth: usize, out: &mu
                 }
             }
         }
-        JsonValue::Bool(_) | JsonValue::Null => {}
+        JsonValue::Bool(_) => {}
     }
 }
 
@@ -845,31 +853,39 @@ impl ResponseAnalyzer {
             .collect();
         let recorded: Vec<RecordedPaths> = responses.iter().map(|r| recorded_values(r)).collect();
 
-        let (Some(first_request), Some(first_recorded)) = (requests.first(), recorded.first())
-        else {
+        let Some(first_recorded) = recorded.first() else {
             return echoes;
         };
 
-        // Sorted so the same recordings always produce the same template.
-        let mut paths: Vec<(&String, &RecordedValue)> = first_recorded
-            .iter()
-            .filter_map(|(path, value)| value.as_ref().map(|value| (path, value)))
+        // Each field by the first recording that had something in it. Sorted so the same
+        // recordings always produce the same template.
+        let mut paths: Vec<(&String, &RecordedValue, &RequestValues)> = first_recorded
+            .keys()
+            .filter_map(|path| {
+                recorded
+                    .iter()
+                    .zip(&requests)
+                    .find_map(|(values, request)| {
+                        let value = values.get(path)?.as_ref()?;
+                        (!value.is_null()).then_some((path, value, request))
+                    })
+            })
             .collect();
-        paths.sort_by_key(|(path, _)| *path);
+        paths.sort_by_key(|(path, ..)| *path);
 
-        for (path, value) in paths {
+        for (path, value, request_of_value) in paths {
             if value.text.len() < floor {
                 continue;
             }
 
             // A field repeating the value bare is the stronger reading, so every
             // exact candidate is tried before any wrapped one.
-            let mut candidates: Vec<(&RequestKey, &str, &str)> = first_request
+            let mut candidates: Vec<(&RequestKey, &str, &str)> = request_of_value
                 .iter()
                 .filter(|(_, carried)| **carried == value.text)
                 .map(|(key, _)| (key, "", ""))
                 .collect();
-            candidates.extend(first_request.iter().filter_map(|(key, carried)| {
+            candidates.extend(request_of_value.iter().filter_map(|(key, carried)| {
                 affix_around(&value.text, carried).map(|(prefix, suffix)| (key, prefix, suffix))
             }));
             candidates.sort_by(|(one, one_prefix, _), (other, other_prefix, _)| {
@@ -887,6 +903,9 @@ impl ResponseAnalyzer {
                         .zip(requests.iter())
                         .all(|(values, request)| {
                             match (values.get(path.as_str()), request.get(key)) {
+                                (Some(Some(recorded)), Some(carried)) if recorded.is_null() => {
+                                    carried == RecordedValue::NULL
+                                }
                                 (Some(Some(recorded)), Some(carried)) => {
                                     recorded.quoted == value.quoted
                                         && recorded

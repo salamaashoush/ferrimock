@@ -41,7 +41,11 @@ pub(super) fn field_type_to_tera_expr_at(
         | FieldType::RandomNumber {
             min: Some(start), ..
         } if field_name == "id" && ctx.position.is_some() => {
-            format!("{{{{ {start} + {} }}}}", ctx.position.unwrap_or("i"))
+            let position = ctx.position.unwrap_or("i");
+            match start {
+                0 => format!("{{{{ {position} }}}}"),
+                start => format!("{{{{ {start} + {position} }}}}"),
+            }
         }
         _ => field_type_to_tera_expr(field_name, field_type),
     }
