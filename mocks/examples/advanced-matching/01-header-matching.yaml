@@ -33,7 +33,7 @@ mocks:
       {%- set auth_header = headers['authorization'] | default(value="") -%}
       {
         "message": "Authenticated with valid JWT token",
-        "token_preview": "{{ auth_header | truncate(length=50) }}",
+        "token_preview": {{ auth_header | truncate(length=50) | json_encode }},
         "user_id": "{{ fake_uuid() }}",
         "roles": [
           "admin",
@@ -54,7 +54,7 @@ mocks:
     template: |-
       {
         "message": "Request processed successfully",
-        "request_id": "{{ headers['x-request-id'] | default(value='unknown') }}",
+        "request_id": {{ headers['x-request-id'] | default(value='unknown') | json_encode }},
         "timestamp": "{{ fake_iso_date() }}"
       }
 - id: production-mode-no-debug
@@ -75,7 +75,7 @@ mocks:
         "debug_enabled": false
       }
 - id: accept-json
-  priority: 200
+  priority: 210
   match:
     methods: ["GET"]
     url: /api/users/123
@@ -155,7 +155,7 @@ mocks:
             "offline_mode": true,
             "touch_optimized": true
           },
-          "user_agent": "{{ headers['user-agent'] | default(value='unknown') }}"
+          "user_agent": {{ headers['user-agent'] | default(value='unknown') | json_encode }}
         }
       }
 - id: desktop-user-agent
@@ -176,7 +176,7 @@ mocks:
             "keyboard_shortcuts": true,
             "advanced_tools": true
           },
-          "user_agent": "{{ headers['user-agent'] | default(value='unknown') }}"
+          "user_agent": {{ headers['user-agent'] | default(value='unknown') | json_encode }}
         }
       }
 - id: vendor-specific-api
@@ -196,8 +196,8 @@ mocks:
       x-ratelimit-remaining: "{{ fake_number(min=500, max=1000) }}"
     template: |-
       {
-        "version": "{{ headers['x-api-version'] | default(value='2.0') }}",
-        "client_id": "{{ headers['x-client-id'] | default(value='unknown') }}",
+        "version": {{ headers['x-api-version'] | default(value='2.0') | json_encode }},
+        "client_id": {{ headers['x-client-id'] | default(value='unknown') | json_encode }},
         "data": {
           "id": "{{ fake_uuid() }}",
           "content": "{{ fake_sentence(words=10) }}"

@@ -3,7 +3,7 @@ mocks:
   match:
     methods:
     - GET
-    url: /api/documents/\d+/download
+    url: ^/api/documents/\d+/download$
   response:
     status: 200
     headers:
@@ -20,7 +20,7 @@ mocks:
   match:
     methods:
     - GET
-    url: /api/invoices/(?P<invoice_id>\d+)
+    url: ^/api/invoices/(?P<invoice_id>\d+)$
   response:
     status: 200
     headers:
@@ -35,7 +35,7 @@ mocks:
   match:
     methods:
     - GET
-    url: /api/reports/(?P<report_id>\w+)
+    url: ^/api/reports/(?P<report_id>\w+)$
   response:
     status: 200
     headers:
@@ -51,7 +51,7 @@ mocks:
   match:
     methods:
     - GET
-    url: /api/images/avatar\.png
+    url: ^/api/images/avatar\.png$
   response:
     status: 200
     headers:
@@ -81,7 +81,7 @@ mocks:
   match:
     methods:
     - GET
-    url: /api/summaries/(?P<report_id>\w+)
+    url: ^/api/summaries/(?P<report_id>\w+)$
   response:
     status: 200
     headers:
@@ -103,7 +103,7 @@ mocks:
   match:
     methods:
     - GET
-    url: /api/users/(?P<user_id>\d+)
+    url: ^/api/users/(?P<user_id>\d+)$
   response:
     status: 200
     headers:

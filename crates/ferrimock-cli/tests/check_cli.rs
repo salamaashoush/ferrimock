@@ -1266,6 +1266,14 @@ async fn shipped_examples_load_and_their_routing_is_decided() {
             })
             .await
             .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+            // They are copied, so what the checker has against them would be too.
+            let wrong: Vec<_> = report
+                .findings
+                .iter()
+                .filter(|f| f.severity != ferrimock_verify::DiagnosticSeverity::Info)
+                .map(|f| &f.message)
+                .collect();
+            assert!(wrong.is_empty(), "{}: {wrong:#?}", path.display());
             let open: Vec<_> = report
                 .findings
                 .iter()

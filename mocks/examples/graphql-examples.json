@@ -84,6 +84,7 @@
     },
     {
       "id": "introspection-handler",
+      "priority": 40,
       "match": {
         "methods": [
           "POST"
@@ -163,7 +164,7 @@
     },
     {
       "id": "invalid-input-error",
-      "priority": 200,
+      "priority": 250,
       "match": {
         "methods": [
           "POST"

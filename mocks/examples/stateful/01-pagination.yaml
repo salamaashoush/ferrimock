@@ -127,7 +127,7 @@ mocks:
       {%- set limit = query.limit | default(value="20") | int -%}
       {%- set offset = query.offset | default(value="0") | int -%}
       {
-        "query": "{{ query.q | default(value='') }}",
+        "query": {{ query.q | default(value='') | json_encode }},
         "total_results": {{ fake_number(min=50, max=500) }},
         "limit": {{ limit }},
         "offset": {{ offset }},

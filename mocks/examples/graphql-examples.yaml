@@ -54,6 +54,7 @@ mocks:
           - read
           role: user
 - id: introspection-handler
+  priority: 40
   match:
     methods:
     - POST
@@ -100,7 +101,7 @@ mocks:
           text: Hello from subscription!
           timestamp: 2025-01-15T10:30:00Z
 - id: invalid-input-error
-  priority: 200
+  priority: 250
   match:
     methods:
     - POST

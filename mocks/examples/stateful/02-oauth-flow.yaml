@@ -56,7 +56,7 @@ mocks:
         "issued_at": "{{ fake_iso_date() }}"
       }
 - id: oauth-token-refresh
-  priority: 200
+  priority: 210
   match:
     methods: ["POST"]
     url: /oauth/token

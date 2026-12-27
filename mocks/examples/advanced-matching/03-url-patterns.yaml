@@ -19,7 +19,7 @@ mocks:
         "match_type": "exact"
       }
 - id: prefix-api-files
-  priority: 100
+  priority: 80
   match:
     methods: ["GET"]
     url: ^/api/files
@@ -30,7 +30,7 @@ mocks:
     template: |-
       {
         "message": "Matched by prefix: /api/files",
-        "path": "{{ path }}",
+        "path": {{ path | json_encode }},
         "match_type": "prefix",
         "files": [
           {% for i in range(start=0, end=5) %}
@@ -55,7 +55,7 @@ mocks:
     template: |-
       {
         "message": "Download endpoint matched by suffix",
-        "path": "{{ path }}",
+        "path": {{ path | json_encode }},
         "match_type": "suffix",
         "download_url": "{{ fake_download_url() }}",
         "expires_in": 3600
@@ -98,7 +98,7 @@ mocks:
     template: |-
       {
         "message": "Matched by glob pattern: /api/*/profile",
-        "path": "{{ path }}",
+        "path": {{ path | json_encode }},
         "match_type": "glob",
         "profile": {
           "id": "{{ fake_uuid() }}",
@@ -169,7 +169,7 @@ mocks:
         "vip": true
       }
 - id: glob-multi-wildcard
-  priority: 100
+  priority: 90
   match:
     methods: ["GET"]
     url: "/api/*/*/metadata"
@@ -180,7 +180,7 @@ mocks:
     template: |-
       {
         "message": "Matched metadata endpoint with glob",
-        "path": "{{ path }}",
+        "path": {{ path | json_encode }},
         "match_type": "glob (multiple wildcards)",
         "metadata": {
           "created_at": "{{ fake_iso_date() }}",

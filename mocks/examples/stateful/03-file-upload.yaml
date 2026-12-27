@@ -28,7 +28,7 @@ mocks:
       {%- set _ = store_incr(key="uploads.total_initiated") -%}
       {
         "upload_session_id": "{{ upload_id }}",
-        "file_name": "{{ file_name }}",
+        "file_name": {{ file_name | json_encode }},
         "file_size": {{ file_size }},
         "part_size": {{ part_size }},
         "total_parts": {{ total_parts }},
@@ -101,7 +101,7 @@ mocks:
       {%- set ttl = store_ttl(key="upload." ~ upload_id ~ ".status") | default(value=3600) -%}
       {
         "upload_session_id": "{{ upload_id }}",
-        "file_name": "{{ file_name }}",
+        "file_name": {{ file_name | json_encode }},
         "file_size": {{ file_size }},
         "total_parts": {{ total_parts }},
         "uploaded_parts": {{ uploaded_parts }},
@@ -143,7 +143,7 @@ mocks:
       {
         "id": "{{ file_id }}",
         "type": "file",
-        "name": "{{ file_name }}",
+        "name": {{ file_name | json_encode }},
         "size": {{ file_size }},
         "etag": "{{ fake_etag() }}",
         "sha1": "{{ fake_sha1() }}",
@@ -215,7 +215,7 @@ mocks:
           {% endif %}
           {
             "upload_session_id": "{{ upload_id }}",
-            "file_name": "{{ file_name }}",
+            "file_name": {{ file_name | json_encode }},
             "status": "{{ status }}",
             "progress": "{{ uploaded }}/{{ total }}"
           }

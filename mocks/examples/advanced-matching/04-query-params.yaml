@@ -138,8 +138,8 @@ mocks:
       {%- set order = query.order | default(value="asc") -%}
       {
         "sort": {
-          "field": "{{ sort_by }}",
-          "order": "{{ order }}"
+          "field": {{ sort_by | json_encode }},
+          "order": {{ order | json_encode }}
         },
         "users": [
           {% for i in range(start=0, end=10) %}
@@ -151,7 +151,7 @@ mocks:
           }{% if not loop.last %},{% endif %}
           {% endfor %}
         ],
-        "note": "Results sorted by {{ sort_by }} ({{ order }})"
+        "note": {{ ("Results sorted by " ~ (sort_by) ~ " (" ~ (order) ~ ")") | json_encode }}
       }
 - id: advanced-filter-combination
   priority: 100
@@ -169,10 +169,10 @@ mocks:
       {%- set search = query.q | default(value="") -%}
       {
         "filters": {
-          "status": "{{ status }}",
-          "sort": "{{ sort }}",
+          "status": {{ status | json_encode }},
+          "sort": {{ sort | json_encode }},
           "limit": {{ limit }},
-          "search": "{{ search }}"
+          "search": {{ search | json_encode }}
         },
         "projects": [
           {% for i in range(start=0, end=limit) %}
@@ -238,8 +238,8 @@ mocks:
       {%- set end_date = query.end_date | default(value="2024-12-31") -%}
       {
         "date_range": {
-          "start": "{{ start_date }}",
-          "end": "{{ end_date }}"
+          "start": {{ start_date | json_encode }},
+          "end": {{ end_date | json_encode }}
         },
         "reports": [
           {% for i in range(start=0, end=5) %}
@@ -270,7 +270,7 @@ mocks:
       {%- set fields = query.fields | default(value="id,name,email") -%}
       {%- set include_meta = query.include_meta | default(value="false") -%}
       {
-        "requested_fields": "{{ fields }}",
+        "requested_fields": {{ fields | json_encode }},
         "data": {
           "id": "{{ fake_uuid() }}",
           "name": "{{ fake_name() }}",

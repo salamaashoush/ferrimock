@@ -40,7 +40,7 @@ mocks:
       {%- set user_role = query.role | default(value="user") -%}
       {%- set is_premium = query.premium | default(value="false") -%}
       {
-        "role": "{{ user_role }}",
+        "role": {{ user_role | json_encode }},
         "permissions": [
           "read"
           {% if user_role == "admin" or user_role == "editor" %}
@@ -225,18 +225,18 @@ mocks:
         "request_info": {
           "method": "{{ method }}",
           "path": "{{ path }}",
-          "uri": "{{ uri }}",
+          "uri": {{ uri | json_encode }},
           "captures": {
             "resource": "{{ captures.resource }}",
             "id": "{{ captures.id }}"
           },
           "query_params": {
-            "limit": "{{ query.limit | default(value='not provided') }}",
-            "offset": "{{ query.offset | default(value='not provided') }}"
+            "limit": {{ query.limit | default(value='not provided') | json_encode }},
+            "offset": {{ query.offset | default(value='not provided') | json_encode }}
           },
           "headers": {
-            "user_agent": "{{ headers['user-agent'] | default(value='not provided') }}",
-            "authorization": "{{ headers['authorization'] | default(value='not provided') | truncate(length=30) }}..."
+            "user_agent": {{ headers['user-agent'] | default(value='not provided') | json_encode }},
+            "authorization": {{ ((headers['authorization'] | default(value='not provided') | truncate(length=30)) ~ "...") | json_encode }}
           }
         },
         "generated_data": {

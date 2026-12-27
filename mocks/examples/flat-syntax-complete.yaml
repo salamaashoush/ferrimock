@@ -54,6 +54,7 @@ mocks:
         "file_id": {{ captures.file_id | json_encode }}
       }
 - id: glob-pattern
+  priority: 50
   match:
     methods:
     - GET
@@ -600,7 +601,7 @@ mocks:
         "url": "/files/{{ fake_uuid() }}/download"
       }
 - id: search-complex
-  priority: 200
+  priority: 250
   match:
     methods:
     - GET
