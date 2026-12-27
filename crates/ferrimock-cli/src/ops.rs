@@ -230,7 +230,7 @@ pub mod fake {
         pub end: Option<String>,
         /// `horizontal`, `vertical`, or `diagonal`.
         pub direction: String,
-        /// `png` or `jpeg`.
+        /// `png`, `jpeg`, `webp`, `gif`, `bmp`, `ico` or `svg`.
         pub format: String,
         /// JPEG quality, 1 to 100.
         pub quality: u8,
@@ -253,6 +253,12 @@ pub mod fake {
         pub seed: Option<String>,
         /// Dark rather than light chrome, for `screenshot`.
         pub dark: bool,
+        /// Which one of its kind, such as `sea` of a photo.
+        pub style: Option<String>,
+        /// Heading of a chart, a screen or a card.
+        pub title: Option<String>,
+        /// The numbers of a chart, or what a document is about.
+        pub data: Option<serde_json::Value>,
         /// How many images to write. Above one, `output` needs a `%n`.
         pub count: usize,
         /// Open the result in the default viewer.
@@ -285,6 +291,9 @@ pub mod fake {
                 points: None,
                 seed: None,
                 dark: false,
+                style: None,
+                title: None,
+                data: None,
                 count: 1,
                 open: false,
             }
@@ -345,6 +354,14 @@ pub mod fake {
         pub author: Option<String>,
         pub subject: Option<String>,
         pub keywords: Option<String>,
+        /// What it is about, such as the order an API answered with.
+        pub data: Option<serde_json::Value>,
+        /// Whose names, money and dates it has.
+        pub locale: Option<String>,
+        /// Pictures of the pages instead of text.
+        pub scanned: bool,
+        /// What a reader has to know to open it.
+        pub password: Option<String>,
         /// How many documents to write. Above one, `output` needs a `%n`.
         pub count: usize,
         pub output: Option<String>,
@@ -381,6 +398,10 @@ pub mod fake {
                 author: None,
                 subject: None,
                 keywords: None,
+                data: None,
+                locale: None,
+                scanned: false,
+                password: None,
                 count: 1,
                 output: None,
                 base64: false,

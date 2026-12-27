@@ -826,155 +826,21 @@ fn scalar_and_composite_generators() -> Vec<GeneratorInfo> {
 
 #[cfg(feature = "fake-media")]
 fn image_generators() -> Vec<GeneratorInfo> {
-    vec![
-        generator_info(
-            "placeholder",
-            "image",
-            "Size label on a flat panel",
-            "300x200 grey PNG",
-            "width, height, text, bg_color, text_color",
-        ),
-        generator_info(
-            "avatar",
-            "image",
-            "Initials on a coloured disc",
-            "JS on teal",
-            "initials, size, bg_color, text_color",
-        ),
-        generator_info(
-            "gradient",
-            "image",
-            "Two-stop linear gradient",
-            "red to blue",
-            "width, height, start, end, direction",
-        ),
-        generator_info(
-            "mesh",
-            "image",
-            "Four-corner gradient mesh",
-            "four random corners",
-            "width, height",
-        ),
-        generator_info(
-            "checkerboard",
-            "image",
-            "Alternating squares",
-            "black and white",
-            "width, height, bg_color, text_color",
-        ),
-        generator_info(
-            "noise",
-            "image",
-            "Per-pixel noise",
-            "grey or coloured static",
-            "width, height, colored",
-        ),
-        generator_info(
-            "stripes",
-            "image",
-            "Banded stripes",
-            "black on white",
-            "width, height, direction",
-        ),
-        generator_info(
-            "text",
-            "image",
-            "Centred text on a panel",
-            "centred sample text",
-            "text, width, height, bg_color",
-        ),
-        generator_info(
-            "solid",
-            "image",
-            "One flat colour",
-            "a single fill",
-            "width, height, bg_color",
-        ),
-        generator_info(
-            "plasma",
-            "image",
-            "Smooth multi-frequency colour field",
-            "photo-like colour",
-            "width, height, octaves, color",
-        ),
-        generator_info(
-            "photo",
-            "image",
-            "Landscape: sky, sun and layered hills",
-            "a stand-in photograph",
-            "width, height",
-        ),
-        generator_info(
-            "scan",
-            "image",
-            "A scanned page: ruled text, speckle, vignette",
-            "looks like a scan",
-            "width, height, cells",
-        ),
-        generator_info(
-            "chart",
-            "image",
-            "Bar, line or area chart",
-            "six bars on a grid",
-            "width, height, kind, points",
-        ),
-        generator_info(
-            "qr",
-            "image",
-            "QR code that scans, of a text or an example URL",
-            "https://harbor.example.com",
-            "size, cells, text",
-        ),
-        generator_info(
-            "barcode",
-            "image",
-            "Code 128 label that scans, of a text or a number",
-            "12 digits",
-            "width, height, points, text",
-        ),
-        generator_info(
-            "identicon",
-            "image",
-            "Symmetric block avatar from a seed",
-            "stable per seed",
-            "id-seed, size, cells",
-        ),
-        generator_info(
-            "screenshot",
-            "image",
-            "Window chrome, sidebar and cards",
-            "light or dark",
-            "width, height, dark",
-        ),
-        generator_info(
-            "heatmap",
-            "image",
-            "Cell grid over a blue-to-red ramp",
-            "16 by 10 cells",
-            "width, height, cells, rows",
-        ),
-        generator_info(
-            "waveform",
-            "image",
-            "Mirrored audio envelope",
-            "speech-shaped",
-            "width, height, color",
-        ),
-        generator_info(
-            "map",
-            "image",
-            "Abstract streets, blocks and a river",
-            "road network",
-            "width, height",
-        ),
-        generator_info(
-            "blueprint",
-            "image",
-            "Technical drawing on grid paper",
-            "dimensioned rectangle",
-            "width, height",
-        ),
-    ]
+    use crate::services::fake_image::{IMAGE_TYPES, image_styles, size_of};
+    IMAGE_TYPES
+        .iter()
+        .map(|(kind, about)| {
+            let (width, height) = size_of(kind, None, None);
+            let styles = image_styles(kind);
+            let arguments = if styles.is_empty() {
+                "width, height, format".to_string()
+            } else {
+                format!("style ({}), width, height, format", styles.join(", "))
+            };
+            let example = format!("{width}x{height} PNG");
+            generator_info(kind, "image", about, &example, &arguments)
+        })
+        .collect()
 }
 
 /// The PDF presets, read directly off `PdfPreset::ALL` so new presets appear automatically.
@@ -988,7 +854,7 @@ pub fn pdf_preset_generators() -> Vec<GeneratorInfo> {
                 "pdf",
                 preset.description(),
                 "a composed PDF, base64",
-                "pages, title, page-size, orientation, font, accent, watermark",
+                "data, locale, title, pages, page-size, orientation, font, accent, watermark, scanned, password",
             )
         })
         .collect()
@@ -1041,7 +907,7 @@ mod tests {
 
     #[cfg(feature = "fake-media")]
     #[test]
-    fn media_catalogue_includes_all_21_images_and_all_pdf_presets() {
+    fn media_catalogue_has_every_image_and_every_pdf_preset() {
         let images = list_generators(Some("image"), None);
         assert_eq!(images.len(), crate::services::fake_image::IMAGE_TYPES.len());
         for (name, _) in crate::services::fake_image::IMAGE_TYPES {

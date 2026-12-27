@@ -8,11 +8,12 @@
 //! Every value comes from the seeded generators, so a `--seed` reproduces the
 //! whole document down to the amounts in the table.
 
+use super::matter::Facts;
 use super::pdf::{
-    self, Align, Block, ChartKind, Doc, Face, Family, Geometry, Meta, Orientation, PageSize, Rgb,
-    Table,
+    self, Align, Block, ChartKind, Doc, Family, Geometry, Meta, Orientation, PageSize, Rgb, Table,
 };
-use super::{company, contact, datetime, finance, identifiers, identity, location, prose, text};
+use super::presets::{self, Composition};
+use super::{identity, prose, records, text};
 use rand::RngExt as _;
 
 const BODY_GAP: f64 = 8.0;
@@ -61,11 +62,33 @@ pub enum PdfPreset {
     Nda,
     /// One landscape slide per page: a big title and bullets.
     Slides,
+    /// Whatever you pass as data, as labels and tables.
+    Record,
+    /// An offer with prices and a date it holds until.
+    Quote,
+    /// Money back for an invoice.
+    CreditNote,
+    /// The dishes of a restaurant with prices.
+    Menu,
+    /// What a meeting decided, and who does it.
+    Minutes,
+    /// Medicines with directions.
+    Prescription,
+    /// An insurance schedule with cover and excess.
+    Policy,
+    /// A research paper with abstract, table and references.
+    Paper,
+    /// A title page, contents and chapters.
+    Book,
+    /// Flights and a hotel for a trip.
+    Itinerary,
+    /// Admission to an event, with a code to scan.
+    Ticket,
 }
 
 impl PdfPreset {
     /// Every preset, for `--preset` help and the generator listing.
-    pub const ALL: [Self; 20] = [
+    pub const ALL: [Self; 31] = [
         Self::Plain,
         Self::Invoice,
         Self::Contract,
@@ -86,6 +109,17 @@ impl PdfPreset {
         Self::LabReport,
         Self::Nda,
         Self::Slides,
+        Self::Record,
+        Self::Quote,
+        Self::CreditNote,
+        Self::Menu,
+        Self::Minutes,
+        Self::Prescription,
+        Self::Policy,
+        Self::Paper,
+        Self::Book,
+        Self::Itinerary,
+        Self::Ticket,
     ];
 
     /// The `--preset` spelling.
@@ -112,6 +146,17 @@ impl PdfPreset {
             Self::LabReport => "lab-report",
             Self::Nda => "nda",
             Self::Slides => "slides",
+            Self::Record => "record",
+            Self::Quote => "quote",
+            Self::CreditNote => "credit-note",
+            Self::Menu => "menu",
+            Self::Minutes => "minutes",
+            Self::Prescription => "prescription",
+            Self::Policy => "policy",
+            Self::Paper => "paper",
+            Self::Book => "book",
+            Self::Itinerary => "itinerary",
+            Self::Ticket => "ticket",
         }
     }
 
@@ -139,6 +184,17 @@ impl PdfPreset {
             Self::LabReport => "results against reference ranges",
             Self::Nda => "recitals and confidentiality clauses",
             Self::Slides => "landscape slides, one per page",
+            Self::Record => "whatever you pass as data, as labels and tables",
+            Self::Quote => "an offer with prices and a date it holds until",
+            Self::CreditNote => "money back for an invoice",
+            Self::Menu => "the dishes of a restaurant with prices",
+            Self::Minutes => "what a meeting decided, and who does it",
+            Self::Prescription => "medicines with directions",
+            Self::Policy => "an insurance schedule with cover and excess",
+            Self::Paper => "a research paper with abstract, table and references",
+            Self::Book => "a title page, contents and chapters",
+            Self::Itinerary => "flights and a hotel for a trip",
+            Self::Ticket => "admission to an event, with a code to scan",
         }
     }
 }
@@ -224,6 +280,15 @@ pub struct PdfSpec {
     /// `None` takes the preset's own choice.
     pub page_numbers: Option<bool>,
     pub meta: Meta,
+    /// What it is about: an order, a person, a list of transactions, in the
+    /// shape an API has it. What is missing is made up to go with it.
+    pub data: Option<serde_json::Value>,
+    /// Whose names, money and dates it has, such as `de-DE`.
+    pub locale: Option<String>,
+    /// Pictures of the pages instead of text, as a scanner makes them.
+    pub scanned: bool,
+    /// What a reader has to know to open it.
+    pub password: Option<String>,
 }
 
 impl Default for PdfSpec {
@@ -245,32 +310,10 @@ impl Default for PdfSpec {
             footer: None,
             page_numbers: None,
             meta: Meta::default(),
-        }
-    }
-}
-
-/// The furniture and blocks a preset chose, before the spec overrides it.
-struct Composition {
-    blocks: Vec<Block>,
-    header: Option<String>,
-    footer: Option<String>,
-    orientation: Orientation,
-    family: Family,
-    /// A receipt, a certificate and a one-page letter are not paginated.
-    page_numbers: bool,
-    meta: Meta,
-}
-
-impl Composition {
-    fn new(blocks: Vec<Block>) -> Self {
-        Self {
-            blocks,
-            header: None,
-            footer: None,
-            orientation: Orientation::Portrait,
-            family: Family::Helvetica,
-            page_numbers: true,
-            meta: Meta::default(),
+            data: None,
+            locale: None,
+            scanned: false,
+            password: None,
         }
     }
 }
@@ -282,11 +325,49 @@ impl Composition {
 /// `spec.pages` flows onto further pages rather than being cut.
 #[must_use]
 pub fn fake_pdf_document(spec: &PdfSpec) -> pdf::Composed {
+    pdf::compose_doc(&document(spec))
+}
+
+/// The first page of a document as a picture that fits a size.
+#[must_use]
+pub fn first_page(spec: &PdfSpec, width: u32, height: u32, scanned: bool) -> image::RgbaImage {
+    let doc = document(spec);
+    let scale =
+        (f64::from(width) / doc.geometry.width).min(f64::from(height) / doc.geometry.height);
+    // Drawn larger, small letters come out better.
+    let page = pdf::page_images(&doc, (scale * 2.0).max(1.0))
+        .into_iter()
+        .next();
+    let mut out = image::RgbaImage::from_pixel(width, height, image::Rgba([226, 229, 234, 255]));
+    if let Some(page) = page {
+        let page = image::DynamicImage::ImageRgba8(page)
+            .resize(width, height, image::imageops::FilterType::Triangle)
+            .to_rgba8();
+        let page = if scanned {
+            super::pictures::scanned(&page)
+        } else {
+            page
+        };
+        let x = i64::from((width - page.width()) / 2);
+        let y = i64::from((height - page.height()) / 2);
+        image::imageops::overlay(&mut out, &page, x, y);
+    }
+    out
+}
+
+/// The document that `spec` describes, before it is laid out.
+pub(super) fn document(spec: &PdfSpec) -> Doc {
     let accent = spec.accent.unwrap_or_else(seeded_accent);
     let mut composition = if let Some(literal) = &spec.text {
         Composition::new(literal_blocks(literal))
     } else {
-        preset(spec.preset, accent)
+        let facts = Facts::new(spec.locale.as_deref(), spec.data.clone());
+        // What is given with no word on what to make of it is shown as it is.
+        let preset = match spec.preset {
+            PdfPreset::Plain if spec.data.is_some() => PdfPreset::Record,
+            preset => preset,
+        };
+        presets::compose(preset, facts, accent)
     };
 
     if let Some(title) = &spec.title {
@@ -348,7 +429,7 @@ pub fn fake_pdf_document(spec: &PdfSpec) -> pdf::Composed {
         None => from_preset,
     };
 
-    pdf::compose_doc(&Doc {
+    Doc {
         blocks: composition.blocks,
         geometry,
         meta,
@@ -359,7 +440,9 @@ pub fn fake_pdf_document(spec: &PdfSpec) -> pdf::Composed {
         min_pages: spec.pages.max(1),
         family: spec.family.unwrap_or(composition.family),
         accent,
-    })
+        scanned: spec.scanned,
+        password: spec.password.clone(),
+    }
 }
 
 /// An accent drawn from the seeded source, so a document's colour is
@@ -470,22 +553,33 @@ fn month_label(index: usize) -> String {
 
 /// A generic ruled table, for `--table ROWSxCOLS`.
 fn generated_table(rows: usize, columns: usize) -> Table {
-    let currency = Currency::draw();
+    const NAMES: [&str; 8] = [
+        "Item",
+        "SKU",
+        "Budget",
+        "Actual",
+        "Forecast",
+        "Last year",
+        "Target",
+        "Total",
+    ];
+    let facts = Facts::new(None, None);
     let columns = columns.max(1);
     let headers = (0..columns)
-        .map(|column| match column {
-            0 => "Description".to_string(),
-            1 => "Reference".to_string(),
-            _ => prose::fake_label(),
+        .map(|column| {
+            NAMES.get(column).map_or_else(
+                || format!("Column {}", column + 1),
+                |name| (*name).to_string(),
+            )
         })
         .collect();
     let body = (0..rows)
         .map(|_| {
             (0..columns)
                 .map(|column| match column {
-                    0 => text::fake_words(2),
-                    1 => identifiers::fake_short_hash(),
-                    _ => currency.of(finance::fake_price(1.0, 9999.99)),
+                    0 => records::fake_product_name(),
+                    1 => records::fake_sku(),
+                    _ => facts.money.of(facts.price(20.0, 9000.0)),
                 })
                 .collect()
         })
@@ -502,1173 +596,6 @@ fn generated_table(rows: usize, columns: usize) -> Table {
         })
         .collect();
     table
-}
-
-/// One currency for a whole document.
-///
-/// `fake_currency_symbol` draws per call, so formatting each amount with it
-/// gave an invoice four currencies and a bank statement eighteen.
-#[derive(Debug, Clone)]
-struct Currency(String);
-
-impl Currency {
-    fn draw() -> Self {
-        let symbol = finance::fake_currency_symbol();
-        // The base-14 fonts are WinAnsi encoded, so a symbol outside it draws
-        // as `?`. The ISO code is ASCII and always renders.
-        if pdf::win_ansi_encodable(&symbol) {
-            Self(symbol)
-        } else {
-            Self(format!("{} ", finance::fake_currency_code()))
-        }
-    }
-
-    fn of(&self, amount: f64) -> String {
-        format!("{}{amount:.2}", self.0)
-    }
-}
-
-/// A digit string of exactly `count` digits, which an account or payroll number
-/// is and `fake_numeric_id` is not.
-fn digits(count: usize) -> String {
-    let mut rng = super::rng::rng();
-    (0..count)
-        .map(|_| char::from_digit(rng.random_range(0..10u32), 10).unwrap_or('0'))
-        .collect()
-}
-
-/// A calendar date within the last two years, without the rfc3339 tail.
-fn past_date() -> String {
-    let days = super::rng::rng().random_range(1..730i64);
-    (jiff::Timestamp::now() - jiff::SignedDuration::from_hours(days * 24))
-        .strftime("%Y-%m-%d")
-        .to_string()
-}
-
-fn days_ahead(days: i64) -> String {
-    (jiff::Timestamp::now() + jiff::SignedDuration::from_hours(days * 24))
-        .strftime("%Y-%m-%d")
-        .to_string()
-}
-
-fn today() -> String {
-    jiff::Timestamp::now().strftime("%Y-%m-%d").to_string()
-}
-
-fn long_date() -> String {
-    jiff::Timestamp::now().strftime("%-d %B %Y").to_string()
-}
-
-// ---------------------------------------------------------------------------
-// Presets
-// ---------------------------------------------------------------------------
-
-fn preset(preset: PdfPreset, accent: Rgb) -> Composition {
-    match preset {
-        PdfPreset::Plain => plain(),
-        PdfPreset::Invoice => invoice(),
-        PdfPreset::Contract => contract(),
-        PdfPreset::Report => report(accent),
-        PdfPreset::Letter => letter(),
-        PdfPreset::Resume => resume(),
-        PdfPreset::Payslip => payslip(),
-        PdfPreset::Statement => statement(accent),
-        PdfPreset::Receipt => receipt(),
-        PdfPreset::PurchaseOrder => purchase_order(),
-        PdfPreset::Form => form(),
-        PdfPreset::Memo => memo(),
-        PdfPreset::Newsletter => newsletter(),
-        PdfPreset::Manual => manual(accent),
-        PdfPreset::Certificate => certificate(),
-        PdfPreset::Timesheet => timesheet(),
-        PdfPreset::PackingSlip => packing_slip(),
-        PdfPreset::LabReport => lab_report(accent),
-        PdfPreset::Nda => nda(),
-        PdfPreset::Slides => slides(),
-    }
-}
-
-fn heading(text: impl Into<String>, level: u8) -> Block {
-    Block::Heading {
-        text: text.into(),
-        level,
-    }
-}
-
-fn plain() -> Composition {
-    let title = prose::fake_headline();
-    let mut composition = Composition::new(vec![
-        heading(title.clone(), 1),
-        Block::Paragraph(prose::fake_prose(5)),
-        Block::Paragraph(prose::fake_prose(4)),
-        Block::Paragraph(prose::fake_prose(6)),
-    ]);
-    composition.meta.title = Some(title);
-    composition
-}
-
-fn invoice() -> Composition {
-    let currency = Currency::draw();
-    let vendor = company::fake_company();
-    let number = format!("INV-{}", digits(6));
-    let mut rng = super::rng::rng();
-
-    let lines: Vec<(String, u32, f64)> = (0..rng.random_range(4..9u32))
-        .map(|_| {
-            (
-                text::fake_words(3),
-                rng.random_range(1..12u32),
-                finance::fake_price(20.0, 900.0),
-            )
-        })
-        .collect();
-    let subtotal: f64 = lines
-        .iter()
-        .map(|(_, qty, unit)| f64::from(*qty) * unit)
-        .sum();
-    let tax = subtotal * 0.2;
-
-    let mut table = Table::new(
-        vec![
-            "Description".into(),
-            "Qty".into(),
-            "Unit".into(),
-            "Amount".into(),
-        ],
-        lines
-            .iter()
-            .map(|(description, qty, unit)| {
-                vec![
-                    description.clone(),
-                    qty.to_string(),
-                    currency.of(*unit),
-                    currency.of(f64::from(*qty) * unit),
-                ]
-            })
-            .collect(),
-    );
-    table.weights = vec![3.0, 0.7, 1.0, 1.1];
-    table.align = vec![Align::Left, Align::Right, Align::Right, Align::Right];
-    table.zebra = true;
-
-    let mut composition = Composition::new(vec![
-        heading(format!("Invoice {number}"), 1),
-        Block::KeyValues(vec![
-            (
-                "From".into(),
-                format!("{vendor}, {}", location::fake_street_address()),
-            ),
-            (
-                "Billed to".into(),
-                format!("{}, {}", identity::fake_name(), location::fake_city()),
-            ),
-            ("Issued".into(), today()),
-            ("Due".into(), days_ahead(30)),
-        ]),
-        Block::Table(table),
-        Block::KeyValues(vec![
-            ("Subtotal".into(), currency.of(subtotal)),
-            ("VAT at 20%".into(), currency.of(tax)),
-            ("Total due".into(), currency.of(subtotal + tax)),
-        ]),
-        Block::Callout {
-            title: Some("Payment terms".into()),
-            body: format!(
-                "Net 30. Reference {number} on the transfer. Late payment carries interest at 8% above base."
-            ),
-            tint: Rgb::gray(0.955),
-        },
-    ]);
-    composition.header = Some(vendor.clone());
-    composition.footer = Some(format!("{vendor} - {}", contact::fake_email()));
-    composition.meta.title = Some(format!("Invoice {number}"));
-    composition.meta.subject = Some("Invoice".into());
-    composition
-}
-
-fn contract() -> Composition {
-    let party = company::fake_company();
-    let counterparty = company::fake_company();
-    let mut blocks = vec![
-        heading("Master Services Agreement", 1),
-        Block::Paragraph(format!(
-            "This agreement is made on {} between {party} (the Supplier) and {counterparty} (the Customer).",
-            long_date()
-        )),
-    ];
-    for clause in 1..=8 {
-        blocks.push(heading(format!("{clause}. {}", prose::fake_label()), 3));
-        blocks.push(Block::Paragraph(prose::fake_prose(4)));
-    }
-    blocks.push(Block::Signature(vec![
-        format!("For and on behalf of {party}"),
-        format!("For and on behalf of {counterparty}"),
-    ]));
-
-    let mut composition = Composition::new(blocks);
-    composition.family = Family::Times;
-    composition.footer = Some("Master Services Agreement - confidential".into());
-    composition.meta.title = Some("Master Services Agreement".into());
-    composition
-}
-
-fn report(accent: Rgb) -> Composition {
-    let title = prose::fake_headline();
-    let mut table = generated_table(5, 4);
-    table.grid = false;
-
-    let mut composition = Composition::new(vec![
-        heading(title.clone(), 1),
-        Block::Styled {
-            text: format!("{} - {}", company::fake_company(), long_date()),
-            face: Face::ITALIC,
-            size: 10.0,
-            color: Rgb::MUTED,
-            align: Align::Left,
-        },
-        Block::Paragraph(prose::fake_prose(5)),
-        heading("Findings", 2),
-        chart_block(ChartKind::Bar, 8, accent, Some("Volume by month".into())),
-        Block::Paragraph(prose::fake_prose(4)),
-        heading("Detail", 2),
-        Block::Table(table),
-        Block::Callout {
-            title: Some("Recommendation".into()),
-            body: prose::fake_prose(3),
-            tint: accent.tint(0.88),
-        },
-        heading("Outlook", 2),
-        chart_block(
-            ChartKind::Area,
-            10,
-            accent,
-            Some("Projected run rate".into()),
-        ),
-        Block::Paragraph(prose::fake_prose(5)),
-    ]);
-    composition.header = Some(title.clone());
-    composition.meta.title = Some(title);
-    composition.meta.subject = Some("Report".into());
-    composition
-}
-
-fn letter() -> Composition {
-    let sender = company::fake_company();
-    let mut composition = Composition::new(vec![
-        Block::Styled {
-            text: sender.clone(),
-            face: Face::BOLD,
-            size: 13.0,
-            color: Rgb::TEXT,
-            align: Align::Left,
-        },
-        Block::Line(location::fake_street_address()),
-        Block::Line(format!(
-            "{}, {}",
-            location::fake_city(),
-            location::fake_zip()
-        )),
-        Block::Spacer(18.0),
-        Block::Line(long_date()),
-        Block::Spacer(14.0),
-        Block::Line(identity::fake_name()),
-        Block::Line(location::fake_street_address()),
-        Block::Spacer(14.0),
-        Block::Line(format!("Dear {},", identity::fake_last_name())),
-        Block::Spacer(6.0),
-        Block::Paragraph(prose::fake_prose(5)),
-        Block::Paragraph(prose::fake_prose(4)),
-        Block::Paragraph(prose::fake_prose(3)),
-        Block::Spacer(16.0),
-        Block::Line("Yours sincerely,".into()),
-        Block::Spacer(26.0),
-        Block::Line(identity::fake_name()),
-        Block::Styled {
-            text: company::fake_job_title(),
-            face: Face::ITALIC,
-            size: 9.5,
-            color: Rgb::MUTED,
-            align: Align::Left,
-        },
-    ]);
-    composition.family = Family::Times;
-    composition.page_numbers = false;
-    composition.meta.title = Some(format!("Letter from {sender}"));
-    composition
-}
-
-fn resume() -> Composition {
-    let name = identity::fake_name();
-    let mut blocks = vec![
-        heading(name.clone(), 1),
-        Block::Styled {
-            text: format!(
-                "{} - {} - {}",
-                contact::fake_email(),
-                contact::fake_phone(),
-                location::fake_city()
-            ),
-            face: Face::REGULAR,
-            size: 9.5,
-            color: Rgb::MUTED,
-            align: Align::Left,
-        },
-        Block::Paragraph(prose::fake_prose(3)),
-        heading("Experience", 2),
-    ];
-    for _ in 0..3 {
-        blocks.push(heading(
-            format!(
-                "{} - {}",
-                company::fake_job_title(),
-                company::fake_company()
-            ),
-            3,
-        ));
-        blocks.push(Block::Styled {
-            text: format!("{} to {}", past_date(), past_date()),
-            face: Face::ITALIC,
-            size: 9.0,
-            color: Rgb::MUTED,
-            align: Align::Left,
-        });
-        blocks.push(Block::List {
-            items: (0..3).map(|_| prose::fake_prose_sentence()).collect(),
-            ordered: false,
-        });
-    }
-    blocks.push(heading("Skills", 2));
-    blocks.push(Block::Columns {
-        columns: 3,
-        text: (0..15)
-            .map(|_| prose::fake_label())
-            .collect::<Vec<_>>()
-            .join("   "),
-    });
-
-    let mut composition = Composition::new(blocks);
-    composition.footer = Some(name.clone());
-    composition.meta.title = Some(format!("{name} - CV"));
-    composition.meta.author = Some(name);
-    composition
-}
-
-fn payslip() -> Composition {
-    let currency = Currency::draw();
-    let employer = company::fake_company();
-    let employee = identity::fake_name();
-    let mut rng = super::rng::rng();
-    let gross = finance::fake_price(2400.0, 9500.0);
-    let tax = gross * rng.random_range(0.18..0.32);
-    let pension = gross * 0.05;
-    let net = gross - tax - pension;
-
-    let mut earnings = Table::new(
-        vec![
-            "Element".into(),
-            "This period".into(),
-            "Year to date".into(),
-        ],
-        vec![
-            vec![
-                "Basic pay".into(),
-                currency.of(gross * 0.9),
-                currency.of(gross * 9.0),
-            ],
-            vec![
-                "Allowances".into(),
-                currency.of(gross * 0.1),
-                currency.of(gross * 1.1),
-            ],
-            vec![
-                "Income tax".into(),
-                format!("-{}", currency.of(tax)),
-                format!("-{}", currency.of(tax * 10.0)),
-            ],
-            vec![
-                "Pension".into(),
-                format!("-{}", currency.of(pension)),
-                format!("-{}", currency.of(pension * 10.0)),
-            ],
-        ],
-    );
-    earnings.align = vec![Align::Left, Align::Right, Align::Right];
-    earnings.zebra = true;
-
-    let mut composition = Composition::new(vec![
-        heading(
-            format!("Payslip - {}", jiff::Timestamp::now().strftime("%B %Y")),
-            1,
-        ),
-        Block::KeyValues(vec![
-            ("Employer".into(), employer.clone()),
-            ("Employee".into(), employee.clone()),
-            ("Payroll number".into(), digits(8)),
-            (
-                "Tax code".into(),
-                format!("{}L", rng.random_range(1100..1350u32)),
-            ),
-            ("Payment date".into(), today()),
-        ]),
-        Block::Table(earnings),
-        Block::Callout {
-            title: Some("Net pay".into()),
-            body: format!("{} paid to account ending {}", currency.of(net), digits(4)),
-            tint: Rgb::gray(0.95),
-        },
-        Block::Styled {
-            text: "This payslip is a statement of pay and deductions. Keep it for your records."
-                .into(),
-            face: Face::ITALIC,
-            size: 8.5,
-            color: Rgb::MUTED,
-            align: Align::Left,
-        },
-    ]);
-    composition.header = Some(employer);
-    composition.meta.title = Some(format!("Payslip - {employee}"));
-    composition
-}
-
-fn statement(accent: Rgb) -> Composition {
-    let currency = Currency::draw();
-    let bank = company::fake_company();
-    let mut rng = super::rng::rng();
-    let mut balance = finance::fake_price(800.0, 14000.0);
-    let opening = balance;
-
-    // Draw the dates first and sort them: a statement runs in date order, and
-    // the running balance is only meaningful along that order.
-    let mut dates: Vec<String> = (0..rng.random_range(12..26u32))
-        .map(|_| past_date())
-        .collect();
-    dates.sort();
-
-    let rows: Vec<Vec<String>> = dates
-        .into_iter()
-        .map(|date| {
-            let debit = rng.random_range(0..10u8) < 7;
-            let amount = finance::fake_price(4.0, 620.0);
-            if debit {
-                balance -= amount;
-            } else {
-                balance += amount;
-            }
-            vec![
-                date,
-                text::fake_words(3),
-                if debit {
-                    currency.of(amount)
-                } else {
-                    String::new()
-                },
-                if debit {
-                    String::new()
-                } else {
-                    currency.of(amount)
-                },
-                currency.of(balance),
-            ]
-        })
-        .collect();
-
-    let mut table = Table::new(
-        vec![
-            "Date".into(),
-            "Detail".into(),
-            "Out".into(),
-            "In".into(),
-            "Balance".into(),
-        ],
-        rows,
-    );
-    table.weights = vec![1.0, 2.6, 0.9, 0.9, 1.1];
-    table.align = vec![
-        Align::Left,
-        Align::Left,
-        Align::Right,
-        Align::Right,
-        Align::Right,
-    ];
-    table.zebra = true;
-
-    let mut composition = Composition::new(vec![
-        heading(format!("{bank} - Account statement"), 1),
-        Block::KeyValues(vec![
-            ("Account holder".into(), identity::fake_name()),
-            ("Account".into(), format!("**** {}", digits(4))),
-            (
-                "Sort code".into(),
-                format!("{}-{}-{}", digits(2), digits(2), digits(2)),
-            ),
-            ("Period".into(), format!("{} to {}", past_date(), today())),
-            ("Opening balance".into(), currency.of(opening)),
-        ]),
-        Block::Table(table),
-        chart_block(
-            ChartKind::Line,
-            12,
-            accent,
-            Some("Balance over the year".into()),
-        ),
-    ]);
-    composition.header = Some(format!("{bank} - statement"));
-    composition.footer = Some(format!("{bank} is authorised and regulated."));
-    composition.meta.title = Some("Account statement".into());
-    composition
-}
-
-fn receipt() -> Composition {
-    let currency = Currency::draw();
-    let merchant = company::fake_company();
-    let mut rng = super::rng::rng();
-    let items: Vec<(String, f64)> = (0..rng.random_range(3..10u32))
-        .map(|_| (text::fake_words(2), finance::fake_price(1.2, 42.0)))
-        .collect();
-    let subtotal: f64 = items.iter().map(|(_, price)| price).sum();
-    let tax = subtotal * 0.08;
-
-    let mut table = Table::new(
-        Vec::new(),
-        items
-            .iter()
-            .map(|(name, price)| vec![name.clone(), currency.of(*price)])
-            .collect(),
-    );
-    table.grid = false;
-    table.weights = vec![3.0, 1.0];
-    table.align = vec![Align::Left, Align::Right];
-
-    let mut composition = Composition::new(vec![
-        Block::Styled {
-            text: merchant.clone(),
-            face: Face::BOLD,
-            size: 15.0,
-            color: Rgb::TEXT,
-            align: Align::Center,
-        },
-        Block::Styled {
-            text: location::fake_street_address(),
-            face: Face::REGULAR,
-            size: 9.0,
-            color: Rgb::MUTED,
-            align: Align::Center,
-        },
-        Block::Styled {
-            text: format!("{}  Till {}", today(), digits(3)),
-            face: Face::REGULAR,
-            size: 9.0,
-            color: Rgb::MUTED,
-            align: Align::Center,
-        },
-        Block::Rule,
-        Block::Table(table),
-        Block::Rule,
-        Block::KeyValues(vec![
-            ("Subtotal".into(), currency.of(subtotal)),
-            ("Tax".into(), currency.of(tax)),
-            ("Total".into(), currency.of(subtotal + tax)),
-            ("Card".into(), format!("**** {}", digits(4))),
-        ]),
-        Block::Styled {
-            text: "Thank you for your custom. Returns within 28 days with this receipt.".into(),
-            face: Face::ITALIC,
-            size: 8.5,
-            color: Rgb::MUTED,
-            align: Align::Center,
-        },
-    ]);
-    composition.family = Family::Courier;
-    composition.page_numbers = false;
-    composition.meta.title = Some(format!("Receipt - {merchant}"));
-    composition
-}
-
-fn purchase_order() -> Composition {
-    let currency = Currency::draw();
-    let number = format!("PO-{}", digits(6));
-    let buyer = company::fake_company();
-    let mut rng = super::rng::rng();
-
-    let mut table = Table::new(
-        vec![
-            "Line".into(),
-            "Part".into(),
-            "Description".into(),
-            "Qty".into(),
-            "Unit".into(),
-        ],
-        (1..=rng.random_range(4..10u32))
-            .map(|line| {
-                vec![
-                    line.to_string(),
-                    identifiers::fake_short_hash(),
-                    text::fake_words(3),
-                    rng.random_range(1..250u32).to_string(),
-                    currency.of(finance::fake_price(0.4, 320.0)),
-                ]
-            })
-            .collect(),
-    );
-    table.weights = vec![0.5, 1.2, 3.0, 0.7, 1.0];
-    table.align = vec![
-        Align::Right,
-        Align::Left,
-        Align::Left,
-        Align::Right,
-        Align::Right,
-    ];
-    table.zebra = true;
-
-    let mut composition = Composition::new(vec![
-        heading(format!("Purchase order {number}"), 1),
-        Block::KeyValues(vec![
-            ("Buyer".into(), buyer.clone()),
-            ("Vendor".into(), company::fake_company()),
-            ("Ship to".into(), location::fake_street_address()),
-            ("Required by".into(), days_ahead(21)),
-            ("Incoterms".into(), "DAP, duties paid".into()),
-        ]),
-        Block::Table(table),
-        Block::Callout {
-            title: Some("Conditions".into()),
-            body: "Deliveries outside the window need written agreement. Quote the order number on every document."
-                .into(),
-            tint: Rgb::gray(0.955),
-        },
-        Block::Signature(vec!["Authorised by".into()]),
-    ]);
-    composition.header = Some(format!("{buyer} - {number}"));
-    composition.meta.title = Some(format!("Purchase order {number}"));
-    composition
-}
-
-fn form() -> Composition {
-    let mut blocks = vec![
-        heading(format!("{} application", prose::fake_label()), 1),
-        Block::Styled {
-            text: "Complete every field in black ink and capitals.".into(),
-            face: Face::ITALIC,
-            size: 9.5,
-            color: Rgb::MUTED,
-            align: Align::Left,
-        },
-    ];
-    for section in ["Applicant", "Address", "Employment", "Declaration"] {
-        blocks.push(heading(section, 2));
-        for label in [
-            prose::fake_label(),
-            prose::fake_label(),
-            prose::fake_label(),
-        ] {
-            blocks.push(Block::Line(label));
-            blocks.push(Block::Rule);
-        }
-    }
-    blocks.push(Block::Signature(vec![
-        "Signature of applicant".into(),
-        "Date".into(),
-    ]));
-
-    let mut composition = Composition::new(blocks);
-    composition.footer = Some(format!("Form {} rev {}", identifiers::fake_short_hash(), 3));
-    composition.meta.title = Some("Application form".into());
-    composition
-}
-
-fn memo() -> Composition {
-    let mut composition = Composition::new(vec![
-        Block::Styled {
-            text: "MEMORANDUM".into(),
-            face: Face::BOLD,
-            size: 16.0,
-            color: Rgb::TEXT,
-            align: Align::Left,
-        },
-        Block::Rule,
-        Block::KeyValues(vec![
-            (
-                "To".into(),
-                format!("{}, {}", identity::fake_name(), company::fake_job_title()),
-            ),
-            (
-                "From".into(),
-                format!("{}, {}", identity::fake_name(), company::fake_job_title()),
-            ),
-            ("Date".into(), long_date()),
-            ("Subject".into(), prose::fake_headline()),
-        ]),
-        Block::Rule,
-        Block::Paragraph(prose::fake_prose(5)),
-        Block::Paragraph(prose::fake_prose(4)),
-        heading("Actions", 2),
-        Block::List {
-            items: (0..4).map(|_| prose::fake_prose_sentence()).collect(),
-            ordered: true,
-        },
-    ]);
-    composition.footer = Some("Internal - not for circulation".into());
-    composition.meta.title = Some("Memorandum".into());
-    composition
-}
-
-fn newsletter() -> Composition {
-    let masthead = format!("The {} Review", prose::fake_label());
-    let mut composition = Composition::new(vec![
-        Block::Styled {
-            text: masthead.clone(),
-            face: Face::BOLD.in_family(Family::Times),
-            size: 26.0,
-            color: Rgb::TEXT,
-            align: Align::Center,
-        },
-        Block::Styled {
-            text: format!("Issue {} - {}", digits(2), long_date()),
-            face: Face::REGULAR,
-            size: 9.0,
-            color: Rgb::MUTED,
-            align: Align::Center,
-        },
-        Block::Rule,
-        heading(prose::fake_headline(), 2),
-        Block::Image {
-            png_base64: super::files::fake_image_photo(Some(1200), Some(420)),
-            width: pdf::body_width(),
-            align: Align::Center,
-            caption: Some(prose::fake_prose_sentence()),
-        },
-        Block::Columns {
-            columns: 2,
-            text: (0..6)
-                .map(|_| prose::fake_prose(5))
-                .collect::<Vec<_>>()
-                .join(" "),
-        },
-        heading(prose::fake_headline(), 2),
-        Block::Columns {
-            columns: 3,
-            text: (0..6)
-                .map(|_| prose::fake_prose(4))
-                .collect::<Vec<_>>()
-                .join(" "),
-        },
-    ]);
-    composition.family = Family::Times;
-    composition.header = Some(masthead.clone());
-    composition.meta.title = Some(masthead);
-    composition
-}
-
-fn manual(accent: Rgb) -> Composition {
-    let product = format!("{} {}", company::fake_company(), prose::fake_label());
-    let mut blocks = vec![
-        heading(format!("{product} - operating manual"), 1),
-        Block::Paragraph(prose::fake_prose(4)),
-        heading("Contents", 2),
-        Block::List {
-            items: (1..=5).map(|_| prose::fake_label()).collect(),
-            ordered: true,
-        },
-    ];
-    for section in 1..=5 {
-        blocks.push(heading(format!("{section}. {}", prose::fake_label()), 2));
-        blocks.push(Block::Paragraph(prose::fake_prose(4)));
-        if section % 2 == 1 {
-            blocks.push(Block::Callout {
-                title: Some("Warning".into()),
-                body: prose::fake_prose(2),
-                tint: Rgb::new(0.99, 0.94, 0.80),
-            });
-        }
-        blocks.push(heading(format!("{section}.1 {}", prose::fake_label()), 3));
-        blocks.push(Block::Styled {
-            text: format!(
-                "$ {} --{} {}",
-                text::fake_word(),
-                text::fake_slug(),
-                identifiers::fake_short_hash()
-            ),
-            face: Face::REGULAR.in_family(Family::Courier),
-            size: 9.5,
-            color: Rgb::TEXT,
-            align: Align::Left,
-        });
-        blocks.push(Block::Paragraph(prose::fake_prose(3)));
-    }
-    blocks.push(heading("Specifications", 2));
-    let mut table = generated_table(6, 3);
-    table.zebra = true;
-    blocks.push(Block::Table(table));
-    blocks.push(chart_block(
-        ChartKind::Bar,
-        6,
-        accent,
-        Some("Throughput by mode".into()),
-    ));
-
-    let mut composition = Composition::new(blocks);
-    composition.header = Some(product.clone());
-    composition.footer = Some(format!("Doc {} rev A", identifiers::fake_short_hash()));
-    composition.meta.title = Some(format!("{product} manual"));
-    composition
-}
-
-fn certificate() -> Composition {
-    let recipient = identity::fake_name();
-    let issuer = company::fake_company();
-    let mut composition = Composition::new(vec![
-        Block::Spacer(60.0),
-        Block::Styled {
-            text: "Certificate of Achievement".into(),
-            face: Face::BOLD.in_family(Family::Times),
-            size: 30.0,
-            color: Rgb::TEXT,
-            align: Align::Center,
-        },
-        Block::Spacer(24.0),
-        Block::Styled {
-            text: "This is to certify that".into(),
-            face: Face::ITALIC.in_family(Family::Times),
-            size: 12.0,
-            color: Rgb::MUTED,
-            align: Align::Center,
-        },
-        Block::Spacer(10.0),
-        Block::Styled {
-            text: recipient.clone(),
-            face: Face::BOLD.in_family(Family::Times),
-            size: 24.0,
-            color: Rgb::TEXT,
-            align: Align::Center,
-        },
-        Block::Spacer(10.0),
-        Block::Styled {
-            text: format!(
-                "has completed the {} programme to the standard required by {issuer}.",
-                prose::fake_label()
-            ),
-            face: Face::REGULAR.in_family(Family::Times),
-            size: 12.0,
-            color: Rgb::TEXT,
-            align: Align::Center,
-        },
-        Block::Spacer(40.0),
-        Block::Styled {
-            text: format!("Awarded {}", long_date()),
-            face: Face::REGULAR,
-            size: 10.0,
-            color: Rgb::MUTED,
-            align: Align::Center,
-        },
-        Block::Signature(vec![format!("For {issuer}")]),
-    ]);
-    composition.orientation = Orientation::Landscape;
-    composition.family = Family::Times;
-    composition.page_numbers = false;
-    composition.meta.title = Some(format!("Certificate - {recipient}"));
-    composition
-}
-
-fn timesheet() -> Composition {
-    let mut rng = super::rng::rng();
-    let person = identity::fake_name();
-    let days = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
-
-    let mut headers = vec!["Project".to_string()];
-    headers.extend(days.iter().map(|d| (*d).to_string()));
-    headers.push("Total".into());
-
-    let rows: Vec<Vec<String>> = (0..rng.random_range(4..8u32))
-        .map(|_| {
-            let hours: Vec<f64> = (0..7)
-                .map(|day| {
-                    if day >= 5 {
-                        0.0
-                    } else {
-                        rng.random_range(0.0..8.0f64)
-                    }
-                })
-                .collect();
-            let total: f64 = hours.iter().sum();
-            let mut row = vec![prose::fake_label()];
-            row.extend(hours.iter().map(|h| format!("{h:.1}")));
-            row.push(format!("{total:.1}"));
-            row
-        })
-        .collect();
-
-    let mut table = Table::new(headers, rows);
-    table.weights = vec![2.6, 0.7, 0.7, 0.7, 0.7, 0.7, 0.7, 0.7, 0.9];
-    table.align = std::iter::once(Align::Left)
-        .chain(std::iter::repeat_n(Align::Right, 8))
-        .collect();
-    table.zebra = true;
-
-    let mut composition = Composition::new(vec![
-        heading("Weekly timesheet", 1),
-        Block::KeyValues(vec![
-            ("Name".into(), person.clone()),
-            ("Week ending".into(), today()),
-            ("Department".into(), company::fake_job_field()),
-            ("Approver".into(), identity::fake_name()),
-        ]),
-        Block::Table(table),
-        Block::Signature(vec!["Employee".into(), "Approver".into()]),
-    ]);
-    composition.orientation = Orientation::Landscape;
-    composition.header = Some(format!("Timesheet - {person}"));
-    composition.meta.title = Some("Weekly timesheet".into());
-    composition
-}
-
-fn packing_slip() -> Composition {
-    let mut rng = super::rng::rng();
-    let shipment = format!("SHP-{}", digits(7));
-
-    let mut table = Table::new(
-        vec![
-            "SKU".into(),
-            "Item".into(),
-            "Ordered".into(),
-            "Packed".into(),
-            "Back order".into(),
-        ],
-        (0..rng.random_range(5..12u32))
-            .map(|_| {
-                let ordered = rng.random_range(1..40u32);
-                let packed = rng.random_range(0..=ordered);
-                vec![
-                    identifiers::fake_short_hash(),
-                    text::fake_words(3),
-                    ordered.to_string(),
-                    packed.to_string(),
-                    (ordered - packed).to_string(),
-                ]
-            })
-            .collect(),
-    );
-    table.weights = vec![1.2, 3.0, 0.9, 0.9, 1.1];
-    table.align = vec![
-        Align::Left,
-        Align::Left,
-        Align::Right,
-        Align::Right,
-        Align::Right,
-    ];
-    table.zebra = true;
-
-    let mut composition = Composition::new(vec![
-        heading(format!("Packing slip {shipment}"), 1),
-        Block::KeyValues(vec![
-            ("Order".into(), format!("ORD-{}", digits(6))),
-            (
-                "Ship to".into(),
-                format!(
-                    "{}, {}",
-                    identity::fake_name(),
-                    location::fake_street_address()
-                ),
-            ),
-            ("Carrier".into(), company::fake_company()),
-            ("Tracking".into(), identifiers::fake_token()),
-            ("Packed".into(), today()),
-        ]),
-        Block::Table(table),
-        Block::Styled {
-            text: "This is not an invoice. Check the contents against this slip on receipt.".into(),
-            face: Face::ITALIC,
-            size: 9.0,
-            color: Rgb::MUTED,
-            align: Align::Left,
-        },
-    ]);
-    composition.header = Some(shipment.clone());
-    composition.meta.title = Some(format!("Packing slip {shipment}"));
-    composition
-}
-
-fn lab_report(accent: Rgb) -> Composition {
-    let mut rng = super::rng::rng();
-    let sample = format!("S-{}", digits(8));
-
-    let analytes = [
-        ("Haemoglobin", "g/dL", 13.0, 17.0),
-        ("White cell count", "10^9/L", 4.0, 11.0),
-        ("Platelets", "10^9/L", 150.0, 400.0),
-        ("Sodium", "mmol/L", 135.0, 145.0),
-        ("Potassium", "mmol/L", 3.5, 5.3),
-        ("Creatinine", "umol/L", 60.0, 110.0),
-    ];
-
-    let rows: Vec<Vec<String>> = analytes
-        .iter()
-        .map(|(name, unit, low, high)| {
-            let span = high - low;
-            let value = rng.random_range((low - span * 0.3)..(high + span * 0.3));
-            let flag = if value < *low {
-                "Low"
-            } else if value > *high {
-                "High"
-            } else {
-                ""
-            };
-            vec![
-                (*name).to_string(),
-                format!("{value:.1}"),
-                (*unit).to_string(),
-                format!("{low:.1} - {high:.1}"),
-                flag.to_string(),
-            ]
-        })
-        .collect();
-
-    let mut table = Table::new(
-        vec![
-            "Analyte".into(),
-            "Result".into(),
-            "Unit".into(),
-            "Reference".into(),
-            "Flag".into(),
-        ],
-        rows,
-    );
-    table.weights = vec![2.4, 0.9, 0.9, 1.4, 0.7];
-    table.align = vec![
-        Align::Left,
-        Align::Right,
-        Align::Left,
-        Align::Center,
-        Align::Center,
-    ];
-    table.zebra = true;
-
-    let mut composition = Composition::new(vec![
-        heading("Laboratory report", 1),
-        Block::KeyValues(vec![
-            ("Sample".into(), sample.clone()),
-            ("Patient".into(), identity::fake_name()),
-            ("Date of birth".into(), past_date()),
-            (
-                "Collected".into(),
-                format!("{} {}", today(), datetime::fake_time()),
-            ),
-            (
-                "Requested by".into(),
-                format!("Dr {}", identity::fake_last_name()),
-            ),
-        ]),
-        Block::Table(table),
-        chart_block(
-            ChartKind::Bar,
-            6,
-            accent,
-            Some("Result against range".into()),
-        ),
-        Block::Callout {
-            title: Some("Comment".into()),
-            body: prose::fake_prose(2),
-            tint: accent.tint(0.88),
-        },
-        Block::Styled {
-            text:
-                "Results are for the sample as received. Interpret alongside the clinical picture."
-                    .into(),
-            face: Face::ITALIC,
-            size: 8.5,
-            color: Rgb::MUTED,
-            align: Align::Left,
-        },
-    ]);
-    composition.header = Some(format!("Laboratory report - {sample}"));
-    composition.footer = Some(format!("Reported {}", today()));
-    composition.meta.title = Some(format!("Laboratory report {sample}"));
-    composition
-}
-
-fn nda() -> Composition {
-    let discloser = company::fake_company();
-    let recipient = company::fake_company();
-    let mut blocks = vec![
-        heading("Mutual Non-Disclosure Agreement", 1),
-        Block::Paragraph(format!(
-            "Dated {}, between {discloser} and {recipient}, each of whom may disclose confidential information to the other.",
-            long_date()
-        )),
-        heading("Recitals", 2),
-        Block::List {
-            items: (0..3).map(|_| prose::fake_prose(2)).collect(),
-            ordered: true,
-        },
-    ];
-    for (index, clause) in [
-        "Confidential Information",
-        "Permitted Use",
-        "Exclusions",
-        "Term and Survival",
-        "Return and Destruction",
-        "Remedies",
-        "Governing Law",
-    ]
-    .iter()
-    .enumerate()
-    {
-        blocks.push(heading(format!("{}. {clause}", index + 1), 3));
-        blocks.push(Block::Paragraph(prose::fake_prose(4)));
-    }
-    blocks.push(Block::Signature(vec![
-        format!("For {discloser}"),
-        format!("For {recipient}"),
-    ]));
-
-    let mut composition = Composition::new(blocks);
-    composition.family = Family::Times;
-    composition.footer = Some("Confidential".into());
-    composition.meta.title = Some("Mutual Non-Disclosure Agreement".into());
-    composition.meta.keywords = Some("nda, confidentiality".into());
-    composition
-}
-
-fn slides() -> Composition {
-    let deck = prose::fake_headline();
-    let mut blocks = vec![
-        Block::Spacer(90.0),
-        Block::Styled {
-            text: deck.clone(),
-            face: Face::BOLD,
-            size: 34.0,
-            color: Rgb::TEXT,
-            align: Align::Center,
-        },
-        Block::Spacer(14.0),
-        Block::Styled {
-            text: format!("{} - {}", company::fake_company(), long_date()),
-            face: Face::REGULAR,
-            size: 13.0,
-            color: Rgb::MUTED,
-            align: Align::Center,
-        },
-    ];
-    for _ in 0..4 {
-        blocks.push(Block::PageBreak);
-        blocks.push(Block::Styled {
-            text: prose::fake_headline(),
-            face: Face::BOLD,
-            size: 24.0,
-            color: Rgb::TEXT,
-            align: Align::Left,
-        });
-        blocks.push(Block::Rule);
-        blocks.push(Block::List {
-            items: (0..4).map(|_| prose::fake_prose_sentence()).collect(),
-            ordered: false,
-        });
-    }
-
-    let mut composition = Composition::new(blocks);
-    composition.orientation = Orientation::Landscape;
-    composition.footer = Some(deck.clone());
-    composition.meta.title = Some(deck);
-    composition
 }
 
 #[cfg(test)]

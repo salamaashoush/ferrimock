@@ -45,6 +45,15 @@ pub struct JsFakePdfInput {
     pub author: Option<String>,
     pub subject: Option<String>,
     pub keywords: Option<String>,
+    /// What it is about, such as the order that an API answered with.
+    #[napi(ts_type = "unknown")]
+    pub data: Option<serde_json::Value>,
+    /// Whose names, money and dates it has, such as `"de-DE"`.
+    pub locale: Option<String>,
+    /// Pictures of the pages instead of text, as a scanner makes them.
+    pub scanned: Option<bool>,
+    /// What a reader has to know to open it.
+    pub password: Option<String>,
     /// Number of documents to compose (clamped to >= 1).
     pub count: Option<u32>,
 }
@@ -97,6 +106,10 @@ fn build_request(input: JsFakePdfInput) -> FakePdfRequest {
         author: input.author,
         subject: input.subject,
         keywords: input.keywords,
+        data: input.data,
+        locale: input.locale,
+        scanned: input.scanned.unwrap_or(defaults.scanned),
+        password: input.password,
         count: input.count.map_or(defaults.count, |c| (c as usize).max(1)),
     }
 }

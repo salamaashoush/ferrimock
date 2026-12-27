@@ -566,13 +566,11 @@ fn the_catalogue_has_every_generator() {
         .map(|name| name.strip_prefix("fake_").unwrap_or(name))
         // Files are in it by what is on them: `qr`, `invoice`.
         .filter(|name| {
-            !["image_", "document", "pdf", "png", "jpeg"]
+            !["image", "document", "pdf", "png", "jpeg", "file"]
                 .iter()
                 .any(|file| name.starts_with(file))
         })
-        .filter(|name| {
-            !name.starts_with("image_") && catalogue.iter().all(|known| known.name != *name)
-        })
+        .filter(|name| catalogue.iter().all(|known| known.name != *name))
         .collect();
     missing.sort_unstable();
     assert_eq!(missing, Vec::<&str>::new());

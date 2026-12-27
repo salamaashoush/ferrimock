@@ -76,57 +76,23 @@ pub async fn serve_fake_data(
         Path(image_type): Path<String>,
         Query(params): Query<HashMap<String, String>>,
     ) -> Response {
-        let width: u32 = params
-            .get("width")
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(200);
-        let height: u32 = params
-            .get("height")
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(200);
-        let bg_color = params
-            .get("bg_color")
-            .or(params.get("bg"))
-            .map(String::as_str);
-        let text_color = params
-            .get("text_color")
-            .or(params.get("color"))
-            .map(String::as_str);
-        let text = params.get("text").map(String::as_str);
-        let initials = params.get("initials").map(String::as_str);
-
-        // The CLI's dispatch, rather than a second copy of it: an image type
-        // added there is served here without a further edit.
-        let opts = crate::ops::fake::Image {
-            image_type,
-            width,
-            height,
-            bg_color: bg_color.map(ToString::to_string),
-            text_color: text_color.map(ToString::to_string),
-            text: text.map(ToString::to_string),
-            initials: initials.map(ToString::to_string),
-            octaves: params.get("octaves").and_then(|v| v.parse().ok()),
-            cells: params.get("cells").and_then(|v| v.parse().ok()),
-            rows: params.get("rows").and_then(|v| v.parse().ok()),
-            kind: params.get("kind").cloned(),
-            points: params.get("points").and_then(|v| v.parse().ok()),
-            seed: params.get("seed").cloned(),
-            dark: params.get("dark").is_some_and(|v| v != "false"),
-            ..crate::ops::fake::Image::default()
-        };
-        let base64_data = match super::image::render(&opts) {
-            Ok(data) => data,
-            Err(e) => return (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
-        };
-
-        let bytes = match base64::engine::general_purpose::STANDARD.decode(&base64_data) {
-            Ok(b) => b,
-            Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
-        };
-
-        let mut headers = HeaderMap::new();
-        headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("image/png"));
-        (headers, bytes).into_response()
+        let mut args: HashMap<String, serde_json::Value> = params
+            .into_iter()
+            .map(|(name, value)| {
+                let says = serde_json::from_str(&value).ok();
+                (name, says.unwrap_or_else(|| value.into()))
+            })
+            .collect();
+        if let Some(background) = args.remove("bg") {
+            args.insert("bg_color".into(), background);
+        }
+        // A kind that is added to the service is served here without a further edit.
+        let image = ferrimock::services::fake_image::request_from(Some(&image_type), &args)
+            .and_then(|request| ferrimock::services::fake_image::generate_one(&request));
+        match image {
+            Ok(image) => ([(header::CONTENT_TYPE, image.mime_type)], image.bytes).into_response(),
+            Err(e) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+        }
     }
 
     // PDF handler
@@ -150,6 +116,12 @@ pub async fn serve_fake_data(
             font: params.get("font").cloned(),
             accent: params.get("accent").cloned(),
             watermark: params.get("watermark").cloned(),
+            data: params
+                .get("data")
+                .and_then(|data| serde_json::from_str(data).ok()),
+            locale: params.get("locale").cloned(),
+            scanned: params.get("scanned").is_some_and(|v| v != "false"),
+            password: params.get("password").cloned(),
             header: params.get("header").cloned(),
             footer: params.get("footer").cloned(),
             paragraphs: params

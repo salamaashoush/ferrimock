@@ -95,6 +95,18 @@ pub struct FakePdfRequest {
     pub subject: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub keywords: Option<String>,
+    /// What it is about, such as the order that an API answered with. What is
+    /// missing is made up to go with it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub data: Option<serde_json::Value>,
+    /// Whose names, money and dates it has, such as `de-DE`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub locale: Option<String>,
+    /// Pictures of the pages instead of text, as a scanner makes them.
+    pub scanned: bool,
+    /// What a reader has to know to open it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub password: Option<String>,
     /// Number of documents to compose (clamped to >= 1).
     pub count: usize,
 }
@@ -127,6 +139,10 @@ impl Default for FakePdfRequest {
             author: None,
             subject: None,
             keywords: None,
+            data: None,
+            locale: None,
+            scanned: false,
+            password: None,
             count: 1,
         }
     }
@@ -252,6 +268,10 @@ pub fn build_spec(request: &FakePdfRequest) -> Result<PdfSpec, crate::FerrimockE
             keywords: request.keywords.clone(),
             creator: None,
         },
+        data: request.data.clone(),
+        locale: request.locale.clone(),
+        scanned: request.scanned,
+        password: request.password.clone(),
     })
 }
 
@@ -350,5 +370,97 @@ mod tests {
                 preset.name()
             );
         }
+    }
+
+    fn made(request: &FakePdfRequest) -> lopdf::Document {
+        lopdf::Document::load_mem(&generate_pdf(request).unwrap().bytes).unwrap()
+    }
+
+    fn said(document: &lopdf::Document) -> String {
+        let pages: Vec<u32> = document.get_pages().keys().copied().collect();
+        document.extract_text(&pages).unwrap()
+    }
+
+    #[test]
+    fn an_invoice_is_about_the_order_it_was_given() {
+        let document = made(&FakePdfRequest {
+            preset: "invoice".into(),
+            data: Some(serde_json::json!({
+                "id": "A-1007",
+                "createdAt": "2026-11-03T10:00:00Z",
+                "customer": { "name": "Ada Example" },
+                "currency": "EUR",
+                "items": [
+                    { "name": "Beans", "quantity": 2, "price": 18.5 },
+                    { "name": "Mug", "quantity": 4, "price": 7.25 },
+                ],
+            })),
+            ..FakePdfRequest::default()
+        });
+        let text = said(&document);
+        for held in [
+            "A-1007",
+            "Ada Example",
+            "11/03/2026",
+            "Beans",
+            "37.00",
+            "Mug",
+            "29.00",
+            "66.00",
+        ] {
+            assert!(text.contains(held), "{held} is not in {text}");
+        }
+    }
+
+    #[test]
+    fn text_in_any_alphabet_can_be_copied_out_again() {
+        let words = "Привет, мир. Zażółć gęślą jaźń. Γειά σου";
+        let text = said(&made(&FakePdfRequest {
+            text: Some(words.into()),
+            ..FakePdfRequest::default()
+        }));
+        assert!(text.contains(words), "{text}");
+    }
+
+    #[test]
+    fn a_scanned_document_has_pictures_and_no_text() {
+        let document = made(&FakePdfRequest {
+            preset: "letter".into(),
+            scanned: true,
+            ..FakePdfRequest::default()
+        });
+        assert_eq!(said(&document).trim(), "");
+        let page = document.get_pages().values().next().copied().unwrap();
+        assert_eq!(document.get_page_images(page).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_password_is_asked_for() {
+        let bytes = generate_pdf(&FakePdfRequest {
+            password: Some("open sesame".into()),
+            ..FakePdfRequest::default()
+        });
+        let bytes = bytes.unwrap().bytes;
+        let open = |password: &str| {
+            let options = lopdf::LoadOptions {
+                password: Some(password.into()),
+                ..lopdf::LoadOptions::default()
+            };
+            lopdf::Document::load_mem_with_options(&bytes, options)
+        };
+        assert!(open("wrong").is_err());
+        let document = open("open sesame").unwrap();
+        assert_eq!(document.get_pages().len(), 1);
+    }
+
+    #[test]
+    fn a_form_can_be_filled_in() {
+        let document = made(&FakePdfRequest {
+            preset: "form".into(),
+            ..FakePdfRequest::default()
+        });
+        let form = document.catalog().unwrap().get(b"AcroForm").unwrap();
+        let form = document.dereference(form).unwrap().1.as_dict().unwrap();
+        assert!(form.get(b"Fields").unwrap().as_array().unwrap().len() > 10);
     }
 }

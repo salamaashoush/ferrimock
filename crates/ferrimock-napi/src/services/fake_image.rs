@@ -1,18 +1,17 @@
-use ferrimock::services::fake_image::{FakeImageRequest, generate_images};
+use ferrimock::services::fake_image::{FakeImageRequest, generate_images, size_of};
 use napi::bindgen_prelude::*;
 use napi_derive::napi;
 
 #[napi(object, namespace = "services")]
 #[derive(Default)]
 pub struct JsFakeImageInput {
-    /// Image kind: any of the 21 supported kinds (`placeholder`, `avatar`, `gradient`,
-    /// `mesh`, `checkerboard`, `noise`, `stripes`, `text`, `solid`, `plasma`, `photo`,
-    /// `scan`, `chart`, `qr`, `barcode`, `identicon`, `screenshot`, `heatmap`,
-    /// `waveform`, `map`, `blueprint`).
+    /// Image kind, such as `photo`, `person`, `product`, `logo`, `screenshot`, `chart`,
+    /// `map`, `qr` or `placeholder`; `ferrimock fake list --category image` has them all.
     pub image_type: Option<String>,
     /// Shorthand alias for `imageType`.
     #[napi(js_name = "type")]
     pub kind_type: Option<String>,
+    /// Pixels; what suits the kind if left out.
     pub width: Option<u32>,
     pub height: Option<u32>,
     pub bg_color: Option<String>,
@@ -22,7 +21,7 @@ pub struct JsFakeImageInput {
     pub start_color: Option<String>,
     pub end_color: Option<String>,
     pub direction: Option<String>,
-    /// Output format: `"png"` (default) or `"jpeg"` / `"jpg"`.
+    /// Output format: `"png"` (default), `"jpeg"`, `"webp"`, `"gif"`, `"bmp"`, `"ico"` or `"svg"`.
     pub image_format: Option<String>,
     /// Shorthand alias for `imageFormat`.
     pub format: Option<String>,
@@ -34,7 +33,7 @@ pub struct JsFakeImageInput {
     pub cells: Option<u32>,
     /// Row count for `heatmap`.
     pub rows: Option<u32>,
-    /// Chart shape for `chart`: `"bar"`, `"line"`, or `"area"`.
+    /// The same as `style`.
     pub kind: Option<String>,
     /// Data points for `chart`, digits for `barcode`.
     pub points: Option<u32>,
@@ -42,6 +41,13 @@ pub struct JsFakeImageInput {
     pub seed: Option<String>,
     /// Dark chrome for `screenshot`.
     pub dark: Option<bool>,
+    /// Which one of its kind: `sea` of a photo, `login` of a screenshot, `donut` of a chart.
+    pub style: Option<String>,
+    /// Heading of a chart, a screen or a card.
+    pub title: Option<String>,
+    /// Numbers of a chart (`[3, 5]`, `{ May: 3 }`), or what a document is about.
+    #[napi(ts_type = "unknown")]
+    pub data: Option<serde_json::Value>,
     /// Number of images to generate (clamped to >= 1).
     pub count: Option<u32>,
 }
@@ -65,13 +71,15 @@ fn build_request(input: JsFakeImageInput) -> FakeImageRequest {
     let quality = input
         .quality
         .map_or(defaults.quality, |q| q.min(u32::from(u8::MAX)) as u8);
+    let image_type = input
+        .image_type
+        .or(input.kind_type)
+        .unwrap_or(defaults.image_type);
+    let (width, height) = size_of(&image_type, input.width, input.height);
     FakeImageRequest {
-        image_type: input
-            .image_type
-            .or(input.kind_type)
-            .unwrap_or(defaults.image_type),
-        width: input.width.unwrap_or(defaults.width),
-        height: input.height.unwrap_or(defaults.height),
+        image_type,
+        width,
+        height,
         bg_color: input.bg_color,
         text_color: input.text_color,
         text: input.text,
@@ -92,6 +100,9 @@ fn build_request(input: JsFakeImageInput) -> FakeImageRequest {
         points: input.points,
         seed: input.seed,
         dark: input.dark.unwrap_or(defaults.dark),
+        style: input.style,
+        title: input.title,
+        data: input.data,
         count: input.count.map_or(defaults.count, |c| (c as usize).max(1)),
     }
 }

@@ -462,24 +462,26 @@ ferrimock fake image identicon --for ada -o ada.png
 
 | | |
 |---|---|
-| `[KIND]` | placeholder, avatar, identicon, photo, screenshot, chart, qr and more; `ferrimock fake list --category image` (default: `placeholder`) |
-| `--size <WxH>` | Size in pixels, as `800x600` or `256` (default: `200`) |
-| `-f, --format <FORMAT>` | Format (default: from the file name, then png): `png`, `jpeg` |
+| `[KIND]` | photo, person, product, logo, screenshot, chart, map, qr and more; `ferrimock fake list --category image` (default: `placeholder`) |
+| `--size <WxH>` | Size in pixels, as `800x600` or `256` (default: what suits the kind) |
+| `-f, --format <FORMAT>` | Format (default: from the file name, then png): `png`, `jpeg`, `webp`, `gif`, `bmp`, `ico`, `svg` |
 | `--quality <N>` | JPEG quality, 1 to 100 (default: `85`) |
-| `--text <TEXT>` | Text on it: placeholder, text; what a qr or barcode says |
+| `--style <NAME>` | Which one of its kind, such as `sea` of a photo; an unknown one lists them |
+| `--title <TEXT>` | Heading: chart, screenshot, banner, diagram |
+| `--data <JSON>` | Numbers of a chart, or what a document is about: JSON, `@FILE`, or `-` for stdin |
+| `--text <TEXT>` | Text on it, or the name of whom or what it is of; what a qr or barcode says |
 | `--initials <LETTERS>` | Letters: avatar |
 | `--background <COLOR>` | Background, as `#1e293b` |
-| `--text-color <COLOR>` | Text color |
+| `--text-color <COLOR>` | Color of the text, or the leading color of what is drawn |
 | `--from <COLOR>` | First color: gradient |
 | `--to <COLOR>` | Last color: gradient |
 | `--direction <WAY>` | Direction: gradient, stripes: `horizontal`, `vertical`, `diagonal` (default: `horizontal`) |
-| `--shape <SHAPE>` | Shape: chart: `bar`, `line`, `area` |
 | `--points <N>` | Points of a chart, digits of a barcode |
 | `--cells <N>` | Cells: qr, heatmap, identicon, scan |
 | `--rows <N>` | Rows: heatmap |
 | `--octaves <N>` | Detail: plasma |
 | `--for <NAME>` | What it stands for, so that the same name gives the same picture: identicon |
-| `--dark` | Dark: screenshot |
+| `--dark` | Dark: screenshot, chart, map, logo |
 | `--colored` | In color: noise |
 | `-o, --output <FILE>` | File to write; with `-n`, put `%n` where the number goes |
 | `-n, --count <N>` | Files to write (default: `1`) |
@@ -500,6 +502,8 @@ ferrimock fake pdf report --pages 4 --chart bar:8 --watermark DRAFT -o report.pd
 | `--pages <N>` | Pages it has at least (default: `1`) |
 | `--repeat` | Repeat the content to fill them, instead of adding empty ones |
 | `--title <TEXT>` | Heading |
+| `--data <JSON>` | What it is about, such as an order of your API: JSON, `@FILE`, or `-` for stdin |
+| `--locale <LOCALE>` | Whose names, money and dates it has, such as `de-DE` |
 | `--text <TEXT>` | Text of your own |
 | `--paragraphs <N>` | Paragraphs to add (default: `0`) |
 | `--table <ROWSxCOLS>` | Table to add (repeatable) |
@@ -517,7 +521,9 @@ ferrimock fake pdf report --pages 4 --chart bar:8 --watermark DRAFT -o report.pd
 | `--watermark <TEXT>` | Text across every page |
 | `--header <TEXT>` | Line at the top of every page; empty for none |
 | `--footer <TEXT>` | Line at the bottom of every page; empty for none |
+| `--scanned` | Pictures of the pages instead of text, as a scanner makes them |
 | `--no-page-numbers` | Leave page numbers out |
+| `--password <TEXT>` | Password that opens it |
 | `--author <NAME>` | Author in the document information |
 | `--subject <TEXT>` | Subject in the document information |
 | `--keywords <WORDS>` | Keywords in the document information |

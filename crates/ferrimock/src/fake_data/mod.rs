@@ -29,6 +29,8 @@
 #![allow(clippy::cast_sign_loss)]
 
 #[cfg(feature = "fake-media")]
+mod canvas;
+#[cfg(feature = "fake-media")]
 pub mod codes;
 pub mod company;
 pub mod contact;
@@ -47,8 +49,14 @@ pub mod identity;
 pub mod internet;
 pub mod location;
 #[cfg(feature = "fake-media")]
+mod matter;
+#[cfg(feature = "fake-media")]
 pub mod pdf;
+#[cfg(feature = "fake-media")]
+pub mod pictures;
 pub mod place;
+#[cfg(feature = "fake-media")]
+mod presets;
 pub mod prose;
 pub mod range;
 pub mod records;

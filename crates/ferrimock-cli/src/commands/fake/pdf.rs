@@ -35,6 +35,10 @@ pub fn to_service_request(opts: &Pdf) -> FakePdfRequest {
         author: opts.author.clone(),
         subject: opts.subject.clone(),
         keywords: opts.keywords.clone(),
+        data: opts.data.clone(),
+        locale: opts.locale.clone(),
+        scanned: opts.scanned,
+        password: opts.password.clone(),
         count: opts.count.max(1),
     }
 }

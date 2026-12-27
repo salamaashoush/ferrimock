@@ -110,6 +110,17 @@ impl Place {
         }
     }
 
+    /// The line of an address that has the town in it.
+    #[must_use]
+    pub fn town_line(&self, town: &Town) -> String {
+        let code = self.postal_code_in(town);
+        match self.country_code {
+            "US" => format!("{}, {} {code}", town.city, town.region_code),
+            "GB" => format!("{} {code}", town.city),
+            _ => format!("{code} {}", town.city),
+        }
+    }
+
     #[must_use]
     pub fn phone(&self) -> String {
         let mut source = rng();
@@ -505,6 +516,12 @@ pub fn place_of(derived: u64) -> &'static Place {
 }
 
 const NOWHERE: Town = town("Springfield", "Illinois", "IL", "627");
+
+/// The place that is meant where nobody says one.
+#[must_use]
+pub fn usual() -> &'static Place {
+    place_in("en-US").unwrap_or_else(|| place_of(0))
+}
 
 /// The place that a locale, a language or a country names: `de-DE`, `de_DE`, `de`, `DE`.
 #[must_use]

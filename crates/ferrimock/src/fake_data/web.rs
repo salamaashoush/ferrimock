@@ -283,7 +283,7 @@ mod tests {
             (seen - n / 2.0) / (n.sqrt() / 2.0)
         }
 
-        rng::set_global_seed(Some(42));
+        let _seeded = rng::scope_seeded(42);
         let drawn = (0..DRAWS).filter(|_| fake_boolean()).count();
         let z = z_against_fair(drawn, DRAWS);
         assert!(
@@ -298,7 +298,6 @@ mod tests {
             z_against_fair(fair, DRAWS).abs() <= 1.96,
             "a fair coin should read as one: {fair} of {DRAWS}"
         );
-        rng::set_global_seed(None);
     }
 
     #[test]

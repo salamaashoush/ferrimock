@@ -1,6 +1,6 @@
 //! Fake image generation CLI wrapper.
 //!
-//! All 21 image kinds and PNG/JPEG encoding live in [`ferrimock::services::fake_image`].
+//! All image kinds and formats live in [`ferrimock::services::fake_image`].
 
 use crate::commands::ui;
 use crate::ops::fake::{self, Image};
@@ -29,6 +29,9 @@ pub fn to_service_request(opts: &Image) -> FakeImageRequest {
         points: opts.points,
         seed: opts.seed.clone(),
         dark: opts.dark,
+        style: opts.style.clone(),
+        title: opts.title.clone(),
+        data: opts.data.clone(),
         count: opts.count.max(1),
     }
 }
@@ -46,12 +49,6 @@ fn output_path(template: &str, index: usize, count: usize) -> String {
         Some((stem, extension)) => format!("{stem}-{:0width$}.{extension}", index + 1),
         None => format!("{template}-{:0width$}", index + 1),
     }
-}
-
-/// Render one image of the requested type as base64 PNG.
-pub fn render(opts: &Image) -> anyhow::Result<String> {
-    let request = to_service_request(opts);
-    ferrimock::services::fake_image::render_png_base64(&request).map_err(anyhow::Error::from)
 }
 
 /// Generate a fake image, or a batch of them, and write/print/open the outputs.
@@ -87,11 +84,7 @@ fn emit_one(opts: &Image, img: &FakeImageOutput, index: usize, count: usize) -> 
     } else if opts.base64 {
         println!("{}", img.base64);
     } else {
-        let ext = if img.mime_type == "image/jpeg" {
-            "jpg"
-        } else {
-            "png"
-        };
+        let ext = opts.format.as_str();
         let temp_path = std::env::temp_dir().join(format!(
             "fake-image-{}.{}",
             ferrimock::fake_data::fake_short_hash(),

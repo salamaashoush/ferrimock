@@ -9,11 +9,17 @@
 //! continues onto the next rather than being cut at the bottom margin, and a
 //! table broken across a page boundary repeats its header row.
 
+use std::collections::BTreeMap;
+
+use image::RgbaImage;
 use lopdf::{
     Document, Object, ObjectId, Stream,
     content::{Content, Operation},
     dictionary,
 };
+
+use super::canvas::{Anchor, Canvas, Path};
+use super::pictures;
 
 // ---------------------------------------------------------------------------
 // Geometry
@@ -229,6 +235,16 @@ impl Rgb {
     }
 
     /// This colour mixed `amount` of the way towards white.
+    #[must_use]
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a channel is clamped"
+    )]
+    pub fn bytes(self) -> [u8; 3] {
+        [self.r, self.g, self.b].map(|part| (part * 255.0).round().clamp(0.0, 255.0) as u8)
+    }
+
     #[must_use]
     pub fn tint(self, amount: f64) -> Self {
         let mix = |c: f64| amount.mul_add(1.0 - c, c);
@@ -493,10 +509,17 @@ const FACES: [Face; 12] = [
     },
 ];
 
+/// Room for a euro sign. The usual fonts have 0.556 em for it, but what readers
+/// put in place of them draws a wider one, over the digit that follows.
+const EURO_ADVANCE: f64 = 0.65;
+
 fn advance(face: Face, c: char) -> f64 {
     let Some(widths) = face.widths() else {
         return f64::from(COURIER_ADVANCE) / 1000.0;
     };
+    if c == '\u{20ac}' {
+        return EURO_ADVANCE;
+    }
     // Outside the AFM range the WinAnsi glyph is one this table does not
     // carry, so charge an average rather than nothing and keep wrapping honest.
     let thousandths = usize::try_from(u32::from(c))
@@ -508,9 +531,29 @@ fn advance(face: Face, c: char) -> f64 {
     f64::from(thousandths) / 1000.0
 }
 
+/// The euro sign in WinAnsi.
+const EURO: u8 = 0x80;
+
+/// The text in pieces, with the room that [`EURO_ADVANCE`] has after each sign.
+fn roomy_euros(text: &[u8]) -> Vec<Object> {
+    let mut pieces = Vec::new();
+    for piece in text.split_inclusive(|byte| *byte == EURO) {
+        pieces.push(Object::string_literal(piece.to_vec()));
+        if piece.ends_with(&[EURO]) {
+            pieces.push(((0.556 - EURO_ADVANCE) * 1000.0).into());
+        }
+    }
+    pieces
+}
+
 /// Width of `text` set in `face` at `size`, in points.
 #[must_use]
 pub fn text_width(text: &str, face: Face, size: f64) -> f64 {
+    if needs_embedding(text) {
+        return super::font::Font::embedded().map_or(0.0, |font| {
+            f64::from(font.width_of(text, 1000.0)) * size / 1000.0
+        });
+    }
     text.chars().map(|c| advance(face, c)).sum::<f64>() * size
 }
 
@@ -559,6 +602,23 @@ pub fn wrap(text: &str, max_width: f64, face: Face, size: f64) -> Vec<String> {
         lines.push(String::new());
     }
     lines
+}
+
+/// What the font is called that comes with a document.
+const EMBEDDED: &str = "F13";
+
+/// Whether `text` has letters that the fonts of every viewer do not.
+fn needs_embedding(text: &str) -> bool {
+    !text.is_ascii() && !win_ansi_encodable(text)
+}
+
+fn corners(x: f64, y: f64, width: f64, height: f64) -> Vec<(f64, f64)> {
+    vec![
+        (x, y),
+        (x + width, y),
+        (x + width, y + height),
+        (x, y + height),
+    ]
 }
 
 /// Whether every character in `text` has a WinAnsi glyph.
@@ -776,6 +836,13 @@ pub enum Block {
     },
     /// Ruled signature lines, one per name.
     Signature(Vec<String>),
+    /// A line to fill in, which is a field of the form in a PDF.
+    Field {
+        label: String,
+        value: String,
+    },
+    /// A box to tick, with what it is for.
+    Check(String),
     Chart(Chart),
     /// Text laid out in `columns` newspaper columns.
     Columns {
@@ -818,6 +885,10 @@ pub struct Doc {
     pub family: Family,
     /// Colour for headings, rules under them, and chart bars.
     pub accent: Rgb,
+    /// Pictures of the pages instead of text, as a scanner makes them.
+    pub scanned: bool,
+    /// What a reader has to know to open it.
+    pub password: Option<String>,
 }
 
 impl Default for Doc {
@@ -833,6 +904,8 @@ impl Default for Doc {
             min_pages: 1,
             family: Family::Helvetica,
             accent: Rgb::new(0.11, 0.33, 0.60),
+            scanned: false,
+            password: None,
         }
     }
 }
@@ -869,7 +942,8 @@ enum Atom {
         keep: bool,
     },
     Row {
-        cells: Vec<String>,
+        /// The lines of each cell.
+        cells: Vec<Vec<String>>,
         widths: Vec<f64>,
         align: Vec<Align>,
         face: Face,
@@ -910,6 +984,17 @@ enum Atom {
         gutter: f64,
         height: f64,
     },
+    /// Where a chapter begins, for the bookmarks.
+    Chapter(String, u8),
+    Field {
+        label: String,
+        value: String,
+        height: f64,
+    },
+    Check {
+        text: String,
+        height: f64,
+    },
     Space(f64),
     Break,
 }
@@ -920,6 +1005,7 @@ impl Atom {
     const fn keeps(&self) -> bool {
         match self {
             Self::Text { keep, .. } | Self::Rule { keep, .. } => *keep,
+            Self::Chapter(..) => true,
             _ => false,
         }
     }
@@ -933,8 +1019,10 @@ impl Atom {
             | Self::Panel { height, .. }
             | Self::Chart { height, .. }
             | Self::Columns { height, .. }
+            | Self::Field { height, .. }
+            | Self::Check { height, .. }
             | Self::Space(height) => *height,
-            Self::Break => 0.0,
+            Self::Break | Self::Chapter(..) => 0.0,
         }
     }
 }
@@ -1009,6 +1097,21 @@ impl<'a> Flattener<'a> {
         self.atoms.push(Atom::Space(height));
     }
 
+    /// At least `height` of room to what comes before.
+    fn apart(&mut self, height: f64) {
+        let mut room = 0.0;
+        for atom in self.atoms.iter().rev() {
+            match atom {
+                Atom::Space(space) => room += space,
+                Atom::Break => return,
+                _ => break,
+            }
+        }
+        if room < height && !self.atoms.is_empty() {
+            self.gap(height - room);
+        }
+    }
+
     fn push(&mut self, block: &Block) {
         let width = self.body_width();
         let body = self.face();
@@ -1027,6 +1130,7 @@ impl<'a> Flattener<'a> {
                     Rgb::TEXT
                 };
                 self.gap(if *level <= 1 { 2.0 } else { 6.0 });
+                self.atoms.push(Atom::Chapter(text.clone(), *level));
                 self.text_keeping(
                     text,
                     body.bold(),
@@ -1042,11 +1146,11 @@ impl<'a> Flattener<'a> {
                         color: self.doc.accent.tint(0.55),
                         thickness: 1.2,
                         width,
-                        height: 6.0,
+                        height: 9.0,
                         keep: true,
                     });
                 }
-                self.gap(4.0);
+                self.gap(if *level <= 1 { 6.0 } else { 4.0 });
             }
             Block::Paragraph(text) | Block::Line(text) => {
                 self.text(text, body, BODY_SIZE, Rgb::TEXT, Align::Left, 0.0, width);
@@ -1147,6 +1251,7 @@ impl<'a> Flattener<'a> {
                     lines.push((line, body));
                 }
                 let height = (lines.len() as f64).mul_add(BODY_SIZE * LEADING, 4.0 * CELL_PADDING);
+                self.apart(BLOCK_GAP);
                 self.atoms.push(Atom::Panel {
                     lines,
                     tint: *tint,
@@ -1155,8 +1260,8 @@ impl<'a> Flattener<'a> {
                 self.gap(BLOCK_GAP);
             }
             Block::Signature(names) => {
-                self.gap(16.0);
                 for name in names {
+                    self.gap(30.0);
                     self.atoms.push(Atom::Rule {
                         color: Rgb::gray(0.35),
                         thickness: 0.7,
@@ -1165,11 +1270,21 @@ impl<'a> Flattener<'a> {
                         keep: true,
                     });
                     self.text(name, body, 9.0, Rgb::MUTED, Align::Left, 0.0, width * 0.46);
-                    self.gap(14.0);
                 }
+                self.gap(BLOCK_GAP);
             }
+            Block::Field { label, value } => self.atoms.push(Atom::Field {
+                label: label.clone(),
+                value: value.clone(),
+                height: 25.0,
+            }),
+            Block::Check(text) => self.atoms.push(Atom::Check {
+                text: text.clone(),
+                height: 19.0,
+            }),
             Block::Chart(chart) => {
                 let height = chart.height.max(80.0);
+                self.apart(6.0);
                 self.atoms.push(Atom::Chart {
                     chart: chart.clone(),
                     height: height + if chart.title.is_some() { 18.0 } else { 0.0 },
@@ -1212,6 +1327,7 @@ impl<'a> Flattener<'a> {
                     Align::Center => (width - draw_width) / 2.0,
                     Align::Right => width - draw_width,
                 };
+                self.apart(6.0);
                 self.atoms.push(Atom::Image {
                     jpeg,
                     pixels: (px_w, px_h),
@@ -1237,14 +1353,28 @@ impl<'a> Flattener<'a> {
         let widths = table.column_widths(width);
         let align: Vec<Align> = (0..columns).map(|c| table.alignment(c)).collect();
         let body = self.face();
-        let row_height = 2.0f64.mul_add(CELL_PADDING, TABLE_SIZE * LEADING);
+        // A cell is as high as what is in it, and its row as its highest cell.
+        let lines_of = |row: &[String], face: Face| -> (Vec<Vec<String>>, f64) {
+            let cells: Vec<Vec<String>> = row
+                .iter()
+                .zip(&widths)
+                .map(|(cell, width)| {
+                    let available = 2.0f64.mul_add(-CELL_PADDING, *width).max(8.0);
+                    wrap(cell, available, face, TABLE_SIZE)
+                })
+                .collect();
+            let most = cells.iter().map(Vec::len).max().unwrap_or(1).max(1);
+            let height = 2.0f64.mul_add(CELL_PADDING, most as f64 * TABLE_SIZE * LEADING);
+            (cells, height)
+        };
         let table_id = self.table_headers.len();
 
         let header = if table.headers.is_empty() {
             None
         } else {
+            let (cells, row_height) = lines_of(&table.headers, body.bold());
             Some(Atom::Row {
-                cells: table.headers.clone(),
+                cells,
                 widths: widths.clone(),
                 align: align.clone(),
                 face: body.bold(),
@@ -1259,6 +1389,7 @@ impl<'a> Flattener<'a> {
             })
         };
         self.table_headers.push(header.clone());
+        self.apart(6.0);
         if let Some(header) = header {
             self.atoms.push(header);
         }
@@ -1269,8 +1400,9 @@ impl<'a> Flattener<'a> {
             } else {
                 None
             };
+            let (cells, row_height) = lines_of(row, body);
             self.atoms.push(Atom::Row {
-                cells: row.clone(),
+                cells,
                 widths: widths.clone(),
                 align: align.clone(),
                 face: body,
@@ -1315,10 +1447,10 @@ fn paginate(atoms: Vec<Atom>, doc: &Doc, headers: &[Option<Atom>]) -> (Vec<Vec<A
             continue;
         }
 
-        // Leading whitespace on a fresh page is noise, not layout.
+        // Leading whitespace on a fresh page is noise, not layout. The page
+        // ends with what comes next, which may take a heading along.
         if matches!(atom, Atom::Space(_)) {
-            pages.push(std::mem::take(&mut current));
-            used = 0.0;
+            used = usable;
             continue;
         }
 
@@ -1380,9 +1512,11 @@ struct ImageResource {
     id: ObjectId,
 }
 
-/// Lay `doc` out and encode it.
-#[must_use]
-pub fn compose_doc(doc: &Doc) -> Composed {
+/// The pages of `doc`, drawn, and those that something did not fit on.
+fn lay_out<'d>(
+    doc: &'d Doc,
+    pdf: &mut Document,
+) -> (Vec<(Painter<'d>, Vec<ImageResource>)>, Vec<u32>) {
     let mut flattener = Flattener::new(doc);
     for block in &doc.blocks {
         flattener.push(block);
@@ -1392,63 +1526,150 @@ pub fn compose_doc(doc: &Doc) -> Composed {
         table_headers,
         ..
     } = flattener;
-    let (pages, overflowed_pages) = paginate(atoms, doc, &table_headers);
-
-    let mut pdf = Document::with_version("1.5");
-    let pages_id = pdf.new_object_id();
-
-    let font_ids: Vec<ObjectId> = FACES
+    let (pages, overflowed) = paginate(atoms, doc, &table_headers);
+    let count = pages.len() as u32;
+    let painted = pages
         .iter()
-        .map(|face| {
-            pdf.add_object(dictionary! {
-              "Type" => "Font",
-              "Subtype" => "Type1",
-              "BaseFont" => face.base_font(),
-              "Encoding" => "WinAnsiEncoding",
-            })
+        .enumerate()
+        .map(|(index, atoms)| {
+            let mut painter = Painter::new(doc);
+            let mut images = Vec::new();
+            painter.draw_watermark();
+            for atom in atoms {
+                painter.draw(atom, pdf, &mut images);
+            }
+            painter.draw_furniture(index as u32 + 1, count);
+            (painter, images)
         })
         .collect();
+    (painted, overflowed)
+}
 
+/// The pages of `doc` as pictures, `scale` pixels to the point.
+pub(super) fn page_images(doc: &Doc, scale: f64) -> Vec<RgbaImage> {
+    let (pages, _) = lay_out(doc, &mut Document::new());
+    pages
+        .iter()
+        .map(|(painter, _)| painter.picture(scale))
+        .collect()
+}
+
+/// Lay `doc` out and encode it.
+#[must_use]
+pub fn compose_doc(doc: &Doc) -> Composed {
+    let mut pdf = Document::with_version("1.5");
+    let (pages, overflowed_pages) = lay_out(doc, &mut pdf);
     let page_count = pages.len() as u32;
-    let mut page_ids = Vec::with_capacity(pages.len());
+    let bytes = if doc.scanned {
+        scan(doc, &pages)
+    } else {
+        encode(doc, &pages, pdf)
+    };
+    Composed {
+        base64: bytes.map_or_else(String::new, |bytes| {
+            base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &bytes)
+        }),
+        overflowed_pages,
+        pages: page_count,
+    }
+}
 
-    for (index, atoms) in pages.iter().enumerate() {
-        let page_number = index as u32 + 1;
-        let mut painter = Painter::new(doc);
-        let mut images = Vec::new();
-
-        painter.draw_watermark();
-        for atom in atoms {
-            painter.draw(atom, &mut pdf, &mut images);
-        }
-        painter.draw_furniture(page_number, page_count);
-
+/// A document of pictures of its pages, in which nobody finds a word.
+fn scan(doc: &Doc, pages: &[(Painter<'_>, Vec<ImageResource>)]) -> Option<Vec<u8>> {
+    let mut pdf = Document::with_version("1.5");
+    let pages_id = pdf.new_object_id();
+    let (width, height) = (doc.geometry.width, doc.geometry.height);
+    let mut kids = Vec::new();
+    for (painter, _) in pages {
+        let picture = pictures::scanned(&painter.picture(2.0));
+        let (jpeg, across, down) = jpeg_of(&picture, 72)?;
+        let image = pdf.add_object(image_stream(jpeg, across, down));
         let content = Content {
-            operations: painter.operations,
+            operations: vec![
+                Operation::new(
+                    "cm",
+                    vec![
+                        width.into(),
+                        0.into(),
+                        0.into(),
+                        height.into(),
+                        0.into(),
+                        0.into(),
+                    ],
+                ),
+                Operation::new("Do", vec![Object::Name(b"Im1".to_vec())]),
+            ],
         };
-        let Ok(encoded) = content.encode() else {
-            return Composed {
-                base64: String::new(),
-                overflowed_pages,
-                pages: page_count,
-            };
-        };
-        let content_id = pdf.add_object(Stream::new(dictionary! {}, encoded));
+        let content = pdf.add_object(Stream::new(dictionary! {}, content.encode().ok()?));
+        kids.push(pdf.add_object(dictionary! {
+          "Type" => "Page",
+          "Parent" => pages_id,
+          "Contents" => content,
+          "Resources" => dictionary! { "XObject" => dictionary! { "Im1" => image } },
+          "MediaBox" => vec![0.into(), 0.into(), width.into(), height.into()],
+        }));
+    }
+    finish(doc, pdf, pages_id, &kids, dictionary! {})
+}
 
-        let mut fonts = lopdf::Dictionary::new();
-        for (slot, id) in font_ids.iter().enumerate() {
-            fonts.set(format!("F{}", slot + 1), Object::Reference(*id));
-        }
+fn image_stream(jpeg: Vec<u8>, width: u32, height: u32) -> Stream {
+    Stream::new(
+        dictionary! {
+          "Type" => "XObject",
+          "Subtype" => "Image",
+          "Width" => i64::from(width),
+          "Height" => i64::from(height),
+          "ColorSpace" => "DeviceRGB",
+          "BitsPerComponent" => 8,
+          "Filter" => "DCTDecode",
+        },
+        jpeg,
+    )
+}
+
+fn encode(
+    doc: &Doc,
+    pages: &[(Painter<'_>, Vec<ImageResource>)],
+    mut pdf: Document,
+) -> Option<Vec<u8>> {
+    let pages_id = pdf.new_object_id();
+    let mut fonts = lopdf::Dictionary::new();
+    for (slot, face) in FACES.iter().enumerate() {
+        let font = pdf.add_object(dictionary! {
+          "Type" => "Font",
+          "Subtype" => "Type1",
+          "BaseFont" => face.base_font(),
+          "Encoding" => "WinAnsiEncoding",
+        });
+        fonts.set(format!("F{}", slot + 1), Object::Reference(font));
+    }
+    let glyphs: BTreeMap<u16, char> = pages
+        .iter()
+        .flat_map(|(painter, _)| painter.glyphs.iter().map(|(glyph, c)| (*glyph, *c)))
+        .collect();
+    if !glyphs.is_empty()
+        && let Some(font) = embed_font(&mut pdf, &glyphs)
+    {
+        fonts.set(EMBEDDED, Object::Reference(font));
+    }
+    let fonts = pdf.add_object(fonts);
+
+    let mut kids = Vec::with_capacity(pages.len());
+    let mut widgets: Vec<Object> = Vec::new();
+    for (painter, images) in pages {
+        let content = Content {
+            operations: painter.operations.clone(),
+        };
+        let content_id = pdf.add_object(Stream::new(dictionary! {}, content.encode().ok()?));
         let mut resources = dictionary! { "Font" => fonts };
         if !images.is_empty() {
-            let mut xobjects = lopdf::Dictionary::new();
-            for image in &images {
-                xobjects.set(image.name.as_bytes().to_vec(), Object::Reference(image.id));
+            let mut held = lopdf::Dictionary::new();
+            for image in images {
+                held.set(image.name.as_bytes().to_vec(), Object::Reference(image.id));
             }
-            resources.set("XObject", xobjects);
+            resources.set("XObject", held);
         }
-
-        page_ids.push(pdf.add_object(dictionary! {
+        let mut page = dictionary! {
           "Type" => "Page",
           "Parent" => pages_id,
           "Contents" => content_id,
@@ -1459,42 +1680,310 @@ pub fn compose_doc(doc: &Doc) -> Composed {
             doc.geometry.width.into(),
             doc.geometry.height.into(),
           ],
-        }));
+        };
+        if !painter.fields.is_empty() {
+            let held: Vec<Object> = painter
+                .fields
+                .iter()
+                .map(|field| Object::Reference(widget(&mut pdf, field, fonts)))
+                .collect();
+            widgets.extend(held.iter().cloned());
+            page.set("Annots", held);
+        }
+        kids.push(pdf.add_object(page));
     }
 
+    let mut catalog = lopdf::Dictionary::new();
+    if let Some(outline) = outline(&mut pdf, pages, &kids) {
+        catalog.set("Outlines", Object::Reference(outline));
+    }
+    if !widgets.is_empty() {
+        catalog.set(
+            "AcroForm",
+            dictionary! {
+              "Fields" => widgets,
+              "NeedAppearances" => true,
+              "DA" => Object::string_literal("/F1 10 Tf 0 g"),
+              "DR" => dictionary! { "Font" => fonts },
+            },
+        );
+    }
+    finish(doc, pdf, pages_id, &kids, catalog)
+}
+
+/// What every document ends with.
+fn finish(
+    doc: &Doc,
+    mut pdf: Document,
+    pages_id: ObjectId,
+    kids: &[ObjectId],
+    mut catalog: lopdf::Dictionary,
+) -> Option<Vec<u8>> {
     pdf.objects.insert(
         pages_id,
         dictionary! {
           "Type" => "Pages",
-          "Kids" => page_ids.iter().map(|&id| Object::Reference(id)).collect::<Vec<_>>(),
-          "Count" => i64::from(page_count),
+          "Kids" => kids.iter().map(|&id| Object::Reference(id)).collect::<Vec<_>>(),
+          "Count" => kids.len() as i64,
         }
         .into(),
     );
-
-    let catalog_id = pdf.add_object(dictionary! {
-      "Type" => "Catalog",
-      "Pages" => pages_id,
-    });
-    pdf.trailer.set("Root", catalog_id);
-
-    let info_id = pdf.add_object(info_dictionary(&doc.meta));
-    pdf.trailer.set("Info", info_id);
+    catalog.set("Type", "Catalog");
+    catalog.set("Pages", pages_id);
+    let catalog = pdf.add_object(catalog);
+    pdf.trailer.set("Root", catalog);
+    let info = pdf.add_object(info_dictionary(&doc.meta));
+    pdf.trailer.set("Info", info);
+    pdf.compress();
 
     let mut bytes = Vec::new();
-    if pdf.save_modern(&mut bytes).is_err() {
-        return Composed {
-            base64: String::new(),
-            overflowed_pages,
-            pages: page_count,
+    if let Some(password) = &doc.password {
+        let id: Vec<u8> = (0..16)
+            .map(|_| rand::RngExt::random(&mut super::rng::rng()))
+            .collect();
+        let id = Object::String(id, lopdf::StringFormat::Hexadecimal);
+        pdf.trailer.set("ID", vec![id.clone(), id]);
+        let filter: std::sync::Arc<dyn lopdf::encryption::crypt_filters::CryptFilter> =
+            std::sync::Arc::new(lopdf::encryption::crypt_filters::Aes128CryptFilter);
+        let version = lopdf::EncryptionVersion::V4 {
+            document: &pdf,
+            encrypt_metadata: true,
+            crypt_filters: BTreeMap::from([(b"StdCF".to_vec(), filter)]),
+            stream_filter: b"StdCF".to_vec(),
+            string_filter: b"StdCF".to_vec(),
+            owner_password: password,
+            user_password: password,
+            permissions: lopdf::Permissions::all(),
         };
+        let state = lopdf::EncryptionState::try_from(version).ok()?;
+        pdf.encrypt(&state).ok()?;
+        // Object streams would hide the objects from what encrypts them.
+        pdf.save_to(&mut bytes).ok()?;
+    } else {
+        pdf.save_modern(&mut bytes).ok()?;
     }
+    Some(bytes)
+}
 
-    Composed {
-        base64: base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &bytes),
-        overflowed_pages,
-        pages: page_count,
+fn widget(pdf: &mut Document, field: &Widget, fonts: ObjectId) -> ObjectId {
+    let (x, y, width, height) = field.rect;
+    let rect = vec![x.into(), y.into(), (x + width).into(), (y + height).into()];
+    let mut held = dictionary! {
+      "Type" => "Annot",
+      "Subtype" => "Widget",
+      "Rect" => rect,
+      "F" => 4,
+      "T" => text_object(&field.name),
+    };
+    if let Some(value) = &field.value {
+        held.set("FT", "Tx");
+        held.set("V", text_object(value));
+        held.set("DA", Object::string_literal("/F1 10 Tf 0 g"));
+        let shown = String::from_utf8_lossy(&win_ansi(value))
+            .replace('\\', "\\\\")
+            .replace('(', "\\(")
+            .replace(')', "\\)");
+        let look = format!("/Tx BMC q BT /F1 10 Tf 0 g 2 4 Td ({shown}) Tj ET Q EMC");
+        let look = pdf.add_object(Stream::new(
+            dictionary! {
+              "Type" => "XObject",
+              "Subtype" => "Form",
+              "BBox" => vec![0.into(), 0.into(), width.into(), height.into()],
+              "Resources" => dictionary! { "Font" => fonts },
+            },
+            look.into_bytes(),
+        ));
+        held.set("AP", dictionary! { "N" => look });
+    } else {
+        let mut look = |content: &str| {
+            pdf.add_object(Stream::new(
+                dictionary! {
+                  "Type" => "XObject",
+                  "Subtype" => "Form",
+                  "BBox" => vec![0.into(), 0.into(), width.into(), height.into()],
+                },
+                content.as_bytes().to_vec(),
+            ))
+        };
+        let ticked = look("q 1.4 w 0 G 2 5 m 4.4 2.4 l 8.4 8 l S Q");
+        let empty = look("");
+        held.set("FT", "Btn");
+        held.set("V", "Off");
+        held.set("AS", "Off");
+        held.set(
+            "AP",
+            dictionary! { "N" => dictionary! { "Yes" => ticked, "Off" => empty } },
+        );
     }
+    pdf.add_object(held)
+}
+
+/// Text outside of the pages, in UTF-16 where that is needed.
+fn text_object(text: &str) -> Object {
+    if text.is_ascii() {
+        return Object::string_literal(text);
+    }
+    let mut bytes = vec![0xfe, 0xff];
+    for unit in text.encode_utf16() {
+        bytes.extend(unit.to_be_bytes());
+    }
+    Object::String(bytes, lopdf::StringFormat::Hexadecimal)
+}
+
+/// The bookmarks: the headings, one below the other.
+fn outline(
+    pdf: &mut Document,
+    pages: &[(Painter<'_>, Vec<ImageResource>)],
+    kids: &[ObjectId],
+) -> Option<ObjectId> {
+    let mut held: Vec<(ObjectId, usize, lopdf::Dictionary)> = Vec::new();
+    for ((painter, _), page) in pages.iter().zip(kids) {
+        for (title, level, y) in &painter.chapters {
+            let id = pdf.new_object_id();
+            let to = vec![
+                (*page).into(),
+                "XYZ".into(),
+                0.into(),
+                (*y).into(),
+                0.into(),
+            ];
+            let item = dictionary! { "Title" => text_object(title), "Dest" => to };
+            held.push((id, usize::from((*level).max(1)), item));
+        }
+    }
+    // One heading is the title, and no place to go to.
+    if held.len() < 3 {
+        return None;
+    }
+    let root = pdf.new_object_id();
+    // The last one seen at each depth, from the outermost.
+    let mut above: Vec<(usize, usize)> = Vec::new();
+    let mut ends: BTreeMap<ObjectId, (ObjectId, ObjectId, i64)> = BTreeMap::new();
+    for at in 0..held.len() {
+        let (id, level) = held.get(at).map(|(id, level, _)| (*id, *level))?;
+        let mut before = None;
+        while let Some((known, index)) = above.last().copied() {
+            if known < level {
+                break;
+            }
+            if known == level {
+                before = Some(index);
+            }
+            above.pop();
+        }
+        let parent = above
+            .last()
+            .and_then(|(_, index)| held.get(*index))
+            .map_or(root, |(id, ..)| *id);
+        above.push((level, at));
+        let known = ends.entry(parent).or_insert((id, id, 0));
+        let sibling = before.and_then(|_| (known.2 > 0).then_some(known.1));
+        known.1 = id;
+        known.2 += 1;
+        if let Some(sibling) = sibling {
+            if let Some((.., item)) = held.iter_mut().find(|(id, ..)| *id == sibling) {
+                item.set("Next", sibling_ref(id));
+            }
+            if let Some((.., item)) = held.get_mut(at) {
+                item.set("Prev", sibling_ref(sibling));
+            }
+        }
+        if let Some((.., item)) = held.get_mut(at) {
+            item.set("Parent", sibling_ref(parent));
+        }
+    }
+    for (id, _, mut item) in held {
+        if let Some((first, last, count)) = ends.get(&id) {
+            item.set("First", sibling_ref(*first));
+            item.set("Last", sibling_ref(*last));
+            // Closed until somebody opens it.
+            item.set("Count", -count);
+        }
+        pdf.objects.insert(id, item.into());
+    }
+    let (first, last, count) = ends.get(&root)?;
+    pdf.objects.insert(
+        root,
+        dictionary! { "Type" => "Outlines", "First" => *first, "Last" => *last, "Count" => *count }
+            .into(),
+    );
+    Some(root)
+}
+
+const fn sibling_ref(id: ObjectId) -> Object {
+    Object::Reference(id)
+}
+
+/// Put the font in the document, with the glyphs that are used.
+fn embed_font(pdf: &mut Document, glyphs: &BTreeMap<u16, char>) -> Option<ObjectId> {
+    use std::fmt::Write as _;
+
+    let font = super::font::Font::embedded()?;
+    let file = super::font::Font::subset(glyphs.keys().copied())?;
+    let length = file.len() as i64;
+    let file = pdf.add_object(Stream::new(dictionary! { "Length1" => length }, file));
+    let (ascent, descent) = font.heights();
+    let descriptor = pdf.add_object(dictionary! {
+      "Type" => "FontDescriptor",
+      "FontName" => "FMKNOT+NotoSans",
+      "Flags" => 4,
+      "FontBBox" => vec![(-600).into(), (-300).into(), 1500.into(), 1100.into()],
+      "ItalicAngle" => 0,
+      "Ascent" => ascent,
+      "Descent" => descent,
+      "CapHeight" => 714,
+      "StemV" => 80,
+      "FontFile2" => file,
+    });
+    let widths: Vec<Object> = glyphs
+        .keys()
+        .flat_map(|glyph| {
+            [
+                i64::from(*glyph).into(),
+                Object::Array(vec![font.advance(*glyph).into()]),
+            ]
+        })
+        .collect();
+    let descendant = pdf.add_object(dictionary! {
+      "Type" => "Font",
+      "Subtype" => "CIDFontType2",
+      "BaseFont" => "FMKNOT+NotoSans",
+      "CIDSystemInfo" => dictionary! {
+        "Registry" => Object::string_literal("Adobe"),
+        "Ordering" => Object::string_literal("Identity"),
+        "Supplement" => 0,
+      },
+      "FontDescriptor" => descriptor,
+      "CIDToGIDMap" => "Identity",
+      "W" => widths,
+    });
+    // What the glyphs stand for, so that the text can be copied and searched.
+    let mut map = String::from(
+        "/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapName /F13 def /CMapType 2 def 1 begincodespacerange <0000> <ffff> endcodespacerange\n",
+    );
+    let known: Vec<(&u16, &char)> = glyphs.iter().collect();
+    for part in known.chunks(100) {
+        let _ = writeln!(map, "{} beginbfchar", part.len());
+        for (glyph, c) in part {
+            let mut units = [0; 2];
+            let _ = write!(map, "<{glyph:04x}> <");
+            for unit in c.encode_utf16(&mut units) {
+                let _ = write!(map, "{unit:04x}");
+            }
+            map.push_str(">\n");
+        }
+        map.push_str("endbfchar\n");
+    }
+    map.push_str("endcmap CMapName currentdict /CMap defineresource pop end end");
+    let map = pdf.add_object(Stream::new(dictionary! {}, map.into_bytes()));
+    Some(pdf.add_object(dictionary! {
+      "Type" => "Font",
+      "Subtype" => "Type0",
+      "BaseFont" => "FMKNOT+NotoSans",
+      "Encoding" => "Identity-H",
+      "DescendantFonts" => vec![descendant.into()],
+      "ToUnicode" => map,
+    }))
 }
 
 fn info_dictionary(meta: &Meta) -> lopdf::Dictionary {
@@ -1508,7 +1997,7 @@ fn info_dictionary(meta: &Meta) -> lopdf::Dictionary {
     };
     let mut set = |key: &str, value: &Option<String>| {
         if let Some(value) = value {
-            info.set(key, Object::string_literal(win_ansi(value)));
+            info.set(key, text_object(value));
         }
     };
     set("Title", &meta.title);
@@ -1524,6 +2013,35 @@ struct Painter<'a> {
     doc: &'a Doc,
     operations: Vec<Operation>,
     y: f64,
+    /// The same page for whoever draws it as a picture.
+    marks: Vec<Mark>,
+    /// Glyphs of the embedded font that are used, with what they stand for.
+    glyphs: BTreeMap<u16, char>,
+    fields: Vec<Widget>,
+    /// Headings, how deep they are, and how far up the page.
+    chapters: Vec<(String, u8, f64)>,
+}
+
+/// Something on a page, in points from its lower left corner.
+enum Mark {
+    Text {
+        text: String,
+        at: (f64, f64),
+        width: f64,
+        size: f64,
+        color: Rgb,
+        bold: bool,
+    },
+    Fill(Vec<(f64, f64)>, Rgb),
+    Line(Vec<(f64, f64)>, Rgb, f64),
+    Image(Vec<u8>, (f64, f64, f64, f64)),
+}
+
+/// A field of a form, and where it is.
+struct Widget {
+    name: String,
+    value: Option<String>,
+    rect: (f64, f64, f64, f64),
 }
 
 impl<'a> Painter<'a> {
@@ -1532,6 +2050,10 @@ impl<'a> Painter<'a> {
             doc,
             operations: Vec::new(),
             y: doc.geometry.top(),
+            marks: Vec::new(),
+            glyphs: BTreeMap::new(),
+            fields: Vec::new(),
+            chapters: Vec::new(),
         }
     }
 
@@ -1555,15 +2077,81 @@ impl<'a> Painter<'a> {
         if text.is_empty() {
             return;
         }
+        self.marks.push(Mark::Text {
+            text: text.to_string(),
+            at: (x, baseline),
+            width: text_width(text, face, size),
+            size,
+            color,
+            bold: face.bold,
+        });
         self.op("BT", vec![]);
         self.set_fill(color);
-        self.op("Tf", vec![face.resource().into(), size.into()]);
+        let (font, shown) = self.encoded(text, face);
+        self.op("Tf", vec![font.into(), size.into()]);
         self.op("Td", vec![x.into(), baseline.into()]);
-        self.op("Tj", vec![Object::string_literal(win_ansi(text))]);
+        match shown {
+            Object::String(bytes, _) if bytes.contains(&EURO) && face.family != Family::Courier => {
+                self.op("TJ", vec![Object::Array(roomy_euros(&bytes))]);
+            }
+            shown => self.op("Tj", vec![shown]),
+        }
         self.op("ET", vec![]);
     }
 
+    /// The text for one of the usual fonts, or for the embedded one if it has
+    /// letters that those do not.
+    fn encoded(&mut self, text: &str, face: Face) -> (String, Object) {
+        if !needs_embedding(text) {
+            return (face.resource(), Object::string_literal(win_ansi(text)));
+        }
+        let mut bytes = Vec::new();
+        if let Some(font) = super::font::Font::embedded() {
+            for c in text.chars() {
+                let glyph = font.glyph(c);
+                self.glyphs.insert(glyph, c);
+                bytes.extend(glyph.to_be_bytes());
+            }
+        }
+        (
+            EMBEDDED.to_string(),
+            Object::String(bytes, lopdf::StringFormat::Hexadecimal),
+        )
+    }
+
+    fn polygon(&mut self, points: &[(f64, f64)], color: Rgb) {
+        self.marks.push(Mark::Fill(points.to_vec(), color));
+        self.op("q", vec![]);
+        self.set_fill(color);
+        self.trace(points);
+        self.op("h", vec![]);
+        self.op("f", vec![]);
+        self.op("Q", vec![]);
+    }
+
+    fn polyline(&mut self, points: &[(f64, f64)], color: Rgb, thickness: f64) {
+        self.marks
+            .push(Mark::Line(points.to_vec(), color, thickness));
+        self.op("q", vec![]);
+        self.op("w", vec![thickness.into()]);
+        self.op("J", vec![1.into()]);
+        self.op("j", vec![1.into()]);
+        self.set_stroke(color);
+        self.trace(points);
+        self.op("S", vec![]);
+        self.op("Q", vec![]);
+    }
+
+    fn trace(&mut self, points: &[(f64, f64)]) {
+        for (index, (x, y)) in points.iter().enumerate() {
+            let operator = if index == 0 { "m" } else { "l" };
+            self.op(operator, vec![(*x).into(), (*y).into()]);
+        }
+    }
+
     fn fill_rect(&mut self, x: f64, y: f64, width: f64, height: f64, color: Rgb) {
+        self.marks
+            .push(Mark::Fill(corners(x, y, width, height), color));
         self.op("q", vec![]);
         self.set_fill(color);
         self.op("re", vec![x.into(), y.into(), width.into(), height.into()]);
@@ -1572,6 +2160,9 @@ impl<'a> Painter<'a> {
     }
 
     fn stroke_rect(&mut self, x: f64, y: f64, width: f64, height: f64, color: Rgb, thickness: f64) {
+        let mut around = corners(x, y, width, height);
+        around.push((x, y));
+        self.marks.push(Mark::Line(around, color, thickness));
         self.op("q", vec![]);
         self.op("w", vec![thickness.into()]);
         self.set_stroke(color);
@@ -1581,6 +2172,8 @@ impl<'a> Painter<'a> {
     }
 
     fn line(&mut self, from: (f64, f64), to: (f64, f64), color: Rgb, thickness: f64) {
+        self.marks
+            .push(Mark::Line(vec![from, to], color, thickness));
         self.op("q", vec![]);
         self.op("w", vec![thickness.into()]);
         self.set_stroke(color);
@@ -1603,6 +2196,9 @@ impl<'a> Painter<'a> {
         match atom {
             Atom::Space(height) => self.y -= height,
             Atom::Break => {}
+            Atom::Chapter(title, level) => {
+                self.chapters.push((title.clone(), *level, self.y));
+            }
             Atom::Text {
                 text,
                 x,
@@ -1667,23 +2263,14 @@ impl<'a> Painter<'a> {
                         continue;
                     };
                     let available = 2.0f64.mul_add(-CELL_PADDING, *width);
-                    // One line per cell: a table that needs reflow inside a
-                    // cell wants a different layout, not a taller row here.
-                    let text = wrap(cell, available, *face, TABLE_SIZE)
-                        .into_iter()
-                        .next()
-                        .unwrap_or_default();
-                    let run = text_width(&text, *face, TABLE_SIZE);
                     let alignment = align.get(column).copied().unwrap_or_default();
-                    let text_x = Self::aligned(x + CELL_PADDING, available, run, alignment);
-                    self.show(
-                        &text,
-                        text_x,
-                        top - CELL_PADDING - TABLE_SIZE,
-                        *face,
-                        TABLE_SIZE,
-                        Rgb::TEXT,
-                    );
+                    let mut baseline = top - CELL_PADDING - TABLE_SIZE;
+                    for line in cell {
+                        let run = text_width(line, *face, TABLE_SIZE);
+                        let text_x = Self::aligned(x + CELL_PADDING, available, run, alignment);
+                        self.show(line, text_x, baseline, *face, TABLE_SIZE, Rgb::TEXT);
+                        baseline = TABLE_SIZE.mul_add(-LEADING, baseline);
+                    }
                     x += width;
                 }
             }
@@ -1736,20 +2323,11 @@ impl<'a> Painter<'a> {
                 x,
                 height,
             } => {
-                let id = pdf.add_object(Stream::new(
-                    dictionary! {
-                      "Type" => "XObject",
-                      "Subtype" => "Image",
-                      "Width" => i64::from(pixels.0),
-                      "Height" => i64::from(pixels.1),
-                      "ColorSpace" => "DeviceRGB",
-                      "BitsPerComponent" => 8,
-                      "Filter" => "DCTDecode",
-                    },
-                    jpeg.clone(),
-                ));
+                let id = pdf.add_object(image_stream(jpeg.clone(), pixels.0, pixels.1));
                 let name = format!("Im{}", images.len() + 1);
                 self.y -= height;
+                let place = (self.margin() + x, self.y, draw.0, draw.1);
+                self.marks.push(Mark::Image(jpeg.clone(), place));
                 self.op("q", vec![]);
                 self.op(
                     "cm",
@@ -1765,6 +2343,42 @@ impl<'a> Painter<'a> {
                 self.op("Do", vec![Object::Name(name.clone().into())]);
                 self.op("Q", vec![]);
                 images.push(ImageResource { name, id });
+            }
+            Atom::Field {
+                label,
+                value,
+                height,
+            } => {
+                self.y -= height;
+                let (left, width) = (self.margin(), self.doc.geometry.body_width());
+                let face = Face::REGULAR.in_family(self.doc.family);
+                let start = width.mul_add(0.36, left);
+                let floor = self.y + 4.0;
+                self.show(label, left, floor + 4.0, face, 10.0, Rgb::TEXT);
+                self.fill_rect(start, floor, width * 0.64, height - 7.0, Rgb::gray(0.965));
+                self.line((start, floor), (left + width, floor), Rgb::gray(0.45), 0.7);
+                self.fields.push(Widget {
+                    name: label.clone(),
+                    value: Some(value.clone()),
+                    rect: (
+                        start + 2.0,
+                        floor + 1.0,
+                        width.mul_add(0.64, -4.0),
+                        height - 9.0,
+                    ),
+                });
+            }
+            Atom::Check { text, height } => {
+                self.y -= height;
+                let left = self.margin();
+                let face = Face::REGULAR.in_family(self.doc.family);
+                self.stroke_rect(left, self.y + 4.0, 10.0, 10.0, Rgb::gray(0.35), 0.8);
+                self.show(text, left + 17.0, self.y + 5.5, face, 10.0, Rgb::TEXT);
+                self.fields.push(Widget {
+                    name: text.clone(),
+                    value: None,
+                    rect: (left, self.y + 4.0, 10.0, 10.0),
+                });
             }
             Atom::Chart { chart, height } => {
                 self.y -= height;
@@ -1790,130 +2404,135 @@ impl<'a> Painter<'a> {
             plot_height -= 18.0;
         }
 
-        let max = chart
-            .values
-            .iter()
-            .copied()
-            .fold(f64::MIN_POSITIVE, f64::max);
         let count = chart.values.len();
         if count == 0 || plot_height <= 0.0 {
             return;
         }
 
-        // Room for the category labels under the plot.
+        // Room for the category labels under the plot, and for numbers beside it.
         let label_band = 12.0;
-        let plot = plot_height - label_band;
+        let plot = plot_height - label_band - 4.0;
         let base = bottom + label_band;
+        if chart.kind == ChartKind::Pie {
+            self.draw_pie(chart, left, base, width, plot);
+            return;
+        }
 
-        match chart.kind {
-            ChartKind::Pie => {
-                self.draw_pie(chart, left + width / 2.0, base + plot / 2.0, plot / 2.0);
+        let (max, step) = pictures::axis(chart.values.iter().copied().fold(0.0, f64::max));
+        let small = Face::REGULAR.in_family(self.doc.family);
+        let left = left + 34.0;
+        let width = width - 34.0;
+        let lines = (max / step).round() as u32;
+        for line in 0..=lines {
+            let level = step * f64::from(line);
+            let y = (level / max).mul_add(plot, base);
+            let label = pictures::number(level);
+            let run = text_width(&label, small, 7.5);
+            self.show(&label, left - 5.0 - run, y - 2.5, small, 7.5, Rgb::MUTED);
+            self.line((left, y), (left + width, y), Rgb::gray(0.88), 0.5);
+        }
+        // As many labels as fit beside each other.
+        let widest = chart
+            .labels
+            .iter()
+            .map(|label| text_width(label, small, 7.5))
+            .fold(1.0, f64::max);
+        let every = ((widest + 6.0) * count as f64 / width).ceil().max(1.0) as usize;
+        let named = |painter: &mut Self, index: usize, middle: f64| {
+            if index.is_multiple_of(every)
+                && let Some(label) = chart.labels.get(index)
+            {
+                let run = text_width(label, small, 7.5);
+                painter.show(
+                    label,
+                    middle - run / 2.0,
+                    bottom + 2.0,
+                    small,
+                    7.5,
+                    Rgb::MUTED,
+                );
             }
-            ChartKind::Bar => {
-                let slot = width / count as f64;
-                let bar = slot * 0.62;
-                for (index, value) in chart.values.iter().enumerate() {
-                    let h = (value / max) * plot;
-                    let x = (index as f64).mul_add(slot, left) + (slot - bar) / 2.0;
-                    self.fill_rect(x, base, bar, h, chart.accent);
-                    if let Some(label) = chart.labels.get(index) {
-                        let run = text_width(label, Face::REGULAR, 7.5);
-                        self.show(
-                            label,
-                            x + (bar - run) / 2.0,
-                            bottom + 3.0,
-                            Face::REGULAR,
-                            7.5,
-                            Rgb::MUTED,
-                        );
-                    }
-                }
-                self.line((left, base), (left + width, base), Rgb::RULE, 0.7);
+        };
+
+        if chart.kind == ChartKind::Bar {
+            let slot = width / count as f64;
+            let bar = slot * 0.62;
+            for (index, value) in chart.values.iter().enumerate() {
+                let x = (index as f64).mul_add(slot, left) + (slot - bar) / 2.0;
+                self.fill_rect(x, base, bar, (value.max(0.0) / max) * plot, chart.accent);
+                named(self, index, x + bar / 2.0);
             }
-            ChartKind::Line | ChartKind::Area => {
-                let step = if count > 1 {
-                    width / (count - 1) as f64
-                } else {
-                    0.0
-                };
-                let point = |index: usize, value: f64| {
-                    (
-                        (index as f64).mul_add(step, left),
-                        (value / max).mul_add(plot, base),
-                    )
-                };
-
-                if chart.kind == ChartKind::Area {
-                    self.op("q", vec![]);
-                    self.set_fill(chart.accent.tint(0.72));
-                    self.op("m", vec![left.into(), base.into()]);
-                    for (index, value) in chart.values.iter().enumerate() {
-                        let (x, y) = point(index, *value);
-                        self.op("l", vec![x.into(), y.into()]);
-                    }
-                    self.op("l", vec![(index_x(count, step, left)).into(), base.into()]);
-                    self.op("h", vec![]);
-                    self.op("f", vec![]);
-                    self.op("Q", vec![]);
-                }
-
-                self.op("q", vec![]);
-                self.op("w", vec![1.6.into()]);
-                self.set_stroke(chart.accent);
-                for (index, value) in chart.values.iter().enumerate() {
-                    let (x, y) = point(index, *value);
-                    self.op(if index == 0 { "m" } else { "l" }, vec![x.into(), y.into()]);
-                }
-                self.op("S", vec![]);
-                self.op("Q", vec![]);
-
-                self.line((left, base), (left + width, base), Rgb::RULE, 0.7);
-                for (index, label) in chart.labels.iter().enumerate().take(count) {
-                    let (x, _) = point(index, 0.0);
-                    let run = text_width(label, Face::REGULAR, 7.5);
-                    self.show(
-                        label,
-                        x - run / 2.0,
-                        bottom + 3.0,
-                        Face::REGULAR,
-                        7.5,
-                        Rgb::MUTED,
-                    );
-                }
-            }
+            return;
+        }
+        let gap = width / count.max(2).saturating_sub(1) as f64;
+        let points: Vec<(f64, f64)> = chart
+            .values
+            .iter()
+            .enumerate()
+            .map(|(index, value)| {
+                (
+                    (index as f64).mul_add(gap, left),
+                    (value.max(0.0) / max).mul_add(plot, base),
+                )
+            })
+            .collect();
+        if chart.kind == ChartKind::Area {
+            let mut around = points.clone();
+            around.push((points.last().map_or(left, |last| last.0), base));
+            around.push((left, base));
+            self.polygon(&around, chart.accent.tint(0.72));
+        }
+        self.polyline(&points, chart.accent, 1.6);
+        for (index, (x, _)) in points.iter().enumerate() {
+            named(self, index, *x);
         }
     }
 
-    fn draw_pie(&mut self, chart: &Chart, cx: f64, cy: f64, radius: f64) {
-        let total: f64 = chart.values.iter().sum();
+    /// A pie, with what its slices are beside it.
+    fn draw_pie(&mut self, chart: &Chart, left: f64, bottom: f64, width: f64, height: f64) {
+        let total: f64 = chart.values.iter().map(|value| value.max(0.0)).sum();
+        let radius = height / 2.0;
         if total <= 0.0 || radius <= 0.0 {
             return;
         }
+        let (cx, cy) = (width.mul_add(0.3, left), bottom + radius);
+        let small = Face::REGULAR.in_family(self.doc.family);
         let mut start = 0.0f64;
+        let rows = chart.values.len() as f64;
         for (index, value) in chart.values.iter().enumerate() {
-            let sweep = value / total * std::f64::consts::TAU;
-            let shade = chart.accent.tint(0.12 * index as f64 % 0.8);
-            self.op("q", vec![]);
-            self.set_fill(shade);
-            self.op("m", vec![cx.into(), cy.into()]);
+            let share = value.max(0.0) / total;
+            let sweep = share * std::f64::consts::TAU;
+            let shade = chart.accent.tint((index as f64 * 0.16).min(0.8));
             // A circular arc has no PDF operator, so walk it as a polyline
             // fine enough that the straight segments do not read as facets.
-            let steps = ((sweep / std::f64::consts::TAU) * 120.0).ceil().max(2.0) as usize;
+            let steps = (share * 120.0).ceil().max(2.0) as usize;
+            let mut points = vec![(cx, cy)];
             for step in 0..=steps {
                 let angle = (step as f64 / steps as f64).mul_add(sweep, start);
-                let x = radius.mul_add(angle.cos(), cx);
-                let y = radius.mul_add(angle.sin(), cy);
-                self.op("l", vec![x.into(), y.into()]);
+                points.push((
+                    radius.mul_add(angle.sin(), cx),
+                    radius.mul_add(angle.cos(), cy),
+                ));
             }
-            self.op("h", vec![]);
-            self.op("f", vec![]);
-            self.op("Q", vec![]);
+            self.polygon(&points, shade);
             start += sweep;
+            let y = 14.0f64.mul_add(rows / 2.0 - index as f64 - 1.0, cy);
+            let x = width.mul_add(0.55, left);
+            self.fill_rect(x, y, 8.0, 8.0, shade);
+            let label = chart.labels.get(index).map_or("", String::as_str);
+            self.show(
+                &format!("{label}  {:.0}%", share * 100.0),
+                x + 13.0,
+                y + 1.0,
+                small,
+                9.0,
+                Rgb::TEXT,
+            );
         }
     }
 
     fn draw_watermark(&mut self) {
-        let Some(text) = &self.doc.watermark else {
+        let Some(text) = self.doc.watermark.as_ref() else {
             return;
         };
         let size = 62.0;
@@ -1923,10 +2542,10 @@ impl<'a> Painter<'a> {
         let cy = self.doc.geometry.height / 2.0;
         let angle = std::f64::consts::FRAC_PI_4;
 
-        self.op("q", vec![]);
+        let (font, shown) = self.encoded(&text.clone(), face);
         self.op("BT", vec![]);
         self.set_fill(Rgb::gray(0.88));
-        self.op("Tf", vec![face.resource().into(), size.into()]);
+        self.op("Tf", vec![font.into(), size.into()]);
         self.op(
             "Tm",
             vec![
@@ -1938,7 +2557,7 @@ impl<'a> Painter<'a> {
                 (run / 2.0).mul_add(-angle.sin(), cy).into(),
             ],
         );
-        self.op("Tj", vec![Object::string_literal(win_ansi(text))]);
+        self.op("Tj", vec![shown]);
         self.op("ET", vec![]);
         self.op("Q", vec![]);
     }
@@ -1973,11 +2592,6 @@ impl<'a> Painter<'a> {
     }
 }
 
-/// Right edge of the last plotted point, for closing an area fill.
-fn index_x(count: usize, step: f64, left: f64) -> f64 {
-    (count.saturating_sub(1) as f64).mul_add(step, left)
-}
-
 /// Lay `pages` out, one entry per page, and encode the document.
 ///
 /// Kept for callers that page their own content; `compose_doc` flows instead.
@@ -2005,20 +2619,91 @@ fn jpeg_from_png_base64(png_base64: &str) -> Option<(Vec<u8>, u32, u32)> {
     let png = base64::engine::general_purpose::STANDARD
         .decode(png_base64)
         .ok()?;
-    let decoded = image::load_from_memory(&png).ok()?.to_rgb8();
-    let (width, height) = decoded.dimensions();
+    jpeg_of(&image::load_from_memory(&png).ok()?.to_rgba8(), 88)
+}
 
+fn jpeg_of(picture: &RgbaImage, quality: u8) -> Option<(Vec<u8>, u32, u32)> {
+    let picture = image::DynamicImage::ImageRgba8(picture.clone()).to_rgb8();
+    let (width, height) = picture.dimensions();
     let mut jpeg = Vec::new();
-    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 85)
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, quality)
         .encode(
-            decoded.as_raw(),
+            picture.as_raw(),
             width,
             height,
             image::ExtendedColorType::Rgb8,
         )
         .ok()?;
-
     Some((jpeg, width, height))
+}
+
+#[allow(clippy::cast_sign_loss, reason = "a page has a size")]
+impl Painter<'_> {
+    /// The page as pixels, `scale` of them to the point.
+    fn picture(&self, scale: f64) -> RgbaImage {
+        let (width, height) = (self.doc.geometry.width, self.doc.geometry.height);
+        let at = |x: f64, y: f64| ((x * scale) as f32, ((height - y) * scale) as f32);
+        let ink = |color: Rgb| [color.r, color.g, color.b].map(|part| (part * 255.0).round() as u8);
+        let mut page = RgbaImage::from_pixel(
+            (width * scale) as u32,
+            (height * scale) as u32,
+            image::Rgba([255; 4]),
+        );
+        let mut canvas = Canvas::new(page.width(), page.height());
+        for mark in &self.marks {
+            match mark {
+                Mark::Fill(points, color) => {
+                    let points: Vec<_> = points.iter().map(|(x, y)| at(*x, *y)).collect();
+                    canvas.fill(Path::through(&points).close(), ink(*color));
+                }
+                Mark::Line(points, color, thickness) => {
+                    let points: Vec<_> = points.iter().map(|(x, y)| at(*x, *y)).collect();
+                    canvas.stroke(
+                        Path::through(&points),
+                        (thickness * scale) as f32,
+                        ink(*color),
+                    );
+                }
+                Mark::Text {
+                    text,
+                    at: (x, y),
+                    width,
+                    size,
+                    color,
+                    bold,
+                } => {
+                    // The letters are those of another font, and as wide in all.
+                    let own = f64::from(super::canvas::text_width(text, 1000.0)) / 1000.0 * size;
+                    let size = size * (width / own.max(0.01)).clamp(0.75, 1.15);
+                    let (x, y) = at(*x, *y);
+                    let size = (size * scale) as f32;
+                    if *bold {
+                        canvas.bold(text, x, y, size, ink(*color), Anchor::Start);
+                    } else {
+                        canvas.text(text, x, y, size, ink(*color), Anchor::Start);
+                    }
+                }
+                Mark::Image(jpeg, (x, y, across, up)) => {
+                    std::mem::replace(&mut canvas, Canvas::new(page.width(), page.height()))
+                        .draw_on(&mut page);
+                    let Ok(picture) = image::load_from_memory(jpeg) else {
+                        continue;
+                    };
+                    let picture = picture
+                        .resize_exact(
+                            ((across * scale) as u32).max(1),
+                            ((up * scale) as u32).max(1),
+                            image::imageops::FilterType::Triangle,
+                        )
+                        .to_rgba8();
+                    let (x, y) = at(*x, y + up);
+                    image::imageops::overlay(&mut page, &picture, x as i64, y as i64);
+                }
+            }
+        }
+        canvas.draw_on(&mut page);
+        page
+    }
 }
 
 #[cfg(test)]
@@ -2105,7 +2790,7 @@ mod tests {
             let Some(Atom::Row { cells, .. }) = page.first() else {
                 continue;
             };
-            assert_eq!(cells.first().map(String::as_str), Some("Item"));
+            assert_eq!(cells.first(), Some(&vec!["Item".to_string()]));
         }
     }
 

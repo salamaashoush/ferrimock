@@ -164,7 +164,30 @@ fn document_from_args(args: &Args) -> Result<crate::fake_data::pdf::Composed> {
             keywords: text_of("keywords").map(ToString::to_string),
             creator: None,
         },
+        data: args.get("data").filter(|data| !data.is_null()).cloned(),
+        locale: text_of("locale").map(ToString::to_string),
+        scanned: args
+            .get("scanned")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        password: text_of("password").map(ToString::to_string),
     }))
+}
+
+#[cfg(feature = "fake-media")]
+fn image_from(kind: Option<&str>, args: &Args) -> Result<Value> {
+    use crate::services::fake_image::{generate_one, request_from};
+    Ok(Value::from(
+        generate_one(&request_from(kind, args)?)?.base64,
+    ))
+}
+
+#[cfg(feature = "fake-media")]
+fn image_uri_from(kind: Option<&str>, args: &Args) -> Result<Value> {
+    use crate::services::fake_image::{generate_one, request_from};
+    let image = generate_one(&request_from(kind, args)?)?;
+    let uri = format!("data:{};base64,{}", image.mime_type, image.base64);
+    Ok(Value::from(uri))
 }
 
 /// A fake data generator: named arguments in, JSON out.
@@ -772,34 +795,6 @@ fn build_registry() -> HashMap<&'static str, Generator> {
             )))
         });
 
-        register("fake_image_photo", |args: &Args| -> Result<Value> {
-            let width = args.get("width").and_then(Value::as_u64).map(|v| v as u32);
-            let height = args.get("height").and_then(Value::as_u64).map(|v| v as u32);
-            Ok(Value::from(crate::fake_data::files::fake_image_photo(
-                width, height,
-            )))
-        });
-
-        register("fake_image_scan", |args: &Args| -> Result<Value> {
-            let width = args.get("width").and_then(Value::as_u64).map(|v| v as u32);
-            let height = args.get("height").and_then(Value::as_u64).map(|v| v as u32);
-            let lines = args.get("lines").and_then(Value::as_u64).map(|v| v as u32);
-            Ok(Value::from(crate::fake_data::files::fake_image_scan(
-                width, height, lines,
-            )))
-        });
-
-        register("fake_image_chart", |args: &Args| -> Result<Value> {
-            let width = args.get("width").and_then(Value::as_u64).map(|v| v as u32);
-            let height = args.get("height").and_then(Value::as_u64).map(|v| v as u32);
-            let kind = args.get("kind").and_then(Value::as_str);
-            let points = args.get("points").and_then(Value::as_u64).map(|v| v as u32);
-            let color = args.get("color").and_then(Value::as_str);
-            Ok(Value::from(crate::fake_data::files::fake_image_chart(
-                width, height, kind, points, color,
-            )))
-        });
-
         register("fake_image_qr", |args: &Args| -> Result<Value> {
             let size = args.get("size").and_then(Value::as_u64).map(|v| v as u32);
             let modules = args
@@ -827,52 +822,24 @@ fn build_registry() -> HashMap<&'static str, Generator> {
             )))
         });
 
-        register("fake_image_screenshot", |args: &Args| -> Result<Value> {
-            let width = args.get("width").and_then(Value::as_u64).map(|v| v as u32);
-            let height = args.get("height").and_then(Value::as_u64).map(|v| v as u32);
-            let dark = args.get("dark").and_then(Value::as_bool);
-            Ok(Value::from(crate::fake_data::files::fake_image_screenshot(
-                width, height, dark,
-            )))
+        // ---- Pictures of something ----
+        register("fake_image", |args: &Args| image_from(None, args));
+        register("fake_image_data_uri", |args: &Args| {
+            image_uri_from(None, args)
         });
-
-        register("fake_image_heatmap", |args: &Args| -> Result<Value> {
-            let width = args.get("width").and_then(Value::as_u64).map(|v| v as u32);
-            let height = args.get("height").and_then(Value::as_u64).map(|v| v as u32);
-            let columns = args
-                .get("columns")
-                .and_then(Value::as_u64)
-                .map(|v| v as u32);
-            let rows = args.get("rows").and_then(Value::as_u64).map(|v| v as u32);
-            Ok(Value::from(crate::fake_data::files::fake_image_heatmap(
-                width, height, columns, rows,
-            )))
-        });
-
-        register("fake_image_waveform", |args: &Args| -> Result<Value> {
-            let width = args.get("width").and_then(Value::as_u64).map(|v| v as u32);
-            let height = args.get("height").and_then(Value::as_u64).map(|v| v as u32);
-            let color = args.get("color").and_then(Value::as_str);
-            Ok(Value::from(crate::fake_data::files::fake_image_waveform(
-                width, height, color,
-            )))
-        });
-
-        register("fake_image_map", |args: &Args| -> Result<Value> {
-            let width = args.get("width").and_then(Value::as_u64).map(|v| v as u32);
-            let height = args.get("height").and_then(Value::as_u64).map(|v| v as u32);
-            Ok(Value::from(crate::fake_data::files::fake_image_map(
-                width, height,
-            )))
-        });
-
-        register("fake_image_blueprint", |args: &Args| -> Result<Value> {
-            let width = args.get("width").and_then(Value::as_u64).map(|v| v as u32);
-            let height = args.get("height").and_then(Value::as_u64).map(|v| v as u32);
-            Ok(Value::from(crate::fake_data::files::fake_image_blueprint(
-                width, height,
-            )))
-        });
+        macro_rules! images {
+            ($($kind:literal)*) => {$(
+                register(concat!("fake_image_", $kind), |args: &Args| {
+                    image_from(Some($kind), args)
+                });
+            )*};
+        }
+        images! {
+            "person" "photo" "product" "food" "logo" "icon" "banner" "cover" "chart"
+            "screenshot" "code" "terminal" "diagram" "map" "floorplan" "blueprint"
+            "heatmap" "card" "badge" "signature" "waveform" "pattern" "empty"
+            "document" "scan"
+        }
 
         // ---- Stock documents ----
         // The whole `PdfSpec` behind one function, so a template can ask for an

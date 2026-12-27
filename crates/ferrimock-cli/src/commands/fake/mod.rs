@@ -187,6 +187,54 @@ pub enum ImageFormat {
     #[default]
     Png,
     Jpeg,
+    Webp,
+    Gif,
+    Bmp,
+    Ico,
+    Svg,
+}
+
+impl ImageFormat {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Png => "png",
+            Self::Jpeg => "jpeg",
+            Self::Webp => "webp",
+            Self::Gif => "gif",
+            Self::Bmp => "bmp",
+            Self::Ico => "ico",
+            Self::Svg => "svg",
+        }
+    }
+
+    /// The format that a file name asks for.
+    fn of(file: &str) -> Option<Self> {
+        let extension = std::path::Path::new(file).extension()?.to_str()?;
+        let extension = extension.to_ascii_lowercase();
+        let name = if extension == "jpg" {
+            "jpeg"
+        } else {
+            extension.as_str()
+        };
+        Self::value_variants()
+            .iter()
+            .copied()
+            .find(|format| format.name() == name)
+    }
+}
+
+/// JSON, or `@FILE` with it, or `-` for what is piped in.
+fn json(raw: &str) -> Result<serde_json::Value, String> {
+    let text = match raw.strip_prefix('@') {
+        Some(file) => {
+            std::fs::read_to_string(file).map_err(|e| format!("could not read {file}: {e}"))?
+        }
+        None if raw == "-" => {
+            std::io::read_to_string(std::io::stdin()).map_err(|e| e.to_string())?
+        }
+        None => raw.to_string(),
+    };
+    serde_json::from_str(&text).map_err(|e| format!("not JSON: {e}"))
 }
 
 /// Write an image
@@ -194,17 +242,18 @@ pub enum ImageFormat {
 /// Examples:
 ///   ferrimock fake image photo --size 1200x800 -o hero.png
 ///   ferrimock fake image avatar --initials AL --size 128 -o ada.png
-///   ferrimock fake image screenshot --dark --size 1440x900 -o app.jpg
+///   ferrimock fake image screenshot --style login --dark --size 1440x900 -o app.jpg
+///   ferrimock fake image chart --style donut --data '{"North": 12, "South": 30}' -o share.svg
 #[derive(Args, Debug, Clone)]
 #[command(verbatim_doc_comment)]
 pub struct FakeImageArgs {
-    /// placeholder, avatar, identicon, photo, screenshot, chart, qr and more; `ferrimock fake list --category image`
+    /// photo, person, product, logo, screenshot, chart, map, qr and more; `ferrimock fake list --category image`
     #[arg(value_name = "KIND", default_value = "placeholder")]
     pub image_type: String,
 
-    /// Size in pixels, as `800x600` or `256`
-    #[arg(long, value_name = "WxH", default_value = "200", value_parser = size)]
-    pub size: (u32, u32),
+    /// Size in pixels, as `800x600` or `256` [default: what suits the kind]
+    #[arg(long, value_name = "WxH", value_parser = size)]
+    pub size: Option<(u32, u32)>,
 
     /// Format [default: from the file name, then png]
     #[arg(short = 'f', long, value_enum)]
@@ -214,7 +263,19 @@ pub struct FakeImageArgs {
     #[arg(long, value_name = "N", default_value_t = 85)]
     pub quality: u8,
 
-    /// Text on it: placeholder, text; what a qr or barcode says
+    /// Which one of its kind, such as `sea` of a photo; an unknown one lists them
+    #[arg(long, value_name = "NAME", help_heading = "Content")]
+    pub style: Option<String>,
+
+    /// Heading: chart, screenshot, banner, diagram
+    #[arg(long, value_name = "TEXT", help_heading = "Content")]
+    pub title: Option<String>,
+
+    /// Numbers of a chart, or what a document is about: JSON, `@FILE`, or `-` for stdin
+    #[arg(long, value_name = "JSON", value_parser = json, help_heading = "Content")]
+    pub data: Option<serde_json::Value>,
+
+    /// Text on it, or the name of whom or what it is of; what a qr or barcode says
     #[arg(long, value_name = "TEXT", help_heading = "Content")]
     pub text: Option<String>,
 
@@ -226,7 +287,7 @@ pub struct FakeImageArgs {
     #[arg(long, value_name = "COLOR", help_heading = "Content")]
     pub background: Option<String>,
 
-    /// Text color
+    /// Color of the text, or the leading color of what is drawn
     #[arg(long, value_name = "COLOR", help_heading = "Content")]
     pub text_color: Option<String>,
 
@@ -241,10 +302,6 @@ pub struct FakeImageArgs {
     /// Direction: gradient, stripes
     #[arg(long, value_name = "WAY", default_value = "horizontal", value_parser = ["horizontal", "vertical", "diagonal"], help_heading = "Content")]
     pub direction: String,
-
-    /// Shape: chart
-    #[arg(long, value_name = "SHAPE", value_parser = ["bar", "line", "area"], help_heading = "Content")]
-    pub shape: Option<String>,
 
     /// Points of a chart, digits of a barcode
     #[arg(long, value_name = "N", help_heading = "Content")]
@@ -266,7 +323,7 @@ pub struct FakeImageArgs {
     #[arg(long = "for", value_name = "NAME", help_heading = "Content")]
     pub subject: Option<String>,
 
-    /// Dark: screenshot
+    /// Dark: screenshot, chart, map, logo
     #[arg(long, help_heading = "Content")]
     pub dark: bool,
 
@@ -292,6 +349,7 @@ fn size(raw: &str) -> Result<(u32, u32), String> {
 /// Examples:
 ///   ferrimock fake pdf invoice -o invoice.pdf
 ///   ferrimock fake pdf report --pages 4 --chart bar:8 --watermark DRAFT -o report.pdf
+///   curl -s localhost:3000/orders/42 | ferrimock fake pdf invoice --data - -o 42.pdf
 #[derive(Args, Debug, Clone)]
 #[command(verbatim_doc_comment)]
 pub struct FakePdfArgs {
@@ -310,6 +368,14 @@ pub struct FakePdfArgs {
     /// Heading
     #[arg(long, value_name = "TEXT", help_heading = "Content")]
     pub title: Option<String>,
+
+    /// What it is about, such as an order of your API: JSON, `@FILE`, or `-` for stdin
+    #[arg(long, value_name = "JSON", value_parser = json, help_heading = "Content")]
+    pub data: Option<serde_json::Value>,
+
+    /// Whose names, money and dates it has, such as `de-DE`
+    #[arg(long, value_name = "LOCALE", help_heading = "Content")]
+    pub locale: Option<String>,
 
     /// Text of your own
     #[arg(long, value_name = "TEXT", help_heading = "Content")]
@@ -379,9 +445,17 @@ pub struct FakePdfArgs {
     #[arg(long, value_name = "TEXT", help_heading = "Layout")]
     pub footer: Option<String>,
 
+    /// Pictures of the pages instead of text, as a scanner makes them
+    #[arg(long, help_heading = "Layout")]
+    pub scanned: bool,
+
     /// Leave page numbers out
     #[arg(long, help_heading = "Layout")]
     pub no_page_numbers: bool,
+
+    /// Password that opens it
+    #[arg(long, value_name = "TEXT", help_heading = "Document information")]
+    pub password: Option<String>,
 
     /// Author in the document information
     #[arg(long, value_name = "NAME", help_heading = "Document information")]
@@ -420,19 +494,15 @@ pub async fn execute(cmd: FakeCommand) -> anyhow::Result<()> {
             copy: args.copy,
         }),
         FakeAction::Image(args) => {
-            let is_jpeg = match args.format {
-                Some(format) => format == ImageFormat::Jpeg,
-                None => args.file.output.as_deref().is_some_and(|file| {
-                    let file = file.to_ascii_lowercase();
-                    std::path::Path::new(&file).extension().is_some_and(|e| {
-                        e.eq_ignore_ascii_case("jpg") || e.eq_ignore_ascii_case("jpeg")
-                    })
-                }),
-            };
+            let named = args.file.output.as_deref().and_then(ImageFormat::of);
+            let format = args.format.or(named).unwrap_or_default();
+            let (width, height) = args.size.unwrap_or_else(|| {
+                ferrimock::services::fake_image::size_of(&args.image_type, None, None)
+            });
             ops::image(&ops::Image {
                 image_type: args.image_type,
-                width: args.size.0,
-                height: args.size.1,
+                width,
+                height,
                 bg_color: args.background,
                 text_color: args.text_color,
                 text: args.text,
@@ -440,13 +510,16 @@ pub async fn execute(cmd: FakeCommand) -> anyhow::Result<()> {
                 start: args.from,
                 end: args.to,
                 direction: args.direction,
-                format: if is_jpeg { "jpeg" } else { "png" }.to_string(),
+                format: format.name().to_string(),
                 quality: args.quality,
                 colored: args.colored,
                 octaves: args.octaves,
                 cells: args.cells,
                 rows: args.rows,
-                kind: args.shape,
+                kind: None,
+                style: args.style,
+                title: args.title,
+                data: args.data,
                 points: args.points,
                 seed: args.subject,
                 dark: args.dark,
@@ -485,6 +558,10 @@ pub async fn execute(cmd: FakeCommand) -> anyhow::Result<()> {
                 author: args.author,
                 subject: args.subject,
                 keywords: args.keywords,
+                data: args.data,
+                locale: args.locale,
+                scanned: args.scanned,
+                password: args.password,
                 output: args.file.output,
                 base64: args.file.base64,
                 data_uri: args.file.data_uri,
