@@ -104,7 +104,7 @@ fn fetch_request(context: &RequestContext, body: Bytes) -> web::Request {
         method: context.method.clone(),
         url: absolute_url(context),
         headers: context.headers.iter().flat_map(split).collect(),
-        body,
+        body: Some(body),
     }
 }
 

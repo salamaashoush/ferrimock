@@ -133,7 +133,7 @@ fn bytecode_cache() -> BytecodeCache {
 /// evaluation and every handler call goes through the realm's run
 /// bracket or its VM-loop handle; nothing else may touch the engine.
 pub struct ScriptEngine {
-    rt: Runtime,
+    rt: Arc<Runtime>,
     config: ScriptEngineConfig,
 }
 
@@ -157,7 +157,10 @@ impl ScriptEngine {
             .extension(FerrimockExtension)
             .build()
             .await?;
-        Ok(Self { rt, config })
+        Ok(Self {
+            rt: Arc::new(rt),
+            config,
+        })
     }
 
     /// Have `world` and `machine` of this realm work on the state of a registry.
@@ -178,7 +181,7 @@ impl ScriptEngine {
             .map_err(FerrimockError::from)
     }
 
-    pub(crate) fn runtime(&self) -> &Runtime {
+    pub(crate) fn runtime(&self) -> &Arc<Runtime> {
         &self.rt
     }
 

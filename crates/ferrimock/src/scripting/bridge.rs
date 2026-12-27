@@ -16,7 +16,6 @@ use ferrijs::js::{Class, Ctx, Function, IntoJs, Object, This, Value};
 use ferrijs::value::settle;
 use ferrijs::{JsResultExt, RunOptions, ScriptError, vm_try};
 
-use crate::FerrimockError;
 use crate::types::{DynamicResponse, HandlerFn, RequestContext};
 
 use super::bindings::request::{GraphQLRequestInfo, RequestInfo};
@@ -184,13 +183,11 @@ pub(super) fn build_handler_fn(
                 timeout: Some(engine.config().handler_timeout),
                 ..RunOptions::default()
             };
-            // ferrijs poisons a realm whose armed run is dropped, and a client that hangs
-            // up drops this future; on its own task the run finishes inside its timeout.
+            // A client that hangs up drops this future, and the run finishes inside its
+            // timeout all the same.
             let body: ferrijs::RunBody<DynamicResponse> =
                 Box::new(move |ctx| Box::pin(answer(ctx, slot, kind, is_generator, request)));
-            let run = tokio::spawn(async move { engine.runtime().run(options, body).await })
-                .await
-                .map_err(|e| FerrimockError::Script(format!("script handler task failed: {e}")))?;
+            let run = Arc::clone(engine.runtime()).run_to_end(options, body).await;
             run.result.map_err(|e| realm.explain(e))
         })
     })
