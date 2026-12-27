@@ -146,6 +146,15 @@ describe("RegExp path matching", () => {
     const res = await fetch("http://localhost/api/users/42");
     expect(await res.json()).toEqual({ matched: true });
   });
+
+  it("matches the whole URL, as in MSW", async () => {
+    interceptor.useHandlers([
+      http.get(/^https:\/\/api\.test\/v\d+\//, async () => HttpResponse.text("whole")),
+    ]);
+    interceptor.apply();
+    const res = await fetch("https://api.test/v2/users");
+    expect(await res.text()).toBe("whole");
+  });
 });
 
 // ===== 4. Response types =====

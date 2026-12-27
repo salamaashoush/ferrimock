@@ -2614,12 +2614,13 @@ mod handlers {
     use ferrijs::{RunOptions, Runtime};
     use ferrimock::engine::{MockAction, MockMatcher, MockRegistry};
     use ferrimock::scripting::{
-        FerrimockExtension, clear_registered_mocks, drain_registered_mocks, take_handlers,
+        FerrimockExtension, TakenMock, clear_registered_mocks, drain_registered_mocks,
+        take_handlers,
     };
     use ferrimock::streaming::{WsDialFn, WsUpstreamCmd, WsUpstreamEvent};
     use ferrimock::types::{
-        MockDefinition, RequestContext, StreamingResponse, WsConnection, WsFrame, WsInbound,
-        WsOutbound,
+        MockDefinition, MockRequest, RequestContext, StreamingResponse, WsConnection, WsFrame,
+        WsInbound, WsOutbound,
     };
     use http::{HeaderMap, Method};
     use std::sync::Arc;
@@ -2635,6 +2636,11 @@ mod handlers {
 
     /// Evaluate `script`, which gives an array of handlers, and take them.
     async fn taken(rt: &Runtime, script: &'static str) -> Result<Vec<MockDefinition>, String> {
+        let taken = take(rt, script).await?;
+        Ok(taken.into_iter().map(|taken| taken.mock).collect())
+    }
+
+    async fn take(rt: &Runtime, script: &'static str) -> Result<Vec<TakenMock>, String> {
         let vm = rt.handle();
         let run = rt.run(
             RunOptions::default(),
@@ -2708,6 +2714,64 @@ http.get('/defined', () => HttpResponse.text('defined'));
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn urls_match_as_in_msw() {
+        let rt = realm().await;
+        let taken = take(
+            &rt,
+            "[
+  http.get('/users', () => HttpResponse.text('relative')),
+  http.get(/api\\.test\\/v\\d+\\//, () => HttpResponse.text('expression')),
+]",
+        )
+        .await
+        .expect("taken");
+        assert_eq!([taken[0].is_relative, taken[1].is_relative], [true, false]);
+        let registry = MockRegistry::isolated();
+        for taken in taken {
+            registry.add_mock(taken.mock);
+        }
+        let matcher = MockMatcher::new(registry);
+        let ask = async |url: &str| {
+            let headers = HeaderMap::new();
+            let request = MockRequest::from_url(&Method::GET, url, &headers, None);
+            match matcher.try_match_request(&request).await {
+                Some(MockAction::FullMock(response)) => {
+                    String::from_utf8_lossy(response.body()).into_owned()
+                }
+                _ => "none".to_owned(),
+            }
+        };
+        assert_eq!(ask("http://localhost:5173/users").await, "relative");
+        assert_eq!(ask("https://api.test/v2/users").await, "expression");
+        assert_eq!(ask("https://api.other/v2/users").await, "none");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_handler_is_told_the_url_that_was_asked_for() {
+        let rt = realm().await;
+        let mocks = taken(
+            &rt,
+            "[http.get('/search', ({ request }) => HttpResponse.text(
+  `${request.url} ${new URL(request.url).searchParams.getAll('tag')}`))]",
+        )
+        .await
+        .expect("taken");
+        let registry = MockRegistry::isolated();
+        registry.add_mock(mocks[0].clone());
+        let matcher = MockMatcher::new(registry);
+        let headers = HeaderMap::new();
+        let url = "https://acme.test:8443/search?tag=b&q=x&tag=a";
+        let request = MockRequest::from_url(&Method::GET, url, &headers, None);
+        let Some(MockAction::FullMock(response)) = matcher.try_match_request(&request).await else {
+            panic!("not answered");
+        };
+        assert_eq!(
+            String::from_utf8_lossy(response.body()),
+            format!("{url} b,a")
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn a_handler_can_be_taken_in_one_test_after_another() {
         let rt = realm().await;
         taken(
@@ -2748,8 +2812,8 @@ http.get('/defined', () => HttpResponse.text('defined'));
             "
 const link = graphql.link('https://api.test/graphql');
 const headers = [
-  http.get('/users/:id', () => {}), http.all('*', () => {}), link.query('Cart', () => {}),
-  graphql.operation(() => {}), ws.link('wss://chat.test').addEventListener('connection', () => {}),
+  http.get('/users/:id', () => {}, undefined), http.all('*', () => {}, null), link.query('Cart', () => {}),
+  graphql.operation(() => {}, undefined), ws.link('wss://chat.test').addEventListener('connection', () => {}),
 ].map(handler => handler.info.header);
 if (headers.join('|') !== 'GET /users/:id|/.+/ *|query Cart (origin: https://api.test/graphql)|all (origin: *)|wss://chat.test')
   throw new Error(headers.join('|'));
@@ -2852,6 +2916,22 @@ globalThis.room = ws.link('wss://chat.test/room');
         .await
         .expect("second");
         assert_eq!(Socket::open(&second[0], None).text().await, "second");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_blob_is_sent_as_its_bytes() {
+        let rt = realm().await;
+        let mocks = taken(
+            &rt,
+            "[ws.link('wss://chat.test/room').addEventListener('connection', ({ client }) => client.send(new Blob(['hi'])))]",
+        )
+        .await
+        .expect("taken");
+        let mut socket = Socket::open(&mocks[0], None);
+        match socket.from_mock.recv().await {
+            Some(WsOutbound::Frame(WsFrame::Binary(bytes))) => assert_eq!(&bytes[..], b"hi"),
+            other => panic!("{other:?}"),
+        }
     }
 
     #[tokio::test(flavor = "multi_thread")]

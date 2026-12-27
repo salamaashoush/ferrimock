@@ -659,7 +659,7 @@ impl MockMatcher {
                             &entry.mock,
                             req.path,
                             req.query,
-                            try_href.then_some(req.headers),
+                            raw_host.filter(|_| try_href),
                             req.scheme,
                         ) else {
                             continue;
@@ -822,7 +822,7 @@ impl MockMatcher {
         mock: &MockDefinition,
         path: &str,
         query: Option<&str>,
-        href_headers: Option<&HeaderMap>,
+        href_host: Option<&str>,
         scheme: Option<&str>,
     ) -> UrlMatchOutcome {
         if mock.request.url_patterns.is_empty() {
@@ -831,7 +831,7 @@ impl MockMatcher {
 
         for pattern in &mock.request.url_patterns {
             match pattern {
-                crate::types::UrlPattern::Regex(re) => {
+                crate::types::UrlPattern::Regex(re) | crate::types::UrlPattern::HrefRegex(re) => {
                     if re.captures_len() <= 1 {
                         if re.is_match(path) {
                             return UrlMatchOutcome::Matched(None);
@@ -863,8 +863,8 @@ impl MockMatcher {
         }
 
         let Some(q) = query else {
-            return if href_headers.is_some()
-                && Self::matches_url_fallbacks(mock, path, query, href_headers, scheme)
+            return if href_host.is_some()
+                && Self::matches_url_fallbacks(mock, path, query, href_host, scheme)
             {
                 UrlMatchOutcome::Matched(None)
             } else {
@@ -881,7 +881,7 @@ impl MockMatcher {
             return UrlMatchOutcome::Matched(None);
         }
 
-        if href_headers.is_none()
+        if href_host.is_none()
             && mock
                 .request
                 .url_patterns
@@ -891,7 +891,7 @@ impl MockMatcher {
             return UrlMatchOutcome::NoMatch;
         }
 
-        if Self::matches_url_fallbacks(mock, path, query, href_headers, scheme) {
+        if Self::matches_url_fallbacks(mock, path, query, href_host, scheme) {
             UrlMatchOutcome::Matched(None)
         } else {
             UrlMatchOutcome::NoMatch
@@ -900,11 +900,11 @@ impl MockMatcher {
 
     /// Check if the mock's URL patterns match the request path.
     ///
-    /// `href_headers` enables the `HrefRegex` reconstruction fallback and
+    /// `href_host` enables the `HrefRegex` reconstruction fallback and
     /// is only passed when the registry holds at least one HrefRegex mock
     /// (skipping the per-candidate Host lookup otherwise). `scheme` is the
     /// connection's real scheme when the caller knows it (interceptor
-    /// lane); `None` tests both `ws://` and `wss://`.
+    /// lane); `None` tests all that a request can have.
     #[allow(clippy::unused_self)]
     #[inline]
     pub(crate) fn matches_url(
@@ -912,7 +912,7 @@ impl MockMatcher {
         mock: &MockDefinition,
         path: &str,
         query: Option<&str>,
-        href_headers: Option<&HeaderMap>,
+        href_host: Option<&str>,
         scheme: Option<&str>,
     ) -> bool {
         // Empty URL patterns means match all URLs
@@ -932,8 +932,8 @@ impl MockMatcher {
         }
 
         let Some(q) = query else {
-            return href_headers.is_some()
-                && Self::matches_url_fallbacks(mock, path, query, href_headers, scheme);
+            return href_host.is_some()
+                && Self::matches_url_fallbacks(mock, path, query, href_host, scheme);
         };
 
         // An exact pattern carrying the query it was recorded with is settled
@@ -951,7 +951,7 @@ impl MockMatcher {
 
         // Every pattern was exact and none of them matched, so there is no
         // spelling of this request line left for the fallback to try.
-        if href_headers.is_none()
+        if href_host.is_none()
             && mock
                 .request
                 .url_patterns
@@ -960,19 +960,19 @@ impl MockMatcher {
         {
             return false;
         }
-        Self::matches_url_fallbacks(mock, path, query, href_headers, scheme)
+        Self::matches_url_fallbacks(mock, path, query, href_host, scheme)
     }
 
     /// The rare continuations of [`Self::matches_url`], kept out of the
     /// per-candidate hot loop: `path?query` matching for the patterns that
     /// have to see a whole request line (glob, regex, prefix, suffix), and
-    /// `HrefRegex` reconstructions built from the handshake's Host header.
+    /// `HrefRegex` reconstructions built from the host of the request.
     #[cold]
     fn matches_url_fallbacks(
         mock: &MockDefinition,
         path: &str,
         query: Option<&str>,
-        href_headers: Option<&HeaderMap>,
+        href_host: Option<&str>,
         scheme: Option<&str>,
     ) -> bool {
         if let Some(q) = query {
@@ -987,10 +987,7 @@ impl MockMatcher {
             }
         }
 
-        if let Some(host) = href_headers
-            .and_then(|headers| headers.get(http::header::HOST))
-            .and_then(|value| value.to_str().ok())
-        {
+        if let Some(host) = href_host {
             return mock
                 .request
                 .url_patterns
@@ -1008,7 +1005,7 @@ impl MockMatcher {
     /// `ws` handlers (MSW semantics), not just the best one.
     ///
     /// `scheme` is the connection's real scheme (`ws`/`wss`) when the
-    /// caller knows it; `None` makes HrefRegex patterns test both.
+    /// caller knows it; `None` makes HrefRegex patterns test all.
     pub fn find_ws_matches(
         &self,
         path: &str,
@@ -1033,7 +1030,7 @@ impl MockMatcher {
                     .is_some_and(crate::types::StreamingResponse::is_ws)
                     && self.matches_method(mock, &Method::GET)
                     && matches_host_and_scheme(mock, raw_host, scheme)
-                    && self.matches_url(mock, path, query, try_href.then_some(headers), scheme)
+                    && self.matches_url(mock, path, query, raw_host.filter(|_| try_href), scheme)
                     && self.matches_headers(mock, headers)
             })
             .map(|entry| MockMatch {
@@ -1090,7 +1087,7 @@ impl MockMatcher {
             if !matches_host_and_scheme(mock, raw_host, None) {
                 return None;
             }
-            if !self.matches_url(mock, path, query, try_href.then_some(headers), None) {
+            if !self.matches_url(mock, path, query, raw_host.filter(|_| try_href), None) {
                 return None;
             }
             if !self.matches_headers(mock, headers) {
@@ -1618,15 +1615,7 @@ impl MockMatcher {
                 self.find_match_request_with_headers(req, &exclude)?;
             let mock = Arc::clone(&mock_match.mock);
             match self
-                .resolve_match(
-                    mock_match,
-                    compiled_headers,
-                    req.method,
-                    req.path,
-                    req.query,
-                    req.headers,
-                    req.body,
-                )
+                .resolve_match(mock_match, compiled_headers, req)
                 .await?
             {
                 Resolution::Answer(action) => return Some(action),
@@ -1664,18 +1653,7 @@ impl MockMatcher {
                     captures: found.captures,
                 });
             }
-            match self
-                .resolve_match(
-                    found,
-                    compiled_headers,
-                    req.method,
-                    req.path,
-                    req.query,
-                    req.headers,
-                    req.body,
-                )
-                .await?
-            {
+            match self.resolve_match(found, compiled_headers, req).await? {
                 Resolution::Answer(action) => return Some(HostAnswer::Action(action)),
                 Resolution::Passthrough => return Some(HostAnswer::Passthrough),
                 Resolution::FallThrough => self.decline(&mock, exclude),
@@ -1780,11 +1758,7 @@ impl MockMatcher {
         &self,
         mock_match: MockMatch,
         compiled_headers: HeaderMap,
-        method: &Method,
-        path: &str,
-        query: Option<&str>,
-        headers: &HeaderMap,
-        body: Option<&[u8]>,
+        req: &MockRequest<'_>,
     ) -> Option<Resolution> {
         let mock_def = &mock_match.mock;
         let captures = mock_match.captures;
@@ -1846,6 +1820,13 @@ impl MockMatcher {
         // For non-patch mocks, generate a full response
         let response_generator = &mock_def.response;
 
+        // A handler is told the URL as it was asked for. The `uri` of a template is the path.
+        let uri = if response_generator.body.is_handler() {
+            std::borrow::Cow::Owned(req.url())
+        } else {
+            std::borrow::Cow::Borrowed(req.path)
+        };
+
         // Generate the response (may include dynamic status/headers from templates/handlers)
         let dynamic_result = if matches!(
             response_generator.body,
@@ -1854,11 +1835,11 @@ impl MockMatcher {
         {
             response_generator
                 .generate_dynamic_with_runtime(
-                    method.as_str(),
-                    path,
-                    query,
-                    headers,
-                    body,
+                    req.method.as_str(),
+                    &uri,
+                    req.query,
+                    req.headers,
+                    req.body,
                     captures,
                     mock_def.vars.as_ref(),
                     Some(self.registry.template_runtime()),

@@ -19,11 +19,20 @@ fn value_to_frame<'js>(ctx: &Ctx<'js>, data: &Value<'js>) -> ferrijs::js::Result
     if let Some(s) = data.as_string() {
         return Ok(WsFrame::Text(s.to_string()?));
     }
+    let is_blob = data.as_object().is_some_and(
+        |object| matches!(object.get::<_, Value<'_>>("arrayBuffer"), Ok(read) if read.is_function()),
+    );
+    if is_blob
+        && let Some(body) = ferrijs::web::Body::of(ctx, data)?
+        && let ferrijs::web::Content::Bytes(bytes) = body.content
+    {
+        return Ok(WsFrame::Binary(bytes));
+    }
     match ferrijs::js::Bytes::from_js(ctx, data.clone()) {
         Ok(bytes) => Ok(WsFrame::Binary(bytes.0.into())),
         Err(_) => Err(ferrijs::value::type_error(
             ctx,
-            "WebSocket frames must be strings, ArrayBuffers, or TypedArrays",
+            "WebSocket frames must be strings, ArrayBuffers, TypedArrays, or Blobs",
         )),
     }
 }
@@ -68,10 +77,10 @@ impl WsClient {
     pub fn close(
         &self,
         ctx: Ctx<'_>,
-        code: Opt<u16>,
-        reason: Opt<String>,
+        code: Opt<Option<u16>>,
+        reason: Opt<Option<String>>,
     ) -> ferrijs::js::Result<()> {
-        if let Some(code) = code.0
+        if let Some(code) = code.0.flatten()
             && !(1000..=4999).contains(&code)
         {
             return Err(Exception::throw_range(
@@ -80,8 +89,8 @@ impl WsClient {
             ));
         }
         let _ = self.outbound.send(WsOutbound::Close {
-            code: code.0,
-            reason: reason.0,
+            code: code.0.flatten(),
+            reason: reason.0.flatten(),
         });
         Ok(())
     }

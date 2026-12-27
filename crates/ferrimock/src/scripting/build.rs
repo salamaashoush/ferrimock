@@ -55,7 +55,7 @@ pub(super) fn build_mock(realm: &Realm, spec: ScriptMockSpec) -> Result<MockDefi
             };
             if let Some(re) = regex {
                 mock.request.url_patterns =
-                    smallvec::SmallVec::from_elem(crate::types::UrlPattern::Regex(re), 1);
+                    smallvec::SmallVec::from_elem(crate::types::UrlPattern::HrefRegex(re), 1);
             }
             mock
         }
@@ -116,7 +116,7 @@ pub(super) fn build_mock(realm: &Realm, spec: ScriptMockSpec) -> Result<MockDefi
             let mut mock = handler::http::get(&pattern, streaming_stub("sse"));
             if let Some(re) = regex {
                 mock.request.url_patterns =
-                    smallvec::SmallVec::from_elem(crate::types::UrlPattern::Regex(re), 1);
+                    smallvec::SmallVec::from_elem(crate::types::UrlPattern::HrefRegex(re), 1);
             }
             mock.streaming = Some(crate::types::StreamingResponse::SseHandler(handler));
             mock

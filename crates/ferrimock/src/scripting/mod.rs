@@ -114,6 +114,16 @@ pub fn clear_registered_mocks(ctx: &Ctx<'_>) -> Result<()> {
     Ok(())
 }
 
+/// One that [`take_handlers`] gives.
+#[derive(Debug, Clone)]
+pub struct TakenMock {
+    pub mock: MockDefinition,
+    /// Whether its URL is a path. The mock answers it at any host. In MSW it is
+    /// one of the page that asks, which only the embedder knows: it can exclude
+    /// the mock where that is another.
+    pub is_relative: bool,
+}
+
 /// The mocks of `handlers`, which `http.get()`, `graphql.query()`, `ws.link()`
 /// and the others returned to a script of `ctx`.
 ///
@@ -129,13 +139,16 @@ pub fn take_handlers<'js>(
     ctx: &Ctx<'js>,
     vm: VmHandle,
     handlers: &[Value<'js>],
-) -> Result<Vec<MockDefinition>> {
+) -> Result<Vec<TakenMock>> {
     use ferrijs::JsResultExt as _;
 
     let specs = bindings::handler::take(ctx, handlers).or_script_error(ctx)?;
     let realm = Realm::Embedded(vm);
     specs
         .into_iter()
-        .map(|spec| build_mock(&realm, spec))
+        .map(|spec| {
+            let is_relative = spec.kind.is_relative();
+            build_mock(&realm, spec).map(|mock| TakenMock { mock, is_relative })
+        })
         .collect()
 }

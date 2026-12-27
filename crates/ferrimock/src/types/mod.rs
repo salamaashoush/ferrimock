@@ -173,8 +173,13 @@ impl RequestContext {
             FxHashMap::default()
         };
 
-        // Extract path (uri without query string)
-        let path = uri.split('?').next().unwrap_or_default().to_string();
+        // Extract path (uri without origin and query string)
+        let target = uri.split_once("://").map_or(uri, |(_, rest)| {
+            rest.find('/')
+                .and_then(|start| rest.get(start..))
+                .unwrap_or("/")
+        });
+        let path = target.split('?').next().unwrap_or_default().to_string();
 
         // Extract headers only when the consumer references them.
         let header_map: FxHashMap<_, _> = if want_headers {
@@ -596,9 +601,7 @@ impl HostMatcher {
     pub fn exact_host(&self) -> Option<&str> {
         match self {
             Self::Exact(h) => Some(h.as_str()),
-            Self::ExactOrigin { .. } | Self::AnyOf(_) | Self::Wildcard { .. } | Self::Regex(_) => {
-                None
-            }
+            _ => None,
         }
     }
 
@@ -815,6 +818,20 @@ impl<'a> MockRequest<'a> {
         self
     }
 
+    /// The whole URL, or the path and the query where there is no more to know.
+    #[must_use]
+    pub fn url(&self) -> String {
+        let mut url = match (self.scheme, self.effective_host()) {
+            (Some(scheme), Some(host)) => format!("{scheme}://{host}{}", self.path),
+            _ => self.path.to_string(),
+        };
+        if let Some(query) = self.query {
+            url.push('?');
+            url.push_str(query);
+        }
+        url
+    }
+
     /// Effective host: explicit `host` field, falling back to the `Host` header.
     #[must_use]
     #[inline]
@@ -869,10 +886,8 @@ pub enum UrlPattern {
     /// Regular expression match
     Regex(Regex),
     /// Regular expression tested against the bare path AND against
-    /// `ws://host/path` / `wss://host/path` reconstructions of the
-    /// request. Backs `ws.link(RegExp)`, whose MSW idiom matches the
-    /// full connection href; the matcher supplies the host from the
-    /// handshake's Host header.
+    /// the whole URL of the request. Backs the RegExp predicates of MSW
+    /// (`http.get(RegExp)`, `ws.link(RegExp)`), which match the full href.
     HrefRegex(Regex),
     /// Glob pattern match
     Glob(GlobMatcher),
@@ -1023,7 +1038,7 @@ impl UrlPattern {
     /// interceptor lane sees the full `ws://`/`wss://` URL) it passes it
     /// and only that variant is tested. On the TCP lane the scheme is
     /// unknowable server-side (plain-HTTP servers can sit behind TLS
-    /// termination), so both `ws://` and `wss://` variants are tried.
+    /// termination), so every scheme is tried.
     pub fn matches_href(
         &self,
         scheme: Option<&str>,
@@ -1040,10 +1055,9 @@ impl UrlPattern {
         };
         match scheme {
             Some(scheme) => re.is_match(&format!("{scheme}://{host}{suffix}")),
-            None => {
-                re.is_match(&format!("ws://{host}{suffix}"))
-                    || re.is_match(&format!("wss://{host}{suffix}"))
-            }
+            None => ["ws", "wss", "http", "https"]
+                .iter()
+                .any(|scheme| re.is_match(&format!("{scheme}://{host}{suffix}"))),
         }
     }
 
@@ -1051,7 +1065,7 @@ impl UrlPattern {
     /// Returns None if the pattern doesn't match or doesn't have named captures
     pub fn extract_captures(&self, path: &str) -> Option<FxHashMap<String, String>> {
         match self {
-            UrlPattern::Regex(re) => {
+            UrlPattern::Regex(re) | UrlPattern::HrefRegex(re) => {
                 if re.captures_len() <= 1 {
                     return None;
                 }
@@ -1079,12 +1093,10 @@ impl UrlPattern {
                 }
                 None
             }
-            // Other pattern types don't support captures (HrefRegex
-            // mirrors MSW's RegExp handlers, whose params are empty)
+            // Other pattern types don't support captures
             UrlPattern::Exact(_)
             | UrlPattern::Prefix(_)
             | UrlPattern::Suffix(_)
-            | UrlPattern::HrefRegex(_)
             | UrlPattern::Glob(_) => None,
         }
     }

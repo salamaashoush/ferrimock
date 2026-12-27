@@ -66,10 +66,17 @@ pub fn params_object<'js>(
 /// The absolute URL, from the Host header, path and query. A request has no scheme
 /// by the time it reaches the engine, so it is taken to be http.
 fn absolute_url(context: &RequestContext) -> String {
+    if context.uri.contains("://") {
+        return context.uri.clone();
+    }
     let host = context
         .headers
         .get("host")
         .map_or("localhost", String::as_str);
+    // The query as it was sent, where it is known.
+    if context.uri.contains('?') {
+        return format!("http://{host}{}", context.uri);
+    }
     let mut url = format!("http://{host}{}", context.path);
     let mut separator = '?';
     for (name, value) in &context.query {

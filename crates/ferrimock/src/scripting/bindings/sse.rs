@@ -156,12 +156,17 @@ fn sse_register<'js>(
     ctx: Ctx<'js>,
     path: Value<'js>,
     handler: Function<'js>,
-    options: Opt<Object<'js>>,
+    options: Opt<Option<Object<'js>>>,
 ) -> ferrijs::js::Result<Class<'js, Handler>> {
     let kind = ScriptMockKind::Sse {
         path: super::register::parse_path(path)?,
     };
-    define(&ctx, kind, handler, super::register::parse_once(options.0)?)
+    define(
+        &ctx,
+        kind,
+        handler,
+        super::register::parse_once(options.0.flatten())?,
+    )
 }
 
 pub fn install(ctx: &Ctx<'_>) -> ferrijs::js::Result<()> {

@@ -137,7 +137,7 @@ fn definition(spec: &HandlerSpec) -> Result<MockDefinition> {
                 .unwrap_or_else(|| path.to_string());
             let mut mock = handler::http::all(&path, elsewhere());
             if let Some(regex) = regex {
-                mock.request.url_patterns = SmallVec::from_elem(UrlPattern::Regex(regex), 1);
+                mock.request.url_patterns = SmallVec::from_elem(UrlPattern::HrefRegex(regex), 1);
             }
             if let Some(method) = &spec.method {
                 let method = method.parse::<Method>().map_err(failure)?;

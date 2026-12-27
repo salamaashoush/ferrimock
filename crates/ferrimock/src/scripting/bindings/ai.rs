@@ -355,36 +355,54 @@ fn ai_openai_chat<'js>(
     ctx: Ctx<'js>,
     first: Value<'js>,
     second: Opt<Value<'js>>,
-    third: Opt<Object<'js>>,
+    third: Opt<Option<Object<'js>>>,
 ) -> ferrijs::js::Result<Class<'js, Handler>> {
-    register_ai_handler(&ctx, AiProtocol::OpenaiChat, first, second.0, third.0)
+    register_ai_handler(
+        &ctx,
+        AiProtocol::OpenaiChat,
+        first,
+        second.0,
+        third.0.flatten(),
+    )
 }
 
 fn ai_openai_responses<'js>(
     ctx: Ctx<'js>,
     first: Value<'js>,
     second: Opt<Value<'js>>,
-    third: Opt<Object<'js>>,
+    third: Opt<Option<Object<'js>>>,
 ) -> ferrijs::js::Result<Class<'js, Handler>> {
-    register_ai_handler(&ctx, AiProtocol::OpenaiResponses, first, second.0, third.0)
+    register_ai_handler(
+        &ctx,
+        AiProtocol::OpenaiResponses,
+        first,
+        second.0,
+        third.0.flatten(),
+    )
 }
 
 fn ai_anthropic_messages<'js>(
     ctx: Ctx<'js>,
     first: Value<'js>,
     second: Opt<Value<'js>>,
-    third: Opt<Object<'js>>,
+    third: Opt<Option<Object<'js>>>,
 ) -> ferrijs::js::Result<Class<'js, Handler>> {
-    register_ai_handler(&ctx, AiProtocol::Anthropic, first, second.0, third.0)
+    register_ai_handler(
+        &ctx,
+        AiProtocol::Anthropic,
+        first,
+        second.0,
+        third.0.flatten(),
+    )
 }
 
 fn ai_gemini_generate<'js>(
     ctx: Ctx<'js>,
     first: Value<'js>,
     second: Opt<Value<'js>>,
-    third: Opt<Object<'js>>,
+    third: Opt<Option<Object<'js>>>,
 ) -> ferrijs::js::Result<Class<'js, Handler>> {
-    register_ai_handler(&ctx, AiProtocol::Gemini, first, second.0, third.0)
+    register_ai_handler(&ctx, AiProtocol::Gemini, first, second.0, third.0.flatten())
 }
 
 // ---------------------------------------------------------------------------

@@ -130,24 +130,30 @@ fn mcp_tool<'js>(
     ctx: Ctx<'js>,
     name: Value<'js>,
     handler: Function<'js>,
-    options: Opt<Object<'js>>,
+    options: Opt<Option<Object<'js>>>,
 ) -> ferrijs::js::Result<Class<'js, Handler>> {
     let pat = parse_name_or_regex(name, "MCP tool name")?;
-    register_mcp(&ctx, ScriptMcpTarget::Tool(pat), None, handler, options.0)
+    register_mcp(
+        &ctx,
+        ScriptMcpTarget::Tool(pat),
+        None,
+        handler,
+        options.0.flatten(),
+    )
 }
 
 fn mcp_resource<'js>(
     ctx: Ctx<'js>,
     uri: String,
     handler: Function<'js>,
-    options: Opt<Object<'js>>,
+    options: Opt<Option<Object<'js>>>,
 ) -> ferrijs::js::Result<Class<'js, Handler>> {
     register_mcp(
         &ctx,
         ScriptMcpTarget::Resource(uri),
         None,
         handler,
-        options.0,
+        options.0.flatten(),
     )
 }
 
@@ -155,20 +161,32 @@ fn mcp_prompt<'js>(
     ctx: Ctx<'js>,
     name: Value<'js>,
     handler: Function<'js>,
-    options: Opt<Object<'js>>,
+    options: Opt<Option<Object<'js>>>,
 ) -> ferrijs::js::Result<Class<'js, Handler>> {
     let pat = parse_name_or_regex(name, "MCP prompt name")?;
-    register_mcp(&ctx, ScriptMcpTarget::Prompt(pat), None, handler, options.0)
+    register_mcp(
+        &ctx,
+        ScriptMcpTarget::Prompt(pat),
+        None,
+        handler,
+        options.0.flatten(),
+    )
 }
 
 fn mcp_method<'js>(
     ctx: Ctx<'js>,
     method: Value<'js>,
     handler: Function<'js>,
-    options: Opt<Object<'js>>,
+    options: Opt<Option<Object<'js>>>,
 ) -> ferrijs::js::Result<Class<'js, Handler>> {
     let pat = parse_name_or_regex(method, "MCP method")?;
-    register_mcp(&ctx, ScriptMcpTarget::Method(pat), None, handler, options.0)
+    register_mcp(
+        &ctx,
+        ScriptMcpTarget::Method(pat),
+        None,
+        handler,
+        options.0.flatten(),
+    )
 }
 
 fn link_endpoint(ctx: &Ctx<'_>, this: &Object<'_>) -> ferrijs::js::Result<String> {
@@ -186,7 +204,7 @@ fn link_tool<'js>(
     this: This<Object<'js>>,
     name: Value<'js>,
     handler: Function<'js>,
-    options: Opt<Object<'js>>,
+    options: Opt<Option<Object<'js>>>,
 ) -> ferrijs::js::Result<Class<'js, Handler>> {
     let endpoint = link_endpoint(&ctx, &this.0)?;
     let pat = parse_name_or_regex(name, "MCP tool name")?;
@@ -195,7 +213,7 @@ fn link_tool<'js>(
         ScriptMcpTarget::Tool(pat),
         Some(endpoint),
         handler,
-        options.0,
+        options.0.flatten(),
     )
 }
 
@@ -204,7 +222,7 @@ fn link_resource<'js>(
     this: This<Object<'js>>,
     uri: String,
     handler: Function<'js>,
-    options: Opt<Object<'js>>,
+    options: Opt<Option<Object<'js>>>,
 ) -> ferrijs::js::Result<Class<'js, Handler>> {
     let endpoint = link_endpoint(&ctx, &this.0)?;
     register_mcp(
@@ -212,7 +230,7 @@ fn link_resource<'js>(
         ScriptMcpTarget::Resource(uri),
         Some(endpoint),
         handler,
-        options.0,
+        options.0.flatten(),
     )
 }
 
@@ -221,7 +239,7 @@ fn link_prompt<'js>(
     this: This<Object<'js>>,
     name: Value<'js>,
     handler: Function<'js>,
-    options: Opt<Object<'js>>,
+    options: Opt<Option<Object<'js>>>,
 ) -> ferrijs::js::Result<Class<'js, Handler>> {
     let endpoint = link_endpoint(&ctx, &this.0)?;
     let pat = parse_name_or_regex(name, "MCP prompt name")?;
@@ -230,7 +248,7 @@ fn link_prompt<'js>(
         ScriptMcpTarget::Prompt(pat),
         Some(endpoint),
         handler,
-        options.0,
+        options.0.flatten(),
     )
 }
 
@@ -239,7 +257,7 @@ fn link_method<'js>(
     this: This<Object<'js>>,
     method: Value<'js>,
     handler: Function<'js>,
-    options: Opt<Object<'js>>,
+    options: Opt<Option<Object<'js>>>,
 ) -> ferrijs::js::Result<Class<'js, Handler>> {
     let endpoint = link_endpoint(&ctx, &this.0)?;
     let pat = parse_name_or_regex(method, "MCP method")?;
@@ -248,7 +266,7 @@ fn link_method<'js>(
         ScriptMcpTarget::Method(pat),
         Some(endpoint),
         handler,
-        options.0,
+        options.0.flatten(),
     )
 }
 
@@ -348,14 +366,14 @@ fn mcp_resp_resource_text(
     ctx: Ctx<'_>,
     uri: String,
     text: String,
-    mime_type: Opt<String>,
+    mime_type: Opt<Option<String>>,
 ) -> ferrijs::js::Result<Value<'_>> {
     make_mcp_response(
         &ctx,
         &McpResponseConfig {
             uri: Some(uri),
             resource_text: Some(text),
-            mime_type: mime_type.0,
+            mime_type: mime_type.0.flatten(),
             ..McpResponseConfig::default()
         },
     )
@@ -365,14 +383,14 @@ fn mcp_resp_resource_blob(
     ctx: Ctx<'_>,
     uri: String,
     blob: String,
-    mime_type: Opt<String>,
+    mime_type: Opt<Option<String>>,
 ) -> ferrijs::js::Result<Value<'_>> {
     make_mcp_response(
         &ctx,
         &McpResponseConfig {
             uri: Some(uri),
             resource_blob: Some(blob),
-            mime_type: mime_type.0,
+            mime_type: mime_type.0.flatten(),
             ..McpResponseConfig::default()
         },
     )
@@ -381,7 +399,7 @@ fn mcp_resp_resource_blob(
 fn mcp_resp_prompt<'js>(
     ctx: Ctx<'js>,
     messages: Value<'js>,
-    description: Opt<String>,
+    description: Opt<Option<String>>,
 ) -> ferrijs::js::Result<Value<'js>> {
     let val = js_to_json(messages)?;
     let msgs = match val {
@@ -392,7 +410,7 @@ fn mcp_resp_prompt<'js>(
         &ctx,
         &McpResponseConfig {
             messages: Some(msgs),
-            description: description.0,
+            description: description.0.flatten(),
             ..McpResponseConfig::default()
         },
     )
@@ -411,12 +429,12 @@ fn mcp_resp_raw_result<'js>(ctx: Ctx<'js>, result: Value<'js>) -> ferrijs::js::R
 fn mcp_resp_input_required<'js>(
     ctx: Ctx<'js>,
     requests: Value<'js>,
-    state: Opt<String>,
+    state: Opt<Option<String>>,
 ) -> ferrijs::js::Result<Value<'js>> {
     let mut result = serde_json::Map::new();
     result.insert("resultType".to_string(), json!("input_required"));
     result.insert("inputRequests".to_string(), js_to_json(requests)?);
-    if let Some(state) = state.0 {
+    if let Some(state) = state.0.flatten() {
         result.insert("requestState".to_string(), json!(state));
     }
     make_mcp_response(
@@ -466,12 +484,12 @@ impl McpStreamWriter {
         &self,
         level: String,
         data: Value<'_>,
-        logger: Opt<String>,
+        logger: Opt<Option<String>>,
     ) -> ferrijs::js::Result<()> {
         let data_json = js_to_json(data)?;
         let mut p = serde_json::Map::new();
         p.insert("level".to_string(), json!(level));
-        if let Some(l) = logger.0 {
+        if let Some(l) = logger.0.flatten() {
             p.insert("logger".to_string(), json!(l));
         }
         p.insert("data".to_string(), data_json);
@@ -484,7 +502,7 @@ impl McpStreamWriter {
     }
 
     /// Emit an MCP `notifications/progress` notification.
-    pub fn progress(&self, progress: f64, total: Opt<f64>, message: Opt<String>) {
+    pub fn progress(&self, progress: f64, total: Opt<Option<f64>>, message: Opt<Option<String>>) {
         let token = self
             .progress_token
             .clone()
@@ -492,10 +510,10 @@ impl McpStreamWriter {
         let mut p = serde_json::Map::new();
         p.insert("progressToken".to_string(), token);
         p.insert("progress".to_string(), json!(progress));
-        if let Some(t) = total.0 {
+        if let Some(t) = total.0.flatten() {
             p.insert("total".to_string(), json!(t));
         }
-        if let Some(m) = message.0 {
+        if let Some(m) = message.0.flatten() {
             p.insert("message".to_string(), json!(m));
         }
         self.emit(&json!({

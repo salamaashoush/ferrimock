@@ -9,10 +9,12 @@ break a working setup.
 - **The newest `server.use()` wins**, as in MSW. Of two calls with a handler for the same route, the first one answered. Within one call the order is the one given, as before.
 - **`restoreHandlers()` and `resetHandlers()` refill `times` as well as `once`** in Node.
 - **Templates serve generated files as files.** `{{ fake_png(...) }}`, `{{ fake_pdf(...) }}`, `{{ fake_jpeg(...) }}` and `{{ fake_image_*(...) }}` answered with base64 text. Other output is never decoded any more: a template that gave `pong` or `user1234` was taken for base64 and answered with the bytes it stands for.
+- **A RegExp in `http.*` and `sse` matches the whole URL**, as in MSW, and still the bare path. One that names a host never matched.
 - **Rust: `load_yaml_str` and `load_json_str` apply `world:`**, as loading a file does. It was skipped without a word.
-- **Rust: `http.get()` and the other functions of a script return a handler.** Mock files need no change, and `drain_registered_mocks` still takes every handler that was made. A host whose scripts say which handlers to use passes those to `scripting::take_handlers`, and `MockRegistry::add_runtime_mocks` and `reset_runtime_mocks` are `use()` and `resetHandlers()`.
+- **Rust: `http.get()` and the other functions of a script return a handler.** Mock files need no change, and `drain_registered_mocks` still takes every handler that was made. A host whose scripts say which handlers to use passes those to `scripting::take_handlers` and `MockRegistry::add_runtime_mocks` and `reset_runtime_mocks` are `use()` and `resetHandlers()`.
 - **Rust: an embedded realm takes `sse` and `ws.link` handlers**, and streams of `ai.*` and `mcp.*`. They were refused, or answered in one piece.
 - **Rust: `WsConnection` gained `dial` and `ready`**, for hosts that connect to the real server themselves. Set them to `None` to keep what there was.
+- **Scripts: an optional argument may be `undefined`**, as in `http.get(url, resolver, undefined)`, which threw. `request.url` is the URL as it was asked for where the host knows it, with repeated query parameters.
 - **Scripts: `ws.link()` has `clients`, `broadcast` and `broadcastExcept`**, and the `ferrimock` module exports `machine`, `RequestHandler` and `isCommonAssetRequest`.
 
 ## 0.13.0 to 0.14.0

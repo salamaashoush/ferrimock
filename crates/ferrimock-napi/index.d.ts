@@ -107,8 +107,8 @@ export declare class FerrimockServer {
   /**
    * Add runtime handlers (MSW's `server.use()`).
    *
-   * Runtime handlers take priority over initial handlers (priority 200 vs 100)
-   * and are scoped so `resetRuntimeHandlers()` removes only them.
+   * They come before initial handlers, and before those of an earlier call.
+   * `resetRuntimeHandlers()` removes only them.
    *
    * @param handlers - Array of handlers created by `http.get()`, `http.post()`, etc.
    */

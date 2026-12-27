@@ -103,6 +103,18 @@ pub enum ScriptMockKind {
     Ws { path: ScriptPath },
 }
 
+impl ScriptMockKind {
+    /// Whether its URL is a path, which says nothing of the host.
+    pub(super) fn is_relative(&self) -> bool {
+        match self {
+            Self::Http { path, .. } | Self::Sse { path } | Self::Ws { path } => {
+                matches!(path, ScriptPath::Pattern(url) if url.starts_with('/'))
+            }
+            Self::GraphQL { .. } | Self::Mcp { .. } | Self::Ai { .. } => false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub enum ScriptGraphQLOp {
     Query,

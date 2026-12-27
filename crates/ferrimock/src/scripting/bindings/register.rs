@@ -80,9 +80,9 @@ macro_rules! http_method_fn {
             ctx: Ctx<'js>,
             path: Value<'js>,
             handler: Function<'js>,
-            options: Opt<Object<'js>>,
+            options: Opt<Option<Object<'js>>>,
         ) -> ferrijs::js::Result<Class<'js, Handler>> {
-            register_http(&ctx, $method, path, handler, options.0)
+            register_http(&ctx, $method, path, handler, options.0.flatten())
         }
     };
 }
@@ -127,7 +127,7 @@ fn graphql_query<'js>(
     ctx: Ctx<'js>,
     name: Value<'js>,
     handler: Function<'js>,
-    options: Opt<Object<'js>>,
+    options: Opt<Option<Object<'js>>>,
 ) -> ferrijs::js::Result<Class<'js, Handler>> {
     let name = parse_operation_name(name)?;
     register_graphql(
@@ -136,7 +136,7 @@ fn graphql_query<'js>(
         Some(name),
         None,
         handler,
-        options.0,
+        options.0.flatten(),
     )
 }
 
@@ -144,7 +144,7 @@ fn graphql_mutation<'js>(
     ctx: Ctx<'js>,
     name: Value<'js>,
     handler: Function<'js>,
-    options: Opt<Object<'js>>,
+    options: Opt<Option<Object<'js>>>,
 ) -> ferrijs::js::Result<Class<'js, Handler>> {
     let name = parse_operation_name(name)?;
     register_graphql(
@@ -153,16 +153,23 @@ fn graphql_mutation<'js>(
         Some(name),
         None,
         handler,
-        options.0,
+        options.0.flatten(),
     )
 }
 
 fn graphql_operation<'js>(
     ctx: Ctx<'js>,
     handler: Function<'js>,
-    options: Opt<Object<'js>>,
+    options: Opt<Option<Object<'js>>>,
 ) -> ferrijs::js::Result<Class<'js, Handler>> {
-    register_graphql(&ctx, ScriptGraphQLOp::Any, None, None, handler, options.0)
+    register_graphql(
+        &ctx,
+        ScriptGraphQLOp::Any,
+        None,
+        None,
+        handler,
+        options.0.flatten(),
+    )
 }
 
 /// `graphql.link(url)` — endpoint-scoped registration. The endpoint
@@ -185,7 +192,7 @@ fn link_query<'js>(
     this: This<Object<'js>>,
     name: Value<'js>,
     handler: Function<'js>,
-    options: Opt<Object<'js>>,
+    options: Opt<Option<Object<'js>>>,
 ) -> ferrijs::js::Result<Class<'js, Handler>> {
     let endpoint = link_endpoint(&ctx, &this.0)?;
     let name = parse_operation_name(name)?;
@@ -195,7 +202,7 @@ fn link_query<'js>(
         Some(name),
         Some(endpoint),
         handler,
-        options.0,
+        options.0.flatten(),
     )
 }
 
@@ -204,7 +211,7 @@ fn link_mutation<'js>(
     this: This<Object<'js>>,
     name: Value<'js>,
     handler: Function<'js>,
-    options: Opt<Object<'js>>,
+    options: Opt<Option<Object<'js>>>,
 ) -> ferrijs::js::Result<Class<'js, Handler>> {
     let endpoint = link_endpoint(&ctx, &this.0)?;
     let name = parse_operation_name(name)?;
@@ -214,7 +221,7 @@ fn link_mutation<'js>(
         Some(name),
         Some(endpoint),
         handler,
-        options.0,
+        options.0.flatten(),
     )
 }
 
@@ -222,7 +229,7 @@ fn link_operation<'js>(
     ctx: Ctx<'js>,
     this: This<Object<'js>>,
     handler: Function<'js>,
-    options: Opt<Object<'js>>,
+    options: Opt<Option<Object<'js>>>,
 ) -> ferrijs::js::Result<Class<'js, Handler>> {
     let endpoint = link_endpoint(&ctx, &this.0)?;
     register_graphql(
@@ -231,7 +238,7 @@ fn link_operation<'js>(
         None,
         Some(endpoint),
         handler,
-        options.0,
+        options.0.flatten(),
     )
 }
 

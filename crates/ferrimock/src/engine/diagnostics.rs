@@ -421,7 +421,15 @@ impl MockMatcher {
 
         outcomes.push(CriterionOutcome {
             criterion: Criterion::Url,
-            passed: self.matches_url(mock, path, query, Some(headers), None),
+            passed: self.matches_url(
+                mock,
+                path,
+                query,
+                headers
+                    .get(http::header::HOST)
+                    .and_then(|host| host.to_str().ok()),
+                None,
+            ),
             expected: if mock.request.url_patterns.is_empty() {
                 "any url".to_string()
             } else {
