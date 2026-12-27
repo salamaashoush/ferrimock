@@ -6,10 +6,11 @@
 use crate::type_detector::FieldType;
 use rustc_hash::FxHashMap;
 use serde_json::Value as JsonValue;
+use std::fmt::Write as _;
 use std::sync::LazyLock;
 
 /// Pagination pattern for template generation
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct PaginationInfo {
     /// Total count field name (e.g., "total_count", "total")
     pub total_field: Option<String>,
@@ -33,18 +34,40 @@ pub struct PaginationInfo {
     pub link_base: Option<String>,
     /// The query parameter the client sends a cursor back in.
     pub cursor_param: Option<String>,
+    /// The field that says which page this is.
+    pub page_field: Option<String>,
+    /// How the client spells the page, the size of one, and the offset.
+    pub page_param: Option<String>,
+    pub limit_param: Option<String>,
+    pub offset_param: Option<String>,
+    /// The size of a page where none is asked for. 0 when none was recorded.
+    pub page_size: usize,
+    /// The number or the offset of the last page, and how many elements it has.
+    pub end: Option<(i64, usize)>,
+}
+
+impl PaginationInfo {
+    /// Where in the whole collection element `i` of a page is.
+    pub(super) fn position(&self) -> &'static str {
+        match self.pagination_type {
+            PaginationType::Offset => "offset + i",
+            PaginationType::Cursor => "(page_num - 1) * limit + i",
+            PaginationType::Page => "(page - 1) * limit + i",
+        }
+    }
 }
 
 /// Type of pagination
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum PaginationType {
+    #[default]
     Offset,
     Cursor,
     Page,
 }
 
 /// Response structure analysis for template generation
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct ResponseStructure {
     /// Fields that vary across responses
     pub varying_fields: Vec<(String, FieldType)>,
@@ -60,6 +83,8 @@ pub struct ResponseStructure {
     pub is_json: bool,
     /// Top-level type (object, array, etc.)
     pub top_level_type: String,
+    /// The least and the most elements of a list that is the whole response
+    pub list_length: (usize, usize),
     /// Pagination information if detected
     pub pagination: Option<PaginationInfo>,
 }
@@ -134,12 +159,29 @@ impl EchoedField {
             lookup.push_str(&access(&self.name));
         }
 
-        // An affix only ever sits inside a string: it is text the field wrote
-        // around the value, and text in JSON is quoted.
-        if self.quoted || !self.prefix.is_empty() || !self.suffix.is_empty() {
-            format!("\"{}{{{{ {lookup} }}}}{}\"", self.prefix, self.suffix)
-        } else {
-            format!("{{{{ {lookup} }}}}")
+        // A route always has its captures. The rest may be left out by a client
+        // the recording never saw, which is not to end in an error.
+        if self.source != EchoSource::Capture {
+            lookup.push_str(" | default(value='')");
+        }
+
+        // The value is encoded rather than put between quotes, or one with a
+        // quote in it would break the answer. An affix only ever sits inside a
+        // string: it is text the field wrote around the value.
+        match (self.prefix.as_str(), self.suffix.as_str()) {
+            ("", "") if self.quoted => format!("{{{{ {lookup} | json_encode }}}}"),
+            ("", "") => format!("{{{{ {lookup} | json_value }}}}"),
+            (prefix, suffix) => {
+                let mut whole = String::new();
+                if !prefix.is_empty() {
+                    let _ = write!(whole, "'{prefix}' ~ ");
+                }
+                let _ = write!(whole, "({lookup})");
+                if !suffix.is_empty() {
+                    let _ = write!(whole, " ~ '{suffix}'");
+                }
+                format!("{{{{ ({whole}) | json_encode }}}}")
+            }
         }
     }
 }
@@ -151,7 +193,7 @@ impl EchoedField {
 /// by subscript instead. The quotes are single because the expression ends up
 /// inside a JSON string, where a double quote would arrive at the engine
 /// escaped.
-fn access(component: &str) -> String {
+pub(super) fn access(component: &str) -> String {
     let bare = !component.is_empty()
         && !component.starts_with(|c: char| c.is_ascii_digit())
         && component
@@ -172,6 +214,9 @@ pub struct EmitContext<'a> {
     pub echoes: &'a FxHashMap<String, EchoedField>,
     /// GraphQL variables the group varied over.
     pub graphql: &'a GraphQLVariableInfo,
+    /// Where the element that is written has its place in the whole collection, if it
+    /// is one of a list.
+    pub position: Option<&'a str>,
 }
 
 static NO_ECHOES: LazyLock<FxHashMap<String, EchoedField>> = LazyLock::new(FxHashMap::default);
@@ -184,6 +229,16 @@ impl EmitContext<'_> {
         Self {
             echoes: &NO_ECHOES,
             graphql: &NO_GRAPHQL,
+            position: None,
+        }
+    }
+
+    /// The context of the elements of a list, whose place is `position`.
+    #[must_use]
+    pub fn element(self, position: &'static str) -> Self {
+        Self {
+            position: Some(position),
+            ..self
         }
     }
 

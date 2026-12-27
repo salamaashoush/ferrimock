@@ -15,6 +15,7 @@ use std::sync::Arc;
 // Helper to create a test mock
 fn create_test_mock(id: &str, method: &str, url: &str, response_body: &str) -> MockConfig {
     MockConfig {
+        recorded_body: None,
         id: id.into(),
         description: None,
         priority: 100,
@@ -831,7 +832,7 @@ async fn a_merged_mock_answers_with_the_id_it_matched_on() {
         .expect("the group should have produced a template");
 
     assert!(
-        template.contains("{{ captures.id }}"),
+        template.contains("{{ captures.id | json_value }}"),
         "the nested id must echo the capture, got: {template}"
     );
     assert!(
@@ -1193,6 +1194,7 @@ async fn test_fuzzy_pagination_field_detection() {
     // Create responses with non-standard pagination field names
     let mocks = vec![
         MockConfig {
+            recorded_body: None,
             id: "test-1".into(),
             description: None,
             priority: 100,
@@ -1232,6 +1234,7 @@ async fn test_fuzzy_pagination_field_detection() {
             on_conflict: None,
         },
         MockConfig {
+            recorded_body: None,
             id: "test-2".into(),
             description: None,
             priority: 100,
@@ -2156,7 +2159,7 @@ mod request_echo {
             suffix: String::new(),
         }
         .expression();
-        assert_eq!(template, "\"d_{{ captures.id }}\"");
+        assert_eq!(template, "{{ ('d_' ~ (captures.id)) | json_encode }}");
     }
 
     #[test]

@@ -105,22 +105,7 @@ pub(super) fn analyze_floats(floats: &[f64]) -> (FieldType, f64) {
         );
     }
 
-    // Check for latitude (-90.0 to 90.0)
-    if floats.iter().all(|&f| (-90.0..=90.0).contains(&f)) && floats.iter().any(|&f| f.abs() > 0.0)
-    {
-        // If ALL values are in latitude range and not all zero
-        // This has higher confidence if field name also suggests it (via semantic boost)
-        return (FieldType::Latitude, 0.70);
-    }
-
-    // Check for longitude (-180.0 to 180.0)
-    if floats.iter().all(|&f| (-180.0..=180.0).contains(&f))
-        && floats.iter().any(|&f| f.abs() > 0.0)
-    {
-        // Longitude is more ambiguous than latitude
-        return (FieldType::Longitude, 0.65);
-    }
-
+    // Any price is in the range of a latitude, so that only a name tells one.
     // Extract min/max for random floats
     let min = floats
         .iter()
@@ -310,6 +295,13 @@ pub(super) fn analyze_object_pattern(
             continue;
         }
 
+        let total = field_values.len();
+        let field_values: Vec<&JsonValue> = field_values
+            .into_iter()
+            .filter(|value| !value.is_null())
+            .collect();
+        let nulls = total - field_values.len();
+
         // Check if all values are the same
         let all_same = field_values
             .windows(2)
@@ -319,22 +311,36 @@ pub(super) fn analyze_object_pattern(
         // fixed. Asked to generalize, the detector reads the value instead.
         let single = field_values.len() == 1;
         if all_same && !(single && detector.generalizes()) {
-            if let Some(first_val) = field_values.first() {
-                constant_fields.push((field.clone(), (*first_val).clone()));
+            if let Some(&value) = field_values.first() {
+                super::hold(
+                    &mut varying_fields,
+                    &mut constant_fields,
+                    field,
+                    value,
+                    nulls,
+                    total,
+                );
             }
             continue;
         }
 
-        if single && let Some(value) = field_values.first() {
-            match detector.classify_single(&field, value) {
-                Some(field_type) => varying_fields.push((field, field_type)),
-                None => constant_fields.push((field.clone(), (*value).clone())),
-            }
-            continue;
-        }
-
-        let (field_type, _) = detector.detect_type(&field, &field_values);
-        varying_fields.push((field, field_type));
+        let field_type = if single && let Some(&value) = field_values.first() {
+            let Some(field_type) = detector.classify_single(&field, value) else {
+                super::hold(
+                    &mut varying_fields,
+                    &mut constant_fields,
+                    field,
+                    value,
+                    nulls,
+                    total,
+                );
+                continue;
+            };
+            field_type
+        } else {
+            detector.detect_type(&field, &field_values).0
+        };
+        varying_fields.push((field, super::nullable(field_type, nulls, total)));
     }
 
     (

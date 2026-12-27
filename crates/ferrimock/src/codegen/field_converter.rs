@@ -31,8 +31,32 @@ pub(super) fn field_type_to_tera_expr_at(
         FieldType::DownloadUrl { .. } if extension.is_some() => {
             field_type_to_tera_expr_with_context(field_name, field_type, extension)
         }
+        FieldType::Nullable { value, share } => {
+            let value = field_type_to_tera_expr_at(field_name, value, path, extension, ctx);
+            or_null(&value, *share)
+        }
+        // What tells the elements of a list apart has to differ, which a number drawn for
+        // each would not.
+        FieldType::SequentialNumber { start, .. }
+        | FieldType::RandomNumber {
+            min: Some(start), ..
+        } if field_name == "id" && ctx.position.is_some() => {
+            format!("{{{{ {start} + {} }}}}", ctx.position.unwrap_or("i"))
+        }
         _ => field_type_to_tera_expr(field_name, field_type),
     }
+}
+
+/// A value that is null as often as it was recorded so.
+fn or_null(value: &str, share: f64) -> String {
+    format!("{{% if fake_boolean(chance={share}) %}}null{{% else %}}{value}{{% endif %}}")
+}
+
+/// How many decimals a recorded number has.
+fn decimals(number: f64) -> usize {
+    let text = number.to_string();
+    text.split_once('.')
+        .map_or(0, |(_, decimals)| decimals.len())
 }
 
 /// Convert a field type to a Tera template expression
@@ -68,7 +92,8 @@ pub fn field_type_to_tera_expr(field_name: &str, field_type: &FieldType) -> Stri
         }
         FieldType::RandomNumber { min, max } => {
             let start = min.unwrap_or(1);
-            let mut end = max.unwrap_or(1000);
+            // The end is not drawn, and the most that was recorded can be.
+            let mut end = max.map_or(1000, |max| max.saturating_add(i64::from(max > start)));
             // Ensure end > start to avoid empty range panic
             if end <= start {
                 end = start + 100;
@@ -82,7 +107,12 @@ pub fn field_type_to_tera_expr(field_name: &str, field_type: &FieldType) -> Stri
             if end <= start {
                 end = start + 100.0;
             }
-            format!("{{{{ get_random(start={start}, end={end}) }}}}")
+            let decimals = decimals(start).max(decimals(end)).min(6);
+            format!("{{{{ fake_float(min={start:?}, max={end:?}, decimals={decimals}) }}}}")
+        }
+        FieldType::Generated(generator) => format!("\"{{{{ {generator}() }}}}\""),
+        FieldType::Nullable { value, share } => {
+            or_null(&field_type_to_tera_expr(field_name, value), *share)
         }
         FieldType::UnixTimestamp => "{{ fake_unix_timestamp() }}".to_string(),
         FieldType::MillisecondTimestamp => "{{ fake_unix_timestamp() * 1000 }}".to_string(),
@@ -375,8 +405,8 @@ mod tests {
 
         // Should generate end > start
         assert!(
-            template.contains("get_random(start=2.5, end=102.5)"),
-            "Expected get_random(start=2.5, end=102.5) but got: {template}"
+            template.contains("fake_float(min=2.5, max=102.5, decimals=1)"),
+            "Expected fake_float(min=2.5, max=102.5, decimals=1) but got: {template}"
         );
     }
 
@@ -421,10 +451,10 @@ mod tests {
 
         let template = field_type_to_tera_expr("test_field", &field_type);
 
-        // Should use the provided range
+        // Should use the provided range, whose end `get_random` does not draw
         assert!(
-            template.contains("get_random(start=1, end=100)"),
-            "Expected get_random(start=1, end=100) but got: {template}"
+            template.contains("get_random(start=1, end=101)"),
+            "Expected get_random(start=1, end=101) but got: {template}"
         );
     }
 }

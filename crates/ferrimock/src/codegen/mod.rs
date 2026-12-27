@@ -17,6 +17,7 @@ pub mod file_detection;
 pub mod generator;
 pub mod helpers;
 pub mod pagination;
+mod together;
 pub mod types;
 
 pub use field_converter::{

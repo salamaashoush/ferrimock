@@ -295,6 +295,7 @@ async fn test_into_mock_definitions_with_dir() {
         enabled: true,
         vars: None,
         mocks: vec![MockConfig {
+            recorded_body: None,
             id: "test".into(),
             description: None,
             priority: 100,
@@ -361,6 +362,7 @@ async fn test_into_mock_definitions_with_dir() {
 #[tokio::test]
 async fn test_mock_config_missing_match() {
     let config = MockConfig {
+        recorded_body: None,
         id: "test".into(),
         description: None,
         priority: 100,
@@ -408,6 +410,7 @@ async fn test_mock_config_missing_match() {
 #[tokio::test]
 async fn test_mock_config_missing_return() {
     let config = MockConfig {
+        recorded_body: None,
         id: "test".into(),
         description: None,
         priority: 100,
@@ -1872,6 +1875,7 @@ async fn test_body_file_with_config_dir() {
     std::fs::write(&file_path, "test content").unwrap();
 
     let config = MockConfig {
+        recorded_body: None,
         id: "test".into(),
         description: None,
         priority: 100,
@@ -1927,6 +1931,7 @@ async fn test_body_file_with_config_dir() {
 #[tokio::test]
 async fn test_body_file_not_found_fallback() {
     let config = MockConfig {
+        recorded_body: None,
         id: "test".into(),
         description: None,
         priority: 100,

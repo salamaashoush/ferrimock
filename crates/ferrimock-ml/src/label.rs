@@ -192,6 +192,7 @@ impl FieldLabel {
     /// counted as `Opaque`.
     pub fn from_field_type(field_type: &FieldType) -> Option<Self> {
         Some(match field_type {
+            FieldType::Nullable { value, .. } => return Self::from_field_type(value),
             // The wrapper says how the value was written, not what it is; the
             // label space is about the class.
             FieldType::Stringified(inner) => return Self::from_field_type(inner),
@@ -233,6 +234,7 @@ impl FieldLabel {
             FieldType::RandomString => Self::Opaque,
             FieldType::Categorical { .. }
             | FieldType::Constant(_)
+            | FieldType::Generated(_)
             | FieldType::Array(_)
             | FieldType::Object(_) => return None,
         })

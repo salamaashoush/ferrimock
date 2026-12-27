@@ -433,6 +433,7 @@ mod tests {
 
     fn mock(id: &str, url: &str, status: u16, body: &str) -> MockConfig {
         MockConfig {
+            recorded_body: None,
             id: id.into(),
             description: None,
             priority: 100,

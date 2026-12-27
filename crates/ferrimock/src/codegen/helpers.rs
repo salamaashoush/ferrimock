@@ -25,5 +25,13 @@ pub(super) fn detect_results_array_field(analysis: &ResponseStructure) -> Option
             return Some(field.clone());
         }
     }
-    None
+    // Named for what is in it, such as `users`: there is only one it can be.
+    let mut lists = analysis
+        .varying_fields
+        .iter()
+        .filter(|(_, field_type)| matches!(field_type, FieldType::Array(_)));
+    match (lists.next(), lists.next()) {
+        (Some((field, _)), None) => Some(field.clone()),
+        _ => None,
+    }
 }

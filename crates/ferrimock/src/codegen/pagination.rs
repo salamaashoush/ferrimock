@@ -3,7 +3,7 @@
 //! This module handles generation of pagination-related templates including
 //! preambles, field generation, and URL construction for offset, cursor, and page-based pagination.
 
-use super::types::{PaginationInfo, PaginationType};
+use super::types::{PaginationInfo, PaginationType, access};
 use rustc_hash::FxHashSet;
 use std::fmt::Write;
 
@@ -14,52 +14,67 @@ use std::fmt::Write;
 /// answer be decided by the request instead of by state on the server.
 const CURSOR_MARK: &str = "_";
 
+/// A number the client asks for: `query.page`, or what it is without.
+fn asked(name: &str, param: Option<&str>, usual: usize) -> String {
+    let lookup = access(param.unwrap_or(name));
+    format!("{{%- set {name} = query{lookup} | default(value=\"{usual}\") | int -%}}\n")
+}
+
+fn limit_of(pagination: &PaginationInfo) -> String {
+    let param = pagination.limit_param.as_deref();
+    let param = param.or(pagination.limit_field.as_deref());
+    let usual = match pagination.page_size {
+        0 => 20,
+        size => size,
+    };
+    asked("limit", param, usual)
+}
+
+fn total_of(pagination: &PaginationInfo, storage_path: &str, key_template: &str) -> String {
+    let total = pagination.sample_total.unwrap_or(100);
+    let key = key_template.replace("{path}", storage_path);
+    format!("{{%- set total = store_get_or_set(key=\"{key}\", default={total}) -%}}\n")
+}
+
+/// Whether there is more, and how many elements this page has.
+///
+/// `at` is what says where this page is, `before` how many elements are ahead of it, and
+/// `most` where a recording that never came to the end is taken to have one.
+fn ending(pagination: &PaginationInfo, at: &str, before: &str, most: i64) -> String {
+    if pagination.total_field.is_some() {
+        return format!(
+            "{{%- set has_more = {before} + limit < total -%}}\n\
+             {{%- set left = total - {before} -%}}\n\
+             {{%- set count = limit if has_more else left if left > 0 else 0 -%}}\n"
+        );
+    }
+    match pagination.end {
+        Some((end, length)) => format!(
+            "{{%- set has_more = {at} < {end} -%}}\n\
+             {{%- set count = limit if has_more else {length} if {at} == {end} else 0 -%}}\n"
+        ),
+        None => format!("{{%- set has_more = {at} < {most} -%}}\n{{%- set count = limit -%}}\n"),
+    }
+}
+
 /// Generate preamble for offset-based pagination
 pub(super) fn generate_offset_pagination_preamble(
     pagination: &PaginationInfo,
     storage_path: &str,
     pagination_storage_key_template: &str,
 ) -> String {
-    let mut preamble = String::new();
-
-    // Convert query params to int for math operations
-    if let Some(ref limit_field) = pagination.limit_field {
-        let _ = writeln!(
-            preamble,
-            "{{%- set limit = query.{limit_field} | default(value=\"20\") | int -%}}"
-        );
-    } else {
-        preamble.push_str("{%- set limit = query.limit | default(value=\"20\") | int -%}\n");
+    let mut preamble = limit_of(pagination);
+    let param = pagination.offset_param.as_deref();
+    let param = param.or(pagination.offset_field.as_deref());
+    preamble.push_str(&asked("offset", param, 0));
+    if pagination.total_field.is_some() {
+        preamble.push_str(&total_of(
+            pagination,
+            storage_path,
+            pagination_storage_key_template,
+        ));
     }
-
-    if let Some(ref offset_field) = pagination.offset_field {
-        let _ = writeln!(
-            preamble,
-            "{{%- set offset = query.{offset_field} | default(value=\"0\") | int -%}}"
-        );
-    } else {
-        preamble.push_str("{%- set offset = query.offset | default(value=\"0\") | int -%}\n");
-    }
-
-    if let Some(ref _total_field) = pagination.total_field {
-        let default_total = pagination.sample_total.unwrap_or(100);
-        let storage_key = pagination_storage_key_template.replace("{path}", storage_path);
-        let _ = writeln!(
-            preamble,
-            "{{%- set total = store_get_or_set(key=\"{storage_key}\", default={default_total}) -%}}"
-        );
-    }
-
-    if pagination.has_more_field.is_some() {
-        if pagination.total_field.is_some() {
-            // If we have a total field, use it for has_more calculation
-            preamble.push_str("{%- set has_more = (offset + limit) < total -%}\n");
-        } else {
-            // Without a total field, use a reasonable max offset (10,000 items)
-            preamble.push_str("{%- set has_more = offset < 10000 -%}\n");
-        }
-    }
-
+    preamble.push_str(&ending(pagination, "offset", "offset", 10_000));
     preamble
 }
 
@@ -69,27 +84,13 @@ pub(super) fn generate_cursor_pagination_preamble(
     storage_path: &str,
     pagination_storage_key_template: &str,
 ) -> String {
-    let mut preamble = String::new();
-
-    // Always define limit - either from query param or with default
-    // Convert to int for math operations
-    if let Some(ref limit_field) = pagination.limit_field {
-        let _ = writeln!(
-            preamble,
-            "{{%- set limit = query.{limit_field} | default(value=\"20\") | int -%}}"
-        );
-    } else {
-        // Even if no limit_field detected, define limit with default for templates that use it
-        preamble.push_str("{%- set limit = query.limit | default(value=\"20\") | int -%}\n");
-    }
-
-    if let Some(ref _total_field) = pagination.total_field {
-        let default_total = pagination.sample_total.unwrap_or(100);
-        let storage_key = pagination_storage_key_template.replace("{path}", storage_path);
-        let _ = writeln!(
-            preamble,
-            "{{%- set total = store_get_or_set(key=\"{storage_key}\", default={default_total}) -%}}"
-        );
+    let mut preamble = limit_of(pagination);
+    if pagination.total_field.is_some() {
+        preamble.push_str(&total_of(
+            pagination,
+            storage_path,
+            pagination_storage_key_template,
+        ));
     }
 
     // Which page the client asked for is written in the marker it was handed,
@@ -118,18 +119,12 @@ pub(super) fn generate_cursor_pagination_preamble(
             "{{%- set page_num = store_incr(key=\"{page_key}\") -%}}"
         );
     }
-
-    if pagination.has_more_field.is_some() || pagination.next_field.is_some() {
-        if pagination.total_field.is_some() {
-            // If we have a total field, use it for has_more calculation
-            preamble.push_str("{%- set has_more = (page_num * limit) < total -%}\n");
-        } else {
-            // Without a total field, use a reasonable max page limit to prevent infinite pagination
-            // Limit to 10 pages for development/testing (can be increased if needed)
-            preamble.push_str("{%- set has_more = page_num < 10 -%}\n");
-        }
-    }
-
+    preamble.push_str(&ending(
+        pagination,
+        "page_num",
+        "(page_num - 1) * limit",
+        10,
+    ));
     preamble
 }
 
@@ -139,38 +134,16 @@ pub(super) fn generate_page_pagination_preamble(
     storage_path: &str,
     pagination_storage_key_template: &str,
 ) -> String {
-    let mut preamble = String::new();
-
-    // Always define limit - either from query param or with default
-    // Convert to int for math operations
-    if let Some(ref limit_field) = pagination.limit_field {
-        let _ = writeln!(
-            preamble,
-            "{{%- set limit = query.{limit_field} | default(value=\"20\") | int -%}}"
-        );
-    } else {
-        // Even if no limit_field detected, define limit with default for templates that use it
-        preamble.push_str("{%- set limit = query.limit | default(value=\"20\") | int -%}\n");
+    let mut preamble = limit_of(pagination);
+    preamble.push_str(&asked("page", pagination.page_param.as_deref(), 1));
+    if pagination.total_field.is_some() {
+        preamble.push_str(&total_of(
+            pagination,
+            storage_path,
+            pagination_storage_key_template,
+        ));
     }
-
-    preamble.push_str("{%- set page = query.page | default(value=\"1\") | int -%}\n");
-
-    if let Some(ref _total_field) = pagination.total_field {
-        let default_total = pagination.sample_total.unwrap_or(100);
-        let storage_key = pagination_storage_key_template.replace("{path}", storage_path);
-        let _ = writeln!(
-            preamble,
-            "{{%- set total = store_get_or_set(key=\"{storage_key}\", default={default_total}) -%}}"
-        );
-        preamble
-            .push_str("{%- set total_pages = (total / limit) | round(method=\"ceil\") | int -%}\n");
-        preamble.push_str("{%- set has_more = page < total_pages -%}\n");
-    } else {
-        // Without a total field, use a reasonable max page limit to prevent infinite pagination
-        // Limit to 10 pages for development/testing (can be increased if needed)
-        preamble.push_str("{%- set has_more = page < 10 -%}\n");
-    }
-
+    preamble.push_str(&ending(pagination, "page", "(page - 1) * limit", 10));
     preamble
 }
 
@@ -202,6 +175,13 @@ pub(super) fn generate_pagination_fields(
         fields.push(format!("  \"{limit_field}\": {{{{ limit }}}}"));
     }
 
+    if let Some(ref page_field) = pagination.page_field
+        && pagination.pagination_type == PaginationType::Page
+    {
+        pagination_fields.insert(page_field.clone());
+        fields.push(format!("  \"{page_field}\": {{{{ page }}}}"));
+    }
+
     if let Some(ref has_more_field) = pagination.has_more_field {
         pagination_fields.insert(has_more_field.clone());
         fields.push(format!("  \"{has_more_field}\": {{{{ has_more }}}}"));
@@ -209,22 +189,12 @@ pub(super) fn generate_pagination_fields(
 
     if let Some(ref next_field) = pagination.next_field {
         pagination_fields.insert(next_field.clone());
-        fields.push(generate_next_field(
-            next_field,
-            &pagination.pagination_type,
-            pagination.link_base.as_deref(),
-            &pagination.static_query_params,
-        ));
+        fields.push(link_field(next_field, pagination, true));
     }
 
     if let Some(ref prev_field) = pagination.prev_field {
         pagination_fields.insert(prev_field.clone());
-        fields.push(generate_prev_field(
-            prev_field,
-            &pagination.pagination_type,
-            pagination.link_base.as_deref(),
-            &pagination.static_query_params,
-        ));
+        fields.push(link_field(prev_field, pagination, false));
     }
 
     fields
@@ -243,86 +213,53 @@ fn link_target(link_base: Option<&str>) -> String {
     link_base.map_or_else(|| "{{ path }}".to_string(), ToString::to_string)
 }
 
-/// Generate next field template
-pub(super) fn generate_next_field(
-    next_field: &str,
-    pagination_type: &PaginationType,
-    link_base: Option<&str>,
-    static_params: &str,
-) -> String {
-    let base_path = link_target(link_base);
-    let param_sep = if static_params.is_empty() { "" } else { "&" };
-
-    match pagination_type {
-        PaginationType::Offset => {
-            if static_params.is_empty() {
-                format!(
-                    "  \"{next_field}\": {{% if has_more %}}\"{base_path}?offset={{{{ offset + limit }}}}&limit={{{{ limit }}}}\"{{% else %}}null{{% endif %}}"
-                )
+/// The field that leads to the page after this one, or before it.
+fn link_field(field: &str, pagination: &PaginationInfo, is_next: bool) -> String {
+    let there = match (&pagination.pagination_type, is_next) {
+        (_, true) => "has_more",
+        (PaginationType::Offset, false) => "offset > 0",
+        (PaginationType::Cursor, false) => "page_num > 1",
+        (PaginationType::Page, false) => "page > 1",
+    };
+    let target = match (&pagination.pagination_type, is_next) {
+        (PaginationType::Cursor, _) => {
+            let page = if is_next {
+                "page_num + 1"
             } else {
-                format!(
-                    "  \"{next_field}\": {{% if has_more %}}\"{base_path}?{static_params}&offset={{{{ offset + limit }}}}&limit={{{{ limit }}}}\"{{% else %}}null{{% endif %}}"
-                )
-            }
+                "page_num - 1"
+            };
+            format!("page{CURSOR_MARK}{{{{ {page} }}}}{CURSOR_MARK}{{{{ fake_token() }}}}")
         }
-        PaginationType::Cursor => {
-            format!(
-                "  \"{next_field}\": {{% if has_more %}}\"page{CURSOR_MARK}{{{{ page_num + 1 }}}}{CURSOR_MARK}{{{{ fake_token() }}}}\"{{% else %}}null{{% endif %}}"
-            )
-        }
-        PaginationType::Page => {
-            if static_params.is_empty() {
-                format!(
-                    "  \"{next_field}\": {{% if has_more %}}\"{base_path}?page={{{{ page + 1 }}}}&limit={{{{ limit }}}}\"{{% else %}}null{{% endif %}}"
-                )
-            } else {
-                format!(
-                    "  \"{next_field}\": {{% if has_more %}}\"{base_path}?{static_params}{param_sep}page={{{{ page + 1 }}}}&limit={{{{ limit }}}}\"{{% else %}}null{{% endif %}}"
-                )
-            }
-        }
-    }
+        (PaginationType::Offset, true) => link(pagination, "offset", "offset + limit"),
+        (PaginationType::Offset, false) => link(
+            pagination,
+            "offset",
+            "offset - limit if offset > limit else 0",
+        ),
+        (PaginationType::Page, true) => link(pagination, "page", "page + 1"),
+        (PaginationType::Page, false) => link(pagination, "page", "page - 1"),
+    };
+    format!("  \"{field}\": {{% if {there} %}}\"{target}\"{{% else %}}null{{% endif %}}")
 }
 
-/// Generate previous field template
-pub(super) fn generate_prev_field(
-    prev_field: &str,
-    pagination_type: &PaginationType,
-    link_base: Option<&str>,
-    static_params: &str,
-) -> String {
-    let base_path = link_target(link_base);
-    let param_sep = if static_params.is_empty() { "" } else { "&" };
-
-    match pagination_type {
-        PaginationType::Offset => {
-            if static_params.is_empty() {
-                format!(
-                    "  \"{prev_field}\": {{% if offset > 0 %}}\"{base_path}?offset={{% if offset > limit %}}{{{{ offset - limit }}}}{{% else %}}0{{% endif %}}&limit={{{{ limit }}}}\"{{% else %}}null{{% endif %}}"
-                )
-            } else {
-                format!(
-                    "  \"{prev_field}\": {{% if offset > 0 %}}\"{base_path}?{static_params}&offset={{% if offset > limit %}}{{{{ offset - limit }}}}{{% else %}}0{{% endif %}}&limit={{{{ limit }}}}\"{{% else %}}null{{% endif %}}"
-                )
-            }
-        }
-        PaginationType::Cursor => {
-            format!(
-                "  \"{prev_field}\": {{% if page_num > 1 %}}\"page{CURSOR_MARK}{{{{ page_num - 1 }}}}{CURSOR_MARK}{{{{ fake_token() }}}}\"{{% else %}}null{{% endif %}}"
-            )
-        }
-        PaginationType::Page => {
-            if static_params.is_empty() {
-                format!(
-                    "  \"{prev_field}\": {{% if page > 1 %}}\"{base_path}?page={{{{ page - 1 }}}}&limit={{{{ limit }}}}\"{{% else %}}null{{% endif %}}"
-                )
-            } else {
-                format!(
-                    "  \"{prev_field}\": {{% if page > 1 %}}\"{base_path}?{static_params}{param_sep}page={{{{ page - 1 }}}}&limit={{{{ limit }}}}\"{{% else %}}null{{% endif %}}"
-                )
-            }
-        }
+/// The URL of another page, in the client's own spelling.
+fn link(pagination: &PaginationInfo, name: &str, value: &str) -> String {
+    let base = link_target(pagination.link_base.as_deref());
+    let mut parameters: Vec<String> = Vec::new();
+    if !pagination.static_query_params.is_empty() {
+        parameters.push(pagination.static_query_params.clone());
     }
+    let param = match name {
+        "page" => pagination.page_param.as_deref(),
+        _ => pagination.offset_param.as_deref(),
+    };
+    parameters.push(format!("{}={{{{ {value} }}}}", param.unwrap_or(name)));
+    // A client that is known never to ask for a size is not told to.
+    let limit = pagination.limit_param.as_deref();
+    if limit.is_some() || param.is_none() {
+        parameters.push(format!("{}={{{{ limit }}}}", limit.unwrap_or("limit")));
+    }
+    format!("{base}?{}", parameters.join("&"))
 }
 
 #[cfg(test)]
@@ -343,6 +280,7 @@ mod tests {
             static_query_params: String::new(),
             link_base: None,
             cursor_param: cursor_param.map(ToString::to_string),
+            ..PaginationInfo::default()
         }
     }
 
@@ -380,12 +318,12 @@ mod tests {
 
     #[test]
     fn a_pagination_link_points_where_the_recording_pointed() {
-        let next = generate_next_field(
-            "next",
-            &PaginationType::Page,
-            Some("https://api.example.com/v2/items"),
-            "",
-        );
+        let to = |link_base: Option<&str>| PaginationInfo {
+            pagination_type: PaginationType::Page,
+            link_base: link_base.map(str::to_owned),
+            ..PaginationInfo::default()
+        };
+        let next = link_field("next", &to(Some("https://api.example.com/v2/items")), true);
         assert!(
             next.contains("https://api.example.com/v2/items?page="),
             "{next}"
@@ -394,7 +332,7 @@ mod tests {
         // With nothing recorded, the request's own path leads back here. A
         // freshly invented host is drawn again on every render, so `next` and
         // `previous` in one answer would disagree.
-        let unknown = generate_next_field("next", &PaginationType::Page, None, "");
+        let unknown = link_field("next", &to(None), true);
         assert!(unknown.contains("{{ path }}?page="), "{unknown}");
     }
 }

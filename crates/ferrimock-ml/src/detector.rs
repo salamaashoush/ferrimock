@@ -30,7 +30,8 @@ pub fn detect(detector: &TypeDetector, field: &crate::Field<'_>) -> (FieldType, 
 pub fn kind_of(field_type: &FieldType) -> &'static str {
     match field_type {
         // What it is, not how it was written.
-        FieldType::Stringified(inner) => kind_of(inner),
+        FieldType::Stringified(inner) | FieldType::Nullable { value: inner, .. } => kind_of(inner),
+        FieldType::Generated(generator) => generator,
         FieldType::SequentialNumber { .. } => "sequential_number",
         FieldType::RandomNumber { .. } => "random_number",
         FieldType::RandomFloat { .. } => "random_float",

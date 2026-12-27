@@ -403,8 +403,21 @@ async fn evaluate(
         let recorded_json = serde_json::from_str::<JsonValue>(&interaction.response.body).ok();
         let replayed_json = serde_json::from_str::<JsonValue>(&replay.body).ok();
 
+        let lineage_nulls = origin
+            .as_ref()
+            .and_then(|o| merged_into.get(o))
+            .and_then(|group| agreed.get(group))
+            .map(|known| &known.nulls);
         let shape_divergences = match (&recorded_json, &replayed_json) {
-            (Some(recorded), Some(replayed)) => compare_shape(recorded, replayed, options),
+            (Some(recorded), Some(replayed)) => match lineage_nulls {
+                Some(nulls) if nulls.has_any() => {
+                    let mut recorded = recorded.clone();
+                    let mut replayed = replayed.clone();
+                    nulls.forgive(&mut recorded, &mut replayed, &mut String::new());
+                    compare_shape(&recorded, &replayed, options)
+                }
+                _ => compare_shape(recorded, replayed, options),
+            },
             (None, None) => Vec::new(),
             (Some(_), None) => vec!["recorded JSON but replayed body is not JSON".to_string()],
             (None, Some(_)) => vec!["recorded body is not JSON but replayed JSON".to_string()],
@@ -616,9 +629,19 @@ fn agreed_constants_by_group(
         let elements = collect_element_fields(&body);
         match by_group.get_mut(group) {
             None => {
-                by_group.insert(group.clone(), GroupConstants { leaves, elements });
+                let mut nulls = Nulls::default();
+                nulls.note(&body, &mut String::new());
+                by_group.insert(
+                    group.clone(),
+                    GroupConstants {
+                        leaves,
+                        elements,
+                        nulls,
+                    },
+                );
             }
             Some(agreed) => {
+                agreed.nulls.note(&body, &mut String::new());
                 agreed
                     .leaves
                     .retain(|pointer, value| leaves.get(pointer) == Some(&*value));
@@ -638,6 +661,77 @@ struct GroupConstants {
     leaves: FxHashMap<String, JsonValue>,
     /// What the group's array elements said about themselves.
     elements: ElementFields,
+    nulls: Nulls,
+}
+
+/// Which fields the recordings of a group had both as null and as something else.
+///
+/// An answer with either is one the endpoint gives.
+#[derive(Debug, Default)]
+struct Nulls(FxHashMap<String, (bool, bool)>);
+
+impl Nulls {
+    fn has_any(&self) -> bool {
+        self.0.values().any(|seen| *seen == (true, true))
+    }
+
+    fn note(&mut self, value: &JsonValue, path: &mut String) {
+        let seen = self.0.entry(path.clone()).or_default();
+        if value.is_null() {
+            seen.0 = true;
+        } else {
+            seen.1 = true;
+        }
+        let parent = path.len();
+        match value {
+            JsonValue::Object(fields) => {
+                for (name, value) in fields {
+                    path.push('/');
+                    path.push_str(name);
+                    self.note(value, path);
+                    path.truncate(parent);
+                }
+            }
+            JsonValue::Array(items) => {
+                path.push_str("/[]");
+                for item in items {
+                    self.note(item, path);
+                }
+                path.truncate(parent);
+            }
+            _ => {}
+        }
+    }
+
+    /// Make both of them null where one is and may be.
+    fn forgive(&self, left: &mut JsonValue, right: &mut JsonValue, path: &mut String) {
+        if left.is_null() != right.is_null() && self.0.get(path) == Some(&(true, true)) {
+            *left = JsonValue::Null;
+            *right = JsonValue::Null;
+            return;
+        }
+        let parent = path.len();
+        match (left, right) {
+            (JsonValue::Object(left), JsonValue::Object(right)) => {
+                for (name, left) in left {
+                    if let Some(right) = right.get_mut(name) {
+                        path.push('/');
+                        path.push_str(name);
+                        self.forgive(left, right, path);
+                        path.truncate(parent);
+                    }
+                }
+            }
+            (JsonValue::Array(left), JsonValue::Array(right)) => {
+                path.push_str("/[]");
+                for (left, right) in left.iter_mut().zip(right) {
+                    self.forgive(left, right, path);
+                }
+                path.truncate(parent);
+            }
+            _ => {}
+        }
+    }
 }
 
 fn identity_provenance(collection: &MockCollectionConfig) -> Provenance {

@@ -991,6 +991,12 @@ pub struct MockConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delay: Option<String>,
 
+    /// The JSON that the recorded request carried, while a recording is consolidated.
+    /// What answers it may repeat any of it, also what no matcher needed to pin.
+    #[serde(skip)]
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    pub recorded_body: Option<std::sync::Arc<serde_json::Value>>,
+
     /// Retire this mock after it matches once, so the next request for the
     /// same thing falls through to the mock behind it. Chaining several of
     /// these replays a recorded sequence in order: the endpoint answers
@@ -1132,6 +1138,7 @@ impl ServeConfig {
 impl Default for MockConfig {
     fn default() -> Self {
         Self {
+            recorded_body: None,
             id: LeanString::default(),
             description: None,
             priority: default_priority(),

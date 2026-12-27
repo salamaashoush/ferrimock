@@ -231,6 +231,11 @@ impl TypeDetector {
             return (keep_kind(field_type, values), confidence);
         }
 
+        // A name that says which generator there is for it, where the values agree.
+        if let Some(generator) = semantic::generator_named(field_name, values) {
+            return (FieldType::Generated(generator), 0.9);
+        }
+
         // Layer 1: Semantic context from field name (strong hints return immediately)
         if let Some((field_type, confidence)) =
             detect_from_semantic_context(field_name, values, &self.context())
@@ -313,6 +318,36 @@ impl TypeDetector {
         } else {
             (FieldType::RandomString, 0.5)
         }
+    }
+}
+
+/// The type of a field that some of the responses left null.
+pub(crate) fn nullable(value: FieldType, nulls: usize, total: usize) -> FieldType {
+    if nulls == 0 {
+        return value;
+    }
+    #[allow(clippy::cast_precision_loss)] // Counts of recordings.
+    let share = (nulls as f64 / total as f64 * 100.0).round() / 100.0;
+    FieldType::Nullable {
+        value: Box::new(value),
+        share: share.max(0.01),
+    }
+}
+
+/// Note a field that had one value wherever it had any.
+pub(crate) fn hold(
+    varying: &mut Vec<(String, FieldType)>,
+    constant: &mut Vec<(String, JsonValue)>,
+    field: String,
+    value: &JsonValue,
+    nulls: usize,
+    total: usize,
+) {
+    if nulls == 0 {
+        constant.push((field, value.clone()));
+    } else {
+        let held = FieldType::Constant(value.clone());
+        varying.push((field, nullable(held, nulls, total)));
     }
 }
 

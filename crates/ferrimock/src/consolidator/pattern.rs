@@ -887,6 +887,7 @@ mod tests {
     // Helper function to create a test MockConfig with GraphQL config
     fn create_graphql_mock(id: &str, graphql: GraphQLMatchConfig) -> MockConfig {
         MockConfig {
+            recorded_body: None,
             id: id.into(),
             description: None,
             priority: 100,
@@ -920,6 +921,7 @@ mod tests {
     // Helper function to create a test MockConfig for REST endpoints
     fn create_rest_mock(id: &str, method: &str, url: &str) -> MockConfig {
         MockConfig {
+            recorded_body: None,
             id: id.into(),
             description: None,
             priority: 100,

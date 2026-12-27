@@ -836,13 +836,13 @@ fn test_latitude_detection() {
     // Valid latitude values (-90 to 90)
     let values = vec![json!(37.7749), json!(-33.8688), json!(51.5074)];
 
-    let (field_type, confidence) = detector.detect_type_from_values(&as_refs(&values));
+    let (field_type, confidence) = detector.detect_type("lat", &as_refs(&values));
     assert!(matches!(field_type, FieldType::Latitude));
     assert!(confidence >= 0.65);
 
-    // With semantic boost
-    let (_, boosted_confidence) = detector.detect_type("lat", &as_refs(&values));
-    assert!(boosted_confidence > confidence);
+    // Without the name they are any numbers: a price is in that range as well.
+    let (field_type, _) = detector.detect_type("balance", &as_refs(&values));
+    assert!(matches!(field_type, FieldType::RandomFloat { .. }));
 }
 
 #[test]
@@ -852,13 +852,13 @@ fn test_longitude_detection() {
     // Valid longitude values (-180 to 180)
     let values = vec![json!(-122.4194), json!(151.2093), json!(-0.1278)];
 
-    let (field_type, confidence) = detector.detect_type_from_values(&as_refs(&values));
+    let (field_type, confidence) = detector.detect_type("lng", &as_refs(&values));
     assert!(matches!(field_type, FieldType::Longitude));
     assert!(confidence >= 0.60);
 
-    // With semantic boost
-    let (_, boosted_confidence) = detector.detect_type("lng", &as_refs(&values));
-    assert!(boosted_confidence > confidence);
+    // Without the name they are any numbers: a price is in that range as well.
+    let (field_type, _) = detector.detect_type("balance", &as_refs(&values));
+    assert!(matches!(field_type, FieldType::RandomFloat { .. }));
 }
 
 #[test]

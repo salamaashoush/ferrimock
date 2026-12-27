@@ -6,6 +6,7 @@ use crate::type_detector::{ArrayPattern, FieldType, ObjectAnalysis};
 
 use super::field_converter::{field_type_to_tera_expr_at, field_type_to_tera_expr_with_context};
 use super::file_detection::extract_file_extension;
+use super::together::Together;
 use super::types::{EmitContext, child_path, element_path};
 
 /// Generate Tera template for an array
@@ -29,6 +30,7 @@ pub(super) fn generate_tera_array(
     }
 
     let elements = element_path(path);
+    let ctx = ctx.element("i");
     let element_expr =
         field_type_to_tera_expr_at("element", &pattern.element_type, &elements, None, ctx);
 
@@ -44,29 +46,28 @@ pub(super) fn generate_tera_array(
         return "[]".to_string();
     }
 
-    let (range_start, range_end) = if max > min {
-        let start = min.max(1);
-        let end = max.min(20);
-        // Ensure end > start to avoid empty range panic in get_random
-        // This happens when min=0, max=1 → start=1, end=1 which would cause:
-        // "cannot sample empty range" panic in rand::random_range(1..1)
-        if end <= start {
-            (start, start + 1)
-        } else {
-            (start, end)
-        }
-    } else {
-        (3, 5)
-    };
+    // One is made for each record that has it.
+    let range = list_range(min, max, 20);
 
     if is_complex {
         format!(
-            "[\n        {{% for i in range(end=get_random(start={range_start}, end={range_end})) %}}\n        {element_expr}{{% if not loop.last %}},{{% endif %}}\n        {{% endfor %}}\n      ]"
+            "[\n        {{% for i in {range} %}}\n        {element_expr}{{% if not loop.last %}},{{% endif %}}\n        {{% endfor %}}\n      ]"
         )
     } else {
         format!(
-            "[{{% for i in range(end=get_random(start={range_start}, end={range_end})) %}}{element_expr}{{% if not loop.last %}}, {{% endif %}}{{% endfor %}}]"
+            "[{{% for i in {range} %}}{element_expr}{{% if not loop.last %}}, {{% endif %}}{{% endfor %}}]"
         )
+    }
+}
+
+/// As many turns as the recorded lists had elements, but at least one: a list that was
+/// also seen empty says more when it is not. And at most `most`.
+pub(super) fn list_range(min: usize, max: usize, most: usize) -> String {
+    let (min, max) = (min.clamp(1, most), max.clamp(1, most));
+    if min >= max {
+        format!("range(end={max})")
+    } else {
+        format!("range(end=get_random(start={min}, end={}))", max + 1)
     }
 }
 
@@ -111,11 +112,11 @@ pub(super) fn generate_tera_array_with_limit(
         FieldType::Object(_) | FieldType::Array(_)
     );
 
-    // `limit` comes from the pagination preamble. Defaulting keeps the template
+    // `count` comes from the pagination preamble. Defaulting keeps the template
     // renderable if it is ever emitted without one -- an unrendered mock returns
     // a 500 to the app under test, which is far worse than a differently sized
     // array.
-    let count = "range(end=limit | default(value=20))";
+    let count = "range(end=count | default(value=20))";
     if is_complex {
         format!(
             "[\n        {{% for i in {count} %}}\n        {element_expr}{{% if not loop.last %}},{{% endif %}}\n        {{% endfor %}}\n      ]"
@@ -139,6 +140,12 @@ pub(super) fn generate_tera_object_with_extension(
     }
 
     let mut fields = Vec::new();
+    let together = Together::of(
+        &analysis.varying_fields,
+        &analysis.constant_fields,
+        path,
+        ctx,
+    );
 
     // Detect file extension from this object or parent context
     let file_extension = extract_file_extension(analysis, parent_extension);
@@ -162,6 +169,8 @@ pub(super) fn generate_tera_object_with_extension(
         } else if let Some(gql_expr) = graphql_var_expr {
             // Use GraphQL variable extraction
             gql_expr
+        } else if let Some(shared) = together.expression(field) {
+            shared
         } else {
             match field_type {
                 FieldType::DownloadUrl { .. } if file_extension.is_some() => {
@@ -211,7 +220,7 @@ pub(super) fn generate_tera_object_with_extension(
     }
 
     let fields_str = fields.join(", ");
-    format!("{{{fields_str}}}")
+    format!("{}{{{fields_str}}}", together.preamble())
 }
 
 #[cfg(test)]
@@ -307,10 +316,10 @@ mod tests {
 
         let template = generate_tera_array(&pattern, "items", EmitContext::plain());
 
-        // Template should contain get_random with start < end
+        // Nothing is drawn where there is only one length left
         assert!(
-            template.contains("get_random(start=1, end=2)"),
-            "Expected get_random(start=1, end=2) but got: {template}"
+            template.contains("range(end=1)"),
+            "Expected range(end=1) but got: {template}"
         );
     }
 
@@ -326,10 +335,10 @@ mod tests {
 
         let template = generate_tera_array(&pattern, "items", EmitContext::plain());
 
-        // Should fall through to default (3, 5) since max is not > min
+        // Every recording had one element, so the answer has one
         assert!(
-            template.contains("get_random(start=3, end=5)"),
-            "Expected get_random(start=3, end=5) but got: {template}"
+            template.contains("range(end=1)"),
+            "Expected range(end=1) but got: {template}"
         );
     }
 
@@ -347,8 +356,8 @@ mod tests {
 
         // Should use the provided range (clamped to min=1)
         assert!(
-            template.contains("get_random(start=2, end=10)"),
-            "Expected get_random(start=2, end=10) but got: {template}"
+            template.contains("get_random(start=2, end=11)"),
+            "Expected get_random(start=2, end=11) but got: {template}"
         );
     }
 
@@ -366,8 +375,8 @@ mod tests {
 
         // min should be clamped to 1
         assert!(
-            template.contains("get_random(start=1, end=5)"),
-            "Expected get_random(start=1, end=5) but got: {template}"
+            template.contains("get_random(start=1, end=6)"),
+            "Expected get_random(start=1, end=6) but got: {template}"
         );
     }
 
@@ -385,8 +394,8 @@ mod tests {
 
         // max should be clamped to 20
         assert!(
-            template.contains("get_random(start=5, end=20)"),
-            "Expected get_random(start=5, end=20) but got: {template}"
+            template.contains("get_random(start=5, end=21)"),
+            "Expected get_random(start=5, end=21) but got: {template}"
         );
     }
 
@@ -411,8 +420,8 @@ mod tests {
             "Expected multi-line format for complex type"
         );
         assert!(
-            template.contains("get_random(start=1, end=5)"),
-            "Expected get_random(start=1, end=5) but got: {template}"
+            template.contains("get_random(start=1, end=6)"),
+            "Expected get_random(start=1, end=6) but got: {template}"
         );
     }
 }

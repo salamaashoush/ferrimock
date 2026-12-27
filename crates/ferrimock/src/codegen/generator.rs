@@ -6,7 +6,7 @@ use super::types::{EchoedField, EmitContext, PaginationType, ResponseStructure, 
 use crate::type_detector::FieldType;
 use rustc_hash::FxHashSet;
 
-use super::array_object::generate_tera_array_with_limit;
+use super::array_object::{generate_tera_array_with_limit, list_range};
 use super::field_converter::{field_type_to_tera_expr_at, field_type_to_tera_expr_with_context};
 use super::file_detection::extract_file_extension_from_response;
 use super::helpers::detect_results_array_field;
@@ -14,6 +14,7 @@ use super::pagination::{
     generate_cursor_pagination_preamble, generate_offset_pagination_preamble,
     generate_page_pagination_preamble, generate_pagination_fields,
 };
+use super::together::Together;
 
 /// Template generator for creating Tera templates from response analysis
 pub struct TemplateGenerator {
@@ -41,6 +42,7 @@ impl TemplateGenerator {
         let ctx = EmitContext {
             echoes: &analysis.echoed_fields,
             graphql: graphql_analysis,
+            position: None,
         };
 
         if analysis.top_level_type == "array" {
@@ -53,6 +55,7 @@ impl TemplateGenerator {
 
         let mut fields = Vec::new();
         let mut pagination_fields = FxHashSet::default();
+        let together = Together::of(&analysis.varying_fields, &analysis.constant_fields, "", ctx);
 
         if let Some(ref pagination) = analysis.pagination {
             let storage_path = base_path
@@ -95,15 +98,24 @@ impl TemplateGenerator {
                 all_fields.extend(Self::generate_remaining_fields(
                     analysis,
                     &pagination_fields,
+                    &together,
                     ctx,
                 ));
 
-                return format!("{}{{\n{}\n}}", preamble, all_fields.join(",\n"));
+                return format!(
+                    "{preamble}{}{{\n{}\n}}",
+                    together.preamble(),
+                    all_fields.join(",\n")
+                );
             }
         }
 
         // Check if this is a pagination results array field
         let results_array_field = detect_results_array_field(analysis);
+        let of_page = analysis
+            .pagination
+            .as_ref()
+            .map_or(ctx, |pagination| ctx.element(pagination.position()));
 
         // Detect file extension via registered detectors
         let file_extension = extract_file_extension_from_response(analysis);
@@ -125,9 +137,11 @@ impl TemplateGenerator {
                 } else if let Some(gql_expr) = graphql_var_expr {
                     // Use GraphQL variable extraction
                     gql_expr
+                } else if let Some(shared) = together.expression(field) {
+                    shared
                 } else if results_array_field.as_ref() == Some(field) {
                     // This is the pagination results array - use limit instead of random count
-                    Self::field_type_to_tera_expr_with_limit(field, field_type, ctx)
+                    Self::field_type_to_tera_expr_with_limit(field, field_type, of_page)
                 } else if matches!(field_type, FieldType::DownloadUrl { .. })
                     && file_extension.is_some()
                 {
@@ -171,7 +185,7 @@ impl TemplateGenerator {
             return "{}".to_string();
         }
 
-        format!("{{\n{}\n}}", fields.join(",\n"))
+        format!("{}{{\n{}\n}}", together.preamble(), fields.join(",\n"))
     }
 
     fn try_graphql_variable_expression(
@@ -203,7 +217,9 @@ impl TemplateGenerator {
                 .iter()
                 .any(|variable| variable == clean_part)
             {
-                return Some(format!("{{{{ body_json.variables.{clean_part} }}}}"));
+                return Some(format!(
+                    "{{{{ body_json.variables.{clean_part} | default(value='') | json_encode }}}}"
+                ));
             }
         }
 
@@ -215,7 +231,9 @@ impl TemplateGenerator {
                 .iter()
                 .any(|variable| variable == clean_field)
             {
-                return Some(format!("{{{{ body_json.variables.{clean_field} }}}}"));
+                return Some(format!(
+                    "{{{{ body_json.variables.{clean_field} | default(value='') | json_encode }}}}"
+                ));
             }
         }
 
@@ -235,12 +253,17 @@ impl TemplateGenerator {
     fn generate_remaining_fields(
         analysis: &ResponseStructure,
         pagination_fields: &FxHashSet<String>,
+        together: &Together,
         ctx: EmitContext<'_>,
     ) -> Vec<String> {
         let mut fields = Vec::new();
 
         // Detect if there's a pagination results array field
         let results_array_field = detect_results_array_field(analysis);
+        let of_page = analysis
+            .pagination
+            .as_ref()
+            .map_or(ctx, |pagination| ctx.element(pagination.position()));
 
         for (field, field_type) in &analysis.varying_fields {
             if !pagination_fields.contains(field) {
@@ -258,9 +281,11 @@ impl TemplateGenerator {
                 } else if let Some(gql_expr) = graphql_var_expr {
                     // Use GraphQL variable extraction
                     gql_expr
+                } else if let Some(shared) = together.expression(field) {
+                    shared
                 } else if results_array_field.as_ref() == Some(field) {
                     // This is the pagination results array - use limit instead of random count
-                    Self::field_type_to_tera_expr_with_limit(field, field_type, ctx)
+                    Self::field_type_to_tera_expr_with_limit(field, field_type, of_page)
                 } else {
                     field_type_to_tera_expr_at(field, field_type, field, None, ctx)
                 };
@@ -282,16 +307,28 @@ impl TemplateGenerator {
         analysis: &ResponseStructure,
         ctx: EmitContext<'_>,
     ) -> String {
+        let (min, max) = analysis.list_length;
         if analysis.varying_fields.is_empty() && analysis.constant_fields.is_empty() {
             return "[]".to_string();
         }
 
         let mut fields = Vec::new();
         let elements = element_path("");
+        let ctx = ctx.element("i");
+        let together = Together::of(
+            &analysis.varying_fields,
+            &analysis.constant_fields,
+            &elements,
+            ctx,
+        );
 
         for (field, field_type) in &analysis.varying_fields {
             let path = super::types::child_path(&elements, field);
-            let expr = field_type_to_tera_expr_at(field, field_type, &path, None, ctx);
+            let shared = together
+                .expression(field)
+                .filter(|_| ctx.echo(&path).is_none());
+            let expr = shared
+                .unwrap_or_else(|| field_type_to_tera_expr_at(field, field_type, &path, None, ctx));
             fields.push(format!("    \"{field}\": {expr}"));
         }
 
@@ -301,7 +338,9 @@ impl TemplateGenerator {
         }
 
         format!(
-            "[\n  {{% for i in range(end=get_random(start=5, end=15)) %}}\n  {{\n{}\n  }}{{% if not loop.last %}},{{% endif %}}\n  {{% endfor %}}\n]",
+            "[\n  {{% for i in {} %}}\n  {}{{\n{}\n  }}{{% if not loop.last %}},{{% endif %}}\n  {{% endfor %}}\n]",
+            list_range(min, max, 100),
+            together.preamble(),
             fields.join(",\n")
         )
     }
@@ -370,6 +409,7 @@ mod tests {
             echoed_fields: rustc_hash::FxHashMap::default(),
             is_json: true,
             top_level_type: "object".to_string(),
+            list_length: (5, 14),
             pagination: None,
         };
 
@@ -440,6 +480,7 @@ mod tests {
             echoed_fields: rustc_hash::FxHashMap::default(),
             is_json: true,
             top_level_type: "object".to_string(),
+            list_length: (5, 14),
             pagination: None,
         };
 
@@ -498,6 +539,7 @@ mod tests {
             echoed_fields: rustc_hash::FxHashMap::default(),
             is_json: true,
             top_level_type: "object".to_string(),
+            list_length: (5, 14),
             pagination: None,
         };
 
@@ -557,6 +599,7 @@ mod tests {
             echoed_fields: rustc_hash::FxHashMap::default(),
             is_json: true,
             top_level_type: "object".to_string(),
+            list_length: (5, 14),
             pagination: None,
         };
 
@@ -631,6 +674,7 @@ mod tests {
                 echoed_fields: rustc_hash::FxHashMap::default(),
                 is_json: true,
                 top_level_type: "object".to_string(),
+                list_length: (5, 14),
                 pagination: None,
             };
 
@@ -668,6 +712,7 @@ mod tests {
             echoed_fields: rustc_hash::FxHashMap::default(),
             is_json: true,
             top_level_type: "object".to_string(),
+            list_length: (5, 14),
             pagination: None,
         };
 
@@ -680,8 +725,10 @@ mod tests {
         );
 
         assert!(template.contains("get_random"));
-        assert!(template.contains("fake_name"));
-        assert!(template.contains("fake_email"));
+        // Both are of one person.
+        assert!(template.contains("fake_person()"));
+        assert!(template.contains("{{ person.name | json_encode }}"));
+        assert!(template.contains("{{ person.email | json_encode }}"));
         assert!(template.contains("\"type\": \"user\""));
     }
 
@@ -703,6 +750,7 @@ mod tests {
             echoed_fields: rustc_hash::FxHashMap::default(),
             is_json: true,
             top_level_type: "object".to_string(),
+            list_length: (5, 14),
             pagination: None,
         };
 
@@ -734,6 +782,7 @@ mod tests {
             static_query_params: "status=active&sort=desc".to_string(),
             link_base: None,
             cursor_param: None,
+            ..PaginationInfo::default()
         };
 
         let analysis = ResponseStructure {
@@ -761,6 +810,7 @@ mod tests {
             echoed_fields: rustc_hash::FxHashMap::default(),
             is_json: true,
             top_level_type: "object".to_string(),
+            list_length: (5, 14),
             pagination: Some(pagination),
         };
 
@@ -777,7 +827,7 @@ mod tests {
         assert!(template.contains("set limit = query.limit"));
         assert!(template.contains("set page = query.page"));
         assert!(template.contains("set total = store_get_or_set"));
-        assert!(template.contains("set has_more = page < total_pages"));
+        assert!(template.contains("set has_more = (page - 1) * limit + limit < total"));
 
         // Verify count field uses total variable
         assert!(template.contains("\"count\": {{ total }}"));
@@ -793,7 +843,7 @@ mod tests {
         assert!(template.contains("if page > 1"));
 
         // Verify results array uses limit variable
-        assert!(template.contains("range(end=limit |"));
+        assert!(template.contains("range(end=count |"));
 
         // Verify NO duplicate next field
         let next_count = template.matches("\"next\":").count();
@@ -819,6 +869,7 @@ mod tests {
             static_query_params: String::new(), // No static params
             link_base: None,
             cursor_param: None,
+            ..PaginationInfo::default()
         };
 
         let analysis = ResponseStructure {
@@ -838,6 +889,7 @@ mod tests {
             echoed_fields: rustc_hash::FxHashMap::default(),
             is_json: true,
             top_level_type: "object".to_string(),
+            list_length: (5, 14),
             pagination: Some(pagination),
         };
 
@@ -871,6 +923,7 @@ mod tests {
             static_query_params: "filter=active&include=metadata".to_string(),
             link_base: None,
             cursor_param: None,
+            ..PaginationInfo::default()
         };
 
         let analysis = ResponseStructure {
@@ -879,6 +932,7 @@ mod tests {
             echoed_fields: rustc_hash::FxHashMap::default(),
             is_json: true,
             top_level_type: "object".to_string(),
+            list_length: (5, 14),
             pagination: Some(pagination),
         };
 
@@ -897,9 +951,7 @@ mod tests {
         assert!(template.contains("offset={{ offset + limit }}"));
 
         // Verify previous URL uses max filter to prevent negative offset
-        assert!(
-            template.contains("{% if offset > limit %}{{ offset - limit }}{% else %}0{% endif %}")
-        );
+        assert!(template.contains("{{ offset - limit if offset > limit else 0 }}"));
     }
 
     #[test]
@@ -918,6 +970,7 @@ mod tests {
             static_query_params: String::new(),
             link_base: None,
             cursor_param: None,
+            ..PaginationInfo::default()
         };
 
         let analysis = ResponseStructure {
@@ -926,6 +979,7 @@ mod tests {
             echoed_fields: rustc_hash::FxHashMap::default(),
             is_json: true,
             top_level_type: "object".to_string(),
+            list_length: (5, 14),
             pagination: Some(pagination),
         };
 
@@ -969,6 +1023,7 @@ mod tests {
             static_query_params: String::new(),
             link_base: None,
             cursor_param: None,
+            ..PaginationInfo::default()
         };
 
         let analysis = ResponseStructure {
@@ -999,6 +1054,7 @@ mod tests {
             echoed_fields: rustc_hash::FxHashMap::default(),
             is_json: true,
             top_level_type: "object".to_string(),
+            list_length: (5, 14),
             pagination: Some(pagination),
         };
 
@@ -1008,10 +1064,10 @@ mod tests {
 
         assert!(crate::template::validate_template(&template).is_ok());
 
-        // The "results" field should use limit variable
+        // The "results" field should use the count of its page
         assert!(
-            template.contains("\"results\":") && template.contains("range(end=limit |"),
-            "Results array should use limit variable. Template:\n{template}"
+            template.contains("\"results\":") && template.contains("range(end=count |"),
+            "Results array should use the count of its page. Template:\n{template}"
         );
 
         // The "metadata" field should use get_random (not a recognized pagination results field)
@@ -1046,6 +1102,7 @@ mod tests {
             echoed_fields: rustc_hash::FxHashMap::default(),
             is_json: true,
             top_level_type: "object".to_string(),
+            list_length: (5, 14),
             pagination: None,
         };
 
@@ -1061,7 +1118,7 @@ mod tests {
 
         // The template should use body_json.variables.id for the id field
         assert!(
-            template.contains("{{ body_json.variables.id }}"),
+            template.contains("{{ body_json.variables.id | default(value='') | json_encode }}"),
             "Template should use GraphQL variable extraction for id. Template:\n{template}"
         );
 
@@ -1103,6 +1160,7 @@ mod tests {
             echoed_fields: rustc_hash::FxHashMap::default(),
             is_json: true,
             top_level_type: "object".to_string(),
+            list_length: (5, 14),
             pagination: None,
         };
 
@@ -1118,11 +1176,11 @@ mod tests {
 
         // Both variables should be extracted from request
         assert!(
-            template.contains("{{ body_json.variables.id }}"),
+            template.contains("{{ body_json.variables.id | default(value='') | json_encode }}"),
             "Template should extract id variable. Template:\n{template}"
         );
         assert!(
-            template.contains("{{ body_json.variables.userId }}"),
+            template.contains("{{ body_json.variables.userId | default(value='') | json_encode }}"),
             "Template should extract userId variable. Template:\n{template}"
         );
 
@@ -1151,6 +1209,7 @@ mod tests {
             echoed_fields: rustc_hash::FxHashMap::default(),
             is_json: true,
             top_level_type: "object".to_string(),
+            list_length: (5, 14),
             pagination: None,
         };
 
@@ -1200,6 +1259,7 @@ mod tests {
             static_query_params: "foo=bar".to_string(),
             link_base: None,
             cursor_param: None,
+            ..PaginationInfo::default()
         };
 
         let analysis = ResponseStructure {
@@ -1208,6 +1268,7 @@ mod tests {
             echoed_fields: rustc_hash::FxHashMap::default(),
             is_json: true,
             top_level_type: "object".to_string(),
+            list_length: (5, 14),
             pagination: Some(pagination),
         };
 
@@ -1252,6 +1313,7 @@ mod tests {
             static_query_params: String::new(),
             link_base: None,
             cursor_param: None,
+            ..PaginationInfo::default()
         };
 
         let analysis = ResponseStructure {
@@ -1271,6 +1333,7 @@ mod tests {
             echoed_fields: rustc_hash::FxHashMap::default(),
             is_json: true,
             top_level_type: "object".to_string(),
+            list_length: (5, 14),
             pagination: Some(pagination),
         };
 
@@ -1316,6 +1379,7 @@ mod tests {
             static_query_params: String::new(),
             link_base: None,
             cursor_param: None,
+            ..PaginationInfo::default()
         };
 
         let analysis = ResponseStructure {
@@ -1324,6 +1388,7 @@ mod tests {
             echoed_fields: rustc_hash::FxHashMap::default(),
             is_json: true,
             top_level_type: "object".to_string(),
+            list_length: (5, 14),
             pagination: Some(pagination),
         };
 
@@ -1363,6 +1428,7 @@ mod tests {
             static_query_params: String::new(),
             link_base: None,
             cursor_param: None,
+            ..PaginationInfo::default()
         };
 
         let analysis = ResponseStructure {
@@ -1371,6 +1437,7 @@ mod tests {
             echoed_fields: rustc_hash::FxHashMap::default(),
             is_json: true,
             top_level_type: "object".to_string(),
+            list_length: (5, 14),
             pagination: Some(pagination),
         };
 

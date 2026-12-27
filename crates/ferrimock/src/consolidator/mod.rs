@@ -307,6 +307,7 @@ impl MockConsolidator {
             self.provenance.record_identity(mock.id.clone());
         }
         consolidated_mocks.extend(streaming_mocks);
+        Self::rank_by_specificity(&mut consolidated_mocks);
 
         self.stats.consolidated_count = consolidated_mocks.len();
         self.stats.reduction_ratio =
@@ -540,6 +541,94 @@ impl MockConsolidator {
             for (slot, mock) in slots.into_iter().zip(resequenced) {
                 if let Some(target) = mocks.get_mut(slot) {
                     *target = mock;
+                }
+            }
+        }
+    }
+
+    /// Put a URL that says more ahead of a pattern that takes it as well.
+    ///
+    /// Groups are made one by one, and `/users/me` is another one than
+    /// `/users/{id}`. With equal priorities the pattern would answer for both.
+    fn rank_by_specificity(mocks: &mut [MockConfig]) {
+        /// The parts of a path, without the names of its placeholders.
+        type Path = Vec<Option<String>>;
+
+        fn paths(mock: &MockConfig) -> Vec<Path> {
+            let Some(known) = mock.match_config.as_ref() else {
+                return Vec::new();
+            };
+            let urls = known.urls.iter().chain(known.url.as_ref());
+            urls.map(|url| {
+                let url = url.strip_prefix("exact:").unwrap_or(url);
+                let path = url.split_once('?').map_or(url, |(path, _)| path);
+                path.split('/')
+                    .map(|part| (!part.starts_with('{')).then(|| part.to_owned()))
+                    .collect()
+            })
+            .collect()
+        }
+
+        fn methods(mock: &MockConfig) -> Vec<String> {
+            let known = mock.match_config.as_ref();
+            known.map_or_default(|known| {
+                let all = known.methods.iter().chain(known.method.as_ref());
+                all.map(|method| method.to_ascii_uppercase()).collect()
+            })
+        }
+
+        let open = |path: &Path| path.iter().filter(|part| part.is_none()).count();
+        let says_more = |narrow: &Path, broad: &Path| {
+            narrow.len() == broad.len()
+                && open(narrow) < open(broad)
+                && narrow
+                    .iter()
+                    .zip(broad)
+                    .all(|(narrow, broad)| broad.is_none() || narrow == broad)
+        };
+
+        let known: Vec<(Vec<Path>, Vec<String>)> = mocks
+            .iter()
+            .map(|mock| (paths(mock), methods(mock)))
+            .collect();
+        // The widest first, so that one that is raised is raised above what is below it.
+        let mut broad: Vec<(usize, &Path)> = known
+            .iter()
+            .enumerate()
+            .flat_map(|(at, (paths, _))| paths.iter().map(move |path| (at, path)))
+            .filter(|(_, path)| open(path) > 0)
+            .collect();
+        broad.sort_by_key(|(_, path)| std::cmp::Reverse(open(path)));
+
+        for (at, wide) in broad {
+            let Some((of_wide, floor)) = known
+                .get(at)
+                .map(|(_, methods)| methods)
+                .zip(mocks.get(at).map(|mock| mock.priority))
+            else {
+                continue;
+            };
+            let below: Vec<usize> = known
+                .iter()
+                .enumerate()
+                .filter(|(_, (paths, methods))| {
+                    let is_asked_for = methods.is_empty()
+                        || of_wide.is_empty()
+                        || methods.iter().any(|method| of_wide.contains(method));
+                    is_asked_for && paths.iter().any(|path| says_more(path, wide))
+                })
+                .map(|(at, _)| at)
+                .collect();
+            let least = below
+                .iter()
+                .filter_map(|&at| mocks.get(at).map(|mock| mock.priority))
+                .min();
+            // By the same for all of them, as they may be ranked among themselves.
+            if let Some(least) = least.filter(|least| *least <= floor) {
+                for at in below {
+                    if let Some(mock) = mocks.get_mut(at) {
+                        mock.priority = mock.priority.saturating_add(floor - least + 1);
+                    }
                 }
             }
         }

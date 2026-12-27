@@ -217,6 +217,51 @@ fn names_a_flag(field_name: &str) -> bool {
         || words.iter().any(|word| FLAG_WORDS.contains(word))
 }
 
+pub(super) fn generator_named(field_name: &str, values: &[&JsonValue]) -> Option<&'static str> {
+    const NAMED: [(&str, &[&str]); 9] = [
+        ("fake_first_name", &["first_name", "given_name"]),
+        ("fake_last_name", &["last_name", "family_name", "surname"]),
+        ("fake_city", &["city", "town"]),
+        ("fake_country", &["country", "country_name"]),
+        (
+            "fake_street_address",
+            &["street", "street_address", "address_line1", "address1"],
+        ),
+        (
+            "fake_company",
+            &[
+                "company",
+                "company_name",
+                "organization",
+                "organisation",
+                "employer",
+            ],
+        ),
+        ("fake_job_title", &["job_title", "occupation"]),
+        ("fake_iban", &["iban"]),
+        ("fake_bic", &["bic", "swift", "swift_code"]),
+    ];
+    let (generator, _) = NAMED
+        .iter()
+        .find(|(_, names)| matches_any_field_name(field_name, names))?;
+    // A code, an id or a sentence under such a name is not what the generator makes.
+    let fits = |text: &str| match *generator {
+        "fake_iban" => text.len() >= 15,
+        "fake_bic" => matches!(text.len(), 8 | 11),
+        "fake_street_address" => text.contains(' ') && text.len() <= 60,
+        "fake_country" => text.len() > 3 && !text.contains(|c: char| c.is_ascii_digit()),
+        "fake_company" | "fake_job_title" => (2..=60).contains(&text.len()),
+        _ => text.len() <= 40 && !text.contains(|c: char| c.is_ascii_digit() || c == '@'),
+    };
+    let known = |value: &&JsonValue| {
+        value.as_str().is_some_and(|text| {
+            fits(text) && text.starts_with(|c: char| c.is_uppercase() || !c.is_ascii())
+        })
+    };
+    values.iter().all(known).then_some(*generator)
+}
+
+/// What a field's name alone says, with the values keeping a veto.
 pub fn detect_from_semantic_context(
     field_name: &str,
     values: &[&JsonValue],

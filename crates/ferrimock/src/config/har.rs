@@ -821,15 +821,18 @@ impl HarLoader {
             }
 
             // Convert entry to mock - returns None if domain filtered
-            if let Some(mock) = self.convert_entry_to_mock(entry, idx).await? {
+            if let Some(mut mock) = self.convert_entry_to_mock(entry, idx).await? {
+                let body = entry
+                    .request
+                    .post_data
+                    .as_ref()
+                    .and_then(|post| post.text.clone());
+                mock.recorded_body = body
+                    .as_deref()
+                    .and_then(|body| serde_json::from_str(body).ok())
+                    .map(std::sync::Arc::new);
                 mocks.push(mock);
-                request_bodies.push(
-                    entry
-                        .request
-                        .post_data
-                        .as_ref()
-                        .and_then(|post| post.text.clone()),
-                );
+                request_bodies.push(body);
             }
         }
 
@@ -1075,6 +1078,7 @@ impl HarLoader {
         let delay_ms = entry.timings.wait.max(0.0) as u64;
 
         Ok(Some(MockConfig {
+            recorded_body: None,
             id: mock_id.into(),
             description: None,
             priority,
@@ -1177,6 +1181,7 @@ impl HarLoader {
             let ws = build_ws_config(&frames);
             let index = mocks.len() + 1;
             mocks.push(MockConfig {
+                recorded_body: None,
                 id: format!("har-ws-{index}").into(),
                 description: None,
                 priority: 100,

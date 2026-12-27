@@ -335,6 +335,7 @@ fn recorded_collection(interactions: &[RecordedInteraction]) -> MockCollectionCo
         .iter()
         .enumerate()
         .map(|(index, it)| MockConfig {
+            recorded_body: None,
             id: format!("rec-{}", index + 1).as_str().into(),
             description: None,
             priority: 100,

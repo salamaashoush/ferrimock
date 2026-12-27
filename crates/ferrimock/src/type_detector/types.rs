@@ -285,6 +285,10 @@ pub enum FieldType {
     Boolean { spelling: BooleanSpelling },
     /// Constant value (same across all responses)
     Constant(JsonValue),
+    /// What a generator of that name makes, such as `fake_city`
+    Generated(&'static str),
+    /// A value that was null in some of the responses, and in which share of them
+    Nullable { value: Box<FieldType>, share: f64 },
     /// Array of items with homogeneous structure
     Array(Box<ArrayPattern>),
     /// Nested object with analyzed structure

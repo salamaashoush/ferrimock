@@ -23,6 +23,7 @@ fn create_mock(id: &str, method: &str, url: &str, status: u16, body: &str) -> Mo
     use ferrimock::config::{MatchConfig, ReturnConfig};
 
     MockConfig {
+        recorded_body: None,
         id: id.into(),
         description: None,
         priority: 100,

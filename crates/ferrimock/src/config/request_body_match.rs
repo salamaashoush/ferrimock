@@ -256,6 +256,7 @@ mod tests {
     fn post(id: &str, url: &str, body: &str) -> (MockConfig, Option<String>) {
         (
             MockConfig {
+                recorded_body: None,
                 id: id.into(),
                 description: None,
                 priority: 100,

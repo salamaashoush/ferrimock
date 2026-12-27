@@ -51,6 +51,17 @@ pub struct PaginationPattern {
     /// The query parameter the client sends a cursor back in, when the
     /// recordings showed one.
     pub cursor_param: Option<String>,
+    /// The field that says which page this is.
+    pub page_field: Option<String>,
+    /// How the client spells the page, the size of one, and the offset.
+    pub page_param: Option<String>,
+    pub limit_param: Option<String>,
+    pub offset_param: Option<String>,
+    /// The largest page that was recorded, or asked for.
+    pub page_size: usize,
+    /// Where the collection was seen to end: the number or the offset of its last
+    /// page, and how many elements that one had.
+    pub end: Option<(i64, usize)>,
     /// Where the recording's own `next` and `previous` links pointed, without
     /// their query.
     ///
@@ -103,6 +114,8 @@ pub struct ResponseAnalysis {
     pub top_level_type: String,
     /// Detected pagination pattern (if any)
     pub pagination_pattern: Option<PaginationPattern>,
+    /// The least and the most elements of a list that is the whole response.
+    pub list_length: (usize, usize),
 }
 
 /// Analysis of GraphQL variables across a group of mocks
@@ -171,6 +184,12 @@ impl From<&PaginationPattern> for crate::codegen::PaginationInfo {
             static_query_params: pattern.static_query_params.clone(),
             link_base: pattern.link_base.clone(),
             cursor_param: pattern.cursor_param.clone(),
+            page_field: pattern.page_field.clone(),
+            page_param: pattern.page_param.clone(),
+            limit_param: pattern.limit_param.clone(),
+            offset_param: pattern.offset_param.clone(),
+            page_size: pattern.page_size,
+            end: pattern.end,
         }
     }
 }
@@ -198,6 +217,7 @@ impl From<&ResponseAnalysis> for crate::codegen::ResponseStructure {
                 .collect(),
             is_json: analysis.is_json,
             top_level_type: analysis.top_level_type.clone(),
+            list_length: analysis.list_length,
             pagination: analysis
                 .pagination_pattern
                 .as_ref()
@@ -213,6 +233,66 @@ impl From<&GraphQLVariableAnalysis> for crate::codegen::GraphQLVariableInfo {
             constant_variables: analysis.constant_variables.clone(),
             has_variables: analysis.has_variables,
             has_varying_variables: analysis.has_varying_variables,
+        }
+    }
+}
+
+/// The query parameters of each recorded request.
+struct Asked(Vec<FxHashMap<String, String>>);
+
+/// How the client spells what it asks for, where it does.
+struct AskedNames {
+    page: Option<String>,
+    limit: Option<String>,
+    offset: Option<String>,
+}
+
+/// One recorded answer of a paginated endpoint.
+struct RecordedPage<'a> {
+    object: &'a serde_json::Map<String, JsonValue>,
+    page: Option<i64>,
+    offset: i64,
+    asked_for: Option<usize>,
+    length: usize,
+}
+
+impl Asked {
+    fn of(group: &[MockConfig]) -> Self {
+        let query = |mock| {
+            let carried = ResponseAnalyzer::request_values(mock, &[]);
+            let query = carried
+                .into_iter()
+                .filter(|((source, _), _)| *source == EchoSource::Query);
+            query.map(|((_, name), value)| (name, value)).collect()
+        };
+        Self(group.iter().map(query).collect())
+    }
+
+    fn names(&self) -> AskedNames {
+        // Of one that is a number wherever it is given.
+        let name = |known: &[&str]| {
+            let is_one = |name: &&&str| {
+                let mut given = self
+                    .0
+                    .iter()
+                    .filter_map(|query| query.get(**name))
+                    .peekable();
+                given.peek().is_some() && given.all(|value| value.parse::<i64>().is_ok())
+            };
+            known.iter().find(is_one).map(|name| (*name).to_owned())
+        };
+        AskedNames {
+            page: name(&["page", "page_number", "pageNumber", "p"]),
+            limit: name(&[
+                "limit",
+                "per_page",
+                "perPage",
+                "page_size",
+                "pageSize",
+                "size",
+                "count",
+            ]),
+            offset: name(&["offset", "skip", "start"]),
         }
     }
 }
@@ -261,7 +341,8 @@ impl PaginationRole {
         match self {
             Self::Total => &["total", "count"],
             Self::Offset => &["offset", "skip", "start"],
-            Self::Limit => &["limit", "page", "size"],
+            // Not "page": that is which one, and not how large.
+            Self::Limit => &["limit", "size"],
             Self::Next => &["next"],
             Self::Prev => &["prev", "previous"],
             // "next" is deliberately absent: it belongs to Next, and sharing it
@@ -289,7 +370,20 @@ impl PaginationRole {
     /// duly read a customer's account number as a total count.
     fn matches_name(self, key: &str) -> bool {
         let patterns = self.fuzzy_patterns();
-        name_components(key).iter().any(|component| {
+        let components = name_components(key);
+        // `total_pages` counts something else than the elements.
+        if self == Self::Total
+            && components
+                .iter()
+                .any(|component| component.starts_with("page"))
+        {
+            return false;
+        }
+        // `itemsPerPage`
+        if self == Self::Limit && components.iter().any(|component| component == "per") {
+            return true;
+        }
+        components.iter().any(|component| {
             patterns
                 .iter()
                 .any(|pattern| component.starts_with(pattern))
@@ -443,7 +537,7 @@ fn affix_around<'a>(text: &'a str, carried: &str) -> Option<(&'a str, &'a str)> 
     // escaped wrongly.
     if [prefix, suffix]
         .iter()
-        .any(|part| part.contains(['"', '\\', '{', '}']) || !part.is_ascii())
+        .any(|part| part.contains(['"', '\'', '\\', '{', '}']) || !part.is_ascii())
     {
         return None;
     }
@@ -666,11 +760,15 @@ impl ResponseAnalyzer {
 
             for (key, value) in &match_config.body {
                 // `$`, `~` and `@` prefix a JSONPath, a regex and a contains
-                // check; only a plain key names a field the template can read.
-                if !key.starts_with(['$', '~', '@'])
+                // check. A plain key names a field, and so does a JSONPath that
+                // only goes down from the root: the pin that tells recordings of
+                // one URL apart is written that way.
+                let field = key.strip_prefix("$.").unwrap_or(key);
+                if !field.starts_with(['$', '~', '@'])
+                    && !field.contains(['[', '*', '?'])
                     && let Some(text) = scalar_text(value)
                 {
-                    record_request_value(&mut carried, EchoSource::Body, key, text);
+                    record_request_value(&mut carried, EchoSource::Body, field, text);
                 }
             }
 
@@ -684,6 +782,17 @@ impl ResponseAnalyzer {
                             text,
                         );
                     }
+                }
+            }
+        }
+
+        if let Some(body) = mock.recorded_body.as_deref() {
+            let mut fields = RecordedPaths::default();
+            collect_recorded(body, &mut String::new(), 0, &mut fields);
+            for (name, value) in fields {
+                // The elements of a list have no name of their own.
+                if let Some(value) = value.filter(|_| !name.contains('[')) {
+                    record_request_value(&mut carried, EchoSource::Body, &name, value.text);
                 }
             }
         }
@@ -855,6 +964,7 @@ impl ResponseAnalyzer {
                 is_json: false,
                 top_level_type: "text".to_string(),
                 pagination_pattern: None,
+                list_length: (0, 0),
             };
         }
 
@@ -877,6 +987,7 @@ impl ResponseAnalyzer {
                 is_json: true,
                 top_level_type,
                 pagination_pattern: None,
+                list_length: (0, 0),
             };
         }
 
@@ -893,6 +1004,7 @@ impl ResponseAnalyzer {
             is_json: true,
             top_level_type,
             pagination_pattern,
+            list_length: (0, 0),
         }
     }
 
@@ -947,10 +1059,13 @@ impl ResponseAnalyzer {
                 is_json: true,
                 top_level_type: "array".to_string(),
                 pagination_pattern: None,
+                list_length: (0, 0),
             };
         }
 
         let (varying_fields, constant_fields) = self.analyze_object_fields(&all_objects);
+        let lengths = || responses.iter().filter_map(|r| r.as_array()).map(Vec::len);
+        let list_length = (lengths().min().unwrap_or(0), lengths().max().unwrap_or(0));
 
         ResponseAnalysis {
             varying_fields,
@@ -959,6 +1074,7 @@ impl ResponseAnalyzer {
             is_json: true,
             top_level_type: "array".to_string(),
             pagination_pattern: None,
+            list_length,
         }
     }
 
@@ -1000,26 +1116,39 @@ impl ResponseAnalyzer {
                 continue;
             }
 
+            let total = values.len();
+            let values: Vec<&JsonValue> = values
+                .into_iter()
+                .filter(|value| !value.is_null())
+                .collect();
+            let nulls = total - values.len();
+
             let all_same = values.windows(2).all(|w| w[0] == w[1]);
             // One sample is agreement with itself, not evidence that the field
             // is fixed.
             let single = values.len() == 1;
-
-            if all_same && !(single && self.type_detector.generalizes()) {
-                constant_fields.push((field.clone(), values[0].clone()));
-                continue;
-            }
-
-            if single {
-                match self.type_detector.classify_single(&field, values[0]) {
-                    Some(field_type) => varying_fields.push((field, field_type)),
-                    None => constant_fields.push((field.clone(), values[0].clone())),
+            let holds = all_same && !(single && self.type_detector.generalizes());
+            let field_type = if holds {
+                None
+            } else if single {
+                self.type_detector.classify_single(&field, values[0])
+            } else {
+                Some(self.type_detector.detect_type(&field, &values).0)
+            };
+            match field_type {
+                Some(field_type) => {
+                    let field_type = crate::type_detector::nullable(field_type, nulls, total);
+                    varying_fields.push((field, field_type));
                 }
-                continue;
+                None => crate::type_detector::hold(
+                    &mut varying_fields,
+                    &mut constant_fields,
+                    field,
+                    values[0],
+                    nulls,
+                    total,
+                ),
             }
-
-            let (field_type, _confidence) = self.type_detector.detect_type(&field, &values);
-            varying_fields.push((field, field_type));
         }
 
         (varying_fields, constant_fields)
@@ -1124,8 +1253,23 @@ impl ResponseAnalyzer {
             let link_base =
                 Self::recorded_link_base(&objects, next_field.as_ref(), prev_field.as_ref());
             let cursor_param = Self::cursor_request_param(&query_analysis);
+            let asked = Asked::of(group);
+            let names = asked.names();
+            let pages = Self::recorded_pages(&objects, &asked, &names);
+            let fields = (next_field.as_deref(), has_more_field.as_deref());
+            let end = Self::recorded_end(&pages, &pagination_type, fields);
 
             Some(PaginationPattern {
+                page_field: Self::page_field(&pages),
+                page_param: names.page,
+                limit_param: names.limit,
+                offset_param: names.offset,
+                page_size: pages
+                    .iter()
+                    .map(|page| page.asked_for.unwrap_or(0).max(page.length))
+                    .max()
+                    .unwrap_or(0),
+                end,
                 total_field,
                 offset_field,
                 limit_field,
@@ -1141,6 +1285,75 @@ impl ResponseAnalyzer {
         } else {
             None
         }
+    }
+
+    /// What each recording was asked for, and how much it answered with.
+    fn recorded_pages<'a>(
+        objects: &[&'a serde_json::Map<String, JsonValue>],
+        asked: &Asked,
+        names: &AskedNames,
+    ) -> Vec<RecordedPage<'a>> {
+        // Only then is it known which request an answer was for.
+        let is_aligned = asked.0.len() == objects.len();
+        let number = |at: usize, name: &Option<String>| {
+            let name = name.as_ref().filter(|_| is_aligned)?;
+            asked.0.get(at)?.get(name)?.parse::<i64>().ok()
+        };
+        objects
+            .iter()
+            .enumerate()
+            .map(|(at, object)| RecordedPage {
+                object,
+                page: number(at, &names.page).or((is_aligned && names.page.is_some()).then_some(1)),
+                offset: number(at, &names.offset).unwrap_or(0),
+                asked_for: number(at, &names.limit).and_then(|limit| usize::try_from(limit).ok()),
+                length: object
+                    .values()
+                    .filter_map(JsonValue::as_array)
+                    .map(Vec::len)
+                    .max()
+                    .unwrap_or(0),
+            })
+            .collect()
+    }
+
+    /// Where the recording came to the end of the collection, if it did.
+    fn recorded_end(
+        pages: &[RecordedPage<'_>],
+        kind: &PaginationType,
+        (next, has_more): (Option<&str>, Option<&str>),
+    ) -> Option<(i64, usize)> {
+        let ends = |page: &&RecordedPage<'_>| match (has_more, next) {
+            (Some(field), _) => page.object.get(field) == Some(&JsonValue::Bool(false)),
+            (None, Some(field)) => page.object.get(field).is_none_or(JsonValue::is_null),
+            (None, None) => false,
+        };
+        let last = pages.iter().find(ends)?;
+        let at = match kind {
+            PaginationType::Page => last.page?,
+            PaginationType::Offset => last.offset,
+            // A cursor does not say which page it stands for, but they were all recorded.
+            PaginationType::Cursor => i64::try_from(pages.len()).ok()?,
+        };
+        Some((at, last.length))
+    }
+
+    /// The field that repeated the number of the page that was asked for.
+    fn page_field(pages: &[RecordedPage<'_>]) -> Option<String> {
+        const NAMES: [&str; 5] = [
+            "page",
+            "current_page",
+            "currentPage",
+            "page_number",
+            "pageNumber",
+        ];
+        let repeats = |name: &&str| {
+            pages.iter().all(|page| {
+                page.page.is_some()
+                    && page.object.get(*name).and_then(JsonValue::as_i64) == page.page
+            })
+        };
+        NAMES.into_iter().find(repeats).map(str::to_owned)
     }
 
     /// The query parameter the client hands a cursor back in.
@@ -1905,6 +2118,7 @@ mod tests {
 
         let mocks = vec![
             MockConfig {
+                recorded_body: None,
                 id: "test-1".into(),
                 description: None,
                 priority: 100,
@@ -1946,6 +2160,7 @@ mod tests {
                 on_conflict: None,
             },
             MockConfig {
+                recorded_body: None,
                 id: "test-2".into(),
                 description: None,
                 priority: 100,
@@ -2135,6 +2350,7 @@ mod tests {
 
         let mocks = vec![
             MockConfig {
+                recorded_body: None,
                 id: "test-1".into(),
                 description: None,
                 priority: 100,
@@ -2183,6 +2399,7 @@ mod tests {
                 on_conflict: None,
             },
             MockConfig {
+                recorded_body: None,
                 id: "test-2".into(),
                 description: None,
                 priority: 99,
@@ -2256,6 +2473,7 @@ mod tests {
         let analyzer = ResponseAnalyzer::new(true);
 
         let mocks = vec![MockConfig {
+            recorded_body: None,
             id: "test-1".into(),
             description: None,
             priority: 100,
@@ -2329,6 +2547,7 @@ mod tests {
 
         let mocks = vec![
             MockConfig {
+                recorded_body: None,
                 id: "get-user-1".into(),
                 description: None,
                 priority: 100,
@@ -2369,6 +2588,7 @@ mod tests {
                 on_conflict: None,
             },
             MockConfig {
+                recorded_body: None,
                 id: "get-user-2".into(),
                 description: None,
                 priority: 100,
@@ -2425,6 +2645,7 @@ mod tests {
 
         let mocks = vec![
             MockConfig {
+                recorded_body: None,
                 id: "get-user-1".into(),
                 description: None,
                 priority: 100,
@@ -2465,6 +2686,7 @@ mod tests {
                 on_conflict: None,
             },
             MockConfig {
+                recorded_body: None,
                 id: "get-user-2".into(),
                 description: None,
                 priority: 100,
@@ -2524,6 +2746,7 @@ mod tests {
 
         let mocks = vec![
             MockConfig {
+                recorded_body: None,
                 id: "get-user-1".into(),
                 description: None,
                 priority: 100,
@@ -2565,6 +2788,7 @@ mod tests {
                 on_conflict: None,
             },
             MockConfig {
+                recorded_body: None,
                 id: "get-user-2".into(),
                 description: None,
                 priority: 100,
@@ -2625,6 +2849,7 @@ mod tests {
         use crate::config::matcher::{GraphQLMatchConfig, MatchConfig};
 
         let mocks = vec![MockConfig {
+            recorded_body: None,
             id: "get-schema".into(),
             description: None,
             priority: 100,
@@ -2667,6 +2892,7 @@ mod tests {
         use crate::config::MatchConfig;
 
         let mocks = vec![MockConfig {
+            recorded_body: None,
             id: "rest-endpoint".into(),
             description: None,
             priority: 100,

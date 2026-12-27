@@ -562,6 +562,11 @@ fn semantic_value(
         // Everything a place decides, so a record does not hold a French name
         // beside a `+44` phone and an `America/Bogota` timezone.
         FieldType::Name => JsonValue::String(seed.place.person()),
+        FieldType::Generated(generator) => {
+            let mut args = crate::template::fake_data::Args::new();
+            args.insert("locale".to_owned(), seed.place.locale.into());
+            return crate::template::fake_data::generator(generator)?(&args).ok();
+        }
         // Composed rather than lorem: a title is read by a person, and
         // `perferendis non adipisci asperiores` is the thing that makes a
         // mocked screen look mocked.

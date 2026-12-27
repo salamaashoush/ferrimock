@@ -572,6 +572,7 @@ async fn test_validate_config_directly() {
         enabled: true,
         vars: None,
         mocks: vec![MockConfig {
+            recorded_body: None,
             id: "test".into(),
             description: None,
             enabled: true,
@@ -1309,6 +1310,7 @@ async fn test_validate_config_directly_with_errors() {
         enabled: true,
         vars: None,
         mocks: vec![MockConfig {
+            recorded_body: None,
             id: "test".into(),
             description: None,
             enabled: true,
@@ -1383,6 +1385,7 @@ async fn test_validate_config_with_warnings() {
         vars: None,
         mocks: vec![
             MockConfig {
+                recorded_body: None,
                 id: "duplicate".into(),
                 description: None,
                 enabled: false,
@@ -1429,6 +1432,7 @@ async fn test_validate_config_with_warnings() {
                 on_conflict: None,
             },
             MockConfig {
+                recorded_body: None,
                 id: "duplicate".into(),
                 description: None,
                 enabled: true,
