@@ -43,8 +43,25 @@ impl Lens<'_> {
     /// The entity a reference points at, when it points at one.
     #[must_use]
     pub fn entity_of(&self, reference: &SchemaRef) -> Option<LeanString> {
+        if let Some(whole) = reference.part_of(self.book)
+            && self.is_entity(whole.as_str())
+        {
+            return Some(whole);
+        }
         let name = reference.target().name()?;
         self.is_entity(name.as_str()).then(|| name.clone())
+    }
+
+    /// The fields that a reference to a part of an entity has.
+    fn fields_shown(&self, reference: &SchemaRef) -> Option<Vec<LeanString>> {
+        reference.part_of(self.book)?;
+        let node = self.book.effective(reference)?;
+        Some(
+            node.properties
+                .iter()
+                .map(|held| held.name.clone())
+                .collect(),
+        )
     }
 }
 
@@ -136,13 +153,16 @@ fn value_spec(
     expansion: &mut Expansion,
 ) -> ValueSpec {
     if let Some(entity) = lens.entity_of(reference) {
-        return ValueSpec::Relation(Box::new(Relation::new(
-            entity,
-            Cardinality::One,
-            Carrier::Embedded,
-            Confidence::STRUCTURAL,
-            Provenance::new(Rule::SchemaRef, format!("{owner}.{field_name}")),
-        )));
+        return ValueSpec::Relation(Box::new(
+            Relation::new(
+                entity,
+                Cardinality::One,
+                Carrier::Embedded,
+                Confidence::STRUCTURAL,
+                Provenance::new(Rule::SchemaRef, format!("{owner}.{field_name}")),
+            )
+            .showing(lens.fields_shown(reference)),
+        ));
     }
 
     let Some(node) = lens.book.effective(reference) else {
@@ -196,13 +216,16 @@ fn value_spec(
                 ))));
             };
             if let Some(entity) = lens.entity_of(items) {
-                return ValueSpec::List(Box::new(ValueSpec::Relation(Box::new(Relation::new(
-                    entity,
-                    Cardinality::Many,
-                    Carrier::Embedded,
-                    Confidence::STRUCTURAL,
-                    Provenance::new(Rule::SchemaRef, format!("{owner}.{field_name}")),
-                )))));
+                return ValueSpec::List(Box::new(ValueSpec::Relation(Box::new(
+                    Relation::new(
+                        entity,
+                        Cardinality::Many,
+                        Carrier::Embedded,
+                        Confidence::STRUCTURAL,
+                        Provenance::new(Rule::SchemaRef, format!("{owner}.{field_name}")),
+                    )
+                    .showing(lens.fields_shown(items)),
+                ))));
             }
             let before = std::mem::take(&mut expansion.cut);
             let element = value_spec(lens, items, field_name, owner, expansion);

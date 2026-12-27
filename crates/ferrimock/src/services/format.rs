@@ -115,6 +115,7 @@ fn collect_mock_files(dir: &Path) -> Result<Vec<PathBuf>, crate::FerrimockError>
         let path = entry.path();
         if let Some(ext) = path.extension().and_then(|e| e.to_str())
             && matches!(ext, "json" | "yaml" | "yml")
+            && !crate::config::is_records_path(&path)
         {
             files.push(path);
         }

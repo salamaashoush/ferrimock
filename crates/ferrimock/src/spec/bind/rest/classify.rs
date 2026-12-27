@@ -9,7 +9,7 @@ use lean_string::LeanString;
 
 use crate::core::world::model::EntityGraph;
 use crate::spec::bind::plan::RootPlan;
-use crate::spec::infer::openapi::document::{Operation, OperationTable, Segment};
+use crate::spec::infer::openapi::document::{Operation, OperationTable, SETS, Segment};
 use crate::spec::infer::openapi::entities::{Target, operation_target, subresource_parent};
 
 /// Classify one operation.
@@ -27,6 +27,13 @@ pub fn classify(table: &OperationTable, operation: &Operation, graph: &EntityGra
     // response that is a list settles it either way.
     if *method == http::Method::GET {
         classify_read(&target, key_arg)
+    } else if let Some(key_arg) = acted_on(operation) {
+        RootPlan::Update {
+            entity: target.entity,
+            key_arg,
+            input_arg,
+            payload_field: target.payload_field,
+        }
     } else if *method == http::Method::POST {
         if !creates(operation, graph, &target) {
             return RootPlan::Unclassified;
@@ -96,6 +103,22 @@ fn creates(operation: &Operation, graph: &EntityGraph, target: &Target) -> bool 
         return true;
     }
     subresource_parent(graph, operation, Some(&target.entity)).is_some()
+}
+
+/// What an operation is said to change of a record, whatever the request says.
+#[must_use]
+pub fn sets_of(operation: &Operation) -> Option<&serde_json::Map<String, serde_json::Value>> {
+    operation.extensions.get(SETS)?.as_object()
+}
+
+/// The path parameter addressing the record of an action, `/orders/{id}/ship`,
+/// where the document says what the action does.
+fn acted_on(operation: &Operation) -> Option<LeanString> {
+    sets_of(operation)?;
+    match operation.segments.as_slice() {
+        [.., Segment::Param(name), Segment::Literal(_)] => Some(name.clone()),
+        _ => None,
+    }
 }
 
 /// The path parameter addressing one instance.

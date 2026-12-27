@@ -85,6 +85,18 @@ pub(crate) fn har_is_off(path: &std::path::Path) -> crate::FerrimockError {
     )
 }
 
+/// Names that mark the records of a world, which `world.records` points at.
+pub const RECORDS_SUFFIXES: [&str; 3] = [".records.json", ".records.yaml", ".records.yml"];
+
+/// Whether `path` names the records of a world rather than mocks.
+#[must_use]
+pub fn is_records_path(path: &std::path::Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .map(str::to_ascii_lowercase)
+        .is_some_and(|name| RECORDS_SUFFIXES.iter().any(|suffix| name.ends_with(suffix)))
+}
+
 /// Return `true` when `path` names a HAR file or compressed HAR archive
 /// (`.har`, `.har.gz`, or `.har.zip`, matched ASCII case-insensitively).
 pub fn is_har_path(path: &std::path::Path) -> bool {

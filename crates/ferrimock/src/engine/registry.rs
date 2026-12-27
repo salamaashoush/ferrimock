@@ -644,7 +644,9 @@ impl MockRegistry {
         let mut script_files = Vec::new();
         let mut spec_files = Vec::new();
         for entry_path in entries {
-            if crate::config::is_har_path(&entry_path) {
+            if crate::config::is_records_path(&entry_path) {
+                // Read by the collection that names it.
+            } else if crate::config::is_har_path(&entry_path) {
                 har_files.push(entry_path);
             } else if let Some(ext) = entry_path.extension().and_then(|s| s.to_str()) {
                 if is_openapi_document(&entry_path) || is_mcp_document(&entry_path) {
@@ -997,7 +999,13 @@ impl MockRegistry {
             return Ok(());
         };
 
+        let config_dir = path.parent().unwrap_or_else(|| std::path::Path::new("."));
+        let records = match &config.records {
+            Some(records) => records.read(config_dir).await?,
+            None => crate::core::world::store::Records::new(),
+        };
         let settings = crate::core::WorldSettings {
+            records,
             seed: config.seed,
             default_count: config.count,
             scale: config.scale,
@@ -1011,16 +1019,14 @@ impl MockRegistry {
             viewer: config.viewer.as_deref().map(LeanString::from),
             // Relative to the collection that named it, like every other path
             // a collection carries.
-            persistence: config.persistence.as_ref().map(|name| {
-                path.parent()
-                    .unwrap_or_else(|| std::path::Path::new("."))
-                    .join(name)
-            }),
+            persistence: config
+                .persistence
+                .as_ref()
+                .map(|name| config_dir.join(name)),
             overrides: config.field_rules(collection.machines.as_ref())?,
         };
         self.world.configure(&settings, path)?;
 
-        let config_dir = path.parent().unwrap_or_else(|| std::path::Path::new("."));
         for schema in &config.schemas {
             let resolved = config_dir.join(schema);
             let loaded =
@@ -2342,6 +2348,10 @@ impl MockRegistry {
             return self.reload_schema_file(path).await;
         }
 
+        if crate::config::is_records_path(path) {
+            return self.reload_records_file(path).await;
+        }
+
         if crate::config::is_har_path(path) {
             return self.load_har_file(path).await;
         }
@@ -2366,6 +2376,40 @@ impl MockRegistry {
         } else {
             Err(crate::mp_err!("File has no extension"))
         }
+    }
+
+    /// Read the collections beside a records file again that take theirs from it.
+    async fn reload_records_file(&self, path: &std::path::Path) -> crate::Result<usize> {
+        let Some(dir) = path.parent() else {
+            return Ok(0);
+        };
+        let entries = crate::fs::list(dir)
+            .await
+            .map_err(|e| crate::mp_err!("Failed to read directory {}: {e}", dir.display()))?;
+        for candidate in entries {
+            let is_collection = candidate
+                .extension()
+                .is_some_and(|ext| ext == "json" || ext == "yaml" || ext == "yml")
+                && !crate::config::is_records_path(&candidate);
+            if !is_collection {
+                continue;
+            }
+            let Ok(collection) = crate::config::MockCollectionConfig::from_file(&candidate).await
+            else {
+                continue;
+            };
+            let named = collection
+                .world
+                .as_ref()
+                .and_then(|world| world.records.as_ref());
+            if let Some(crate::config::parser::RecordsConfig::File(name)) = named
+                && dir.join(name) == path
+            {
+                self.apply_collection_world(&collection, &candidate).await?;
+            }
+        }
+        // Routes read the records of the world as it is; there are none to add.
+        Ok(0)
     }
 
     /// Re-read a schema and rebuild the routes bound to it.

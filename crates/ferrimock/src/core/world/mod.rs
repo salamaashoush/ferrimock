@@ -30,7 +30,7 @@ use std::sync::{Arc, OnceLock};
 use algebra::{Mutation, Page, Predicate, PredicateOp, Selection, SortKey};
 use model::{EntityGraph, EntityKey, EntityType};
 use overrides::{FieldRules, RejectedRule};
-use store::{DeltaConflict, EntityStore, Record, StoreConfig};
+use store::{DeltaConflict, EntityStore, Record, Records, StoreConfig};
 
 /// Seed, sizes, and who asked for them.
 ///
@@ -47,6 +47,8 @@ struct Settings {
     cascade_delete: Option<bool>,
     viewer: Option<LeanString>,
     persistence: Option<PathBuf>,
+    /// By the file they come from, so that a reload takes back what it gave.
+    records: std::collections::BTreeMap<PathBuf, Records>,
     overrides: FieldRules,
 }
 
@@ -65,6 +67,14 @@ impl Settings {
             config.cascade_delete = cascade;
         }
         config.counts.clone_from(&self.counts);
+        let mut records = Records::new();
+        for (entity, given) in self.records.values().flatten() {
+            records
+                .entry(entity.clone())
+                .or_default()
+                .extend(given.iter().cloned());
+        }
+        config.records = Arc::new(records);
         // Built here rather than held, so the sink always carries the seed the
         // store it feeds was actually built with.
         config.persist = self.persistence.as_ref().map(|path| {
@@ -109,6 +119,8 @@ pub struct WorldSettings {
     pub viewer: Option<LeanString>,
     /// Where writes are kept so the world outlives the process.
     pub persistence: Option<PathBuf>,
+    /// The records of the world, by entity.
+    pub records: Records,
     /// What a field should hold, where the schema does not say. Collections
     /// accumulate these rather than contesting them: two files naming the same
     /// field is the last one loaded winning, which is the same rule `counts`
@@ -432,6 +444,13 @@ impl World {
             }
             if let Some(viewer) = &settings.viewer {
                 current.viewer = Some(viewer.clone());
+            }
+            if settings.records.is_empty() {
+                current.records.remove(source);
+            } else {
+                current
+                    .records
+                    .insert(source.to_path_buf(), settings.records.clone());
             }
         }
 

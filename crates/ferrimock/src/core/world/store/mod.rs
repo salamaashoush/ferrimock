@@ -96,6 +96,9 @@ pub struct PageResult {
     pub end_cursor: Option<Cursor>,
 }
 
+/// Records by entity, as [`StoreConfig::records`] takes them.
+pub type Records = std::collections::BTreeMap<String, Vec<JsonMap<String, JsonValue>>>;
+
 #[derive(Debug, Clone)]
 pub struct StoreConfig {
     pub seed: u64,
@@ -108,6 +111,10 @@ pub struct StoreConfig {
     pub scale: f64,
     /// Per-entity overrides, by entity name.
     pub counts: FxHashMap<LeanString, usize>,
+    /// Records the world starts with, as they were written down. They are part
+    /// of the count of their entity, which is their number where nothing says
+    /// another, and a reset brings them back.
+    pub records: Arc<Records>,
     /// Whether removing a record also removes what points at it. Without it a
     /// delete that would orphan children is refused.
     pub cascade_delete: bool,
@@ -124,6 +131,7 @@ impl Default for StoreConfig {
             default_count: None,
             scale: 1.0,
             counts: FxHashMap::default(),
+            records: Arc::default(),
             cascade_delete: true,
         }
     }
@@ -304,19 +312,6 @@ impl CreatedKeys {
     fn clear(&mut self) {
         self.order.clear();
         self.position.clear();
-    }
-
-    fn replace(&mut self, order: FxHashMap<LeanString, Vec<EntityKey>>) {
-        self.position.clear();
-        for (entity, keys) in &order {
-            let map: FxHashMap<EntityKey, u64> = keys
-                .iter()
-                .enumerate()
-                .map(|(at, key)| (key.clone(), at as u64))
-                .collect();
-            self.position.insert(entity.clone(), map);
-        }
-        self.order = order;
     }
 }
 
@@ -781,8 +776,18 @@ fn membership_sides<'a>(left: &'a str, right: &'a str) -> (&'a str, &'a str) {
     }
 }
 
+/// What a new record has besides what was stated of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Completion {
+    /// Every field, as a server fills in what a client left out.
+    Whole,
+    /// The fields it cannot do without. What is missing from a record that
+    /// somebody wrote down is missing from the record.
+    Required,
+}
+
 /// A change laid over the base world.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 enum Delta {
     Created(JsonMap<String, JsonValue>),
     /// Fields merged over what the record derives.
@@ -902,6 +907,10 @@ pub struct EntityStore {
     /// key the base layer would hand out.
     created: RwLock<CreatedKeys>,
     next_created: AtomicU64,
+    /// What [`StoreConfig::records`] came to. Held as creations that nobody
+    /// counts as writes: they are what a reset goes back to, and what a
+    /// snapshot leaves out.
+    given: DeltaSnapshot,
     /// How many records of each entity are tombstoned. Counted as they are
     /// written rather than scanned for: `count` is on the request path of every
     /// paginated list, and walking the whole delta to answer it made the cost
@@ -952,20 +961,30 @@ impl EntityStore {
             let Some(entity) = graph.get(name) else {
                 continue;
             };
+            let given = given_keys(entity, &config.records);
             let count = config
                 .counts
                 .get(name)
                 .copied()
+                .or_else(|| (!given.is_empty()).then_some(given.len()))
                 .or(entity.seed_count)
                 .unwrap_or_else(|| {
                     let base = config
                         .default_count
                         .unwrap_or_else(|| fanned_out(depths.get(name).copied().unwrap_or(0)));
                     scaled(base, config.scale)
-                });
+                })
+                .saturating_sub(given.len());
+            let mut taken = reserved.get(name).cloned().unwrap_or_default();
+            taken.extend(given);
             census.insert(
                 name.clone(),
-                build_census(config.seed, entity, count, reserved.get(name)),
+                build_census(
+                    config.seed,
+                    entity,
+                    count,
+                    (!taken.is_empty()).then_some(&taken),
+                ),
             );
         }
 
@@ -988,7 +1007,7 @@ impl EntityStore {
         }
         let (changes, _) = tokio::sync::broadcast::channel(CHANGE_CHANNEL_CAPACITY);
 
-        Self {
+        let mut store = Self {
             graph,
             config,
             census,
@@ -998,12 +1017,46 @@ impl EntityStore {
             changes,
             created: RwLock::new(CreatedKeys::default()),
             next_created: AtomicU64::new(0),
+            given: DeltaSnapshot::default(),
             tombstones: RwLock::new(FxHashMap::default()),
             ownership: RwLock::new(FxHashMap::default()),
             memberships: RwLock::new(FxHashMap::default()),
             insert_lock: Mutex::new(()),
             key_locks: KeyLockTable::default(),
+        };
+        store.give();
+        store
+    }
+
+    /// Put the records in that the world starts with.
+    fn give(&mut self) {
+        let records = Arc::clone(&self.config.records);
+        for (name, given) in records.iter() {
+            let Some(entity) = self.graph.get(name).cloned() else {
+                continue;
+            };
+            for record in given {
+                if let Err(error) = self.insert_as(
+                    &entity,
+                    JsonValue::Object(record.clone()),
+                    Completion::Required,
+                ) {
+                    tracing::warn!(entity = %name, %error, "a record of `world.records` was left out");
+                }
+            }
         }
+        self.given = self.export_delta();
+    }
+
+    /// Whether somebody said how many instances of an entity there are.
+    #[must_use]
+    pub fn is_sized(&self, entity: &str) -> bool {
+        self.config.counts.contains_key(entity) || self.given_count(entity) > 0
+    }
+
+    /// How many of an entity's creations are records it was given.
+    fn given_count(&self, entity: &str) -> usize {
+        self.given.created.get(entity).map_or(0, Vec::len)
     }
 
     /// Subscribe to live entity mutations (`Created`, `Updated`, `Deleted`).
@@ -1059,13 +1112,15 @@ impl EntityStore {
     #[must_use]
     pub fn writes(&self) -> u64 {
         let delta_len: usize = self.delta.values().map(DashMap::len).sum();
-        self.next_created.load(Ordering::Relaxed) + delta_len as u64
+        let given = self.given.next_created + self.given.entries.len() as u64;
+        (self.next_created.load(Ordering::Relaxed) + delta_len as u64).saturating_sub(given)
     }
 
     /// When a created record joined the world, in writes.
     #[must_use]
     pub fn created_at(&self, entity: &str, key: &EntityKey) -> Option<u64> {
-        self.created.read().position_of(entity, key)
+        let position = self.created.read().position_of(entity, key)?;
+        position.checked_sub(self.given_count(entity) as u64)
     }
 
     /// How many live created records of `entity` are currently hidden behind a
@@ -1080,6 +1135,7 @@ impl EntityStore {
             return 0;
         };
         keys.iter()
+            .skip(self.given_count(entity))
             .enumerate()
             .filter(|(pos, key)| {
                 !self.is_tombstoned(entity, key) && now.saturating_sub(*pos as u64) <= lag
@@ -1688,6 +1744,15 @@ impl EntityStore {
     }
 
     fn insert(&self, entity: &EntityType, values: JsonValue) -> crate::Result<Written> {
+        self.insert_as(entity, values, Completion::Whole)
+    }
+
+    fn insert_as(
+        &self,
+        entity: &EntityType,
+        values: JsonValue,
+        completion: Completion,
+    ) -> crate::Result<Written> {
         let JsonValue::Object(provided) = values else {
             return Err(crate::mp_err!(
                 "`{}` can only be created from an object",
@@ -1756,6 +1821,9 @@ impl EntityStore {
         let index = (children > 0).then(|| u32::try_from(ordinal % children as u64).unwrap_or(0));
         self.write_links(entity, ordinal, index, &mut fields);
         self.write_counts(entity, &key, &mut fields);
+        if completion == Completion::Required {
+            fields.retain(|name, _| entity.field(name).is_some_and(|field| field.required));
+        }
         let stated: Vec<String> = provided.keys().cloned().collect();
         for (name, value) in provided {
             fields.insert(name, value);
@@ -2148,13 +2216,19 @@ impl EntityStore {
     /// plus the seed is the whole world.
     #[must_use]
     pub fn export_delta(&self) -> DeltaSnapshot {
+        let given: FxHashMap<(&LeanString, &EntityKey), &Delta> = self
+            .given
+            .entries
+            .iter()
+            .map(|(entity, key, delta)| ((entity, key), delta))
+            .collect();
         let mut entries: Vec<(LeanString, EntityKey, Delta)> = self
             .delta
             .iter()
             .flat_map(|(entity, map)| {
-                let entity = entity.clone();
                 map.iter()
-                    .map(move |e| (entity.clone(), e.key().clone(), e.value().clone()))
+                    .filter(|held| given.get(&(entity, held.key())) != Some(&held.value()))
+                    .map(|held| (entity.clone(), held.key().clone(), held.value().clone()))
                     .collect::<Vec<_>>()
             })
             .collect();
@@ -2162,9 +2236,15 @@ impl EntityStore {
         // make a rebuild depend on hash order.
         entries.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
 
+        let mut created = self.created.read().order.clone();
+        for (entity, keys) in &mut created {
+            keys.drain(..self.given_count(entity.as_str()).min(keys.len()));
+        }
+        created.retain(|_, keys| !keys.is_empty());
+
         DeltaSnapshot {
             entries,
-            created: self.created.read().order.clone(),
+            created,
             next_created: self.next_created.load(Ordering::Relaxed),
         }
     }
@@ -2196,6 +2276,21 @@ impl EntityStore {
                 self.tombstone(entity, &key);
                 continue;
             }
+            // A change of a record that was given, which nobody gives any more.
+            if matches!(delta, Delta::Created(_))
+                && !self.created.read().contains(entity.as_str(), &key)
+                && !snapshot
+                    .created
+                    .get(entity.as_str())
+                    .is_some_and(|keys| keys.contains(&key))
+            {
+                conflicts.push(DeltaConflict {
+                    entity,
+                    key,
+                    reason: "the record this write changed is no longer given",
+                });
+                continue;
+            }
             if let Delta::Created(ref fields)
             | Delta::Patched(ref fields)
             | Delta::Replaced(ref fields) = delta
@@ -2207,9 +2302,18 @@ impl EntityStore {
             }
         }
 
-        self.created.write().replace(snapshot.created);
+        {
+            let mut created = self.created.write();
+            for (entity, keys) in snapshot.created {
+                for key in keys {
+                    if !created.contains(entity.as_str(), &key) {
+                        created.push(&entity, key);
+                    }
+                }
+            }
+        }
         self.next_created
-            .store(snapshot.next_created, Ordering::Relaxed);
+            .fetch_max(snapshot.next_created, Ordering::Relaxed);
 
         for (entity, key, fields) in to_index {
             if let Some(entity_type) = self.graph.get(entity.as_str()) {
@@ -2229,6 +2333,7 @@ impl EntityStore {
         self.created.write().clear();
         self.tombstones.write().clear();
         self.next_created.store(0, Ordering::Relaxed);
+        self.import_delta(self.given.clone());
     }
 
     /// Whether this key names something the world remembers removing.
@@ -3046,6 +3151,18 @@ fn reciprocal_link<'a>(
     entity
         .relations()
         .find(|(_, relation)| relation.target == target && relation.cardinality == Cardinality::One)
+}
+
+/// The keys of the records an entity is given.
+fn given_keys(entity: &EntityType, records: &Records) -> Vec<EntityKey> {
+    let mut seen = FxHashSet::default();
+    records
+        .get(entity.name.as_str())
+        .into_iter()
+        .flatten()
+        .filter_map(|record| key_from_values(entity, record))
+        .filter(|key| seen.insert(key.clone()))
+        .collect()
 }
 
 fn key_from_values(entity: &EntityType, values: &JsonMap<String, JsonValue>) -> Option<EntityKey> {

@@ -94,6 +94,15 @@ impl fmt::Display for SpecDefect {
     }
 }
 
+/// The extension that says which entity something is about. On an object it says
+/// that this is one with these fields only, as lists often have them, and on a
+/// string or a number that it holds the key of one.
+pub const PART_OF: &str = "x-relation";
+
+/// The extension that says what an action changes of the record it is asked for,
+/// such as `x-sets: { status: shipped }` on `POST /orders/{id}/ship`.
+pub const SETS: &str = "x-sets";
+
 /// Every operation a document declares, plus the schemas they refer to.
 ///
 /// This is what a `serve: rest` mock expands from, so it is kept per schema
@@ -239,6 +248,8 @@ pub struct Parameter {
     pub required: bool,
     pub description: Option<LeanString>,
     pub schema: Option<SchemaRef>,
+    /// What the server takes it to be when a client leaves it out.
+    pub default: Option<JsonValue>,
 }
 
 /// A status code, or the class or default a document answered with.
@@ -351,6 +362,17 @@ impl SchemaRef {
             reference = only;
         }
         reference
+    }
+
+    /// What the document says this is a part of, with [`PART_OF`].
+    #[must_use]
+    pub fn part_of(&self, book: &SchemaBook) -> Option<LeanString> {
+        let node = book.resolve(self.target())?;
+        if node.properties.is_empty() {
+            return None;
+        }
+        let name = node.extensions.get(PART_OF)?.as_str()?;
+        book.contains(name).then(|| LeanString::from(name))
     }
 
     /// `{ type: "null" }`, which only says that the others may be absent.
@@ -1461,6 +1483,11 @@ fn read_parameters(
                         .and_then(JsonValue::as_bool)
                         .unwrap_or(false),
                 description: string_of(object, "description"),
+                default: object
+                    .get("schema")
+                    .and_then(|schema| schema.get("default"))
+                    .or_else(|| object.get("default"))
+                    .cloned(),
                 schema: match (object.get("schema"), object.get("content")) {
                     (Some(schema), _) => {
                         read_schema_ref(schema, &format!("{location}.{name}"), defects)

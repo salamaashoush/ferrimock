@@ -29,14 +29,15 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use std::sync::Arc;
 
 use super::document::{
-    Operation, OperationTable, Property, SchemaBook, SchemaKind, SchemaNode, SchemaRef, Segment,
+    Operation, OperationTable, PART_OF, Property, SchemaBook, SchemaKind, SchemaNode, SchemaRef,
+    Segment,
 };
 use super::schema::{Lens, fields_of};
 use crate::core::world::model::{
     Cardinality, Carrier, CompositeKey, Confidence, EntityGraph, EntityType, FieldDef, KeyPart,
     KeySource, Provenance, Relation, Rule, ValueSpec,
 };
-use crate::profile::{ConsolidationProfile, DefaultProfile, SpecFieldContext};
+use crate::profile::{ConsolidationProfile, DefaultProfile, SpecFieldContext, SpecRelation};
 
 /// What a response ultimately hands back.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -195,6 +196,11 @@ fn entity_ref(
     reference: &SchemaRef,
     is_entity: &dyn Fn(&str) -> bool,
 ) -> Option<(LeanString, Vec<LeanString>)> {
+    if let Some(whole) = reference.part_of(book)
+        && is_entity(whole.as_str())
+    {
+        return Some((whole, Vec::new()));
+    }
     if let Some(name) = reference.target().name()
         && is_entity(name.as_str())
     {
@@ -805,11 +811,20 @@ fn apply_vendor_extensions(
         if property_node.extensions.is_empty() {
             continue;
         }
-        let Some(stated) = profile.spec_relation(&SpecFieldContext {
+        let stated = profile.spec_relation(&SpecFieldContext {
             owner: entity.name.as_str(),
             field: property.name.as_str(),
             extensions: &property_node.extensions,
-        }) else {
+        });
+        let holds_key = || {
+            let target = property_node.extensions.get(PART_OF)?.as_str()?;
+            property_node.properties.is_empty().then(|| SpecRelation {
+                target: target.to_string(),
+                many: false,
+                foreign_key: Some(property.name.to_string()),
+            })
+        };
+        let Some(stated) = stated.or_else(holds_key) else {
             continue;
         };
         let Some(target) = matching_entity(names, &stated.target) else {

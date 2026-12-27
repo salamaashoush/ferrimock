@@ -125,7 +125,7 @@ fn collect_mock_files(path: &Path) -> anyhow::Result<Vec<PathBuf>> {
 
     for entry in read_dir.filter_map(Result::ok) {
         let entry_path = entry.path();
-        if !entry_path.is_file() {
+        if !entry_path.is_file() || ferrimock::config::is_records_path(&entry_path) {
             continue;
         }
         let ext = entry_path.extension().and_then(|e| e.to_str());

@@ -8,6 +8,7 @@
 
 pub mod answer;
 pub mod classify;
+pub mod paging;
 pub mod protocol;
 
 use lean_string::LeanString;
@@ -15,28 +16,20 @@ use rustc_hash::FxHashSet;
 use std::sync::Arc;
 
 use crate::config::serve::Behaviour;
-use answer::{BoundOperation, Coverage, EnvelopeSlot, Pagination, ParentLink, filterable_fields};
+use answer::{BoundOperation, Coverage, PageSize, ParentLink, filterable_fields};
 use classify::classify;
+use paging::{Pagination, envelope_of};
 
 use crate::core::World;
 use crate::core::world::model::EntityGraph;
 use crate::profile::{ConsolidationProfile, DefaultProfile};
 use crate::spec::bind::plan::RootPlan;
 use crate::spec::infer::openapi::document::{
-    Operation, OperationTable, ParamIn, SchemaKind, SchemaRef,
+    Operation, OperationTable, ParamIn, Parameter, SchemaKind, SchemaRef,
 };
-use crate::spec::infer::openapi::entities::subresource_parent;
-use crate::spec::infer::openapi::schema::{Lens, answer_spec_of, value_spec_of};
+use crate::spec::infer::openapi::entities::{operation_target, subresource_parent};
+use crate::spec::infer::openapi::schema::{Lens, answer_spec_of};
 use crate::spec::validate::ContractValidator;
-
-/// Query parameter names that page a list, when the profile names none.
-const LIMIT_NAMES: [&str; 6] = ["limit", "per_page", "page_size", "first", "count", "take"];
-const OFFSET_NAMES: [&str; 4] = ["offset", "skip", "start", "from"];
-const PAGE_NAMES: [&str; 2] = ["page", "page_number"];
-const SORT_NAMES: [&str; 4] = ["sort", "sort_by", "order_by", "orderBy"];
-
-/// Envelope field names holding the size of the whole collection.
-const TOTAL_NAMES: [&str; 5] = ["total", "total_count", "totalCount", "count", "size"];
 
 /// Every operation of one document, bound to one world.
 pub struct RestBackend {
@@ -61,7 +54,7 @@ impl RestBackend {
         let graph = world.graph();
         let entity_names: FxHashSet<LeanString> =
             graph.entities().map(|entity| entity.name.clone()).collect();
-        let pagination = pagination_names(profile);
+        let pagination = Pagination::of(profile);
 
         let mut coverage = Coverage::default();
         let bound = world.viewer();
@@ -122,7 +115,7 @@ fn bind_one(
     operation_index: usize,
     operation: &Operation,
     plan: RootPlan,
-    table: &OperationTable,
+    table: &Arc<OperationTable>,
     graph: &Arc<EntityGraph>,
     lens: &Lens<'_>,
     world: &Arc<World>,
@@ -149,12 +142,13 @@ fn bind_one(
         })
         .flatten();
 
-    let envelope = match (&plan, response.and_then(|r| r.schema.as_ref())) {
-        (RootPlan::List { payload_field, .. }, Some(schema)) => {
-            envelope_of(table, schema, payload_field.as_ref(), lens)
-        }
-        _ => Vec::new(),
-    };
+    let payload_field = plan
+        .is_classified()
+        .then(|| operation_target(table, operation, graph)?.payload_field)
+        .flatten();
+    let envelope = response
+        .and_then(|response| response.schema.as_ref())
+        .map_or_default(|schema| envelope_of(table, schema, payload_field.as_ref(), lens));
 
     let parent = match &plan {
         RootPlan::List { entity, .. } => parent_link(operation, graph, entity),
@@ -165,7 +159,7 @@ fn bind_one(
     // rung already answers from its declared shape and has nothing to project.
     let projection = match (&plan, response.and_then(|r| r.schema.as_ref())) {
         (RootPlan::Unclassified, _) | (_, None) => None,
-        (plan, Some(schema)) => declared_properties(table, schema, plan.payload_field()),
+        (_, Some(schema)) => declared_properties(table, schema, payload_field.as_ref()),
     };
 
     let filterable = match (&plan, plan.entity()) {
@@ -202,62 +196,19 @@ fn bind_one(
         coverage: Arc::clone(coverage),
         declared,
         projection,
+        payload_field,
+        sets: classify::sets_of(operation).cloned().unwrap_or_default(),
         envelope,
         parent,
         pagination: pagination.clone(),
+        page_size: page_size(operation, pagination),
+        table: Arc::clone(table),
         filterable,
         behaviour,
         replayed: dashmap::DashMap::new(),
         validator,
         operation_index,
     }
-}
-
-/// What each property of a list's response object holds.
-fn envelope_of(
-    table: &OperationTable,
-    schema: &SchemaRef,
-    payload_field: Option<&LeanString>,
-    lens: &Lens<'_>,
-) -> Vec<(LeanString, EnvelopeSlot)> {
-    let Some(payload_field) = payload_field else {
-        return Vec::new();
-    };
-    let Some(node) = table.schemas.effective(schema) else {
-        return Vec::new();
-    };
-    if node.effective_kind() != SchemaKind::Object {
-        return Vec::new();
-    }
-
-    node.properties
-        .iter()
-        .map(|property| {
-            let slot = if property.name == *payload_field {
-                EnvelopeSlot::Records
-            } else if is_named(&property.name, &TOTAL_NAMES) {
-                EnvelopeSlot::Total
-            } else if is_named(&property.name, &LIMIT_NAMES) {
-                EnvelopeSlot::Limit
-            } else if is_named(&property.name, &OFFSET_NAMES) {
-                EnvelopeSlot::Offset
-            } else {
-                EnvelopeSlot::Declared(Arc::new(value_spec_of(
-                    lens,
-                    &property.schema,
-                    property.name.as_str(),
-                    "envelope",
-                )))
-            };
-            (property.name.clone(), slot)
-        })
-        .collect()
-}
-
-fn is_named(name: &LeanString, candidates: &[&str]) -> bool {
-    candidates
-        .iter()
-        .any(|candidate| name.eq_ignore_ascii_case(candidate))
 }
 
 /// The properties this operation's own response schema declares for the entity.
@@ -326,25 +277,19 @@ fn parent_link(
     })
 }
 
-fn pagination_names(profile: &dyn ConsolidationProfile) -> Pagination {
-    let dialect = profile.pagination_dialect();
-    let names = |declared: Option<&Vec<String>>, built_in: &[&str]| -> Vec<LeanString> {
-        // The profile's names go first: an API that calls its cursor
-        // `continuation` is understood without the engine having to guess, and
-        // the built-ins stay as a fallback rather than a competitor.
-        let mut names: Vec<LeanString> = declared
-            .into_iter()
-            .flatten()
-            .map(|name| LeanString::from(name.as_str()))
-            .collect();
-        names.extend(built_in.iter().copied().map(LeanString::from));
-        names
-    };
-
-    Pagination {
-        limit: names(dialect.map(|d| &d.limit), &LIMIT_NAMES),
-        offset: names(dialect.map(|d| &d.offset), &OFFSET_NAMES),
-        page: names(None, &PAGE_NAMES),
-        sort: names(None, &SORT_NAMES),
+/// How long the pages of a list are that nobody asked a length for.
+fn page_size(operation: &Operation, pagination: &Pagination) -> PageSize {
+    let asked: Vec<&Parameter> = operation
+        .parameters
+        .iter()
+        .filter(|held| held.location == ParamIn::Query && pagination.pages_by(&held.name))
+        .collect();
+    if asked.is_empty() {
+        return PageSize::Unpaged;
     }
+    asked
+        .iter()
+        .filter(|held| pagination.limits_by(&held.name))
+        .find_map(|held| usize::try_from(held.default.as_ref()?.as_u64()?).ok())
+        .map_or(PageSize::Usual, PageSize::Declared)
 }

@@ -6,6 +6,7 @@
 //! becoming the union of both.
 
 use lean_string::LeanString;
+use serde_json::Value as JsonValue;
 
 use crate::core::machine::{Machine, State as MachineState};
 use rustc_hash::FxHashMap;
@@ -621,9 +622,28 @@ pub struct Relation {
     pub carrier: Carrier,
     pub confidence: Confidence,
     pub provenance: Provenance,
+    /// The fields of the linked record that are written out where it is
+    /// embedded. `None` writes all of them.
+    pub shows: Option<Vec<LeanString>>,
 }
 
 impl Relation {
+    /// Write out these fields of the linked record only.
+    #[must_use]
+    pub fn showing(mut self, fields: Option<Vec<LeanString>>) -> Self {
+        self.shows = fields;
+        self
+    }
+
+    /// What of a linked record is written out.
+    #[must_use]
+    pub fn shown_of(&self, mut record: JsonValue) -> JsonValue {
+        if let (Some(shows), JsonValue::Object(fields)) = (&self.shows, &mut record) {
+            fields.retain(|name, _| shows.iter().any(|shown| shown == name));
+        }
+        record
+    }
+
     #[must_use]
     pub fn new(
         target: impl Into<LeanString>,
@@ -639,6 +659,7 @@ impl Relation {
             carrier,
             confidence,
             provenance,
+            shows: None,
         }
     }
 

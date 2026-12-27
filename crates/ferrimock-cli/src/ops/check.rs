@@ -1159,7 +1159,10 @@ async fn collect_dir_collection_configs(dir: &Path) -> Result<Vec<MockCollection
         if !path.is_file() {
             continue;
         }
-        if is_openapi_document(&path) || is_mcp_document(&path) {
+        if is_openapi_document(&path)
+            || is_mcp_document(&path)
+            || ferrimock::config::is_records_path(&path)
+        {
             continue;
         }
         if matches!(

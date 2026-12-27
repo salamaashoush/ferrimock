@@ -114,6 +114,15 @@ pub struct WorldConfig {
     )]
     pub counts: Option<std::collections::BTreeMap<String, usize>>,
 
+    /// Records the world starts with, by entity: written here, or the name of
+    /// a `.records.json` or `.records.yaml` file with them.
+    ///
+    /// They are answered as they are written. `counts` says how many records an
+    /// entity has in all, with these among them; without it there are only these.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(with = "Option<RecordsSchema>"))]
+    pub records: Option<RecordsConfig>,
+
     /// Where to keep writes so the world outlives the process.
     ///
     /// The file holds the delta — the writes laid over the seed — not the
@@ -171,6 +180,60 @@ pub struct WorldConfig {
     /// mapping does not promise to keep the order it was written in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub states: Option<std::collections::BTreeMap<String, StatesConfig>>,
+}
+
+/// The records of a world, or the file that has them.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum RecordsConfig {
+    File(String),
+    Inline(crate::core::world::store::Records),
+}
+
+#[cfg(feature = "schema")]
+#[derive(schemars::JsonSchema)]
+#[serde(untagged)]
+#[expect(
+    dead_code,
+    reason = "says what the field looks like, and is never built"
+)]
+enum RecordsSchema {
+    File(String),
+    Inline(
+        std::collections::BTreeMap<
+            String,
+            Vec<std::collections::BTreeMap<String, serde_json::Value>>,
+        >,
+    ),
+}
+
+impl RecordsConfig {
+    /// The records, read from their file if they are in one.
+    pub async fn read(
+        &self,
+        base: &std::path::Path,
+    ) -> crate::Result<crate::core::world::store::Records> {
+        let name = match self {
+            Self::Inline(records) => return Ok(records.clone()),
+            Self::File(name) => name,
+        };
+        let path = base.join(name);
+        if !super::is_records_path(&path) {
+            return Err(crate::mp_err!(
+                "world.records: `{name}` has to end in one of {}, so that it is not read as mocks",
+                super::RECORDS_SUFFIXES.join(", ")
+            ));
+        }
+        let content = crate::fs::read_to_string(&path)
+            .await
+            .map_err(|e| crate::mp_err!("Could not read {}: {e}", path.display()))?;
+        let is_json = path.extension().is_some_and(|ext| ext == "json");
+        if is_json {
+            serde_json::from_str(&content).map_err(|e| crate::mp_err!("{}: {e}", path.display()))
+        } else {
+            crate::yaml::from_str(&content).map_err(|e| crate::mp_err!("{}: {e}", path.display()))
+        }
+    }
 }
 
 /// What an override says a field holds.

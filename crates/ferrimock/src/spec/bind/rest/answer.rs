@@ -8,10 +8,12 @@
 use bytes::Bytes;
 use http::StatusCode;
 use lean_string::LeanString;
+use rustc_hash::FxHashSet;
 use serde_json::{Map as JsonMap, Value as JsonValue};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use super::paging::{self, PageView, Pagination};
 use crate::core::world::algebra::{Mutation, Page, Selection};
 use crate::core::world::model::{
     Cardinality, Carrier, EntityKey, EntityType, KeySource, Relation, ScalarKind, ValueSpec,
@@ -21,6 +23,7 @@ use crate::core::world::store::{ConditionalWrite, EntityStore, Record, Written};
 use crate::core::{EntityQuery, World};
 use crate::spec::bind::plan::RootPlan;
 use crate::spec::infer::openapi::document::{Operation, OperationTable, SchemaRef};
+use crate::spec::infer::openapi::schema::{Lens, answer_spec_of};
 use crate::spec::validate::{
     CONTRACT_WARNINGS_HEADER, ContractValidator, ContractViolationRecord, ValidationDirection,
     ViolationLocation, format_warnings_header, record_violation,
@@ -117,32 +120,15 @@ pub struct ParentLink {
     pub field: LeanString,
 }
 
-/// What one property of a list envelope holds.
-#[derive(Debug, Clone)]
-pub enum EnvelopeSlot {
-    Records,
-    Total,
-    Limit,
-    Offset,
-    /// Anything else the envelope declared, generated from its shape.
-    Declared(Arc<ValueSpec>),
-}
-
-/// The query parameters a list understands.
-#[derive(Debug, Default, Clone)]
-pub struct Pagination {
-    pub limit: Vec<LeanString>,
-    pub offset: Vec<LeanString>,
-    pub page: Vec<LeanString>,
-    pub sort: Vec<LeanString>,
-}
-
-impl Pagination {
-    fn value_of<'a>(names: &[LeanString], query: &'a QueryMap) -> Option<&'a str> {
-        names
-            .iter()
-            .find_map(|name| query.get(name.as_str()).map(String::as_str))
-    }
+/// How many records are on a page that nobody asked a length for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PageSize {
+    /// The `default` that the document gives its parameter for it.
+    Declared(usize),
+    /// There are pages, and nothing says how long they are.
+    Usual,
+    /// The document has no parameter to ask for another page.
+    Unpaged,
 }
 
 /// A path parameter as the client meant it.
@@ -171,7 +157,7 @@ fn decoded(value: &str) -> String {
     }
 }
 
-type QueryMap = rustc_hash::FxHashMap<String, String>;
+pub(super) type QueryMap = rustc_hash::FxHashMap<String, String>;
 
 /// Cached successful response for an `Idempotency-Key`, paired with the
 /// canonical hash of the original request body to reject key reuse with a
@@ -250,10 +236,18 @@ pub struct BoundOperation {
     /// response carries only what its own document described. `None` where the
     /// document described no object to project onto.
     pub(super) projection: Option<rustc_hash::FxHashSet<LeanString>>,
-    /// Property name to what it holds, when a list response is wrapped.
-    pub(super) envelope: Vec<(LeanString, EnvelopeSlot)>,
+    /// The property of the response that holds the records, when it is wrapped.
+    pub(super) payload_field: Option<LeanString>,
+    /// What the operation does to the record it is asked for, besides what the
+    /// request says: the `x-sets` of its document.
+    pub(super) sets: JsonMap<String, JsonValue>,
+    /// Property name to what it holds, when a response is wrapped.
+    pub(super) envelope: Vec<(LeanString, paging::EnvelopeSlot)>,
     pub(super) parent: Option<ParentLink>,
     pub(super) pagination: Pagination,
+    pub(super) page_size: PageSize,
+    /// The document, for what is only looked up when a request fails.
+    pub(super) table: Arc<OperationTable>,
     /// Query parameters naming a field of the entity, with the kind to read
     /// their values as — a query string is all strings, and a store comparing
     /// `"5"` against `5` matches nothing.
@@ -790,25 +784,17 @@ impl BoundOperation {
             return self.ok(&JsonValue::Array(records));
         }
 
-        let mut wrapper = JsonMap::new();
-        let mut records = Some(records);
-        for (name, slot) in &self.envelope {
-            let value = match slot {
-                EnvelopeSlot::Records => records
-                    .take()
-                    .map_or_else(|| JsonValue::Array(Vec::new()), JsonValue::Array),
-                EnvelopeSlot::Total => JsonValue::from(page.total),
-                EnvelopeSlot::Limit => JsonValue::from(query.limit.unwrap_or(DEFAULT_PAGE_SIZE)),
-                EnvelopeSlot::Offset => JsonValue::from(query.skip),
-                EnvelopeSlot::Declared(spec) => {
-                    let seed = ValueSeed::new(store.seed(), self.id.as_str(), 0);
-                    let mut value = generate(spec, name.as_str(), seed);
-                    self.link(&store, spec, &mut value, 0, 1);
-                    value
-                }
-            };
-            wrapper.insert(name.to_string(), value);
-        }
+        let view = PageView {
+            total: page.total,
+            skip: query.skip,
+            limit: query.limit,
+            shown: records.len(),
+            path: &ctx.path,
+            query: &ctx.query,
+            names: &self.pagination,
+        };
+        let invent = |name: &str, spec: &ValueSpec| self.invent(name, spec);
+        let wrapper = paging::wrap(&self.envelope, &mut Some(records), &view, &invent);
         self.ok(&JsonValue::Object(wrapper))
     }
 
@@ -860,8 +846,11 @@ impl BoundOperation {
     /// What a request body says to write.
     fn input_values(&self, ctx: &RequestContext) -> JsonValue {
         let Some(body) = ctx.body.as_deref() else {
-            return JsonValue::Object(JsonMap::new());
+            return JsonValue::Object(self.sets.clone());
         };
+        if !self.sets.is_empty() {
+            return JsonValue::Object(self.action_values(body));
+        }
         let parsed: JsonValue = match serde_json::from_str(body) {
             Ok(value) => value,
             Err(_) => return JsonValue::Object(JsonMap::new()),
@@ -881,10 +870,46 @@ impl BoundOperation {
         }
     }
 
+    /// What an action writes: what it always does, and what of the request is
+    /// a field of the record. The rest of a request is about the action.
+    fn action_values(&self, body: &str) -> JsonMap<String, JsonValue> {
+        let store = self.world.store();
+        let entity = self.plan.entity().and_then(|name| store.graph().get(name));
+        let mut values = match serde_json::from_str(body) {
+            Ok(JsonValue::Object(sent)) => sent,
+            _ => JsonMap::new(),
+        };
+        values.retain(|name, _| entity.is_some_and(|entity| entity.field(name).is_some()));
+        values.extend(self.sets.clone());
+        values
+    }
+
+    /// How many records a list has on a page when the request does not say.
+    fn usual_limit(&self) -> Option<usize> {
+        match self.page_size {
+            PageSize::Declared(size) => Some(size),
+            PageSize::Usual => Some(DEFAULT_PAGE_SIZE),
+            // All of them, where somebody chose how many there are. A number
+            // that was made up would make for an answer of any length.
+            PageSize::Unpaged => {
+                let entity = self.plan.entity()?;
+                (!self.world.store().is_sized(entity.as_str())).then_some(DEFAULT_PAGE_SIZE)
+            }
+        }
+    }
+
+    /// How many records there are up to one whose key was given as the cursor.
+    fn position_after(&self, key: &str) -> Option<usize> {
+        let entity = self.plan.entity()?;
+        let key = self.world.entity_key(entity.as_str(), key);
+        let keys = self.world.store().keys(entity.as_str());
+        keys.iter().position(|held| *held == key).map(|at| at + 1)
+    }
+
     /// Read the request's query string as a store query.
     fn query_of(&self, ctx: &RequestContext) -> EntityQuery {
         let mut query = EntityQuery {
-            limit: Some(DEFAULT_PAGE_SIZE),
+            limit: self.usual_limit(),
             ..EntityQuery::default()
         };
 
@@ -907,6 +932,11 @@ impl BoundOperation {
             query.skip = page
                 .saturating_sub(1)
                 .saturating_mul(query.limit.unwrap_or(DEFAULT_PAGE_SIZE));
+        } else if let Some(cursor) = Pagination::value_of(&self.pagination.cursor, &ctx.query) {
+            let cursor = decoded(cursor);
+            query.skip = paging::position_in(&cursor)
+                .or_else(|| self.position_after(&cursor))
+                .unwrap_or(0);
         }
         if let Some(sort) = Pagination::value_of(&self.pagination.sort, &ctx.query) {
             query.sort = decoded(sort)
@@ -975,20 +1005,21 @@ impl BoundOperation {
         // carries what this document declared. Only the answer itself is
         // narrowed — an expansion below it answers to its own schema, which
         // this operation never described.
-        if depth == 0
-            && let Some(declared) = &self.projection
-        {
-            fields.retain(|name, _| declared.contains(name.as_str()));
-        }
+        let shown = self.projection.as_ref().filter(|_| depth == 0);
+        let is_shown = |name: &str| shown.is_none_or(|shown| shown.contains(name));
         let graph = store.graph();
-        let Some(definition) = graph.get(entity) else {
-            return JsonValue::Object(fields);
-        };
-        let Some(key) = key_of(definition, &fields) else {
+        let definition = graph.get(entity);
+        // Read before the fields are narrowed, which may leave the key out.
+        let key = definition.and_then(|definition| key_of(definition, &fields));
+        fields.retain(|name, _| is_shown(name));
+        let (Some(definition), Some(key)) = (definition, key) else {
             return JsonValue::Object(fields);
         };
 
         for (field, relation) in definition.relations() {
+            if !is_shown(&field.name) {
+                continue;
+            }
             match &relation.carrier {
                 // The field already holds the target's key, which is what the
                 // schema said it holds. A carrier naming a *different* field is
@@ -1023,7 +1054,7 @@ impl BoundOperation {
                 let value = fields
                     .get(carrier.as_str())
                     .and_then(key_text)
-                    .map(|key| self.brief(store, relation, &key, depth));
+                    .map(|key| relation.shown_of(self.brief(store, relation, &key, depth)));
                 match (value, relation.cardinality) {
                     (Some(value), Cardinality::One) => {
                         fields.insert(field.name.to_string(), value);
@@ -1054,7 +1085,8 @@ impl BoundOperation {
                 .into_iter()
                 .map(|record| {
                     let target = record.entity.clone();
-                    self.expand_with(store, target.as_str(), record, depth + 1)
+                    let linked = self.expand_with(store, target.as_str(), record, depth + 1);
+                    relation.shown_of(linked)
                 })
                 .collect();
 
@@ -1111,23 +1143,33 @@ impl BoundOperation {
 
     /// Put a single answer back inside the envelope the response declared.
     fn wrap_payload(&self, value: JsonValue) -> JsonValue {
-        let field = match &self.plan {
-            RootPlan::Create { payload_field, .. }
-            | RootPlan::Update { payload_field, .. }
-            | RootPlan::Delete { payload_field, .. } => payload_field.as_deref(),
-            RootPlan::Get { .. }
-            | RootPlan::Viewer { .. }
-            | RootPlan::List { .. }
-            | RootPlan::Unclassified => None,
+        let Some(field) = &self.payload_field else {
+            return value;
         };
-        match field {
-            Some(field) => {
-                let mut wrapper = JsonMap::new();
-                wrapper.insert(field.to_string(), value);
-                JsonValue::Object(wrapper)
-            }
-            None => value,
+        let mut value = Some(value);
+        let mut wrapper = JsonMap::new();
+        for (name, slot) in &self.envelope {
+            let held = match slot {
+                paging::EnvelopeSlot::Records => value.take().unwrap_or_default(),
+                paging::EnvelopeSlot::Declared(spec) => self.invent(name, spec),
+                // Says something about a page, and this is one record.
+                _ => continue,
+            };
+            wrapper.insert(name.to_string(), held);
         }
+        if let Some(value) = value {
+            wrapper.insert(field.to_string(), value);
+        }
+        JsonValue::Object(wrapper)
+    }
+
+    /// The value of a field in an envelope that says nothing about its records.
+    fn invent(&self, name: &str, spec: &ValueSpec) -> JsonValue {
+        let store = self.world.store();
+        let seed = ValueSeed::new(store.seed(), self.id.as_str(), 0);
+        let mut value = generate(spec, name, seed);
+        self.link(&store, spec, &mut value, 0, 1);
+        value
     }
 
     /// An operation nothing could be inferred about still has to answer, and
@@ -1324,6 +1366,35 @@ impl BoundOperation {
         )
     }
 
+    /// The error that the document describes for this status: its example, or
+    /// else one of its shape that says what went wrong.
+    fn declared_failure(&self, status: StatusCode, message: &str) -> Option<JsonValue> {
+        let operation = self.table.operations.get(self.operation_index)?;
+        let schema = operation
+            .response_for_status(status.as_u16())
+            .filter(|held| !held.status.is_success_range())?
+            .schema
+            .as_ref()?;
+        let node = self.table.schemas.effective(schema)?;
+        if let Some(example) = node.examples.first() {
+            return Some(example.clone());
+        }
+        if node.properties.is_empty() {
+            return None;
+        }
+        let entities = FxHashSet::default();
+        let lens = Lens {
+            book: &self.table.schemas,
+            entities: &entities,
+            profile: &crate::profile::DefaultProfile,
+        };
+        let spec = answer_spec_of(&lens, schema, self.id.as_str());
+        let seed = ValueSeed::new(self.world.seed(), self.id.as_str(), status.as_u16().into());
+        let mut value = generate(&spec, self.id.as_str(), seed);
+        explain(&mut value, status, message);
+        Some(value)
+    }
+
     /// A failure, in whichever shape this mount asked for.
     ///
     /// RFC 9457 when the mount said so, because a client with a generic
@@ -1347,14 +1418,49 @@ impl BoundOperation {
                 ..DynamicResponse::default()
             };
         }
-        let body = serde_json::json!({
-            "error": { "status": status.as_u16(), "message": message }
+        let body = self.declared_failure(status, message).unwrap_or_else(|| {
+            serde_json::json!({
+                "error": { "status": status.as_u16(), "message": message }
+            })
         });
         DynamicResponse {
             status: Some(status),
             body: Bytes::from(body.to_string()),
             ..DynamicResponse::default()
         }
+    }
+}
+
+/// Put what went wrong where the error of an API has room for it.
+fn explain(value: &mut JsonValue, status: StatusCode, message: &str) {
+    const TEXTS: [&str; 5] = [
+        "message",
+        "detail",
+        "error_description",
+        "description",
+        "title",
+    ];
+    const CODES: [&str; 3] = ["status", "status_code", "statusCode"];
+    match value {
+        JsonValue::Object(fields) => {
+            for (name, held) in fields {
+                let is =
+                    |names: &[&str]| names.iter().any(|known| name.eq_ignore_ascii_case(known));
+                match held {
+                    JsonValue::String(text) if is(&TEXTS) => *text = message.to_string(),
+                    JsonValue::Number(_) if is(&CODES) || is(&["code"]) => {
+                        *held = status.as_u16().into();
+                    }
+                    held => explain(held, status, message),
+                }
+            }
+        }
+        JsonValue::Array(items) => {
+            for item in items {
+                explain(item, status, message);
+            }
+        }
+        _ => {}
     }
 }
 

@@ -13,7 +13,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use crate::core::{World, WorldSettings};
-use crate::profile::{ConsolidationProfile, SpecFieldContext, SpecRelation};
+use crate::spec::infer::openapi::document::PART_OF;
 
 /// Types by name, as [`World::define_types`] takes them.
 pub type Types = BTreeMap<String, Value>;
@@ -31,9 +31,6 @@ pub struct Options {
 
 /// Where a type says which of its fields identifies it, when that is not `id`.
 const KEY: &str = "x-key";
-
-/// Which type the key in a field is of.
-const RELATION: &str = "x-relation";
 
 const REFERENCE: &str = "#/components/schemas/";
 
@@ -120,13 +117,7 @@ impl World {
             self.remove_schema(&source())?;
         } else {
             let document = document(&all)?;
-            super::source::load_schema_with(
-                &document.to_string(),
-                &source(),
-                self,
-                false,
-                &Relations,
-            )?;
+            super::source::load_schema(&document.to_string(), &source(), self, false)?;
         }
         *defined = next;
         Ok(())
@@ -161,24 +152,7 @@ fn relate(held: &mut Value, target: &str) {
         *held = json!({ "type": "string" });
     }
     if let Some(schema) = held.as_object_mut() {
-        schema.insert(RELATION.to_string(), target.into());
-    }
-}
-
-/// Reads [`RELATION`] back out of the document.
-struct Relations;
-
-impl ConsolidationProfile for Relations {
-    fn name(&self) -> &'static str {
-        "types"
-    }
-
-    fn spec_relation(&self, ctx: &SpecFieldContext<'_>) -> Option<SpecRelation> {
-        Some(SpecRelation {
-            target: ctx.extensions.get(RELATION)?.as_str()?.to_string(),
-            many: false,
-            foreign_key: Some(ctx.field.to_string()),
-        })
+        schema.insert(PART_OF.to_string(), target.into());
     }
 }
 
@@ -459,7 +433,7 @@ fn check_references(name: &str, schema: &Value, types: &Types) -> crate::Result<
     let text = |key: &str| schema.get(key).and_then(Value::as_str);
     if let Some(target) = text("$ref")
         .and_then(|reference| reference.strip_prefix(REFERENCE))
-        .or_else(|| text(RELATION))
+        .or_else(|| text(PART_OF))
         && !types.contains_key(target)
     {
         return Err(crate::mp_err!(

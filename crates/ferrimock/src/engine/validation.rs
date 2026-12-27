@@ -287,7 +287,7 @@ impl MockValidator {
         for entry in read_dir.filter_map(std::result::Result::ok) {
             let path = entry.path();
 
-            if !path.is_file() {
+            if !path.is_file() || crate::config::is_records_path(&path) {
                 continue;
             }
 
