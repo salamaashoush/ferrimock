@@ -44,11 +44,16 @@ pin_project! {
             // A body whose length was known is finished as soon as that many
             // bytes have been written, and hyper stops polling there rather
             // than asking once more for the `None` that would have committed
-            // the recording. `is_end_stream` is what separates that from a
-            // client that disconnected half way, whose partial capture must
-            // not be recorded as a complete response.
+            // the recording. What separates that from a client that
+            // disconnected half way, whose partial capture must not be recorded
+            // as a complete response, is that nothing is left of the body. An
+            // HTTP/2 server says that it ends in a frame after the last bytes,
+            // which nobody waits for, so what is left of the length counts too.
             let this = this.project();
-            if !Body::is_end_stream(&*this.inner) {
+            let inner = &*this.inner;
+            let is_whole = Body::is_end_stream(inner)
+                || Body::size_hint(inner).exact() == Some(0);
+            if !is_whole {
                 return;
             }
             if let (Some(on_complete), Some(captured)) =
@@ -351,6 +356,44 @@ mod tests {
             captured.lock().unwrap().is_none(),
             "nothing over the cap should have been kept"
         );
+    }
+
+    /// The bytes of an HTTP/2 answer: the frame that ends it comes on its own.
+    struct EndsLater(Option<Bytes>);
+
+    impl Body for EndsLater {
+        type Data = Bytes;
+        type Error = std::convert::Infallible;
+
+        fn poll_frame(
+            mut self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+        ) -> Poll<Option<Result<Frame<Bytes>, Self::Error>>> {
+            match self.0.take() {
+                Some(bytes) => Poll::Ready(Some(Ok(Frame::data(bytes)))),
+                None => Poll::Pending,
+            }
+        }
+
+        fn size_hint(&self) -> SizeHint {
+            SizeHint::with_exact(self.0.as_ref().map_or(0, |bytes| bytes.len() as u64))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_body_is_whole_when_all_its_bytes_have_come() {
+        for (reads, recorded) in [(true, true), (false, false)] {
+            let captured: Arc<Mutex<Option<Bytes>>> = Arc::new(Mutex::new(None));
+            let sink = Arc::clone(&captured);
+            let body = axum::body::Body::new(EndsLater(Some(Bytes::from_static(b"{}"))));
+            let done: OnComplete = Box::new(move |bytes| *sink.lock().unwrap() = Some(bytes));
+            let mut tee = TeeBody::new(body, 1024, done);
+            if reads {
+                tee.frame().await.unwrap().unwrap();
+            }
+            drop(tee);
+            assert_eq!(captured.lock().unwrap().is_some(), recorded);
+        }
     }
 
     #[tokio::test]

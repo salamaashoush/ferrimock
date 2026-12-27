@@ -71,6 +71,9 @@ impl UpstreamClient {
             // them until the process exits. This is the line that makes the
             // two settings below mean anything.
             .pool_timer(hyper_util::rt::TokioTimer::new())
+            // The pings of an HTTP/2 connection ask for one of their own, and
+            // panic without it on the first request to a server that speaks it.
+            .timer(hyper_util::rt::TokioTimer::new())
             .pool_idle_timeout(config.pool_idle_timeout)
             .pool_max_idle_per_host(config.pool_max_idle_per_host)
             // Every response the proxy forwards is framed by hyper from the

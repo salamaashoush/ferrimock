@@ -726,6 +726,43 @@ async fn an_http2_request_forwards_to_an_http1_upstream() {
     assert_eq!(body["version"], "HTTP/1.1");
 }
 
+/// Most servers on the internet speak HTTP/2 over TLS.
+#[tokio::test]
+async fn a_server_that_speaks_http2_answers_through_the_proxy() {
+    let upstream = upstream::start().await;
+    let secure = |route: &str, tls| {
+        let mut config = ProxyConfig {
+            listen: ([127, 0, 0, 1], 0).into(),
+            routes: vec![RouteConfig::parse(&format!("/={route}")).unwrap()],
+            tls,
+            upstream: UpstreamConfig {
+                accept_invalid_certs: true,
+                ..UpstreamConfig::default()
+            },
+            ..ProxyConfig::default()
+        };
+        config.compile();
+        config
+    };
+    let certificate = TlsConfig::SelfSigned {
+        names: vec!["localhost".to_string(), "127.0.0.1".to_string()],
+    };
+    let server = secure(&upstream.url(), Some(certificate));
+    let server = ferrimock::proxy::start(server, None).await.unwrap();
+    let proxy = ferrimock::proxy::start(secure(&server.url(), None), None)
+        .await
+        .unwrap();
+
+    for _ in 0..3 {
+        let response = client()
+            .get(format!("{}/echo", proxy.url()))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200);
+    }
+}
+
 // -- Recording -----------------------------------------------------------
 
 #[tokio::test]
