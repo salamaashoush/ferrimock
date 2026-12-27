@@ -2,6 +2,45 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.14.0] - 2026-12-27
+
+### Bug Fixes
+
+- *(verify)* Say what a recording needs to be checked ([8c22d0c](https://github.com/salamaashoush/ferrimock/commit/8c22d0cdac279d88d56b2a918c082f4439ed5d70))
+- *(verify)* Find leaked secrets by name in any spelling ([05155fe](https://github.com/salamaashoush/ferrimock/commit/05155fe0df68a034f3f3a2a9dd02f3ccc69c2dea))
+- *(engine)* Match a glob on a path that ends in two dots ([1a5c839](https://github.com/salamaashoush/ferrimock/commit/1a5c839873c37cd03c4151d4707a3e4289f26bc4))
+- *(ci)* The browser engine is built with the wasm-bindgen of Cargo.lock ([845089f](https://github.com/salamaashoush/ferrimock/commit/845089f20e429fe9a7aa9fb415702f4ae4e9abb9))
+
+### CI
+
+- A release asks for one Mac and not four ([14dc28d](https://github.com/salamaashoush/ferrimock/commit/14dc28dde87b5fdaf5f88686e710732b309fd603))
+
+### Documentation
+
+- What 0.14 asks of a Rust host, and a link rustdoc 1.101 refuses ([d574090](https://github.com/salamaashoush/ferrimock/commit/d5740903b13d4d630f64567095bc085cd8e753f3))
+
+### Features
+
+- *(scripting)* Give scripts the records of their registry ([b586ec8](https://github.com/salamaashoush/ferrimock/commit/b586ec8af3b454e245bbf05dc7824359e965e511))
+- *(scripting)* Give each registry its own machine object ([acb8271](https://github.com/salamaashoush/ferrimock/commit/acb827116b06dfdf08d7a84b94ed275820c4d5fd))
+- *(verify)* Prove the checks behind every proof ([2584da6](https://github.com/salamaashoush/ferrimock/commit/2584da6957e61931c136183ab246937aa1b27656))
+- *(scripting)* The runtime's own Request, Response and Headers ([635477a](https://github.com/salamaashoush/ferrimock/commit/635477a89fa4a3724dd9c5f246ab6315209daba4))
+- *(scripting)* AiResponse and McpResponse make HttpResponses ([6d26fec](https://github.com/salamaashoush/ferrimock/commit/6d26fec66a342de1b5d8a4d518f87425b2ee4816))
+
+### Miscellaneous
+
+- *(deps)* Ferrijs 0.14.0 at 6a0bb4b, and the latest crates ([74c8c2a](https://github.com/salamaashoush/ferrimock/commit/74c8c2a3de9a9c2d65702492fbf19cee045b3990))
+- *(deps)* Ferrijs 0.14 from crates.io ([7e41fbc](https://github.com/salamaashoush/ferrimock/commit/7e41fbcfe4c65d13139bffb5182f0db992ae9227))
+- Leave commit pins of ferrijs out of the changelog ([e34fff6](https://github.com/salamaashoush/ferrimock/commit/e34fff68f7cf72feda04fb00393260c808c150a5))
+
+### Styling
+
+- A borrow that Rust 1.101's clippy finds needless ([6805d61](https://github.com/salamaashoush/ferrimock/commit/6805d61dddc61b37035c16611c6a77cdf61fe9af))
+
+### Testing
+
+- Fuzz the parsers, the matcher and the patterns ([6aa1246](https://github.com/salamaashoush/ferrimock/commit/6aa1246c4b6cebe60a705cf4e8644d1dfa73ef64))
+
 ## [0.13.0] - 2026-12-23
 
 ### Bug Fixes
