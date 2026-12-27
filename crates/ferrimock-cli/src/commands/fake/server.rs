@@ -95,6 +95,36 @@ pub async fn serve_fake_data(
         }
     }
 
+    async fn fake_file_handler(
+        Path(name): Path<String>,
+        Query(params): Query<HashMap<String, String>>,
+    ) -> Response {
+        let mut args: HashMap<String, serde_json::Value> = params
+            .into_iter()
+            .map(|(name, value)| {
+                let says = serde_json::from_str(&value).ok();
+                (name, says.unwrap_or_else(|| value.into()))
+            })
+            .collect();
+        args.insert("name".into(), name.into());
+        let file = ferrimock::services::fake_file::request_from(&args)
+            .and_then(|request| ferrimock::services::fake_file::generate_file(&request));
+        match file {
+            Ok(file) => {
+                let name = file.name.replace(['"', '\r', '\n'], "");
+                let headers = [
+                    (header::CONTENT_TYPE, file.mime_type),
+                    (
+                        header::CONTENT_DISPOSITION,
+                        format!("inline; filename=\"{name}\""),
+                    ),
+                ];
+                (headers, file.bytes).into_response()
+            }
+            Err(e) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+        }
+    }
+
     // PDF handler
     async fn fake_pdf_handler(Query(params): Query<HashMap<String, String>>) -> Response {
         let opts = crate::ops::fake::Pdf {
@@ -216,6 +246,7 @@ pub async fn serve_fake_data(
         .route("/fake/{generator}", get(fake_data_handler))
         .route("/fake/image/{image_type}", get(fake_image_handler))
         .route("/fake/pdf", get(fake_pdf_handler))
+        .route("/fake/file/{name}", get(fake_file_handler))
         .route("/render", post(render_handler));
 
     // Add CORS if enabled

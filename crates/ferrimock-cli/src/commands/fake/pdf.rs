@@ -2,6 +2,7 @@
 //!
 //! All presets, composition parsing, and rendering live in [`ferrimock::services::fake_pdf`].
 
+use super::file::numbered;
 use crate::commands::ui;
 use crate::ops::fake::{self, Pdf};
 use ferrimock::fake_data::document::PdfSpec;
@@ -49,33 +50,6 @@ pub fn build_spec(opts: &Pdf) -> anyhow::Result<PdfSpec> {
     ferrimock::services::fake_pdf::build_spec(&request).map_err(anyhow::Error::from)
 }
 
-/// Where the nth document of a batch goes. `%n` in the path is the index, so a
-/// batch does not write every document over the same file.
-fn output_path(template: &str, index: usize, count: usize) -> String {
-    if template.contains("%n") {
-        return template.replace(
-            "%n",
-            &format!("{:0width$}", index + 1, width = width(count)),
-        );
-    }
-    if count == 1 {
-        return template.to_string();
-    }
-    match template.rsplit_once('.') {
-        Some((stem, extension)) => format!(
-            "{stem}-{:0width$}.{extension}",
-            index + 1,
-            width = width(count)
-        ),
-        None => format!("{template}-{:0width$}", index + 1, width = width(count)),
-    }
-}
-
-/// Digits needed to number a batch, so the paths sort in order.
-fn width(count: usize) -> usize {
-    count.to_string().len()
-}
-
 pub fn generate_fake_pdf(opts: &Pdf) -> anyhow::Result<()> {
     let count = opts.count.max(1);
 
@@ -103,7 +77,7 @@ pub fn generate_fake_pdf(opts: &Pdf) -> anyhow::Result<()> {
         }
 
         if let Some(path) = &opts.output {
-            let path = output_path(path, index, count);
+            let path = numbered(path, index, count);
             if let Some(parent) = std::path::Path::new(&path).parent()
                 && !parent.as_os_str().is_empty()
             {
@@ -180,12 +154,12 @@ mod tests {
 
     #[test]
     fn a_batch_numbers_its_own_paths() {
-        assert_eq!(output_path("out/doc.pdf", 0, 1), "out/doc.pdf");
-        assert_eq!(output_path("out/doc.pdf", 4, 12), "out/doc-05.pdf");
-        assert_eq!(output_path("out/%n-doc.pdf", 0, 9), "out/1-doc.pdf");
+        assert_eq!(numbered("out/doc.pdf", 0, 1), "out/doc.pdf");
+        assert_eq!(numbered("out/doc.pdf", 4, 12), "out/doc-05.pdf");
+        assert_eq!(numbered("out/%n-doc.pdf", 0, 9), "out/1-doc.pdf");
         // The old spelling is not magic, so it lands as a literal.
-        assert_eq!(output_path("out/{n}.pdf", 0, 1), "out/{n}.pdf");
-        assert_eq!(output_path("doc", 2, 3), "doc-3");
+        assert_eq!(numbered("out/{n}.pdf", 0, 1), "out/{n}.pdf");
+        assert_eq!(numbered("doc", 2, 3), "doc-3");
     }
 
     #[test]

@@ -315,57 +315,25 @@ export interface DeclarativeProfile {
 }
 ```
 
-### Unified Fake Data, Images (21 Kinds) & PDFs (20 Presets)
+### Fake data, images, PDFs and files
 
 ```ts
 import { services } from "ferrimock";
 
-// Scalar fake data & canonical generator catalogue
 const emails = services.fakeData({ generator: "email", count: 5 });
-const allGenerators = services.listGenerators();             // includes params, image & pdf entries
-const pdfPresets = services.listGenerators("pdf");
+const all = services.listGenerators(); // or "image", "pdf", "file"
 
-// Procedural images — all 21 kinds, PNG or JPEG, single or batch (`count`)
-const img = services.fakeImage({
-  imageType: "screenshot", // placeholder | avatar | gradient | mesh | checkerboard | noise | stripes
-                           // | text | solid | plasma | photo | scan | chart | qr | barcode
-                           // | identicon | screenshot | heatmap | waveform | map | blueprint
-  width: 1280,
-  height: 720,
-  dark: true,
-  imageFormat: "png",      // "png" | "jpeg" | "jpg"
-  quality: 85,
-  count: 2,
-});
-// img: { base64, mimeType, items: Array<{ base64, mimeType }> }
-const batchImages = services.fakeImages({ type: "chart", kind: "bar", points: 8, count: 3 });
+const image = services.fakeImage({ type: "screenshot", style: "login", width: 1280, format: "webp" });
+// { base64, mimeType, items: Array<{ base64, mimeType }> }
 
-// Procedural multi-page PDFs — all 20 presets + charts/tables/layout composition
-const pdf = services.fakePdf({
-  preset: "invoice",       // plain | invoice | contract | report | letter | resume | payslip
-                           // | statement | receipt | purchase-order | form | memo | newsletter
-                           // | manual | certificate | timesheet | packing-slip | lab-report
-                           // | nda | slides
-  pages: 2,
-  title: "Q4 Statement",
-  tables: ["6x4"],
-  charts: ["bar:8", "line:12"],
-  images: ["320x180"],
-  lists: [4],
-  keyValues: [3],
-  callouts: 1,
-  pageSize: "a4",          // a4 | letter | legal | a3 | a5 | tabloid
-  orientation: "portrait",
-  font: "helvetica",       // helvetica | times | courier
-  accent: "#2563EB",
-  watermark: "DRAFT",
-  header: "Acme Corp",
-  footer: "Confidential",
-  count: 1,
-});
-// pdf: { base64, pages, overflowedPages, items: Array<{ base64, pages, overflowedPages }> }
-const batchPdfs = services.fakePdfs({ preset: "report", repeat: true, pages: 3, count: 2 });
+const pdf = services.fakePdf({ preset: "invoice", data: { id: 42 }, watermark: "DRAFT" });
+// { base64, pages, overflowedPages, items: Array<{ base64, pages, overflowedPages }> }
+
+const file = services.fakeFile({ name: "orders.xlsx", rows: 200 });
+// { name, mimeType, bytes }
 ```
+
+`fakeImages` and `fakePdfs` return the list, for `count`. [Images, Documents & Files](/concepts/files) has the kinds, the formats and the options.
 
 Additional offline services on `services`: `validate`, `validateContent`, `format`, `formatContent`, `convert`, `exportHar`, `create`, `list`, `show`, `testMatch`, `renderTemplate`, `serve`, and `stopAllServers`.
 

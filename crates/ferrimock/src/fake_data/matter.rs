@@ -10,7 +10,7 @@ use jiff::ToSpan as _;
 use jiff::civil::Date;
 use rand::RngExt as _;
 use rand::seq::IndexedRandom as _;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::place::{self, Place};
 use super::{contact, datetime, rng};
@@ -99,6 +99,21 @@ impl Money {
         &self.code
     }
 
+    /// The same for a spreadsheet, which has its own way to say it.
+    pub fn pattern(&self) -> String {
+        let digits = if matches!(self.code.as_str(), "JPY" | "KRW") {
+            "#,##0"
+        } else {
+            "#,##0.00"
+        };
+        let symbol = self.symbol().unwrap_or(&self.code);
+        if self.after {
+            format!("{digits} \"{symbol}\"")
+        } else {
+            format!("\"{symbol}\"{digits}")
+        }
+    }
+
     pub fn of(&self, amount: f64) -> String {
         let has_cents = !matches!(self.code.as_str(), "JPY" | "KRW");
         let sign = if amount < -0.004 { "-" } else { "" };
@@ -141,7 +156,7 @@ pub(super) struct Trade {
     pub feats: &'static [&'static str],
 }
 
-pub(super) const TRADES: [Trade; 6] = [
+pub(super) static TRADES: [Trade; 6] = [
     Trade {
         name: "Software",
         firms: &["Software", "Systems", "Labs", "Cloud", "Data"],
@@ -437,6 +452,11 @@ pub(super) const TRADES: [Trade; 6] = [
     },
 ];
 
+pub(super) fn any_trade() -> &'static Trade {
+    let at = usize::try_from(whole(0, 5)).unwrap_or(0);
+    TRADES.get(at).unwrap_or(&TRADES[0])
+}
+
 /// Somebody a document is from or to.
 #[derive(Debug, Clone, Default)]
 pub(super) struct Party {
@@ -497,6 +517,27 @@ impl Order {
     pub fn subtotal(&self) -> f64 {
         cents(self.lines.iter().map(Line::total).sum())
     }
+
+    /// The order as an API has it, from which another document says the same.
+    pub fn data(&self, currency: &str) -> Value {
+        let party = |held: &Party| json!({ "name": held.name, "email": held.email, "address": held.address.join(", ") });
+        let items: Vec<Value> = self
+            .lines
+            .iter()
+            .map(|line| {
+                json!({
+                    "sku": line.sku, "name": line.name,
+                    "quantity": line.quantity, "price": line.price,
+                })
+            })
+            .collect();
+        json!({
+            "number": self.number, "issued": self.issued.to_string(), "due": self.due.to_string(),
+            "currency": currency, "seller": party(&self.seller), "customer": party(&self.buyer),
+            "items": items, "discount": self.discount, "shipping": self.shipping,
+            "tax": self.tax, "total": self.total,
+        })
+    }
 }
 
 /// Everything there is to say, from the caller or made up.
@@ -514,9 +555,7 @@ impl Facts {
         let place = locale
             .and_then(place::place_in)
             .unwrap_or_else(place::usual);
-        let trade = pick(&[0_usize, 1, 2, 3, 4, 5])
-            .and_then(|at| TRADES.get(at))
-            .unwrap_or(&TRADES[0]);
+        let trade = any_trade();
         let mut facts = Self {
             place,
             today: jiff::tz::Offset::UTC.to_datetime(datetime::anchor()).date(),

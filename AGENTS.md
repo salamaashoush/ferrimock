@@ -32,10 +32,18 @@ Monorepo with Cargo workspace (3 Rust crates) + bun workspaces (3 JS packages).
 - `fake_data::pdf` - The PDF layout engine: base-14 AFM metrics, wrapping,
   tables, charts, images, and the pagination that flows a document onto as many
   pages as it needs. Knows nothing about what a document *is*
-- `fake_data::document` - The twenty stock documents (invoice, statement,
+- `fake_data::document` - The stock documents (invoice, statement,
   payslip, ...) composed onto that engine, plus the `PdfSpec` the CLI, templates
   and JS all build. A new preset goes in `PdfPreset::ALL` and nowhere else:
   `fake list`, `fake pdf` parsing and its error message all read the enum
+- `fake_data::matter` - `Facts`: who, where, what was bought and what it costs, from
+  the caller's `data` or made up. Every document and table draws on it, which is why
+  they agree. `fake_data::presets` turns it into blocks
+- `fake_data::pictures` - The kinds of images, drawn on `fake_data::canvas` (vectors,
+  so that SVG is one more output). A new kind goes in `KINDS` and in
+  `services::fake_image::IMAGE_TYPES`
+- `fake_data::writing` - Every other file format, from the same blocks and facts. A new
+  format goes in `FORMATS`, in `make`, and in `size::padded`
 - `fake_data::rng` - Seedable random source behind every generator, template
   function and filter. Unseeded it delegates to `rand::rng()`; seeded, draws come
   from a thread-scoped stream (installed per mock id by `template::renderer`) or

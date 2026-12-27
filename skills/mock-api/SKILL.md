@@ -33,6 +33,7 @@ mocks:
 - `{{ ... }}` is rendered in `template` and `template_file` only. In `json` and `body` it is sent as written.
 - A higher `priority` wins, and the default is 100. What comes from an API description is at 50, so a mock of your own overrides one operation of it.
 - `delay: 2s`, `network_error: true` and `chaos:` are for testing timeouts, dropped connections and flaky servers.
+- For an endpoint that answers with a file, use `fake_file(name="invoice.docx", data=body_json)`: PDF, Word, Excel, images, calendars, e-mail, archives and more. `ferrimock fake list --category file` has the formats.
 - To serve a description and override parts of it, name it under `world: { schemas: [api.yaml] }` and mount it with `match: { url: / }` and `serve: rest`.
 
 Every key and value: `ferrimock schema` prints the JSON schema of a mock file.

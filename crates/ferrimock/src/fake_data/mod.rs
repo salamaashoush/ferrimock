@@ -63,6 +63,8 @@ pub mod records;
 pub mod rng;
 pub mod text;
 pub mod web;
+#[cfg(feature = "fake-media")]
+pub(crate) mod writing;
 
 // Re-export commonly used functions
 #[cfg(feature = "fake-media")]

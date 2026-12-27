@@ -111,12 +111,32 @@ fn try_decode_base64(rendered: &str) -> Option<bytes::Bytes> {
     }
 }
 
+/// A file, with its type unless the mock says which one it has.
+fn file_response(
+    coded: &str,
+    bytes: bytes::Bytes,
+    headers: &FxHashMap<String, String>,
+) -> DynamicResponse {
+    let is_named = headers
+        .keys()
+        .any(|name| name.eq_ignore_ascii_case("content-type"));
+    let media = crate::template::fake_data::type_of_file(coded.trim(), &bytes);
+    let mut response = DynamicResponse::body_only(bytes);
+    if let Some(media) = media.filter(|_| !is_named) {
+        let mut headers = FxHashMap::default();
+        headers.insert("content-type".to_string(), media);
+        response.headers = Some(headers);
+    }
+    response
+}
+
 /// Render a template and convert to DynamicResponse, handling base64 and structured responses.
 fn render_to_dynamic(
     template: &str,
     hash: u64,
     context: &RequestContext,
     mock_id: Option<&str>,
+    headers: &FxHashMap<String, String>,
     structured_response: bool,
     may_produce_base64: bool,
     may_be_envelope: bool,
@@ -125,7 +145,7 @@ fn render_to_dynamic(
         .map_err(|e| crate::mp_err!("Template rendering failed: {e}"))?;
 
     if may_produce_base64 && let Some(decoded) = try_decode_base64(&rendered) {
-        return Ok(DynamicResponse::body_only(decoded));
+        return Ok(file_response(&rendered, decoded, headers));
     }
 
     if structured_response && may_be_envelope {
@@ -139,6 +159,7 @@ fn render_to_dynamic(
 /// structured-envelope detection ONLY when compile-time hints say it's possible.
 fn fast_bytes_to_dynamic(
     output: bytes::Bytes,
+    headers: &FxHashMap<String, String>,
     structured_response: bool,
     may_produce_base64: bool,
     may_be_envelope: bool,
@@ -148,7 +169,7 @@ fn fast_bytes_to_dynamic(
     }
     if let Ok(rendered) = std::str::from_utf8(&output) {
         if may_produce_base64 && let Some(decoded) = try_decode_base64(rendered) {
-            return DynamicResponse::body_only(decoded);
+            return file_response(rendered, decoded, headers);
         }
         if structured_response && may_be_envelope {
             return DynamicResponse::from_rendered_string(rendered.to_string());
@@ -184,6 +205,7 @@ impl ResponseGeneratorExt for ResponseGenerator {
                     *hash,
                     context,
                     None,
+                    &self.headers,
                     self.structured_response,
                     true,
                     true,
@@ -241,6 +263,7 @@ impl ResponseGeneratorExt for ResponseGenerator {
                         may_be_envelope,
                     } => Ok(fast_bytes_to_dynamic(
                         output,
+                        &self.headers,
                         self.structured_response,
                         may_produce_base64,
                         may_be_envelope,
@@ -265,6 +288,7 @@ impl ResponseGeneratorExt for ResponseGenerator {
                             *hash,
                             &context,
                             None,
+                            &self.headers,
                             self.structured_response,
                             may_produce_base64,
                             may_be_envelope,
@@ -346,6 +370,7 @@ impl ResponseGeneratorExt for ResponseGenerator {
                         may_be_envelope,
                     } => Ok(fast_bytes_to_dynamic(
                         output,
+                        &self.headers,
                         self.structured_response,
                         may_produce_base64,
                         may_be_envelope,
@@ -370,6 +395,7 @@ impl ResponseGeneratorExt for ResponseGenerator {
                             *hash,
                             &context,
                             None,
+                            &self.headers,
                             self.structured_response,
                             may_produce_base64,
                             may_be_envelope,

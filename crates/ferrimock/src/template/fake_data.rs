@@ -174,12 +174,42 @@ fn document_from_args(args: &Args) -> Result<crate::fake_data::pdf::Composed> {
     }))
 }
 
+thread_local! {
+    /// The type of the file that was made last on this thread, and how long its base64 is.
+    static LAST_FILE: std::cell::RefCell<Option<(usize, String)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// A template gives text only, so that the type of a file goes beside it.
+#[cfg(feature = "fake-media")]
+fn remember_type(coded: &str, media: &str) {
+    LAST_FILE.replace(Some((coded.len(), media.to_string())));
+}
+
+/// The type of the file whose base64 a template has just given, with its `bytes`.
+pub(crate) fn type_of_file(coded: &str, bytes: &[u8]) -> Option<String> {
+    // The length tells it from a file that a template before put into some JSON.
+    let last = LAST_FILE.with_borrow_mut(|last| last.take_if(|(size, _)| *size == coded.len()));
+    if let Some((_, media)) = last {
+        return Some(media);
+    }
+    let known: [(&[u8], &str); 3] = [
+        (b"%PDF-", "application/pdf"),
+        (b"\x89PNG", "image/png"),
+        (b"\xff\xd8\xff", "image/jpeg"),
+    ];
+    known
+        .iter()
+        .find(|(start, _)| bytes.starts_with(start))
+        .map(|(_, media)| (*media).to_string())
+}
+
 #[cfg(feature = "fake-media")]
 fn image_from(kind: Option<&str>, args: &Args) -> Result<Value> {
     use crate::services::fake_image::{generate_one, request_from};
-    Ok(Value::from(
-        generate_one(&request_from(kind, args)?)?.base64,
-    ))
+    let image = generate_one(&request_from(kind, args)?)?;
+    remember_type(&image.base64, &image.mime_type);
+    Ok(Value::from(image.base64))
 }
 
 #[cfg(feature = "fake-media")]
@@ -820,6 +850,19 @@ fn build_registry() -> HashMap<&'static str, Generator> {
             Ok(Value::from(crate::fake_data::files::fake_image_identicon(
                 seed, size, cells,
             )))
+        });
+
+        // ---- Files of any format ----
+        register("fake_file", |args: &Args| {
+            use crate::services::fake_file::{generate_file, request_from};
+            let file = generate_file(&request_from(args)?)?;
+            let coded = file.base64();
+            remember_type(&coded, &file.mime_type);
+            Ok(Value::from(coded))
+        });
+        register("fake_file_data_uri", |args: &Args| {
+            use crate::services::fake_file::{generate_file, request_from};
+            Ok(Value::from(generate_file(&request_from(args)?)?.data_uri()))
         });
 
         // ---- Pictures of something ----

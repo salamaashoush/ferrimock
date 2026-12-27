@@ -10,6 +10,8 @@ What the last releases add, by topic. [Upgrading](/upgrading) has everything tha
 
 **Fake data that agrees with itself.** An email is of the name beside it, a ZIP code of its state, QR codes scan, and there is one table of [generators](/concepts/generators) for templates, scripts, the command line and Node, in several languages.
 
+**Files of every kind.** `ferrimock fake file invoice.docx`, or `orders.xlsx`, `invoice.eml`, `clip.mp4` and 39 other formats, made of your data if you give it some, and of an exact size to test the limit of an upload. Images are drawn as what they stand for, in 38 kinds and seven formats, and PDFs come in 31 kinds, scanned or with a password. [Images, Documents & Files](/concepts/files)
+
 **Recordings that can be trusted.** What was recorded is answered again byte for byte, in its order, and without its passwords. [Proxy, VCR, HAR & Diff](/concepts/proxy-vcr-har)
 
 ## New in 0.13

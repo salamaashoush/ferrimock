@@ -16,6 +16,11 @@ sur = "sur"
 BA = "BA"
 BRE = "BRE"
 GES = "GES"
+# Tables of a font, and a part of an MP4
+loca = "loca"
+trak = "trak"
+# The artist of an MP3
+TPE = "TPE"
 # A street in Spain
 Calle = "Calle"
 # First-Order Linear Temporal Logic (`FO-LTL`)

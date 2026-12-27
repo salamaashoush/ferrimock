@@ -32,12 +32,17 @@
   {
     "type": "file",
     "name": "templates-and-fake-data",
-    "label": "Templates & Fake Media"
+    "label": "Templates"
   },
   {
     "type": "file",
     "name": "generators",
     "label": "Fake Data Generators"
+  },
+  {
+    "type": "file",
+    "name": "files",
+    "label": "Images, Documents & Files"
   },
   {
     "type": "file",

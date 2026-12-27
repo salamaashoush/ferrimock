@@ -16,7 +16,7 @@ mocks:
 ferrimock fake data email -n 5
 ```
 
-`--seed 42` gives the same values on every run. [Images and PDFs](/concepts/templates-and-fake-data) have a page of their own.
+`--seed 42` gives the same values on every run. [Images, documents and files](/concepts/files) have a page of their own.
 
 ## Generators
 

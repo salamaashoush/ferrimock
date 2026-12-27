@@ -730,14 +730,14 @@ impl Table {
         }
     }
 
-    fn column_count(&self) -> usize {
+    pub(super) fn column_count(&self) -> usize {
         self.headers
             .len()
             .max(self.rows.iter().map(Vec::len).max().unwrap_or(0))
     }
 
     /// Column widths in points, from the weights or evenly.
-    fn column_widths(&self, total: f64) -> Vec<f64> {
+    pub(super) fn column_widths(&self, total: f64) -> Vec<f64> {
         let columns = self.column_count();
         if columns == 0 {
             return Vec::new();
@@ -749,7 +749,7 @@ impl Table {
         weights.iter().map(|w| total * w / sum).collect()
     }
 
-    fn alignment(&self, column: usize) -> Align {
+    pub(super) fn alignment(&self, column: usize) -> Align {
         self.align.get(column).copied().unwrap_or_default()
     }
 }
@@ -1990,7 +1990,7 @@ fn info_dictionary(meta: &Meta) -> lopdf::Dictionary {
     let mut info = dictionary! {
       "Producer" => Object::string_literal(win_ansi("ferrimock")),
       "CreationDate" => Object::string_literal(win_ansi(
-        &jiff::Timestamp::now()
+        &super::datetime::anchor()
           .strftime("D:%Y%m%d%H%M%SZ")
           .to_string(),
       )),

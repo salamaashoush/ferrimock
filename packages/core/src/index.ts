@@ -182,6 +182,8 @@ export type {
   ConsolidateResult,
   DeclarativeProfile,
   FakeDataOptions,
+  FakeFile,
+  FakeFileOptions,
   FakeImageFormat,
   FakeImageItem,
   FakeImageKind,

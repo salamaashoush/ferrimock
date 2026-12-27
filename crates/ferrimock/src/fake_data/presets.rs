@@ -585,7 +585,7 @@ fn menu(facts: &Facts) -> Composition {
                     27.0,
                 ),
                 ("Mushroom risotto", "aged parmesan, thyme (v)", 14.0, 19.0),
-                ("Half roast chicken", "potatoes, tarragon jus", 16.0, 22.0),
+                ("Half roast chicken", "potatoes, tarragon sauce", 16.0, 22.0),
                 (
                     "Aubergine and chickpea stew",
                     "flatbread, yoghurt (v)",

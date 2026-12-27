@@ -2,6 +2,7 @@
 //!
 //! All image kinds and formats live in [`ferrimock::services::fake_image`].
 
+use super::file::numbered;
 use crate::commands::ui;
 use crate::ops::fake::{self, Image};
 use ferrimock::services::fake_image::{FakeImageOutput, FakeImageRequest};
@@ -36,21 +37,6 @@ pub fn to_service_request(opts: &Image) -> FakeImageRequest {
     }
 }
 
-/// Where the nth image of a batch goes. `%n` in the path is the index.
-fn output_path(template: &str, index: usize, count: usize) -> String {
-    let width = count.to_string().len();
-    if template.contains("%n") {
-        return template.replace("%n", &format!("{:0width$}", index + 1));
-    }
-    if count == 1 {
-        return template.to_string();
-    }
-    match template.rsplit_once('.') {
-        Some((stem, extension)) => format!("{stem}-{:0width$}.{extension}", index + 1),
-        None => format!("{template}-{:0width$}", index + 1),
-    }
-}
-
 /// Generate a fake image, or a batch of them, and write/print/open the outputs.
 pub fn generate_fake_image(opts: &Image) -> anyhow::Result<()> {
     let count = opts.count.max(1);
@@ -67,7 +53,7 @@ pub fn generate_fake_image(opts: &Image) -> anyhow::Result<()> {
 
 fn emit_one(opts: &Image, img: &FakeImageOutput, index: usize, count: usize) -> anyhow::Result<()> {
     if let Some(path) = opts.output.as_deref() {
-        let path = output_path(path, index, count);
+        let path = numbered(path, index, count);
         if let Some(parent) = std::path::Path::new(&path).parent()
             && !parent.as_os_str().is_empty()
         {

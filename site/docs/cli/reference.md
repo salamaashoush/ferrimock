@@ -455,7 +455,7 @@ ferrimock --seed 42 fake data name -n 3 -f csv   # the same every time
 ### `ferrimock fake image`
 
 ```bash
-ferrimock fake image placeholder --size 800x600 -o hero.png
+ferrimock fake image photo --style sea --size 1600x900 -o hero.jpg
 ferrimock fake image avatar --initials AL --size 128 -o ada.png
 ferrimock fake image identicon --for ada -o ada.png
 ```
@@ -483,6 +483,36 @@ ferrimock fake image identicon --for ada -o ada.png
 | `--for <NAME>` | What it stands for, so that the same name gives the same picture: identicon |
 | `--dark` | Dark: screenshot, chart, map, logo |
 | `--colored` | In color: noise |
+| `-o, --output <FILE>` | File to write; with `-n`, put `%n` where the number goes |
+| `-n, --count <N>` | Files to write (default: `1`) |
+| `--base64` | Print it as base64 instead |
+| `--data-uri` | Print it as a `data:` URI instead |
+| `--open` | Open it when done |
+
+### `ferrimock fake file`
+
+```bash
+ferrimock fake file orders.xlsx --rows 500
+ferrimock fake file invoice.eml --data @order.json
+ferrimock fake file photo.jpg --bytes 5MB
+```
+
+The name says the format and what the file is about. See [Images, Documents & Files](/concepts/files).
+
+| | |
+|---|---|
+| `<NAME>` | Name with its extension; `ferrimock fake list --category file` has the formats |
+| `--about <WHAT>` | What it is about where the name does not say, such as `invoice`, `customers` or `sea` |
+| `--title <TEXT>` | Heading |
+| `--text <TEXT>` | Text of your own |
+| `--data <JSON>` | What it is made of, such as an order or a list of records: JSON, `@FILE`, or `-` for stdin |
+| `--locale <LOCALE>` | Whose names, money and dates it has, such as `de-DE` |
+| `--rows <N>` | Rows of a table, events, contacts, points or lines |
+| `--seconds <N>` | Length of a recording |
+| `--size <WxH>` | Size of an image or a film in pixels, as `800x600` or `256` |
+| `--contains <NAME>` | Name of a file in the archive, or that the message brings (repeatable) |
+| `--bytes <SIZE>` | Exact size of the file, which still opens, such as `5MB` or `10KiB` |
+| `--fault <WHAT>` | What is wrong with it: `truncated`, `corrupt`, `empty` |
 | `-o, --output <FILE>` | File to write; with `-n`, put `%n` where the number goes |
 | `-n, --count <N>` | Files to write (default: `1`) |
 | `--base64` | Print it as base64 instead |

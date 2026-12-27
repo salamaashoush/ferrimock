@@ -464,7 +464,7 @@ describe("Issue #2 parity: HarLoadOptions, ConsolidateProfile, Unified Fake Serv
     });
   });
 
-  describe("Item 5: Unified Fake Data, All 21 Image Kinds & Full PDF Presets", () => {
+  describe("Item 5: Unified Fake Data, Images & PDFs", () => {
     it("services.fakeImage renders all new kinds (avatar, qr, chart) and supports type/format/count", () => {
       // Backward-compatible `type` alias + avatar kind
       const avatar = services.fakeImage({
@@ -539,7 +539,36 @@ describe("Issue #2 parity: HarLoadOptions, ConsolidateProfile, Unified Fake Serv
       }
     });
 
-    it("services.listGenerators and services.fakeData expose the unified catalogue with params, 21 image kinds, and 20 PDF presets", () => {
+    it("services.fakeFile makes files by their name, of data that is given", () => {
+      const table = services.fakeFile({
+        name: "things.csv",
+        data: [{ sku: "A-1", price: 2.5 }],
+      });
+      expect(table.mimeType).toBe("text/csv");
+      expect(table.bytes.toString()).toBe("sku,price\r\nA-1,2.50\r\n");
+
+      for (const { name } of services.listGenerators("file")) {
+        const file = services.fakeFile({ name: `some${name}` });
+        expect(file.name).toBe(`some${name}`);
+        expect(file.bytes.length).toBeGreaterThan(100);
+      }
+      const large = services.fakeFile({ name: "a.pdf", bytes: 1_000_000 });
+      expect(large.bytes).toHaveLength(1_000_000);
+      expect(() => services.fakeFile({ name: "a.psd" })).toThrow("docx");
+    });
+
+    it("an image has a style, a format and data", () => {
+      const chart = services.fakeImage({
+        type: "chart",
+        style: "donut",
+        format: "svg",
+        data: { Lisbon: 30, Porto: 10 },
+      });
+      expect(chart.mimeType).toBe("image/svg+xml");
+      expect(Buffer.from(chart.base64, "base64").toString()).toContain("Lisbon");
+    });
+
+    it("services.listGenerators and services.fakeData expose the unified catalogue with params, images and PDF presets", () => {
       const all = services.listGenerators();
       expect(all.length).toBeGreaterThanOrEqual(110);
 
@@ -549,7 +578,7 @@ describe("Issue #2 parity: HarLoadOptions, ConsolidateProfile, Unified Fake Serv
       }
 
       const images = services.listGenerators("image");
-      expect(images).toHaveLength(21);
+      expect(images).toHaveLength(38);
       const imageNames = new Set(images.map((g) => g.name));
       for (const required of [
         "placeholder",
@@ -564,7 +593,7 @@ describe("Issue #2 parity: HarLoadOptions, ConsolidateProfile, Unified Fake Serv
       }
 
       const pdfs = services.listGenerators("pdf");
-      expect(pdfs).toHaveLength(20);
+      expect(pdfs).toHaveLength(31);
       expect(pdfs.some((g) => g.name === "invoice")).toBe(true);
       expect(pdfs.some((g) => g.name === "report")).toBe(true);
 

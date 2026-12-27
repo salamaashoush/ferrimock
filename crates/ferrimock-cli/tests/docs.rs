@@ -365,7 +365,7 @@ fn the_generators_page_lists_the_generators_there_are() {
     let mut wanted = text.split("## Generators\n").next().unwrap().to_string();
     wanted.push_str("## Generators\n");
     let mut all = ferrimock_cli::ops::fake::list_generators(None, None);
-    all.retain(|g| !matches!(g.category.as_str(), "image" | "pdf"));
+    all.retain(|g| !matches!(g.category.as_str(), "image" | "pdf" | "file"));
     all.sort_by(|a, b| a.category.cmp(&b.category));
     let mut category = String::new();
     let request = ferrimock::types::RequestContext::new();

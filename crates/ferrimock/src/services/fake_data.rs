@@ -28,7 +28,7 @@ pub struct GeneratorInfo {
     pub name: String,
     /// Category (`identity`, `contact`, `company`, `internet`, `finance`,
     /// `datetime`, `location`, `text`, `identifiers`, `web`, `composite`,
-    /// and with `fake-media`: `image`, `pdf`)
+    /// and with `fake-media`: `image`, `pdf`, `file`)
     pub category: String,
     /// Short description
     pub description: String,
@@ -225,6 +225,7 @@ pub fn all_generators() -> Vec<GeneratorInfo> {
     {
         generators.extend(image_generators());
         generators.extend(pdf_preset_generators());
+        generators.extend(file_generators());
     }
     generators
 }
@@ -860,6 +861,23 @@ pub fn pdf_preset_generators() -> Vec<GeneratorInfo> {
         .collect()
 }
 
+/// The formats of files. A dot tells `.csv` the file from `csv` the text.
+#[cfg(feature = "fake-media")]
+fn file_generators() -> Vec<GeneratorInfo> {
+    crate::services::fake_file::file_formats()
+        .into_iter()
+        .map(|(format, about)| {
+            generator_info(
+                &format!(".{format}"),
+                "file",
+                about,
+                &format!("fake_file(name=\"some.{format}\")"),
+                "name, about, title, text, data, locale, rows, seconds, files, bytes, fault",
+            )
+        })
+        .collect()
+}
+
 fn generator_info(
     name: &str,
     category: &str,
@@ -891,7 +909,7 @@ mod tests {
         );
 
         for entry in &all {
-            if matches!(entry.category.as_str(), "image" | "pdf") {
+            if matches!(entry.category.as_str(), "image" | "pdf" | "file") {
                 continue;
             }
             let generated = generate_single(&entry.name, None, None, None, None);

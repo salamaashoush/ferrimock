@@ -37,6 +37,8 @@ pub struct Town {
     pub region_code: &'static str,
     /// What the postal codes of the city begin with.
     pub postal: &'static str,
+    /// Latitude and longitude of its middle.
+    pub center: (f64, f64),
 }
 
 const fn town(
@@ -44,12 +46,14 @@ const fn town(
     region: &'static str,
     region_code: &'static str,
     postal: &'static str,
+    center: (f64, f64),
 ) -> Town {
     Town {
         city,
         region,
         region_code,
         postal,
+        center,
     }
 }
 
@@ -202,11 +206,11 @@ pub fn places() -> &'static [Place] {
             timezone: "America/New_York",
             calling_code: "+1",
             towns: &[
-                town("Austin", "Texas", "TX", "787"),
-                town("Denver", "Colorado", "CO", "802"),
-                town("Portland", "Oregon", "OR", "972"),
-                town("Boston", "Massachusetts", "MA", "021"),
-                town("Atlanta", "Georgia", "GA", "303"),
+                town("Austin", "Texas", "TX", "787", (30.2672, -97.7431)),
+                town("Denver", "Colorado", "CO", "802", (39.7392, -104.9903)),
+                town("Portland", "Oregon", "OR", "972", (45.5152, -122.6784)),
+                town("Boston", "Massachusetts", "MA", "021", (42.3601, -71.0589)),
+                town("Atlanta", "Georgia", "GA", "303", (33.7490, -84.3880)),
             ],
             streets: &[
                 "Harbor Lane",
@@ -240,11 +244,11 @@ pub fn places() -> &'static [Place] {
             timezone: "Europe/London",
             calling_code: "+44",
             towns: &[
-                town("Bristol", "England", "ENG", "BS"),
-                town("Leeds", "England", "ENG", "LS"),
-                town("Glasgow", "Scotland", "SCT", "G"),
-                town("Cardiff", "Wales", "WLS", "CF"),
-                town("Sheffield", "England", "ENG", "S"),
+                town("Bristol", "England", "ENG", "BS", (51.4545, -2.5879)),
+                town("Leeds", "England", "ENG", "LS", (53.8008, -1.5491)),
+                town("Glasgow", "Scotland", "SCT", "G", (55.8642, -4.2518)),
+                town("Cardiff", "Wales", "WLS", "CF", (51.4816, -3.1791)),
+                town("Sheffield", "England", "ENG", "S", (53.3811, -1.4701)),
             ],
             streets: &[
                 "Station Road",
@@ -278,11 +282,23 @@ pub fn places() -> &'static [Place] {
             timezone: "Europe/Paris",
             calling_code: "+33",
             towns: &[
-                town("Lyon", "Auvergne-Rhône-Alpes", "ARA", "6900"),
-                town("Nantes", "Pays de la Loire", "PDL", "4400"),
-                town("Toulouse", "Occitanie", "OCC", "3100"),
-                town("Rennes", "Bretagne", "BRE", "3500"),
-                town("Strasbourg", "Grand Est", "GES", "6700"),
+                town(
+                    "Lyon",
+                    "Auvergne-Rhône-Alpes",
+                    "ARA",
+                    "6900",
+                    (45.7640, 4.8357),
+                ),
+                town(
+                    "Nantes",
+                    "Pays de la Loire",
+                    "PDL",
+                    "4400",
+                    (47.2184, -1.5536),
+                ),
+                town("Toulouse", "Occitanie", "OCC", "3100", (43.6047, 1.4442)),
+                town("Rennes", "Bretagne", "BRE", "3500", (48.1173, -1.6778)),
+                town("Strasbourg", "Grand Est", "GES", "6700", (48.5734, 7.7521)),
             ],
             streets: &[
                 "rue des Lilas",
@@ -316,11 +332,29 @@ pub fn places() -> &'static [Place] {
             timezone: "Europe/Berlin",
             calling_code: "+49",
             towns: &[
-                town("Leipzig", "Sachsen", "SN", "041"),
-                town("Freiburg", "Baden-Württemberg", "BW", "791"),
-                town("Bremen", "Bremen", "HB", "281"),
-                town("Aachen", "Nordrhein-Westfalen", "NW", "520"),
-                town("Rostock", "Mecklenburg-Vorpommern", "MV", "180"),
+                town("Leipzig", "Sachsen", "SN", "041", (51.3397, 12.3731)),
+                town(
+                    "Freiburg",
+                    "Baden-Württemberg",
+                    "BW",
+                    "791",
+                    (47.9990, 7.8421),
+                ),
+                town("Bremen", "Bremen", "HB", "281", (53.0793, 8.8017)),
+                town(
+                    "Aachen",
+                    "Nordrhein-Westfalen",
+                    "NW",
+                    "520",
+                    (50.7753, 6.0839),
+                ),
+                town(
+                    "Rostock",
+                    "Mecklenburg-Vorpommern",
+                    "MV",
+                    "180",
+                    (54.0924, 12.0991),
+                ),
             ],
             streets: &[
                 "Lindenstraße",
@@ -361,11 +395,17 @@ pub fn places() -> &'static [Place] {
             timezone: "Europe/Madrid",
             calling_code: "+34",
             towns: &[
-                town("Valencia", "Comunidad Valenciana", "VC", "460"),
-                town("Sevilla", "Andalucía", "AN", "410"),
-                town("Bilbao", "País Vasco", "PV", "480"),
-                town("Granada", "Andalucía", "AN", "180"),
-                town("Zaragoza", "Aragón", "AR", "500"),
+                town(
+                    "Valencia",
+                    "Comunidad Valenciana",
+                    "VC",
+                    "460",
+                    (39.4699, -0.3763),
+                ),
+                town("Sevilla", "Andalucía", "AN", "410", (37.3891, -5.9845)),
+                town("Bilbao", "País Vasco", "PV", "480", (43.2630, -2.9350)),
+                town("Granada", "Andalucía", "AN", "180", (37.1773, -3.5986)),
+                town("Zaragoza", "Aragón", "AR", "500", (41.6488, -0.8891)),
             ],
             streets: &[
                 "Calle Mayor",
@@ -393,11 +433,11 @@ pub fn places() -> &'static [Place] {
             timezone: "Asia/Tokyo",
             calling_code: "+81",
             towns: &[
-                town("Sapporo", "Hokkaido", "01", "060"),
-                town("Fukuoka", "Fukuoka", "40", "810"),
-                town("Sendai", "Miyagi", "04", "980"),
-                town("Nagoya", "Aichi", "23", "460"),
-                town("Kanazawa", "Ishikawa", "17", "920"),
+                town("Sapporo", "Hokkaido", "01", "060", (43.0618, 141.3545)),
+                town("Fukuoka", "Fukuoka", "40", "810", (33.5902, 130.4017)),
+                town("Sendai", "Miyagi", "04", "980", (38.2682, 140.8694)),
+                town("Nagoya", "Aichi", "23", "460", (35.1815, 136.9066)),
+                town("Kanazawa", "Ishikawa", "17", "920", (36.5613, 136.6562)),
             ],
             streets: &[
                 "Sakura-dori",
@@ -431,11 +471,11 @@ pub fn places() -> &'static [Place] {
             timezone: "America/Sao_Paulo",
             calling_code: "+55",
             towns: &[
-                town("Curitiba", "Paraná", "PR", "80"),
-                town("Recife", "Pernambuco", "PE", "50"),
-                town("Salvador", "Bahia", "BA", "40"),
-                town("Fortaleza", "Ceará", "CE", "60"),
-                town("Manaus", "Amazonas", "AM", "690"),
+                town("Curitiba", "Paraná", "PR", "80", (-25.4284, -49.2733)),
+                town("Recife", "Pernambuco", "PE", "50", (-8.0476, -34.8770)),
+                town("Salvador", "Bahia", "BA", "40", (-12.9777, -38.5016)),
+                town("Fortaleza", "Ceará", "CE", "60", (-3.7319, -38.5267)),
+                town("Manaus", "Amazonas", "AM", "690", (-3.1190, -60.0217)),
             ],
             streets: &[
                 "Rua das Flores",
@@ -469,11 +509,11 @@ pub fn places() -> &'static [Place] {
             timezone: "Europe/Amsterdam",
             calling_code: "+31",
             towns: &[
-                town("Utrecht", "Utrecht", "UT", "35"),
-                town("Eindhoven", "Noord-Brabant", "NB", "56"),
-                town("Groningen", "Groningen", "GR", "97"),
-                town("Haarlem", "Noord-Holland", "NH", "20"),
-                town("Delft", "Zuid-Holland", "ZH", "26"),
+                town("Utrecht", "Utrecht", "UT", "35", (52.0907, 5.1214)),
+                town("Eindhoven", "Noord-Brabant", "NB", "56", (51.4416, 5.4697)),
+                town("Groningen", "Groningen", "GR", "97", (53.2194, 6.5665)),
+                town("Haarlem", "Noord-Holland", "NH", "20", (52.3874, 4.6462)),
+                town("Delft", "Zuid-Holland", "ZH", "26", (52.0116, 4.3571)),
             ],
             streets: &[
                 "Dorpsstraat",
@@ -515,7 +555,7 @@ pub fn place_of(derived: u64) -> &'static Place {
     })
 }
 
-const NOWHERE: Town = town("Springfield", "Illinois", "IL", "627");
+const NOWHERE: Town = town("Springfield", "Illinois", "IL", "627", (39.7817, -89.6501));
 
 /// The place that is meant where nobody says one.
 #[must_use]

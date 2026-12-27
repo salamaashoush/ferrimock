@@ -739,7 +739,7 @@ mod tests {
             made.unwrap_err().to_string()
         };
         assert!(of("photo", serde_json::json!({ "style": "moon" })).contains("mountains"));
-        assert!(of("photo", serde_json::json!({ "widht": 3 })).contains("widht"));
+        assert!(of("photo", serde_json::json!({ "colour": 3 })).contains("colour"));
         assert!(of("hologram", serde_json::json!({})).contains("screenshot"));
         assert!(of("photo", serde_json::json!({ "format": "psd" })).contains("webp"));
         assert!(of("photo", serde_json::json!({ "width": 4_000_000 })).contains("10000"));

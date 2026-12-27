@@ -43,7 +43,7 @@ describe("fake", () => {
   });
 
   test("generate() calls every generator there is by its name", () => {
-    const all = services.listGenerators().filter(({ category }) => !["image", "pdf"].includes(category));
+    const all = services.listGenerators().filter(({ category }) => !["image", "pdf", "file"].includes(category));
     expect(all.length).toBeGreaterThan(120);
     for (const { name } of all) {
       expect(fake.generate(name)).toBeDefined();

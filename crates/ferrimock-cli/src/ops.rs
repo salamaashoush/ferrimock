@@ -100,8 +100,10 @@ pub fn create_mock(opts: CreateMock) -> anyhow::Result<()> {
 
 /// The operations behind the `fake` subcommand.
 pub mod fake {
-    use crate::commands::fake::{data, image, pdf, preview, server};
+    pub use crate::commands::fake::file::Target;
+    use crate::commands::fake::{data, file, image, pdf, preview, server};
     pub use ferrimock::services::fake_data::GeneratorInfo;
+    pub use ferrimock::services::fake_file::{FakeFile, FakeFileRequest};
     pub use ferrimock::services::fake_image::{FakeImageOutput, IMAGE_TYPES};
     pub use ferrimock::services::fake_pdf::FakePdfOutput;
 
@@ -421,6 +423,11 @@ pub mod fake {
     pub fn generate_pdfs(opts: &Pdf) -> anyhow::Result<Vec<FakePdfOutput>> {
         let request = pdf::to_service_request(opts);
         ferrimock::services::fake_pdf::generate_pdfs(&request).map_err(anyhow::Error::from)
+    }
+
+    /// Write or print the file `request` describes.
+    pub fn file(request: &FakeFileRequest, target: &Target) -> anyhow::Result<()> {
+        file::write(request, target)
     }
 
     /// Write, print, or open the PDF `opts` describes.

@@ -164,33 +164,59 @@ export interface GeneratorInfo {
 }
 
 export type FakeImageKind =
+  | "person"
+  | "photo"
+  | "product"
+  | "food"
+  | "logo"
+  | "icon"
+  | "banner"
+  | "cover"
+  | "chart"
+  | "screenshot"
+  | "code"
+  | "terminal"
+  | "diagram"
+  | "map"
+  | "floorplan"
+  | "blueprint"
+  | "heatmap"
+  | "card"
+  | "badge"
+  | "signature"
+  | "waveform"
+  | "pattern"
+  | "empty"
+  | "document"
+  | "scan"
   | "placeholder"
   | "avatar"
+  | "identicon"
+  | "qr"
+  | "barcode"
   | "gradient"
   | "mesh"
-  | "checkerboard"
+  | "plasma"
   | "noise"
+  | "checkerboard"
   | "stripes"
   | "text"
   | "solid"
-  | "plasma"
-  | "photo"
-  | "scan"
-  | "chart"
-  | "qr"
-  | "barcode"
-  | "identicon"
-  | "screenshot"
-  | "heatmap"
-  | "waveform"
-  | "map"
-  | "blueprint"
   | (string & {});
 
-export type FakeImageFormat = "png" | "jpeg" | "jpg" | (string & {});
+export type FakeImageFormat =
+  | "png"
+  | "jpeg"
+  | "jpg"
+  | "webp"
+  | "gif"
+  | "bmp"
+  | "ico"
+  | "svg"
+  | (string & {});
 
 export interface FakeImageOptions {
-  /** Image kind (any of the 21 procedural image kinds). */
+  /** Image kind (defaults to `"placeholder"`). */
   imageType?: FakeImageKind;
   /** Shorthand alias for `imageType`. */
   type?: FakeImageKind;
@@ -203,7 +229,7 @@ export interface FakeImageOptions {
   startColor?: string;
   endColor?: string;
   direction?: string;
-  /** Output format: `"png"` (default) or `"jpeg"` / `"jpg"`. */
+  /** Output format (defaults to `"png"`). */
   imageFormat?: FakeImageFormat;
   /** Shorthand alias for `imageFormat`. */
   format?: FakeImageFormat;
@@ -215,13 +241,19 @@ export interface FakeImageOptions {
   cells?: number;
   /** Row count for `heatmap`. */
   rows?: number;
-  /** Chart shape for `chart`: `"bar"`, `"line"`, or `"area"`. */
-  kind?: "bar" | "line" | "area" | (string & {});
+  /** Which one of its kind: `sea` of a photo, `login` of a screenshot, `donut` of a chart. */
+  style?: string;
+  /** The same as `style`. */
+  kind?: string;
+  /** Heading of a chart, a screen or a card. */
+  title?: string;
+  /** Numbers of a chart (`[3, 5]`, `{ May: 3 }`), or what a document is about. */
+  data?: unknown;
   /** Data points for `chart`, digits for `barcode`. */
   points?: number;
   /** Seed string for `identicon`. */
   seed?: string;
-  /** Dark chrome for `screenshot`. */
+  /** Dark `screenshot`, `chart`, `map` or `logo`. */
   dark?: boolean;
   /** Number of images to generate (clamped to >= 1). */
   count?: number;
@@ -258,6 +290,17 @@ export type FakePdfPreset =
   | "lab-report"
   | "nda"
   | "slides"
+  | "record"
+  | "quote"
+  | "credit-note"
+  | "menu"
+  | "minutes"
+  | "prescription"
+  | "policy"
+  | "paper"
+  | "book"
+  | "itinerary"
+  | "ticket"
   | (string & {});
 
 export type FakePdfPageSize =
@@ -310,6 +353,14 @@ export interface FakePdfOptions {
   author?: string;
   subject?: string;
   keywords?: string;
+  /** What it is about, such as the order that an API answered with. */
+  data?: unknown;
+  /** Whose names, money and dates it has, such as `"de-DE"`. */
+  locale?: string;
+  /** Pictures of the pages instead of text, as a scanner makes them. */
+  scanned?: boolean;
+  /** What a reader has to know to open it. */
+  password?: string;
   /** Number of documents to compose (clamped to >= 1). */
   count?: number;
 }
@@ -320,6 +371,44 @@ export interface FakePdfItem {
   overflowedPages: number[];
 }
 
+export interface FakeFileOptions {
+  /**
+   * Its name, which says the format and mostly also what it is: `invoice.docx`,
+   * `orders.xlsx`, `backup.zip`.
+   */
+  name: string;
+  /**
+   * What it is about where the name does not say: a preset of a PDF, the subject of a table,
+   * the kind of an image, `melody` or `noise`.
+   */
+  about?: string;
+  title?: string;
+  /** The words of a document. */
+  text?: string;
+  /** What it is made of: an order for an invoice, records for a table, events for a calendar. */
+  data?: unknown;
+  /** Whose names, money and dates it has, such as `"de-DE"`. */
+  locale?: string;
+  /** Rows, events, contacts, points or lines. */
+  rows?: number;
+  /** How long a recording is. */
+  seconds?: number;
+  width?: number;
+  height?: number;
+  /** The names of the files in an archive, or that a message brings. */
+  files?: string[];
+  /** The exact size. The file still opens. */
+  bytes?: number;
+  /** What is wrong with it. */
+  fault?: "truncated" | "corrupt" | "empty";
+}
+
+export interface FakeFile {
+  name: string;
+  mimeType: string;
+  bytes: Buffer;
+}
+
 export interface FakePdfResult extends FakePdfItem {
   /** All composed PDFs (`length === Math.max(1, count ?? 1)`). */
   items: FakePdfItem[];
@@ -327,7 +416,7 @@ export interface FakePdfResult extends FakePdfItem {
 
 /**
  * Ferrimock offline/file-based & live verification services (`validate`,
- * `convert`, `consolidate`, `format`, `fakeData`, `fakeImage`, `fakePdf`,
+ * `convert`, `consolidate`, `format`, `fakeData`, `fakeFile`, `fakeImage`, `fakePdf`,
  * `listGenerators`, `check`, `checkMcp`, `checkAi`, `checkAgainst`, etc.).
  */
 export const services = {
@@ -367,7 +456,12 @@ export const services = {
     return nativeServices.listGenerators(category, search);
   },
 
-  /** Generate one or more procedural fake images (all 21 kinds, PNG/JPEG). */
+  /** Make a file of any format, by its name: `invoice.docx`, `orders.xlsx`, `clip.mp4`. */
+  fakeFile(input: FakeFileOptions): FakeFile {
+    return nativeServices.fakeFile(input);
+  },
+
+  /** Generate one or more fake images. */
   fakeImage(input: FakeImageOptions = {}): FakeImageResult {
     return nativeServices.fakeImage(input);
   },

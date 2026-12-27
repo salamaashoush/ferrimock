@@ -88,3 +88,42 @@ mocks:
             .starts_with(b"{\"a\":\"data:image/png;base64,")
     );
 }
+
+#[cfg(feature = "fake-media")]
+#[tokio::test]
+async fn a_generated_file_has_its_type_unless_the_mock_names_one() {
+    let registry = MockRegistry::isolated();
+    registry
+        .load_yaml_str(
+            r#"
+mocks:
+  - { id: sheet, match: GET /a, response: { template: '{{ fake_file(name="a.xlsx", rows=1) }}' } }
+  - { id: text, match: GET /b, response: { template: '{{ fake_file(name="b.csv", rows=1) }}' } }
+  - { id: image, match: GET /c, response: { template: '{{ fake_image(kind="logo", format="svg") }}' } }
+  - { id: pdf, match: GET /d, response: { template: '{{ fake_document(preset="letter") }}' } }
+  - { id: named, match: GET /e, response: { headers: { Content-Type: application/x-own }, template: '{{ fake_file(name="b.csv") }}' } }
+"#,
+        )
+        .await
+        .unwrap();
+    let matcher = MockMatcher::new(registry);
+    for (path, media) in [
+        (
+            "/a",
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        ),
+        ("/b", "text/csv"),
+        ("/c", "image/svg+xml"),
+        ("/d", "application/pdf"),
+        ("/e", "application/x-own"),
+    ] {
+        let answer = matcher
+            .try_match_parts(&Method::GET, path, None, &HeaderMap::new(), None)
+            .await;
+        let Some(MockAction::FullMock(response)) = answer else {
+            panic!("{path} was not answered");
+        };
+        let types: Vec<_> = response.headers().get_all("content-type").iter().collect();
+        assert_eq!(types, [media], "{path}");
+    }
+}

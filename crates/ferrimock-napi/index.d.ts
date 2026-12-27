@@ -830,14 +830,19 @@ export declare namespace ai {
 }
 
 export declare namespace fake {
+  /** An address whose parts belong together. */
+  export function address(locale?: string | undefined | null): any
   export function alphanumeric(length?: number | undefined | null): string
   export function amount(): string
   export function apiEndpoint(): string
   export function apiUrl(): string
   export function apiVersion(): string
   export function base64Data(): string
+  export function bic(): string
+  export function birthdate(minAge?: number | undefined | null, maxAge?: number | undefined | null): string
   export function boolean(): boolean
   export function buildingNumber(): string
+  export function cardExpiry(): string
   export function cellPhone(): string
   export function city(): string
   export function color(): string
@@ -846,13 +851,19 @@ export declare namespace fake {
   export function country(): string
   export function countryCode(): string
   export function creditCard(): string
+  /** A table with a generator for each column, such as `id,name,price`. */
+  export function csv(columns?: string | undefined | null, rows?: number | undefined | null): string
   export function currencyCode(): string
   export function currencyName(): string
   export function currencySymbol(): string
+  export function cvv(): string
   export function date(): string
+  /** A day from the first to the last of them, each as `2024-03-17`. */
+  export function dateBetween(start: string, end: string): string
   export function digit(): number
   export function domain(): string
   export function downloadUrl(): string
+  export function ean13(): string
   export function email(): string
   export function etag(): string
   export function fileDownloadUrl(): string
@@ -862,9 +873,17 @@ export declare namespace fake {
   export function firstName(): string
   export function float(min?: number | undefined | null, max?: number | undefined | null): number
   export function freeEmail(): string
+  /**
+   * What the generator of that name makes, with the arguments it takes in a template:
+   * `fake.generate('name', { locale: 'de-DE' })`. `services.listGenerators()` has them all.
+   */
+  export function generate(name: string, args?: Record<string, unknown>): any
   /** The active seed, or `null` when generators draw from entropy. */
   export function getSeed(): number | null
   export function hexColor(): string
+  export function html(paragraphs?: number | undefined | null): string
+  /** An IBAN with right check digits. */
+  export function iban(country?: string | undefined | null): string
   export function industry(): string
   export function ipv4(): string
   export function ipv6(): string
@@ -881,18 +900,28 @@ export declare namespace fake {
   export function locale(): string
   export function longitude(): string
   export function macAddress(): string
+  export function markdown(paragraphs?: number | undefined | null): string
   export function md5(): string
   export function mimeType(): string
   export function name(): string
+  export function nanoid(length?: number | undefined | null): string
   export function number(min?: number | undefined | null, max?: number | undefined | null): number
   export function numericId(): string
+  /** An order whose lines, tax and shipping make its total. */
+  export function order(items?: number | undefined | null): any
   export function paginationUrl(): string
   export function paginationUrlOffset(): string
   export function paragraph(sentenceCount?: number | undefined | null): string
   export function password(): string
+  /** Text that a regular expression matches. */
+  export function pattern(pattern?: string | undefined | null): string
+  /** Somebody whose name, email and username agree. */
+  export function person(locale?: string | undefined | null): any
   export function phone(): string
   export function postalCode(): string
   export function price(min?: number | undefined | null, max?: number | undefined | null): number
+  export function product(): any
+  export function productName(): string
   export function relativeTime(): string
   /**
    * Restart every derived stream without changing the seed — call between
@@ -914,6 +943,7 @@ export declare namespace fake {
   export function setSeed(seed?: number | undefined | null): void
   export function sha256(): string
   export function shortHash(): string
+  export function sku(): string
   export function slug(): string
   export function state(): string
   export function stateAbbr(): string
@@ -925,16 +955,21 @@ export declare namespace fake {
   export function timezone(): string
   export function title(): string
   export function token(): string
+  export function transaction(): any
+  export function ulid(): string
   export function unixTimestamp(): number
   export function url(): string
   export function userAgent(): string
   export function userAgentModern(): string
   export function username(): string
   export function uuid(): string
+  export function uuidV7(): string
   export function version(): string
   export function webhookUrl(): string
   export function word(): string
   export function words(count?: number | undefined | null): string
+  /** A table as XML, with a generator for each column. */
+  export function xml(columns?: string | undefined | null, rows?: number | undefined | null): string
   export function zip(): string
 }
 
@@ -1053,6 +1088,8 @@ export declare namespace services {
   export function create(input: services.JsCreateInput): services.JsCreateResult
   export function exportHar(input: services.JsExportInput): Promise<services.JsExportResult>
   export function fakeData(input: services.JsFakeDataInput): Array<string>
+  /** A file of any format, by its name. */
+  export function fakeFile(input: services.JsFakeFileInput): services.JsFakeFile
   export function fakeImage(input?: services.JsFakeImageInput | undefined | null): services.JsFakeImageResult
   export function fakeImages(input?: services.JsFakeImageInput | undefined | null): Array<services.JsFakeImageItem>
   export function fakePdf(input?: services.JsFakePdfInput | undefined | null): services.JsFakePdfResult
@@ -1129,17 +1166,54 @@ export declare namespace services {
     max?: number
     words?: number
     length?: number
+    /** Any other argument of the generator, such as `{ locale: 'de-DE' }`. */
+    args?: Record<string, unknown>
+  }
+  export interface JsFakeFile {
+    name: string
+    mimeType: string
+    bytes: Buffer
+  }
+  export interface JsFakeFileInput {
+    /**
+     * Its name, which says the format and mostly also what it is: `invoice.docx`,
+     * `orders.xlsx`, `backup.zip`.
+     */
+    name: string
+    /**
+     * What it is about where the name does not say: a preset of a PDF, the subject of a
+     * table, the kind of an image, `melody` or `noise`.
+     */
+    about?: string
+    title?: string
+    /** The words of a document. */
+    text?: string
+    /** What it is made of: an order for an invoice, records for a table, events for a calendar. */
+    data?: unknown
+    /** Whose names, money and dates it has, such as `"de-DE"`. */
+    locale?: string
+    /** Rows, events, contacts, points or lines. */
+    rows?: number
+    /** How long a recording is. */
+    seconds?: number
+    width?: number
+    height?: number
+    /** The names of the files in an archive, or that a message brings. */
+    files?: Array<string>
+    /** The exact size. The file still opens. */
+    bytes?: number
+    /** What is wrong with it. */
+    fault?: 'truncated' | 'corrupt' | 'empty'
   }
   export interface JsFakeImageInput {
     /**
-     * Image kind: any of the 21 supported kinds (`placeholder`, `avatar`, `gradient`,
-     * `mesh`, `checkerboard`, `noise`, `stripes`, `text`, `solid`, `plasma`, `photo`,
-     * `scan`, `chart`, `qr`, `barcode`, `identicon`, `screenshot`, `heatmap`,
-     * `waveform`, `map`, `blueprint`).
+     * Image kind, such as `photo`, `person`, `product`, `logo`, `screenshot`, `chart`,
+     * `map`, `qr` or `placeholder`; `ferrimock fake list --category image` has them all.
      */
     imageType?: string
     /** Shorthand alias for `imageType`. */
     type?: string
+    /** Pixels; what suits the kind if left out. */
     width?: number
     height?: number
     bgColor?: string
@@ -1149,7 +1223,7 @@ export declare namespace services {
     startColor?: string
     endColor?: string
     direction?: string
-    /** Output format: `"png"` (default) or `"jpeg"` / `"jpg"`. */
+    /** Output format: `"png"` (default), `"jpeg"`, `"webp"`, `"gif"`, `"bmp"`, `"ico"` or `"svg"`. */
     imageFormat?: string
     /** Shorthand alias for `imageFormat`. */
     format?: string
@@ -1161,7 +1235,7 @@ export declare namespace services {
     cells?: number
     /** Row count for `heatmap`. */
     rows?: number
-    /** Chart shape for `chart`: `"bar"`, `"line"`, or `"area"`. */
+    /** The same as `style`. */
     kind?: string
     /** Data points for `chart`, digits for `barcode`. */
     points?: number
@@ -1169,6 +1243,12 @@ export declare namespace services {
     seed?: string
     /** Dark chrome for `screenshot`. */
     dark?: boolean
+    /** Which one of its kind: `sea` of a photo, `login` of a screenshot, `donut` of a chart. */
+    style?: string
+    /** Heading of a chart, a screen or a card. */
+    title?: string
+    /** Numbers of a chart (`[3, 5]`, `{ May: 3 }`), or what a document is about. */
+    data?: unknown
     /** Number of images to generate (clamped to >= 1). */
     count?: number
   }
@@ -1223,6 +1303,14 @@ export declare namespace services {
     author?: string
     subject?: string
     keywords?: string
+    /** What it is about, such as the order that an API answered with. */
+    data?: unknown
+    /** Whose names, money and dates it has, such as `"de-DE"`. */
+    locale?: string
+    /** Pictures of the pages instead of text, as a scanner makes them. */
+    scanned?: boolean
+    /** What a reader has to know to open it. */
+    password?: string
     /** Number of documents to compose (clamped to >= 1). */
     count?: number
   }
@@ -1259,6 +1347,28 @@ export declare namespace services {
     description: string
     example: string
     params: string
+  }
+  export interface JsLearnedFile {
+    name: string
+    content: Buffer
+  }
+  export interface JsLearnInput {
+    /** Sessions and HAR files, or directories with them. */
+    recordings: Array<string>
+    /** Directory for the files. Left out, none are written. */
+    output?: string
+    /** Name of the files, instead of one made from the host. */
+    name?: string
+    /** Learn the traffic to these hosts and their subdomains only. */
+    domains?: Array<string>
+    /** Write over files that were changed since they were learned. */
+    force?: boolean
+  }
+  export interface JsLearnResult {
+    report: any
+    files: Array<services.JsLearnedFile>
+    /** Where the files are, when they were written. */
+    written: Array<string>
   }
   export interface JsListInput {
     mocksDir?: string
@@ -1333,6 +1443,8 @@ export declare namespace services {
     lineNumber?: number
     suggestion?: string
   }
+  /** Learn an API from recordings of its traffic. */
+  export function learn(input: services.JsLearnInput): Promise<services.JsLearnResult>
   export function list(input: services.JsListInput): Promise<services.JsListOutput>
   export function listGenerators(category?: string | undefined | null, search?: string | undefined | null): Array<services.JsGeneratorInfo>
   export function renderTemplate(input: services.JsTemplateInput): Array<string>

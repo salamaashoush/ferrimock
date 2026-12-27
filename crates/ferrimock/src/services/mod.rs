@@ -45,6 +45,8 @@ pub mod diff;
 pub mod export;
 pub mod fake_data;
 #[cfg(feature = "fake-media")]
+pub mod fake_file;
+#[cfg(feature = "fake-media")]
 pub mod fake_image;
 #[cfg(feature = "fake-media")]
 pub mod fake_pdf;

@@ -653,9 +653,7 @@ mod tests {
         let first = render();
         let second = render();
         assert_eq!(first.pages, second.pages);
-        // The `CreationDate` is fixed width, so equal lengths means equal
-        // content: an amount or a name that drifted would change the length.
-        assert_eq!(first.base64.len(), second.base64.len());
+        assert_eq!(first.base64, second.base64);
 
         let different = {
             let _scope = super::super::rng::scope_seeded(100);

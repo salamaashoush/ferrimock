@@ -1,6 +1,7 @@
 //! Fake data CLI commands: generation, images, PDFs, templates, and HTTP server.
 
 pub(crate) mod data;
+pub(crate) mod file;
 pub(crate) mod image;
 pub(crate) mod pdf;
 pub(crate) mod preview;
@@ -10,7 +11,7 @@ use clap::{Args, Subcommand, ValueEnum, ValueHint};
 
 use super::mocks::TextOrJson;
 
-/// Fake values, images, PDFs and templates
+/// Fake values, images, PDFs, files and templates
 ///
 /// The same generators templates use. `--seed` makes them repeatable.
 #[derive(Args, Debug, Clone)]
@@ -24,6 +25,7 @@ pub enum FakeAction {
     Data(Box<FakeDataArgs>),
     Image(Box<FakeImageArgs>),
     Pdf(Box<FakePdfArgs>),
+    File(Box<FakeAnyFileArgs>),
 
     /// Render a template as a mock would
     ///
@@ -473,6 +475,71 @@ pub struct FakePdfArgs {
     pub file: FileArgs,
 }
 
+/// Write a file of any format
+///
+/// The name says what it is: `invoice.docx` is an invoice for Word.
+///
+/// Examples:
+///   ferrimock fake file orders.xlsx --rows 500
+///   ferrimock fake file invoice.eml --data @order.json
+///   ferrimock fake file photo.jpg --bytes 5MB
+///   ferrimock fake file backup.zip --contains report.pdf --contains orders.csv
+///   ferrimock fake file clip.mp4 --seconds 5 --fault truncated
+#[derive(Args, Debug, Clone)]
+#[command(verbatim_doc_comment)]
+pub struct FakeAnyFileArgs {
+    /// Name with its extension; `ferrimock fake list --category file` has the formats
+    #[arg(value_name = "NAME")]
+    pub name: String,
+
+    /// What it is about where the name does not say, such as `invoice`, `customers` or `sea`
+    #[arg(long, value_name = "WHAT", help_heading = "Content")]
+    pub about: Option<String>,
+
+    /// Heading
+    #[arg(long, value_name = "TEXT", help_heading = "Content")]
+    pub title: Option<String>,
+
+    /// Text of your own
+    #[arg(long, value_name = "TEXT", help_heading = "Content")]
+    pub text: Option<String>,
+
+    /// What it is made of, such as an order or a list of records: JSON, `@FILE`, or `-` for stdin
+    #[arg(long, value_name = "JSON", value_parser = json, help_heading = "Content")]
+    pub data: Option<serde_json::Value>,
+
+    /// Whose names, money and dates it has, such as `de-DE`
+    #[arg(long, value_name = "LOCALE", help_heading = "Content")]
+    pub locale: Option<String>,
+
+    /// Rows of a table, events, contacts, points or lines
+    #[arg(long, value_name = "N", help_heading = "Content")]
+    pub rows: Option<usize>,
+
+    /// Length of a recording
+    #[arg(long, value_name = "N", help_heading = "Content")]
+    pub seconds: Option<f64>,
+
+    /// Size of an image or a film in pixels, as `800x600` or `256`
+    #[arg(long, value_name = "WxH", value_parser = size, help_heading = "Content")]
+    pub size: Option<(u32, u32)>,
+
+    /// Name of a file in the archive, or that the message brings (repeatable)
+    #[arg(long, value_name = "NAME", help_heading = "Content")]
+    pub contains: Vec<String>,
+
+    /// Exact size of the file, which still opens, such as `5MB` or `10KiB`
+    #[arg(long, value_name = "SIZE", value_parser = file::size, help_heading = "For tests of uploads")]
+    pub bytes: Option<usize>,
+
+    /// What is wrong with it
+    #[arg(long, value_name = "WHAT", value_parser = ferrimock::services::fake_file::FILE_FAULTS, help_heading = "For tests of uploads")]
+    pub fault: Option<String>,
+
+    #[command(flatten)]
+    pub file: FileArgs,
+}
+
 /// Execute fake command
 pub async fn execute(cmd: FakeCommand) -> anyhow::Result<()> {
     use crate::ops::fake as ops;
@@ -568,6 +635,34 @@ pub async fn execute(cmd: FakeCommand) -> anyhow::Result<()> {
                 count: args.file.count,
                 open: args.file.open,
             })
+        }
+        FakeAction::File(args) => {
+            let args = *args;
+            let request = ferrimock::services::fake_file::FakeFileRequest {
+                name: args.name,
+                about: args.about,
+                title: args.title,
+                text: args.text,
+                data: args.data,
+                locale: args.locale,
+                rows: args.rows,
+                seconds: args.seconds,
+                width: args.size.map(|(width, _)| width),
+                height: args.size.map(|(_, height)| height),
+                files: args.contains,
+                bytes: args.bytes,
+                fault: args.fault,
+            };
+            ops::file(
+                &request,
+                &ops::Target {
+                    output: args.file.output,
+                    count: args.file.count,
+                    base64: args.file.base64,
+                    data_uri: args.file.data_uri,
+                    open: args.file.open,
+                },
+            )
         }
         FakeAction::Render {
             template,
