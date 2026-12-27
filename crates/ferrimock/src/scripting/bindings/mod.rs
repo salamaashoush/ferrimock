@@ -7,8 +7,10 @@
 //! runtime's own; nothing here duplicates them.
 
 pub mod ai;
+mod asset;
 mod delay;
 mod fake;
+pub mod handler;
 pub mod machine;
 pub mod mcp;
 mod register;
@@ -30,6 +32,7 @@ pub fn install_all(ctx: &Ctx<'_>) -> ferrijs::js::Result<()> {
         ferrijs::web::define_classes(ctx)?;
     }
     response::install(ctx)?;
+    ferrijs::js::Class::<handler::Handler>::define(&ctx.globals())?;
     register::install(ctx)?;
     sse::install(ctx)?;
     ws::install(ctx)?;
@@ -37,6 +40,7 @@ pub fn install_all(ctx: &Ctx<'_>) -> ferrijs::js::Result<()> {
     world::install(ctx)?;
     machine::install(ctx)?;
     delay::install(ctx)?;
+    asset::install(ctx)?;
     mcp::install(ctx)?;
     ai::install(ctx)?;
     Ok(())

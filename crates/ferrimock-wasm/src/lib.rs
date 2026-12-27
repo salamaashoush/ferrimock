@@ -35,7 +35,6 @@ use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
 
 /// Scope of the handlers that `use()` adds and `resetHandlers()` removes.
-const RUNTIME_SCOPE: &str = "runtime";
 
 type Result<T> = std::result::Result<T, JsError>;
 
@@ -78,8 +77,6 @@ struct HandlerSpec {
     endpoint: Option<String>,
     #[serde(default)]
     once: bool,
-    #[serde(default)]
-    runtime: bool,
 }
 
 #[derive(Deserialize, Clone, Copy, PartialEq)]
@@ -173,10 +170,6 @@ fn definition(spec: &HandlerSpec) -> Result<MockDefinition> {
     }
     mock.id = spec.id.as_str().into();
     mock.once = spec.once;
-    if spec.runtime {
-        mock.priority = 200;
-        mock.scope = Some(RUNTIME_SCOPE.into());
-    }
     Ok(mock)
 }
 
@@ -209,14 +202,21 @@ impl Engine {
         }
     }
 
-    /// Register a handler.
-    #[wasm_bindgen(js_name = addHandler)]
-    pub fn add_handler(&self, spec: &JsValue) -> Result<()> {
-        let spec: HandlerSpec = serde_json::from_value(from_js(spec)?).map_err(failure)?;
-        let mock = definition(&spec)?;
-        let id = mock.id.to_string();
-        self.registry.add_mock(mock);
-        self.handlers.borrow_mut().push(id);
+    /// Register an array of handlers, or add them while a test runs.
+    #[wasm_bindgen(js_name = addHandlers)]
+    pub fn add_handlers(&self, specs: &JsValue, at_run_time: bool) -> Result<()> {
+        let specs: Vec<HandlerSpec> = serde_json::from_value(from_js(specs)?).map_err(failure)?;
+        let mocks = specs.iter().map(definition).collect::<Result<Vec<_>>>()?;
+        self.handlers
+            .borrow_mut()
+            .extend(mocks.iter().map(|mock| mock.id.to_string()));
+        if at_run_time {
+            self.registry.add_runtime_mocks(mocks);
+        } else {
+            for mock in mocks {
+                self.registry.add_mock(mock);
+            }
+        }
         self.matcher.clear_cache();
         Ok(())
     }
@@ -274,22 +274,15 @@ impl Engine {
     /// Remove what was added at run time, or every handler. Returns their ids.
     #[wasm_bindgen(js_name = removeHandlers)]
     pub fn remove_handlers(&self, only_runtime: bool) -> Vec<String> {
-        let gone: Vec<String> = self
-            .registry
-            .get_all_mocks()
-            .iter()
-            .filter(|mock| {
-                if only_runtime {
-                    mock.scope.as_deref() == Some(RUNTIME_SCOPE)
-                } else {
-                    self.handlers.borrow().iter().any(|id| *id == mock.id)
-                }
-            })
-            .map(|mock| mock.id.to_string())
-            .collect();
-        for id in &gone {
-            self.registry.remove_mock(id);
-        }
+        let gone: Vec<String> = if only_runtime {
+            let gone = self.registry.reset_runtime_mocks();
+            gone.iter().map(ToString::to_string).collect()
+        } else {
+            let all = self.handlers.borrow().clone();
+            all.into_iter()
+                .filter(|id| self.registry.remove_mock(id).is_some())
+                .collect()
+        };
         self.handlers.borrow_mut().retain(|id| !gone.contains(id));
         self.restore_handlers();
         gone

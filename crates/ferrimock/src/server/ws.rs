@@ -378,6 +378,8 @@ pub async fn run_handler(
         request: ctx,
         outbound: outbound_tx,
         inbound: inbound_rx,
+        dial: None,
+        ready: None,
     };
     let mut handler_task = tokio::spawn(handler(connection));
 

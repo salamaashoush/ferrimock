@@ -8,13 +8,11 @@
 // A function of a script's takes its arguments and `Ctx` by value.
 #![allow(clippy::needless_pass_by_value)]
 
-use ferrijs::host::Saved;
-use ferrijs::js::{Ctx, Func, Function, Object, Opt, Pattern, RegExp, This, Value};
+use ferrijs::js::{Class, Ctx, Func, Function, Object, Opt, Pattern, RegExp, This, Value};
 use ferrijs::value::type_error;
 
-use crate::scripting::slots::{
-    ScriptGraphQLName, ScriptGraphQLOp, ScriptMockKind, ScriptMockSpec, ScriptPath, with_slots,
-};
+use super::handler::{Handler, define};
+use crate::scripting::slots::{ScriptGraphQLName, ScriptGraphQLOp, ScriptMockKind, ScriptPath};
 
 pub(super) fn parse_once(options: Option<Object<'_>>) -> ferrijs::js::Result<bool> {
     match options {
@@ -68,24 +66,12 @@ fn register_http<'js>(
     path: Value<'js>,
     handler: Function<'js>,
     options: Option<Object<'js>>,
-) -> ferrijs::js::Result<()> {
-    let path = parse_path(path)?;
-    let once = parse_once(options)?;
-    let is_generator = is_generator_fn(&handler);
-    let persistent = Saved::save(ctx, handler);
-    with_slots(ctx, |slots| {
-        let slot = slots.insert(persistent);
-        slots.push_spec(ScriptMockSpec {
-            kind: ScriptMockKind::Http {
-                method: method.map(str::to_string),
-                path,
-            },
-            slot,
-            once,
-            is_generator,
-        });
-    });
-    Ok(())
+) -> ferrijs::js::Result<Class<'js, Handler>> {
+    let kind = ScriptMockKind::Http {
+        method: method.map(str::to_string),
+        path: parse_path(path)?,
+    };
+    define(ctx, kind, handler, parse_once(options)?)
 }
 
 macro_rules! http_method_fn {
@@ -95,7 +81,7 @@ macro_rules! http_method_fn {
             path: Value<'js>,
             handler: Function<'js>,
             options: Opt<Object<'js>>,
-        ) -> ferrijs::js::Result<()> {
+        ) -> ferrijs::js::Result<Class<'js, Handler>> {
             register_http(&ctx, $method, path, handler, options.0)
         }
     };
@@ -128,24 +114,13 @@ fn register_graphql<'js>(
     endpoint: Option<String>,
     handler: Function<'js>,
     options: Option<Object<'js>>,
-) -> ferrijs::js::Result<()> {
-    let once = parse_once(options)?;
-    let is_generator = is_generator_fn(&handler);
-    let persistent = Saved::save(ctx, handler);
-    with_slots(ctx, |slots| {
-        let slot = slots.insert(persistent);
-        slots.push_spec(ScriptMockSpec {
-            kind: ScriptMockKind::GraphQL {
-                operation_type,
-                operation_name,
-                endpoint,
-            },
-            slot,
-            once,
-            is_generator,
-        });
-    });
-    Ok(())
+) -> ferrijs::js::Result<Class<'js, Handler>> {
+    let kind = ScriptMockKind::GraphQL {
+        operation_type,
+        operation_name,
+        endpoint,
+    };
+    define(ctx, kind, handler, parse_once(options)?)
 }
 
 fn graphql_query<'js>(
@@ -153,7 +128,7 @@ fn graphql_query<'js>(
     name: Value<'js>,
     handler: Function<'js>,
     options: Opt<Object<'js>>,
-) -> ferrijs::js::Result<()> {
+) -> ferrijs::js::Result<Class<'js, Handler>> {
     let name = parse_operation_name(name)?;
     register_graphql(
         &ctx,
@@ -170,7 +145,7 @@ fn graphql_mutation<'js>(
     name: Value<'js>,
     handler: Function<'js>,
     options: Opt<Object<'js>>,
-) -> ferrijs::js::Result<()> {
+) -> ferrijs::js::Result<Class<'js, Handler>> {
     let name = parse_operation_name(name)?;
     register_graphql(
         &ctx,
@@ -186,7 +161,7 @@ fn graphql_operation<'js>(
     ctx: Ctx<'js>,
     handler: Function<'js>,
     options: Opt<Object<'js>>,
-) -> ferrijs::js::Result<()> {
+) -> ferrijs::js::Result<Class<'js, Handler>> {
     register_graphql(&ctx, ScriptGraphQLOp::Any, None, None, handler, options.0)
 }
 
@@ -211,7 +186,7 @@ fn link_query<'js>(
     name: Value<'js>,
     handler: Function<'js>,
     options: Opt<Object<'js>>,
-) -> ferrijs::js::Result<()> {
+) -> ferrijs::js::Result<Class<'js, Handler>> {
     let endpoint = link_endpoint(&ctx, &this.0)?;
     let name = parse_operation_name(name)?;
     register_graphql(
@@ -230,7 +205,7 @@ fn link_mutation<'js>(
     name: Value<'js>,
     handler: Function<'js>,
     options: Opt<Object<'js>>,
-) -> ferrijs::js::Result<()> {
+) -> ferrijs::js::Result<Class<'js, Handler>> {
     let endpoint = link_endpoint(&ctx, &this.0)?;
     let name = parse_operation_name(name)?;
     register_graphql(
@@ -248,7 +223,7 @@ fn link_operation<'js>(
     this: This<Object<'js>>,
     handler: Function<'js>,
     options: Opt<Object<'js>>,
-) -> ferrijs::js::Result<()> {
+) -> ferrijs::js::Result<Class<'js, Handler>> {
     let endpoint = link_endpoint(&ctx, &this.0)?;
     register_graphql(
         &ctx,

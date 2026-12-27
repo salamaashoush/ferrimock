@@ -15,10 +15,6 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
-/// Scope tag for handlers registered via `use()` so `resetRuntimeHandlers`
-/// removes only them (MSW's resetHandlers keeps initial handlers).
-const RUNTIME_SCOPE: &str = "ferrimock:runtime";
-
 /// High-performance HTTP mock server.
 ///
 /// Supports both MSW-style handler functions and declarative YAML/JSON mocks.
@@ -149,19 +145,17 @@ impl FerrimockServer {
 
     /// Add runtime handlers (MSW's `server.use()`).
     ///
-    /// Runtime handlers take priority over initial handlers (priority 200 vs 100)
-    /// and are scoped so `resetRuntimeHandlers()` removes only them.
+    /// They come before initial handlers, and before those of an earlier call.
+    /// `resetRuntimeHandlers()` removes only them.
     ///
     /// @param handlers - Array of handlers created by `http.get()`, `http.post()`, etc.
     #[napi(js_name = "use")]
     pub fn use_runtime(&mut self, handlers: Vec<&mut RequestHandler>) -> Result<()> {
+        let mut mocks = Vec::with_capacity(handlers.len());
         for handler in handlers {
             let fn_ref = handler.take_fn_ref();
             let pattern = handler.pattern.clone();
-            let mut mock_def = handler.take()?;
-            // Runtime handlers get higher priority than initial handlers
-            mock_def.priority = 200;
-            mock_def.scope = Some(RUNTIME_SCOPE.into());
+            let mock_def = handler.take()?;
             let mock_id = mock_def.id.to_string();
             if mock_def.request.mcp_matcher.is_some() {
                 crate::mcp_ns::register_mcp_catalog_and_lifecycle(
@@ -171,7 +165,7 @@ impl FerrimockServer {
                     &mut self.mcp_auto_lifecycles.write(),
                 );
             }
-            self.registry.add_mock(mock_def);
+            mocks.push(mock_def);
 
             if let Some(pattern) = pattern {
                 self.handler_patterns
@@ -182,6 +176,7 @@ impl FerrimockServer {
                 self.handler_refs.write().insert(mock_id, fn_ref);
             }
         }
+        self.registry.add_runtime_mocks(mocks);
         self.matcher.clear_cache();
         Ok(())
     }
@@ -229,12 +224,7 @@ impl FerrimockServer {
     /// This method re-enables them so they can match again.
     #[napi]
     pub fn restore_handlers(&self) -> Result<()> {
-        let all_mocks = self.registry.get_all_mocks();
-        for mock in &all_mocks {
-            if mock.once && !mock.enabled {
-                let _ = self.registry.enable_mock(mock.id.as_str());
-            }
-        }
+        self.registry.restore_handlers();
         self.matcher.clear_cache();
         Ok(())
     }
@@ -244,20 +234,12 @@ impl FerrimockServer {
     /// handlers). Handlers registered via `useHandlers()` stay.
     #[napi]
     pub fn reset_runtime_handlers(&self) -> Result<()> {
-        let runtime_ids: Vec<String> = self
-            .registry
-            .get_all_mocks()
-            .iter()
-            .filter(|m| m.scope.as_deref() == Some(RUNTIME_SCOPE))
-            .map(|m| m.id.to_string())
-            .collect();
-        for id in &runtime_ids {
-            self.registry.remove_mock(id);
-            self.handler_refs.write().remove(id);
-            self.mcp_catalog_guards.write().remove(id);
+        for id in self.registry.reset_runtime_mocks() {
+            self.handler_refs.write().remove(id.as_str());
+            self.mcp_catalog_guards.write().remove(id.as_str());
         }
         self.matcher.clear_cache();
-        self.restore_handlers()
+        Ok(())
     }
 
     /// Remove ALL handler-based mocks (initial and runtime). Used by

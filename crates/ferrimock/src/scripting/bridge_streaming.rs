@@ -13,13 +13,12 @@
 //! -- per-file isolation bounds the blast radius and a hot reload
 //! replaces it.
 
-use std::sync::{Arc, Weak};
+use std::sync::Arc;
 
 use ferrijs::host::Saved;
 use ferrijs::js::{Class, Ctx, Function, Object, TypedArray, Value};
 use ferrijs::value::settle;
 use ferrijs::{JsResultExt, ScriptError, VmHandle, vm_try, vm_with, web};
-use ferrijs_bundle::CompiledModule;
 use tokio::sync::mpsc;
 
 use crate::streaming::{
@@ -33,8 +32,8 @@ use crate::types::{
 use super::bindings::request::{RequestInfo, params_object};
 use super::bindings::sse::{SseClient, SseServer};
 use super::bindings::ws::{WsClient, WsServer};
-use super::bridge::{live_engine, restore_handler};
-use super::engine::{ScriptEngine, remap_error};
+use super::bridge::restore_handler;
+use super::realm::Realm;
 use super::slots::with_slots;
 
 /// Build the JS `data` value for a frame: string or Uint8Array.
@@ -146,20 +145,18 @@ fn sse_info<'js>(
 /// Build an [`SseHandlerFn`] dispatching to the resolver in `slot`.
 /// `upstream_url` is the handler's absolute http(s) URL when it has one
 /// — the real endpoint `server.connect()` dials.
-pub fn build_sse_handler_fn(
-    engine: Weak<ScriptEngine>,
+pub(super) fn build_sse_handler_fn(
+    realm: Realm,
     slot: u64,
-    bundle: Arc<CompiledModule>,
     upstream_url: Option<String>,
 ) -> SseHandlerFn {
     Arc::new(
         move |request: RequestContext, tx: mpsc::UnboundedSender<SseSinkMsg>| {
-            let engine = Weak::clone(&engine);
-            let bundle = Arc::clone(&bundle);
+            let realm = realm.clone();
             let upstream_url = upstream_url.clone();
             Box::pin(async move {
-                let engine = live_engine(&engine)?;
-                let vm = engine.runtime().handle();
+                let live = realm.live()?;
+                let vm = live.vm.clone();
 
                 let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<SseUpstreamCmd>();
                 let resolver_tx = tx.clone();
@@ -181,7 +178,7 @@ pub fn build_sse_handler_fn(
 
                 let conn_id = match init {
                     Ok(id) => id,
-                    Err(e) => return Err(remap_error(e, &bundle)),
+                    Err(e) => return Err(realm.explain(e)),
                 };
 
                 // Host loop: lives until the client disconnects (the sink
@@ -285,7 +282,7 @@ pub fn build_sse_handler_fn(
                 })
                 .await;
 
-                result.map_err(|e| remap_error(e, &bundle))
+                result.map_err(|e| realm.explain(e))
             })
         },
     )
@@ -302,13 +299,13 @@ fn build_connection_arg<'js>(
     conn_id: u64,
     outbound: mpsc::UnboundedSender<WsOutbound>,
     cmd: mpsc::UnboundedSender<WsUpstreamCmd>,
-    link_url: Option<String>,
     client_url: String,
     captures: &rustc_hash::FxHashMap<String, String>,
     protocols: &[String],
+    can_connect: bool,
 ) -> ferrijs::js::Result<Object<'js>> {
     let client = Class::instance(ctx.clone(), WsClient::new(conn_id, outbound, client_url))?;
-    let server = Class::instance(ctx.clone(), WsServer::new(conn_id, cmd, link_url))?;
+    let server = Class::instance(ctx.clone(), WsServer::new(conn_id, cmd, can_connect))?;
     let params = params_object(ctx, captures)?;
     let info = Object::new(ctx.clone())?;
     let protocol_list = ferrijs::js::Array::new(ctx.clone())?;
@@ -351,19 +348,17 @@ async fn dispatch_ws_event(
 /// listeners in `link_slot`. The forwarding loop is
 /// [`crate::streaming::drive_ws_connection`]; this bridge only turns
 /// driver events into VM jobs.
-pub fn build_ws_handler_fn(
-    engine: Weak<ScriptEngine>,
+pub(super) fn build_ws_handler_fn(
+    realm: Realm,
     link_slot: u64,
-    bundle: Arc<CompiledModule>,
     link_url: Option<String>,
 ) -> WsHandlerFn {
     Arc::new(move |connection: WsConnection| {
-        let engine = Weak::clone(&engine);
-        let bundle = Arc::clone(&bundle);
+        let realm = realm.clone();
         let link_url = link_url.clone();
         Box::pin(async move {
-            let engine = live_engine(&engine)?;
-            let vm = engine.runtime().handle();
+            let live = realm.live()?;
+            let vm = live.vm.clone();
 
             // Set while dispatching the Connection event; every later
             // event addresses this connection's listener table.
@@ -371,19 +366,19 @@ pub fn build_ws_handler_fn(
 
             let dispatch_vm = vm.clone();
             let dispatch_cell = Arc::clone(&conn_cell);
-            let dispatch_link_url = link_url.clone();
-            let dispatch_bundle = Arc::clone(&bundle);
+            let dispatch_realm = realm.clone();
             let dispatch: WsDispatchFn = Arc::new(move |event: WsDriverEvent| {
                 let vm = dispatch_vm.clone();
                 let conn_cell = Arc::clone(&dispatch_cell);
-                let link_url = dispatch_link_url.clone();
-                let bundle = Arc::clone(&dispatch_bundle);
+                let realm = dispatch_realm.clone();
                 Box::pin(async move {
                     let outcome: Result<bool, ScriptError> = match event {
                         WsDriverEvent::Connection(seed) => {
                             // Reconstruct the client-facing URL from the
                             // handshake.
-                            let client_url = {
+                            let client_url = if seed.request.uri.contains("://") {
+                                seed.request.uri.clone()
+                            } else {
                                 let host = seed
                                     .request
                                     .headers
@@ -395,21 +390,28 @@ pub fn build_ws_handler_fn(
                             let protocols = seed.protocols.clone();
                             let outbound = seed.outbound.clone();
                             let upstream = seed.upstream.clone();
+                            let can_connect = seed.can_connect;
 
                             let conn_id = vm_try!(vm => |ctx| {
                                 let conn_id = with_slots(
                                     &ctx,
                                     super::slots::HandlerSlots::new_ws_connection,
                                 );
+                                let client = super::slots::WsLinkClient {
+                                    connection: conn_id,
+                                    outbound: outbound.clone(),
+                                    url: client_url.clone(),
+                                };
+                                with_slots(&ctx, |slots| slots.join_ws_link(link_slot, client));
                                 let connection = build_connection_arg(
                                     &ctx,
                                     conn_id,
                                     outbound,
                                     upstream,
-                                    link_url,
                                     client_url,
                                     &captures,
                                     &protocols,
+                                    can_connect,
                                 )
                                 .or_script_error(&ctx)?;
                                 let listeners =
@@ -497,7 +499,7 @@ pub fn build_ws_handler_fn(
                             }
                         }
                     };
-                    outcome.map_err(|e| remap_error(e, &bundle))
+                    outcome.map_err(|e| realm.explain(e))
                 })
             });
 
@@ -534,10 +536,9 @@ enum McpJsOutcome {
 /// Supports `McpResponse.{text, json, content, error, rpcError, resourceText,
 /// resourceBlob, prompt}`, `McpResponse.stream(async (stream) => ...)`,
 /// `HttpResponse`, `passthrough()`, and `undefined`/`null` fall-through.
-pub fn build_mcp_stream_handler_fn(
-    engine: Weak<ScriptEngine>,
+pub(super) fn build_mcp_stream_handler_fn(
+    realm: Realm,
     slot: u64,
-    bundle: Arc<CompiledModule>,
 ) -> crate::types::DynamicStreamFn {
     use super::bindings::mcp::{
         McpStreamWriter, extract_mcp_response_config, extract_mcp_stream_callback,
@@ -549,11 +550,10 @@ pub fn build_mcp_stream_handler_fn(
     use serde_json::{Value as JsonValue, json};
 
     let handler: crate::types::DynamicStreamFn = Arc::new(move |request: RequestContext| {
-        let engine = Weak::clone(&engine);
-        let bundle = Arc::clone(&bundle);
+        let realm = realm.clone();
         Box::pin(async move {
-            let engine = live_engine(&engine)?;
-            let vm = engine.runtime().handle();
+            let live = realm.live()?;
+            let vm = live.vm.clone();
 
             let parsed_body = request.body_json.clone().or_else(|| {
                 request
@@ -648,7 +648,7 @@ pub fn build_mcp_stream_handler_fn(
             .await
             .and_then(|inner| inner);
 
-            match outcome.map_err(|e| remap_error(e, &bundle))? {
+            match outcome.map_err(|e| realm.explain(e))? {
                 McpJsOutcome::Buffered(resp) => Ok(DynamicStreamOutcome::Buffered(resp)),
                 McpJsOutcome::Stream { rx } => Ok(DynamicStreamOutcome::Sse {
                     status: http::StatusCode::OK,
@@ -673,10 +673,9 @@ enum AiJsOutcome {
 /// Calls the JS handler with [`super::bindings::request::AiRequestInfo`], extracts
 /// `AiResponse.*` config (or plain `HttpResponse` / fall-through), and delegates
 /// wire formatting and live SSE streaming to [`crate::ai::build_ai_handler`].
-pub fn build_ai_stream_handler_fn(
-    engine: Weak<ScriptEngine>,
+pub(super) fn build_ai_stream_handler_fn(
+    realm: Realm,
     slot: u64,
-    bundle: Arc<CompiledModule>,
     protocol: crate::config::ai::AiProtocol,
 ) -> crate::types::DynamicStreamFn {
     use super::bindings::ai::extract_ai_response_config;
@@ -685,11 +684,10 @@ pub fn build_ai_stream_handler_fn(
     use crate::types::{DynamicResponse, DynamicStreamOutcome};
 
     Arc::new(move |request: RequestContext| {
-        let engine = Weak::clone(&engine);
-        let bundle = Arc::clone(&bundle);
+        let realm = realm.clone();
         Box::pin(async move {
-            let engine = live_engine(&engine)?;
-            let vm = engine.runtime().handle();
+            let live = realm.live()?;
+            let vm = live.vm.clone();
 
             let req_for_js = request.clone();
             let outcome: Result<AiJsOutcome, ScriptError> = vm_with!(vm => |ctx| {
@@ -722,7 +720,7 @@ pub fn build_ai_stream_handler_fn(
             .await
             .and_then(|inner| inner);
 
-            match outcome.map_err(|e| remap_error(e, &bundle))? {
+            match outcome.map_err(|e| realm.explain(e))? {
                 AiJsOutcome::Config(cfg) => {
                     let driver = crate::ai::build_ai_handler(*cfg);
                     driver(request).await

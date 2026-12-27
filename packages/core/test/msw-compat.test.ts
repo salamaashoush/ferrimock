@@ -366,6 +366,25 @@ describe("server.use / resetHandlers / restoreHandlers", () => {
     expect(await res.json()).toEqual({ from: "runtime" });
   });
 
+  it("the newest use() wins, as in MSW, and keeps the order of its own handlers", async () => {
+    const answer = (name: string) => () => HttpResponse.text(name);
+    interceptor.useHandlers([http.get("/order", answer("initial"))]);
+    interceptor.use(http.get("/order", answer("first")));
+    interceptor.use(http.get("/order", answer("second")), http.get("/order", answer("third")));
+    interceptor.apply();
+    const ours = await (await fetch("http://localhost/order")).text();
+    interceptor.dispose();
+
+    const mswAnswer = (name: string) => () => mswHttpResponse.text(name);
+    const server = setupServer(mswHttp.get("http://localhost/order", mswAnswer("initial")));
+    server.listen();
+    server.use(mswHttp.get("http://localhost/order", mswAnswer("first")));
+    server.use(mswHttp.get("http://localhost/order", mswAnswer("second")), mswHttp.get("http://localhost/order", mswAnswer("third")));
+    const theirs = await (await fetch("http://localhost/order")).text();
+    server.close();
+    expect([ours, theirs]).toEqual(["second", "second"]);
+  });
+
   it("resetHandlers() removes runtime handlers and keeps initial ones", async () => {
     interceptor.useHandlers([
       http.get("/api/test", async () => HttpResponse.json({ from: "initial" })),

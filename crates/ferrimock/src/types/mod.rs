@@ -2970,3 +2970,56 @@ mod tests {
         }
     }
 }
+
+/// What a page loads to show itself, rather than data: MSW's
+/// `isCommonAssetRequest`, which hosts use to leave such requests alone.
+pub fn is_common_asset_url(url: &str) -> bool {
+    /// As in MSW.
+    const EXTENSIONS: &[&str] = &[
+        "css", "scss", "less", "js", "mjs", "jsx", "mjsx", "ts", "mts", "tsx", "mtsx", "html",
+        "ttf", "otf", "woff", "woff2", "eot", "gif", "jpg", "jpeg", "png", "avif", "webp", "ico",
+        "svg", "mp4", "webm", "ogg", "mov", "mp3", "wav", "flac", "aac", "pdf", "txt", "csv",
+        "json", "xml", "md", "zip", "tar", "gz", "rar", "7z",
+    ];
+    if url.starts_with("file:") {
+        return true;
+    }
+    let after_scheme = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let without_query = after_scheme
+        .split(['?', '#'])
+        .next()
+        .unwrap_or(after_scheme);
+    let (host, path) = without_query.split_once('/').unwrap_or((without_query, ""));
+    host.contains("fonts.googleapis.com")
+        || path.contains("node_modules")
+        || path.contains("@vite")
+        || path.rsplit_once('.').is_some_and(|(_, extension)| {
+            EXTENSIONS
+                .iter()
+                .any(|known| known.eq_ignore_ascii_case(extension))
+        })
+}
+
+#[cfg(test)]
+mod asset_tests {
+    use super::is_common_asset_url;
+
+    #[test]
+    fn assets_are_told_from_data() {
+        for asset in [
+            "http://localhost:5173/src/main.TSX?t=1",
+            "https://fonts.googleapis.com/css2?family=Inter",
+            "http://localhost:5173/@vite/client",
+            "file:///tmp/page",
+        ] {
+            assert!(is_common_asset_url(asset), "{asset}");
+        }
+        for data in [
+            "https://api.test/users",
+            "https://api.test/v1.2/users",
+            "https://a.js/",
+        ] {
+            assert!(!is_common_asset_url(data), "{data}");
+        }
+    }
+}

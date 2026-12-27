@@ -1,0 +1,90 @@
+//! Collections that come as text have all that those in a file have.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use ferrimock::engine::{MockAction, MockMatcher, MockRegistry};
+use http::{HeaderMap, Method};
+
+async fn body(registry: &MockRegistry, path: &str) -> Vec<u8> {
+    let matcher = MockMatcher::new(registry.clone());
+    let headers = HeaderMap::new();
+    match matcher
+        .try_match_parts(&Method::GET, path, None, &headers, None)
+        .await
+    {
+        Some(MockAction::FullMock(response)) => response.body().to_vec(),
+        _ => panic!("{path} was not answered"),
+    }
+}
+
+#[cfg(feature = "spec")]
+#[tokio::test]
+async fn the_world_of_each_is_filled() {
+    let registry = MockRegistry::isolated();
+    let yaml = |name: &str, path: &str| {
+        format!(
+            "world: {{ types: {{ {name}: {{ id: string }} }}, counts: {{ {name}: 2 }} }}\n\
+             mocks: [{{ id: {name}, match: {{ url: {path} }}, serve: rest }}]"
+        )
+    };
+    registry
+        .load_yaml_str(&yaml("Track", "/music"))
+        .await
+        .unwrap();
+    registry
+        .load_yaml_str(&yaml("Film", "/cinema"))
+        .await
+        .unwrap();
+    assert_eq!(
+        [
+            registry.world().count("Track"),
+            registry.world().count("Film")
+        ],
+        [2, 2]
+    );
+    let films: serde_json::Value =
+        serde_json::from_slice(&body(&registry, "/cinema/films").await).unwrap();
+    assert!(films.to_string().contains("\"id\""), "{films}");
+}
+
+#[tokio::test]
+async fn text_that_happens_to_be_base64_stays_as_it_is() {
+    let registry = MockRegistry::isolated();
+    registry
+        .load_yaml_str(
+            "
+mocks:
+  - { id: ping, match: GET /ping, response: { template: pong } }
+  - { id: echo, match: 'GET /echo/:id', response: { template: '{{ captures.id }}' } }
+",
+        )
+        .await
+        .unwrap();
+    assert_eq!(body(&registry, "/ping").await, b"pong");
+    assert_eq!(body(&registry, "/echo/user1234").await, b"user1234");
+}
+
+#[cfg(feature = "fake-media")]
+#[tokio::test]
+async fn a_generated_file_is_served_as_one() {
+    let registry = MockRegistry::isolated();
+    registry
+        .load_yaml_str(
+            "
+mocks:
+  - { id: png, match: GET /a.png, response: { template: '{{ fake_png(width=4, height=4) }}' } }
+  - { id: pdf, match: GET /a.pdf, response: { template: '{{ fake_pdf(text=\"Hi\") }}' } }
+  - { id: qr, match: GET /qr.png, response: { template: '{{ fake_image_qr(size=64) }}' } }
+  - { id: uri, match: GET /uri, response: { template: '{\"a\":\"{{ fake_png_data_uri(width=4, height=4) }}\"}' } }
+",
+        )
+        .await
+        .unwrap();
+    assert!(body(&registry, "/a.png").await.starts_with(b"\x89PNG"));
+    assert!(body(&registry, "/a.pdf").await.starts_with(b"%PDF-"));
+    assert!(body(&registry, "/qr.png").await.starts_with(b"\x89PNG"));
+    assert!(
+        body(&registry, "/uri")
+            .await
+            .starts_with(b"{\"a\":\"data:image/png;base64,")
+    );
+}

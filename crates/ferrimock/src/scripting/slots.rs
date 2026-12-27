@@ -137,6 +137,16 @@ pub struct WsConnListeners {
 pub struct WsLink {
     pub path: ScriptPath,
     listeners: Vec<Saved<Function<'static>>>,
+    /// The link a script has, whose `clients` those of this one are.
+    origin: u64,
+}
+
+/// A client that is connected to a link.
+#[derive(Clone)]
+pub struct WsLinkClient {
+    pub connection: u64,
+    pub outbound: tokio::sync::mpsc::UnboundedSender<crate::types::WsOutbound>,
+    pub url: String,
 }
 
 #[derive(Default)]
@@ -153,6 +163,8 @@ pub struct HandlerSlots {
     /// Upstream EventSource listeners per live SSE connection, keyed by
     /// event type (`open`, `error`, or a frame's event name).
     sse_connections: FxHashMap<u64, FxHashMap<String, Vec<Saved<Function<'static>>>>>,
+    /// The connected clients of each link a script has, in the order they came.
+    ws_clients: FxHashMap<u64, Vec<WsLinkClient>>,
     next_slot: u64,
     next_connection: u64,
     specs: Vec<ScriptMockSpec>,
@@ -190,6 +202,17 @@ impl HandlerSlots {
         self.specs.push(spec);
     }
 
+    /// A handler that a host took is not to answer by itself as well.
+    pub fn forget_spec(&mut self, slot: u64) {
+        self.specs.retain(|spec| spec.slot != slot);
+    }
+
+    /// Have `handler` in `slot` again, where it was let go of.
+    pub fn keep(&mut self, slot: u64, handler: &Saved<Function<'static>>) {
+        self.handlers.entry(slot).or_insert_with(|| handler.clone());
+        self.next_slot = self.next_slot.max(slot + 1);
+    }
+
     pub fn drain_specs(&mut self) -> Vec<ScriptMockSpec> {
         std::mem::take(&mut self.specs)
     }
@@ -197,6 +220,11 @@ impl HandlerSlots {
     /// Allocate a `ws.link` id (shares the slot counter so link ids and
     /// handler slots never collide in specs).
     pub fn new_ws_link(&mut self, path: ScriptPath) -> u64 {
+        self.new_ws_link_of(path, self.next_slot)
+    }
+
+    /// A link whose clients are those of `origin`.
+    pub fn new_ws_link_of(&mut self, path: ScriptPath, origin: u64) -> u64 {
         let id = self.next_slot;
         self.next_slot += 1;
         self.ws_links.insert(
@@ -204,6 +232,7 @@ impl HandlerSlots {
             WsLink {
                 path,
                 listeners: Vec::new(),
+                origin,
             },
         );
         id
@@ -227,6 +256,16 @@ impl HandlerSlots {
         self.ws_links
             .get(&link)
             .map_or_default(|l| l.listeners.clone())
+    }
+
+    /// A client has connected to `link`.
+    pub fn join_ws_link(&mut self, link: u64, client: WsLinkClient) {
+        let origin = self.ws_links.get(&link).map_or(link, |link| link.origin);
+        self.ws_clients.entry(origin).or_default().push(client);
+    }
+
+    pub fn ws_link_clients(&self, link: u64) -> Vec<WsLinkClient> {
+        self.ws_clients.get(&link).cloned().unwrap_or_default()
     }
 
     pub fn new_ws_connection(&mut self) -> u64 {
@@ -276,6 +315,10 @@ impl HandlerSlots {
     /// Drop a closed connection's listeners (Persistent leak guard).
     pub fn remove_ws_connection(&mut self, connection: u64) {
         self.ws_connections.remove(&connection);
+        self.ws_clients.retain(|_, clients| {
+            clients.retain(|client| client.connection != connection);
+            !clients.is_empty()
+        });
     }
 
     /// Allocate an SSE connection id (shared counter with WS connections).

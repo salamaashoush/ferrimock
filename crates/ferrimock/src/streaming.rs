@@ -136,6 +136,8 @@ pub struct WsConnectionSeed {
     pub outbound: mpsc::UnboundedSender<WsOutbound>,
     /// Commands toward the upstream passthrough connection.
     pub upstream: mpsc::UnboundedSender<WsUpstreamCmd>,
+    /// Whether [`WsUpstreamCmd::Connect`] can get anywhere.
+    pub can_connect: bool,
 }
 
 /// One event dispatched to a lane's listeners.
@@ -168,13 +170,26 @@ pub type WsDispatchFn = Arc<
 
 /// Events flowing from the upstream passthrough connection into the
 /// per-connection host loop.
-#[cfg_attr(not(feature = "server"), allow(dead_code))]
-enum UpstreamEvent {
+#[derive(Debug)]
+pub enum WsUpstreamEvent {
     Open,
     Frame(WsFrame),
     Error(String),
     Closed,
 }
+
+/// Connects to the real server at a URL, and tells of it through the sender.
+/// What it returns takes the commands for it; `None` where it cannot connect,
+/// after it has said why.
+pub type WsDialFn = Arc<
+    dyn Fn(
+            String,
+            mpsc::UnboundedSender<WsUpstreamEvent>,
+        )
+            -> Pin<Box<dyn Future<Output = Option<mpsc::UnboundedSender<WsUpstreamCmd>>> + Send>>
+        + Send
+        + Sync,
+>;
 
 /// Subprotocols offered in the handshake's `Sec-WebSocket-Protocol`.
 pub fn requested_protocols(request: &RequestContext) -> Vec<String> {
@@ -194,13 +209,13 @@ pub fn requested_protocols(request: &RequestContext) -> Vec<String> {
 #[cfg(feature = "server")]
 async fn dial_ws_upstream(
     url: String,
-    evt_tx: mpsc::UnboundedSender<UpstreamEvent>,
+    evt_tx: mpsc::UnboundedSender<WsUpstreamEvent>,
 ) -> Option<mpsc::UnboundedSender<WsUpstreamCmd>> {
     let Some(mut upstream) = crate::server::ws::Upstream::connect(&url).await else {
-        let _ = evt_tx.send(UpstreamEvent::Error(format!("connect to {url} failed")));
+        let _ = evt_tx.send(WsUpstreamEvent::Error(format!("connect to {url} failed")));
         return None;
     };
-    let _ = evt_tx.send(UpstreamEvent::Open);
+    let _ = evt_tx.send(WsUpstreamEvent::Open);
 
     // Dedicated pump: owns the upstream halves; commands arrive on the
     // returned sender, frames flow back through evt_tx.
@@ -210,9 +225,9 @@ async fn dial_ws_upstream(
             tokio::select! {
                 frame = upstream.recv() => {
                     if let Some(frame) = frame {
-                        let _ = evt_tx.send(UpstreamEvent::Frame(frame));
+                        let _ = evt_tx.send(WsUpstreamEvent::Frame(frame));
                     } else {
-                        let _ = evt_tx.send(UpstreamEvent::Closed);
+                        let _ = evt_tx.send(WsUpstreamEvent::Closed);
                         break;
                     }
                 },
@@ -231,9 +246,9 @@ async fn dial_ws_upstream(
 #[allow(clippy::unused_async)]
 async fn dial_ws_upstream(
     url: String,
-    evt_tx: mpsc::UnboundedSender<UpstreamEvent>,
+    evt_tx: mpsc::UnboundedSender<WsUpstreamEvent>,
 ) -> Option<mpsc::UnboundedSender<WsUpstreamCmd>> {
-    let _ = evt_tx.send(UpstreamEvent::Error(format!(
+    let _ = evt_tx.send(WsUpstreamEvent::Error(format!(
         "ws upstream passthrough to {url} requires the `upstream-relay` feature"
     )));
     None
@@ -255,10 +270,16 @@ pub async fn drive_ws_connection(
         request,
         outbound,
         mut inbound,
+        dial,
+        ready,
     } = connection;
+    // A host that dials knows the URL the client asked for, where the link was
+    // not given as one.
+    let upstream_url = upstream_url.or_else(|| dial.is_some().then(|| request.uri.clone()));
+    let can_connect = upstream_url.is_some() && (dial.is_some() || cfg!(feature = "server"));
 
     let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<WsUpstreamCmd>();
-    let (evt_tx, mut evt_rx) = mpsc::unbounded_channel::<UpstreamEvent>();
+    let (evt_tx, mut evt_rx) = mpsc::unbounded_channel::<WsUpstreamEvent>();
 
     let protocols = requested_protocols(&request);
     let seed = WsConnectionSeed {
@@ -266,10 +287,34 @@ pub async fn drive_ws_connection(
         protocols,
         outbound: outbound.clone(),
         upstream: cmd_tx.clone(),
+        can_connect,
     };
     dispatch(WsDriverEvent::Connection(Box::new(seed))).await?;
 
     let mut upstream_cmd: Option<mpsc::UnboundedSender<WsUpstreamCmd>> = None;
+    let connect = async || {
+        let url = upstream_url.clone()?;
+        match &dial {
+            Some(dial) => dial(url, evt_tx.clone()).await,
+            None => dial_ws_upstream(url, evt_tx.clone()).await,
+        }
+    };
+    let mut asked = std::collections::VecDeque::new();
+    while let Ok(command) = cmd_rx.try_recv() {
+        if matches!(command, WsUpstreamCmd::Connect) && upstream_cmd.is_none() {
+            upstream_cmd = connect().await;
+        } else {
+            asked.push_back(command);
+        }
+    }
+    if let Some(up) = &upstream_cmd {
+        for command in asked {
+            let _ = up.send(command);
+        }
+    }
+    if let Some(ready) = ready {
+        let _ = ready.send(());
+    }
 
     loop {
         tokio::select! {
@@ -292,8 +337,8 @@ pub async fn drive_ws_connection(
             },
             cmd = cmd_rx.recv() => match cmd {
                 Some(WsUpstreamCmd::Connect) => {
-                    if upstream_cmd.is_none() && let Some(url) = &upstream_url {
-                        upstream_cmd = dial_ws_upstream(url.clone(), evt_tx.clone()).await;
+                    if upstream_cmd.is_none() {
+                        upstream_cmd = connect().await;
                     }
                 }
                 Some(other) => {
@@ -304,21 +349,21 @@ pub async fn drive_ws_connection(
                 None => {}
             },
             event = evt_rx.recv() => match event {
-                Some(UpstreamEvent::Open) => {
+                Some(WsUpstreamEvent::Open) => {
                     dispatch(WsDriverEvent::ServerOpen).await?;
                 }
-                Some(UpstreamEvent::Frame(frame)) => {
+                Some(WsUpstreamEvent::Frame(frame)) => {
                     let prevented =
                         dispatch(WsDriverEvent::ServerMessage(frame.clone())).await?;
                     if !prevented {
                         let _ = outbound.send(WsOutbound::Frame(frame));
                     }
                 }
-                Some(UpstreamEvent::Error(message)) => {
+                Some(WsUpstreamEvent::Error(message)) => {
                     tracing::warn!("ws upstream error: {message}");
                     dispatch(WsDriverEvent::ServerError(message)).await?;
                 }
-                Some(UpstreamEvent::Closed) => {
+                Some(WsUpstreamEvent::Closed) => {
                     upstream_cmd = None;
                     // Forward the real server's close to the client
                     // unless a listener prevented it.

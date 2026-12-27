@@ -87,17 +87,14 @@ thread_local! {
     );
 }
 
-/// Determine at compile time whether a template's output could ever be raw base64.
+/// Whether a template can give a file, which its generators make as base64.
 ///
-/// Any template whose trimmed literal prefix starts with JSON/HTML delimiters
-/// (`{`, `[`, `"`, `<`) or contains whitespace/newlines/colons in literal chunks
-/// can never decode as pure base64.
+/// Other output is never decoded: `pong` and most ids of four, eight or twelve
+/// characters are base64 as well.
 fn template_may_produce_base64(template: &str) -> bool {
-    let trimmed = template.trim_start();
-    !matches!(
-        trimmed.as_bytes().first(),
-        Some(b'{' | b'[' | b'"' | b'<') | None
-    )
+    ["fake_pdf(", "fake_png(", "fake_jpeg(", "fake_image_"]
+        .iter()
+        .any(|generator| template.contains(generator))
 }
 
 /// Determine at compile time whether a template could produce a structured

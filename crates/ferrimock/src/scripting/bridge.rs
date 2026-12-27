@@ -1,28 +1,27 @@
 //! Bridges a persisted JS handler into ferrimock's [`HandlerFn`] type.
 //!
-//! The closure is `Send + Sync` because it captures only a weak engine
-//! reference and shared state; the JS function itself never leaves the
-//! realm -- each call is one [`ferrijs::Runtime::run`] body that
-//! restores the function by slot id, invokes it with a lazy request
+//! The closure is `Send + Sync` because it captures only the [`Realm`]
+//! and shared state; the JS function itself never leaves the realm --
+//! each call is one [`ferrijs::Runtime::run`] body, or one job of an
+//! embedder's realm, that restores the function by slot id, invokes it with a lazy request
 //! object, awaits a returned promise, and converts the resolved value.
 //! The run bracket is the whole guard: the interrupt deadline kills
 //! runaway bytecode at the handler budget, the backstop frees a call
 //! parked on a host await, and either outcome poisons the realm.
 
-use std::sync::{Arc, Weak};
+use std::sync::Arc;
 
 use ferrijs::host::Saved;
 use ferrijs::js::{Class, Ctx, Function, IntoJs, Object, This, Value};
 use ferrijs::value::settle;
-use ferrijs::{JsResultExt, RunOptions, ScriptError};
-use ferrijs_bundle::CompiledModule;
+use ferrijs::{JsResultExt, RunOptions, ScriptError, vm_try};
 
 use crate::FerrimockError;
 use crate::types::{DynamicResponse, HandlerFn, RequestContext};
 
-use super::bindings::request::{AiRequestInfo, GraphQLRequestInfo, McpRequestInfo, RequestInfo};
+use super::bindings::request::{GraphQLRequestInfo, RequestInfo};
 use super::bindings::response::{ConvertedResponse, value_to_dynamic_response};
-use super::engine::{ScriptEngine, poisoned_error, remap_error};
+use super::realm::{LiveRealm, Realm};
 use super::slots::with_slots;
 
 /// Which resolver info object the handler receives.
@@ -30,23 +29,6 @@ use super::slots::with_slots;
 pub enum HandlerKind {
     Http,
     GraphQL,
-    Mcp,
-    Ai,
-}
-
-/// The engine behind a mock, if its file is still loaded. Handlers hold
-/// the engine weakly so unloading a file (or replacing it on reload)
-/// tears its realm down even while stale mocks linger in a registry.
-pub(super) fn live_engine(
-    engine: &Weak<ScriptEngine>,
-) -> Result<Arc<ScriptEngine>, FerrimockError> {
-    let engine = engine.upgrade().ok_or_else(|| {
-        FerrimockError::Script("script engine is gone; the script file was unloaded".to_string())
-    })?;
-    if engine.is_poisoned() {
-        return Err(poisoned_error());
-    }
-    Ok(engine)
 }
 
 pub(super) fn restore_handler<'js>(
@@ -71,10 +53,6 @@ fn request_value<'js>(
         HandlerKind::GraphQL => {
             Class::instance(ctx.clone(), GraphQLRequestInfo::new(request)).into_js(&ctx)
         }
-        HandlerKind::Mcp => {
-            Class::instance(ctx.clone(), McpRequestInfo::new(request)).into_js(&ctx)
-        }
-        HandlerKind::Ai => Class::instance(ctx.clone(), AiRequestInfo::new(request)).into_js(&ctx),
     };
     value.or_script_error(&ctx)
 }
@@ -152,7 +130,7 @@ const MAX_BODY: usize = 64 << 20;
 /// deadline of the run bounds one that never closes.
 // Polled on the realm's own loop, which is where a value of a script can be.
 #[allow(clippy::future_not_send)]
-pub(super) async fn answer(
+async fn answer(
     ctx: Ctx<'_>,
     slot: u64,
     kind: HandlerKind,
@@ -186,31 +164,34 @@ pub(super) async fn answer(
 }
 
 /// Build a [`HandlerFn`] dispatching to the JS handler stored in `slot`.
-pub fn build_handler_fn(
-    engine: Weak<ScriptEngine>,
+pub(super) fn build_handler_fn(
+    realm: Realm,
     slot: u64,
-    bundle: Arc<CompiledModule>,
     kind: HandlerKind,
     is_generator: bool,
 ) -> HandlerFn {
     Arc::new(move |request: RequestContext| {
-        let engine = Weak::clone(&engine);
-        let bundle = Arc::clone(&bundle);
+        let realm = realm.clone();
         Box::pin(async move {
-            let engine = live_engine(&engine)?;
+            let LiveRealm { vm, engine } = realm.live()?;
+            let Some(engine) = engine else {
+                let answered = vm_try!(vm => |ctx| {
+                    answer(ctx, slot, kind, is_generator, request).await
+                });
+                return answered.await.map_err(|e| realm.explain(e));
+            };
             let options = RunOptions {
                 timeout: Some(engine.config().handler_timeout),
                 ..RunOptions::default()
             };
             // ferrijs poisons a realm whose armed run is dropped, and a client that hangs
             // up drops this future; on its own task the run finishes inside its timeout.
-            let running = Arc::clone(&engine);
             let body: ferrijs::RunBody<DynamicResponse> =
                 Box::new(move |ctx| Box::pin(answer(ctx, slot, kind, is_generator, request)));
-            let run = tokio::spawn(async move { running.runtime().run(options, body).await })
+            let run = tokio::spawn(async move { engine.runtime().run(options, body).await })
                 .await
                 .map_err(|e| FerrimockError::Script(format!("script handler task failed: {e}")))?;
-            run.result.map_err(|e| remap_error(e, &bundle))
+            run.result.map_err(|e| realm.explain(e))
         })
     })
 }

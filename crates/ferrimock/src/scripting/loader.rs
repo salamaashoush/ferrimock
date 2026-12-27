@@ -27,7 +27,7 @@ pub struct FerrimockModule;
 
 /// The entry points of the Node package. All of them give everything, so that a
 /// file written for Node runs here unchanged.
-const ENTRY_POINTS: [&str; 8] = [
+const ENTRY_POINTS: [&str; 9] = [
     FERRIMOCK_MODULE,
     "ferrimock/http",
     "ferrimock/graphql",
@@ -36,9 +36,10 @@ const ENTRY_POINTS: [&str; 8] = [
     "ferrimock/utils/delay",
     "ferrimock/utils/bypass",
     "ferrimock/utils/passthrough",
+    "ferrimock/utils/is-common-asset-request",
 ];
 
-const MODULE_EXPORTS: [&str; 14] = [
+const MODULE_EXPORTS: [&str; 17] = [
     "http",
     "graphql",
     "mcp",
@@ -48,11 +49,14 @@ const MODULE_EXPORTS: [&str; 14] = [
     "HttpResponse",
     "fake",
     "world",
+    "machine",
     "delay",
     "passthrough",
     "bypass",
     "ws",
     "sse",
+    "RequestHandler",
+    "isCommonAssetRequest",
 ];
 
 /// The exports as one object: the module's `default`, and what

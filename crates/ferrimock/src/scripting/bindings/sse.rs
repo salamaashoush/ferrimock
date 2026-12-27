@@ -8,7 +8,8 @@ use ferrijs::host::Saved;
 use ferrijs::js::{Class, Ctx, Exception, Func, Function, Object, Opt, Value};
 use tokio::sync::mpsc;
 
-use crate::scripting::slots::{ScriptMockKind, ScriptMockSpec, with_slots};
+use super::handler::{Handler, define};
+use crate::scripting::slots::{ScriptMockKind, with_slots};
 use crate::streaming::SseUpstreamCmd;
 use crate::types::{SseMessage, SseSinkMsg};
 
@@ -156,20 +157,11 @@ fn sse_register<'js>(
     path: Value<'js>,
     handler: Function<'js>,
     options: Opt<Object<'js>>,
-) -> ferrijs::js::Result<()> {
-    let path = super::register::parse_path(path)?;
-    let once = super::register::parse_once(options.0)?;
-    let persistent = Saved::save(&ctx, handler);
-    with_slots(&ctx, |slots| {
-        let slot = slots.insert(persistent);
-        slots.push_spec(ScriptMockSpec {
-            kind: ScriptMockKind::Sse { path },
-            slot,
-            once,
-            is_generator: false,
-        });
-    });
-    Ok(())
+) -> ferrijs::js::Result<Class<'js, Handler>> {
+    let kind = ScriptMockKind::Sse {
+        path: super::register::parse_path(path)?,
+    };
+    define(&ctx, kind, handler, super::register::parse_once(options.0)?)
 }
 
 pub fn install(ctx: &Ctx<'_>) -> ferrijs::js::Result<()> {

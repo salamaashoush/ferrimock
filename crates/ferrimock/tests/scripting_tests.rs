@@ -2608,3 +2608,285 @@ JSON.stringify([fired, alice.state('door'), bob.state('door')])",
         assert_eq!(states[1].as_deref(), Some("shut"));
     }
 }
+
+/// Handlers that a script passes to its host, as MSW code does.
+mod handlers {
+    use ferrijs::{RunOptions, Runtime};
+    use ferrimock::engine::{MockAction, MockMatcher, MockRegistry};
+    use ferrimock::scripting::{
+        FerrimockExtension, clear_registered_mocks, drain_registered_mocks, take_handlers,
+    };
+    use ferrimock::streaming::{WsDialFn, WsUpstreamCmd, WsUpstreamEvent};
+    use ferrimock::types::{
+        MockDefinition, RequestContext, StreamingResponse, WsConnection, WsFrame, WsInbound,
+        WsOutbound,
+    };
+    use http::{HeaderMap, Method};
+    use std::sync::Arc;
+    use tokio::sync::mpsc;
+
+    async fn realm() -> Runtime {
+        Runtime::builder()
+            .extension(FerrimockExtension)
+            .build()
+            .await
+            .expect("runtime")
+    }
+
+    /// Evaluate `script`, which gives an array of handlers, and take them.
+    async fn taken(rt: &Runtime, script: &'static str) -> Result<Vec<MockDefinition>, String> {
+        let vm = rt.handle();
+        let run = rt.run(
+            RunOptions::default(),
+            Box::new(move |ctx| {
+                Box::pin(async move {
+                    let handlers: ferrijs::js::Array<'_> = ctx
+                        .eval(script)
+                        .map_err(|e| ferrijs::ScriptError::internal(e.to_string()))?;
+                    let handlers: Vec<ferrijs::js::Value<'_>> =
+                        handlers.iter().collect::<Result<_, _>>().expect("array");
+                    Ok(take_handlers(&ctx, vm, &handlers).map_err(|e| e.to_string()))
+                })
+            }),
+        );
+        run.await.result.expect("script")
+    }
+
+    async fn pending(rt: &Runtime, registry: &MockRegistry) -> usize {
+        let (vm, registry) = (rt.handle(), registry.clone());
+        let run = rt.run(
+            RunOptions::default(),
+            Box::new(move |ctx| {
+                Box::pin(
+                    async move { Ok(drain_registered_mocks(&ctx, vm, &registry).expect("drain")) },
+                )
+            }),
+        );
+        run.await.result.expect("drain")
+    }
+
+    async fn text(matcher: &MockMatcher, path: &str) -> Option<String> {
+        let headers = HeaderMap::new();
+        let matched = matcher
+            .try_match_parts(&Method::GET, path, None, &headers, None)
+            .await;
+        match matched {
+            Some(MockAction::FullMock(response)) => {
+                Some(String::from_utf8_lossy(response.body()).into_owned())
+            }
+            _ => None,
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn only_those_that_were_taken_answer() {
+        let rt = realm().await;
+        let mocks = taken(
+            &rt,
+            "
+globalThis.used = http.get('/used', () => HttpResponse.text('used'));
+http.get('/defined', () => HttpResponse.text('defined'));
+[used]",
+        )
+        .await
+        .expect("taken");
+        let registry = MockRegistry::isolated();
+        for mock in mocks {
+            registry.add_mock(mock);
+        }
+        let matcher = MockMatcher::new(registry);
+        assert_eq!(text(&matcher, "/used").await.as_deref(), Some("used"));
+        assert_eq!(text(&matcher, "/defined").await, None);
+
+        // What was only defined is there for a host that takes all, as for a mock file.
+        let all = MockRegistry::isolated();
+        assert_eq!(pending(&rt, &all).await, 1);
+        assert_eq!(
+            text(&MockMatcher::new(all), "/defined").await.as_deref(),
+            Some("defined")
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_handler_can_be_taken_in_one_test_after_another() {
+        let rt = realm().await;
+        taken(
+            &rt,
+            "globalThis.shared = [http.get('/shared', () => HttpResponse.text('yes'))]; shared",
+        )
+        .await
+        .expect("first");
+        rt.run(
+            RunOptions::default(),
+            Box::new(|ctx| {
+                Box::pin(async move {
+                    clear_registered_mocks(&ctx).expect("clear");
+                    Ok(())
+                })
+            }),
+        )
+        .await
+        .result
+        .expect("clear");
+        let registry = MockRegistry::isolated();
+        for mock in taken(&rt, "shared").await.expect("second") {
+            registry.add_mock(mock);
+        }
+        assert_eq!(
+            text(&MockMatcher::new(registry), "/shared")
+                .await
+                .as_deref(),
+            Some("yes")
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_handler_says_what_it_is_for_and_other_values_are_refused() {
+        let rt = realm().await;
+        let mocks = taken(
+            &rt,
+            "
+const link = graphql.link('https://api.test/graphql');
+const headers = [
+  http.get('/users/:id', () => {}), http.all('*', () => {}), link.query('Cart', () => {}),
+  graphql.operation(() => {}), ws.link('wss://chat.test').addEventListener('connection', () => {}),
+].map(handler => handler.info.header);
+if (headers.join('|') !== 'GET /users/:id|/.+/ *|query Cart (origin: https://api.test/graphql)|all (origin: *)|wss://chat.test')
+  throw new Error(headers.join('|'));
+[]",
+        )
+        .await;
+        assert_eq!(mocks.expect("headers").len(), 0);
+        let refused = taken(&rt, "[() => {}]").await.expect_err("a function");
+        assert!(refused.contains("handler 0 is not one"), "{refused}");
+    }
+
+    #[test]
+    fn a_later_use_comes_before_an_earlier_one_and_all_before_the_first() {
+        let mock = |id: &str| {
+            let mut mock = ferrimock::handler::http::get("/same", |_: RequestContext| async {
+                Ok(ferrimock::types::DynamicResponse::default())
+            });
+            mock.id = id.into();
+            mock
+        };
+        let registry = MockRegistry::isolated();
+        registry.add_mock(mock("initial"));
+        registry.add_runtime_mocks(vec![mock("one-a"), mock("one-b")]);
+        registry.add_runtime_mocks(vec![mock("two-a"), mock("two-b")]);
+        let order = |registry: &MockRegistry| -> Vec<String> {
+            registry
+                .get_all_mocks_in_registration_order()
+                .iter()
+                .map(|mock| mock.id.to_string())
+                .collect()
+        };
+        assert_eq!(
+            order(&registry),
+            ["two-a", "two-b", "one-a", "one-b", "initial"]
+        );
+        assert_eq!(registry.reset_runtime_mocks().len(), 4);
+        assert_eq!(order(&registry), ["initial"]);
+    }
+
+    struct Socket {
+        to_mock: mpsc::UnboundedSender<WsInbound>,
+        from_mock: mpsc::UnboundedReceiver<WsOutbound>,
+    }
+
+    impl Socket {
+        fn open(mock: &MockDefinition, dial: Option<WsDialFn>) -> Self {
+            let Some(StreamingResponse::WsHandler(handler)) = &mock.streaming else {
+                panic!("not a websocket mock");
+            };
+            let (outbound, from_mock) = mpsc::unbounded_channel();
+            let (to_mock, inbound) = mpsc::unbounded_channel();
+            let request =
+                RequestContext::from_request("GET", "/room", None, &HeaderMap::new(), None);
+            tokio::spawn(handler(WsConnection {
+                request,
+                outbound,
+                inbound,
+                dial,
+                ready: None,
+            }));
+            Self { to_mock, from_mock }
+        }
+
+        async fn text(&mut self) -> String {
+            let next =
+                tokio::time::timeout(std::time::Duration::from_secs(5), self.from_mock.recv());
+            match next.await.expect("in time") {
+                Some(WsOutbound::Frame(WsFrame::Text(text))) => text,
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_link_has_its_clients_and_only_the_listeners_that_were_taken() {
+        let rt = realm().await;
+        let first = taken(
+            &rt,
+            "
+globalThis.room = ws.link('wss://chat.test/room');
+[
+  room.addEventListener('connection', ({ client }) => client.send(`one of ${room.clients.size}`)),
+  room.addEventListener('connection', ({ client }) => room.broadcastExcept(client, 'somebody came')),
+]",
+        )
+        .await
+        .expect("first");
+        assert_eq!(first.len(), 1, "every listener hears of a connection");
+        let mut ada = Socket::open(&first[0], None);
+        assert_eq!(ada.text().await, "one of 1");
+        let mut sam = Socket::open(&first[0], None);
+        assert_eq!(sam.text().await, "one of 2");
+        assert_eq!(ada.text().await, "somebody came");
+
+        // The next test, with the same link.
+        let second = taken(
+            &rt,
+            "[room.addEventListener('connection', ({ client }) => client.send('second'))]",
+        )
+        .await
+        .expect("second");
+        assert_eq!(Socket::open(&second[0], None).text().await, "second");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_host_connects_to_the_real_server() {
+        let rt = realm().await;
+        let mocks = taken(
+            &rt,
+            "[ws.link('wss://chat.test/room').addEventListener('connection', ({ server }) => {
+  server.connect();
+  server.addEventListener('message', event => { if (event.data === 'hidden') event.preventDefault(); });
+})]",
+        )
+        .await
+        .expect("taken");
+        let dial: WsDialFn = Arc::new(|_, events| {
+            Box::pin(async move {
+                let (commands, mut asked) = mpsc::unbounded_channel();
+                let _ = events.send(WsUpstreamEvent::Open);
+                tokio::spawn(async move {
+                    while let Some(WsUpstreamCmd::Send(WsFrame::Text(text))) = asked.recv().await {
+                        for answer in ["hidden".to_owned(), format!("echo {text}")] {
+                            let _ = events.send(WsUpstreamEvent::Frame(WsFrame::Text(answer)));
+                        }
+                    }
+                });
+                Some(commands)
+            })
+        });
+        let mut socket = Socket::open(&mocks[0], Some(dial));
+        // Until the listener has connected, frames go nowhere, as in MSW.
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        socket
+            .to_mock
+            .send(WsInbound::Frame(WsFrame::Text("hello".into())))
+            .expect("open");
+        assert_eq!(socket.text().await, "echo hello");
+    }
+}

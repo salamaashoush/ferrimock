@@ -4,7 +4,6 @@
 // A function of a script's takes its arguments and `Ctx` by value.
 #![allow(clippy::needless_pass_by_value)]
 
-use ferrijs::host::Saved;
 use ferrijs::js::{
     Class, Ctx, Exception, Func, Function, Object, Opt, OrThrow, Pattern, This, Value,
 };
@@ -12,12 +11,12 @@ use ferrijs::value::type_error;
 use serde_json::{Value as JsonValue, json};
 use tokio::sync::mpsc;
 
+use super::handler::{Handler, define};
 use super::response;
 use crate::config::mcp::{McpResponseConfig, McpRpcErrorConfig};
 use crate::handler::MCP_RESPONSE_MARKER_HEADER;
 use crate::scripting::slots::{
-    ScriptGraphQLName, ScriptMcpCatalogMeta, ScriptMcpTarget, ScriptMockKind, ScriptMockSpec,
-    with_slots,
+    ScriptGraphQLName, ScriptMcpCatalogMeta, ScriptMcpTarget, ScriptMockKind,
 };
 use crate::types::{SseMessage, SseSinkMsg};
 
@@ -115,26 +114,16 @@ fn register_mcp<'js>(
     endpoint: Option<String>,
     handler: Function<'js>,
     options: Option<Object<'js>>,
-) -> ferrijs::js::Result<()> {
+) -> ferrijs::js::Result<Class<'js, Handler>> {
     let parsed = parse_mcp_options(options)?;
-    let is_generator = super::register::is_generator_fn(&handler);
-    let persistent = Saved::save(ctx, handler);
-    with_slots(ctx, |slots| {
-        let slot = slots.insert(persistent);
-        slots.push_spec(ScriptMockSpec {
-            kind: ScriptMockKind::Mcp {
-                target,
-                endpoint,
-                meta: parsed.meta,
-                times: parsed.times,
-                id: parsed.id,
-            },
-            slot,
-            once: parsed.once,
-            is_generator,
-        });
-    });
-    Ok(())
+    let kind = ScriptMockKind::Mcp {
+        target,
+        endpoint,
+        meta: parsed.meta,
+        times: parsed.times,
+        id: parsed.id,
+    };
+    define(ctx, kind, handler, parsed.once)
 }
 
 fn mcp_tool<'js>(
@@ -142,7 +131,7 @@ fn mcp_tool<'js>(
     name: Value<'js>,
     handler: Function<'js>,
     options: Opt<Object<'js>>,
-) -> ferrijs::js::Result<()> {
+) -> ferrijs::js::Result<Class<'js, Handler>> {
     let pat = parse_name_or_regex(name, "MCP tool name")?;
     register_mcp(&ctx, ScriptMcpTarget::Tool(pat), None, handler, options.0)
 }
@@ -152,7 +141,7 @@ fn mcp_resource<'js>(
     uri: String,
     handler: Function<'js>,
     options: Opt<Object<'js>>,
-) -> ferrijs::js::Result<()> {
+) -> ferrijs::js::Result<Class<'js, Handler>> {
     register_mcp(
         &ctx,
         ScriptMcpTarget::Resource(uri),
@@ -167,7 +156,7 @@ fn mcp_prompt<'js>(
     name: Value<'js>,
     handler: Function<'js>,
     options: Opt<Object<'js>>,
-) -> ferrijs::js::Result<()> {
+) -> ferrijs::js::Result<Class<'js, Handler>> {
     let pat = parse_name_or_regex(name, "MCP prompt name")?;
     register_mcp(&ctx, ScriptMcpTarget::Prompt(pat), None, handler, options.0)
 }
@@ -177,7 +166,7 @@ fn mcp_method<'js>(
     method: Value<'js>,
     handler: Function<'js>,
     options: Opt<Object<'js>>,
-) -> ferrijs::js::Result<()> {
+) -> ferrijs::js::Result<Class<'js, Handler>> {
     let pat = parse_name_or_regex(method, "MCP method")?;
     register_mcp(&ctx, ScriptMcpTarget::Method(pat), None, handler, options.0)
 }
@@ -198,7 +187,7 @@ fn link_tool<'js>(
     name: Value<'js>,
     handler: Function<'js>,
     options: Opt<Object<'js>>,
-) -> ferrijs::js::Result<()> {
+) -> ferrijs::js::Result<Class<'js, Handler>> {
     let endpoint = link_endpoint(&ctx, &this.0)?;
     let pat = parse_name_or_regex(name, "MCP tool name")?;
     register_mcp(
@@ -216,7 +205,7 @@ fn link_resource<'js>(
     uri: String,
     handler: Function<'js>,
     options: Opt<Object<'js>>,
-) -> ferrijs::js::Result<()> {
+) -> ferrijs::js::Result<Class<'js, Handler>> {
     let endpoint = link_endpoint(&ctx, &this.0)?;
     register_mcp(
         &ctx,
@@ -233,7 +222,7 @@ fn link_prompt<'js>(
     name: Value<'js>,
     handler: Function<'js>,
     options: Opt<Object<'js>>,
-) -> ferrijs::js::Result<()> {
+) -> ferrijs::js::Result<Class<'js, Handler>> {
     let endpoint = link_endpoint(&ctx, &this.0)?;
     let pat = parse_name_or_regex(name, "MCP prompt name")?;
     register_mcp(
@@ -251,7 +240,7 @@ fn link_method<'js>(
     method: Value<'js>,
     handler: Function<'js>,
     options: Opt<Object<'js>>,
-) -> ferrijs::js::Result<()> {
+) -> ferrijs::js::Result<Class<'js, Handler>> {
     let endpoint = link_endpoint(&ctx, &this.0)?;
     let pat = parse_name_or_regex(method, "MCP method")?;
     register_mcp(

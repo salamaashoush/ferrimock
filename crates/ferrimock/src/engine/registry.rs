@@ -122,6 +122,16 @@ impl MockCall {
     }
 }
 
+/// The scope of what was added while a test runs.
+const RUNTIME_SCOPE: &str = "ferrimock:runtime";
+
+/// Above the priority a mock has unless it is given one.
+const RUNTIME_PRIORITY: u32 = 200;
+
+/// Where the sequence of registered mocks starts. Runtime handlers count down
+/// from here, so that the newest is the first in every list.
+const FIRST_REGISTERED: u64 = 1 << 32;
+
 /// Registry for managing mock definitions and recordings
 /// - mocks: `DashMap<LeanString, Arc<MockDefinition>>`
 /// - routing_snapshot: wait-free `ArcSwap<RoutingSnapshot>` compiled on demand
@@ -138,6 +148,8 @@ pub struct MockRegistry {
     /// equal-priority mocks (first registered matches first).
     insertion_seq: Arc<DashMap<LeanString, u64>>,
     insertion_counter: Arc<AtomicU64>,
+    /// The sequence of the newest runtime handler, which counts down.
+    runtime_counter: Arc<AtomicU64>,
     /// Recorded interactions (request/response pairs)
     #[cfg(feature = "har")]
     recordings: Arc<DashMap<String, RecordedInteraction>>,
@@ -457,7 +469,8 @@ impl MockRegistry {
         Self {
             mocks: Arc::new(DashMap::new()),
             insertion_seq: Arc::new(DashMap::new()),
-            insertion_counter: Arc::new(AtomicU64::new(0)),
+            insertion_counter: Arc::new(AtomicU64::new(FIRST_REGISTERED)),
+            runtime_counter: Arc::new(AtomicU64::new(FIRST_REGISTERED)),
             #[cfg(feature = "har")]
             recordings: Arc::new(DashMap::new()),
             scope_manager: Arc::new(ScopeManager::new()),
@@ -1224,40 +1237,24 @@ impl MockRegistry {
         self.enabled.store(false, Ordering::Relaxed);
     }
 
-    /// Load mocks from an in-memory YAML collection string without touching disk.
+    /// Load mocks from a YAML collection in memory. Files that it names, such as
+    /// `world.schemas`, are looked for in the working directory.
     pub async fn load_yaml_str(&self, yaml: &str) -> crate::Result<usize> {
         let collection = crate::config::MockCollectionConfig::from_yaml(yaml)?;
-        if !collection.enabled {
-            return Ok(0);
-        }
-        self.apply_collection_machines(&collection);
-        if !collection.invariants.is_empty() {
-            self.add_invariants(collection.invariants.clone());
-        }
-        let global_vars = self.global_vars.read().clone();
-        let defs = collection
-            .into_mock_definitions_with_context(crate::config::CollectionLowerContext {
-                config_dir: None,
-                global_vars: global_vars.as_ref(),
-                world: Some(&self.world),
-                #[cfg(feature = "mcp")]
-                mcp_sessions: Some(&self.mcp_sessions),
-                template_runtime: Some(self.template_runtime()),
-            })
-            .await?;
-        for def in &defs {
-            Self::validate_mock_templates(def)?;
-        }
-        let count = defs.len();
-        for def in defs {
-            self.add_mock(def);
-        }
-        Ok(count)
+        self.load_inline(collection, yaml).await
     }
 
-    /// Load mocks from an in-memory JSON collection string without touching disk.
+    /// Load mocks from a JSON collection in memory, as [`Self::load_yaml_str`] does.
     pub async fn load_json_str(&self, json: &str) -> crate::Result<usize> {
         let collection = crate::config::MockCollectionConfig::from_json(json)?;
+        self.load_inline(collection, json).await
+    }
+
+    async fn load_inline(
+        &self,
+        collection: crate::config::MockCollectionConfig,
+        text: &str,
+    ) -> crate::Result<usize> {
         if !collection.enabled {
             return Ok(0);
         }
@@ -1265,6 +1262,11 @@ impl MockRegistry {
         if !collection.invariants.is_empty() {
             self.add_invariants(collection.invariants.clone());
         }
+        // The world replaces what a file told it when that file is loaded again,
+        // so two collections must not have one name.
+        let name = format!("inline-{:x}", crate::template::hash_template(text));
+        self.apply_collection_world(&collection, std::path::Path::new(&name))
+            .await?;
         let global_vars = self.global_vars.read().clone();
         let defs = collection
             .into_mock_definitions_with_context(crate::config::CollectionLowerContext {
@@ -1312,6 +1314,43 @@ impl MockRegistry {
         // (first registered matches first, MSW semantics) — DashMap
         // iteration order is arbitrary, so record an explicit sequence.
         let seq = self.insertion_counter.fetch_add(1, Ordering::Relaxed);
+        self.add_mock_at(mock, seq);
+    }
+
+    /// Add handlers while a test runs, MSW's `server.use(...)`. They come before
+    /// all others, those of a later call before those of an earlier one, and
+    /// among themselves in the order given. Returns their ids.
+    pub fn add_runtime_mocks(&self, mocks: Vec<MockDefinition>) -> Vec<LeanString> {
+        let count = mocks.len() as u64;
+        let first = self.runtime_counter.fetch_sub(count, Ordering::Relaxed) - count;
+        (first..)
+            .zip(mocks)
+            .map(|(seq, mut mock)| {
+                mock.priority = RUNTIME_PRIORITY;
+                mock.scope = Some(RUNTIME_SCOPE.into());
+                let id = mock.id.clone();
+                self.add_mock_at(mock, seq);
+                id
+            })
+            .collect()
+    }
+
+    /// Remove what [`Self::add_runtime_mocks`] added and restore the others, MSW's
+    /// `server.resetHandlers()`. Returns the ids of the removed ones.
+    pub fn reset_runtime_mocks(&self) -> Vec<LeanString> {
+        let gone: Vec<LeanString> = self
+            .get_mocks_by_scope(RUNTIME_SCOPE)
+            .iter()
+            .map(|mock| mock.id.clone())
+            .collect();
+        for id in &gone {
+            self.remove_mock(id);
+        }
+        self.restore_handlers();
+        gone
+    }
+
+    fn add_mock_at(&self, mock: MockDefinition, seq: u64) {
         self.insertion_seq.insert(mock.id.clone(), seq);
         if let Some(budget) = mock.effective_times() {
             self.remaining_uses

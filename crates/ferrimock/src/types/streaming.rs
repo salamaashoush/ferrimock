@@ -14,7 +14,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use regex::Regex;
 use serde_json::Value;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
 use super::{DynamicResponse, RequestContext};
 
@@ -274,6 +274,14 @@ pub struct WsConnection {
     pub request: RequestContext,
     pub outbound: mpsc::UnboundedSender<WsOutbound>,
     pub inbound: mpsc::UnboundedReceiver<WsInbound>,
+    /// How `server.connect()` reaches the real server, where the host has a way
+    /// of its own, such as the browser that opened the socket. Without it
+    /// ferrimock connects by itself, which needs the `server` feature.
+    pub dial: Option<crate::streaming::WsDialFn>,
+    /// Told once the listeners for the connection are done, and have connected to
+    /// the real server if they do so. A host that has to know which it is before
+    /// it opens the socket waits for this.
+    pub ready: Option<oneshot::Sender<()>>,
 }
 
 pub type WsHandlerFn = Arc<

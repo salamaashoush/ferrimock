@@ -183,10 +183,9 @@ export class FerrimockServer {
   }
 
   private add(handlers: RequestHandler[], runtime: boolean): void {
-    for (const handler of handlers) {
-      this.handlers.set(handler.id, handler);
-      this.whenReady((engine) => engine.addHandler({ ...handler.spec, runtime }));
-    }
+    for (const handler of handlers) this.handlers.set(handler.id, handler);
+    const specs = handlers.map((handler) => handler.spec);
+    this.whenReady((engine) => engine.addHandlers(specs, runtime));
   }
 
   useHandlers(handlers: RequestHandler[]): void {

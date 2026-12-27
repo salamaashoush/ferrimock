@@ -7,10 +7,10 @@
 
 use std::time::Duration;
 
-use ferrijs::host::Saved;
-use ferrijs::js::{Ctx, Exception, Func, Object, Opt, OrThrow, Value};
+use ferrijs::js::{Class, Ctx, Exception, Func, Object, Opt, OrThrow, Value};
 use serde_json::{Value as JsonValue, json};
 
+use super::handler::{Handler, define};
 use super::response;
 use crate::ai::cadence::{ChunkBy, DEFAULT_CADENCE_SEED, TokenCadence};
 use crate::config::ai::{
@@ -18,7 +18,7 @@ use crate::config::ai::{
     AiUsageConfig, CadenceConfig, ChunkByConfig, DurationSpec, StreamMode,
 };
 use crate::handler::AI_RESPONSE_MARKER_HEADER;
-use crate::scripting::slots::{ScriptAiFilter, ScriptMockKind, ScriptMockSpec, with_slots};
+use crate::scripting::slots::{ScriptAiFilter, ScriptMockKind};
 
 fn to_js<'js>(ctx: &Ctx<'js>, value: &JsonValue) -> ferrijs::js::Result<Value<'js>> {
     ferrijs::value::json_to_js(ctx, value)
@@ -288,7 +288,7 @@ fn register_ai_handler<'js>(
     first: Value<'js>,
     second: Option<Value<'js>>,
     third: Option<Object<'js>>,
-) -> ferrijs::js::Result<()> {
+) -> ferrijs::js::Result<Class<'js, Handler>> {
     let (filter_obj, handler_val, opts_obj): (
         Option<Object<'js>>,
         Value<'js>,
@@ -341,24 +341,14 @@ fn register_ai_handler<'js>(
         }
     }
 
-    let is_generator = super::register::is_generator_fn(&handler);
-    let persistent = Saved::save(ctx, handler);
-    with_slots(ctx, |slots| {
-        let slot = slots.insert(persistent);
-        slots.push_spec(ScriptMockSpec {
-            kind: ScriptMockKind::Ai {
-                protocol,
-                filter: Box::new(filter),
-                endpoint,
-                times,
-                id,
-            },
-            slot,
-            once,
-            is_generator,
-        });
-    });
-    Ok(())
+    let kind = ScriptMockKind::Ai {
+        protocol,
+        filter: Box::new(filter),
+        endpoint,
+        times,
+        id,
+    };
+    define(ctx, kind, handler, once)
 }
 
 fn ai_openai_chat<'js>(
@@ -366,7 +356,7 @@ fn ai_openai_chat<'js>(
     first: Value<'js>,
     second: Opt<Value<'js>>,
     third: Opt<Object<'js>>,
-) -> ferrijs::js::Result<()> {
+) -> ferrijs::js::Result<Class<'js, Handler>> {
     register_ai_handler(&ctx, AiProtocol::OpenaiChat, first, second.0, third.0)
 }
 
@@ -375,7 +365,7 @@ fn ai_openai_responses<'js>(
     first: Value<'js>,
     second: Opt<Value<'js>>,
     third: Opt<Object<'js>>,
-) -> ferrijs::js::Result<()> {
+) -> ferrijs::js::Result<Class<'js, Handler>> {
     register_ai_handler(&ctx, AiProtocol::OpenaiResponses, first, second.0, third.0)
 }
 
@@ -384,7 +374,7 @@ fn ai_anthropic_messages<'js>(
     first: Value<'js>,
     second: Opt<Value<'js>>,
     third: Opt<Object<'js>>,
-) -> ferrijs::js::Result<()> {
+) -> ferrijs::js::Result<Class<'js, Handler>> {
     register_ai_handler(&ctx, AiProtocol::Anthropic, first, second.0, third.0)
 }
 
@@ -393,7 +383,7 @@ fn ai_gemini_generate<'js>(
     first: Value<'js>,
     second: Opt<Value<'js>>,
     third: Opt<Object<'js>>,
-) -> ferrijs::js::Result<()> {
+) -> ferrijs::js::Result<Class<'js, Handler>> {
     register_ai_handler(&ctx, AiProtocol::Gemini, first, second.0, third.0)
 }
 

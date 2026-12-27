@@ -5,10 +5,13 @@
 #![allow(clippy::needless_pass_by_value)]
 
 use ferrijs::host::Saved;
-use ferrijs::js::{Class, Ctx, Exception, FromJs, Func, Function, Object, Opt, This, Value};
+use ferrijs::js::{
+    Accessor, Class, Ctx, Exception, FromJs, Func, Function, Object, Opt, This, Value,
+};
 use tokio::sync::mpsc;
 
-use crate::scripting::slots::{ScriptMockKind, ScriptMockSpec, with_slots};
+use super::handler::Handler;
+use crate::scripting::slots::{ScriptMockKind, ScriptMockSpec, WsLinkClient, with_slots};
 use crate::streaming::WsUpstreamCmd;
 use crate::types::{WsFrame, WsOutbound};
 
@@ -111,16 +114,16 @@ impl WsClient {
 pub struct WsServer {
     conn_id: u64,
     cmd: mpsc::UnboundedSender<WsUpstreamCmd>,
-    url: Option<String>,
+    can_connect: bool,
 }
 
 impl WsServer {
-    pub fn new(
-        conn_id: u64,
-        cmd: mpsc::UnboundedSender<WsUpstreamCmd>,
-        url: Option<String>,
-    ) -> Self {
-        Self { conn_id, cmd, url }
+    pub fn new(conn_id: u64, cmd: mpsc::UnboundedSender<WsUpstreamCmd>, can_connect: bool) -> Self {
+        Self {
+            conn_id,
+            cmd,
+            can_connect,
+        }
     }
 }
 
@@ -131,16 +134,10 @@ impl WsServer {
     /// `message` listener calls `event.preventDefault()`; client frames
     /// flow upstream unless a client `message` listener prevents it.
     pub fn connect(&self, ctx: Ctx<'_>) -> ferrijs::js::Result<()> {
-        if cfg!(not(feature = "server")) {
+        if !self.can_connect {
             return Err(Exception::throw_type(
                 &ctx,
-                "ws server.connect() requires the `server` feature",
-            ));
-        }
-        if self.url.is_none() {
-            return Err(Exception::throw_type(
-                &ctx,
-                "ws server.connect() needs an absolute link URL (ws://host/path) to know the real server",
+                "ws server.connect() needs an absolute link URL (ws://host/path) to know the real server, and a host that can connect to it",
             ));
         }
         let _ = self.cmd.send(WsUpstreamCmd::Connect);
@@ -181,43 +178,99 @@ impl WsServer {
     }
 }
 
+/// Which link a method was called on.
+fn link_of<'js>(ctx: &Ctx<'js>, this: &Object<'js>) -> ferrijs::js::Result<u64> {
+    let link: Option<String> = this.get("__ferrimockWsLink")?;
+    link.and_then(|link| link.parse().ok()).ok_or_else(|| {
+        Exception::throw_type(
+            ctx,
+            "the methods of a ws link must be called on it (const chat = ws.link(url); chat.addEventListener(...))",
+        )
+    })
+}
+
+fn link_clients<'js>(ctx: &Ctx<'js>, this: &Object<'js>) -> ferrijs::js::Result<Vec<WsLinkClient>> {
+    let link = link_of(ctx, this)?;
+    Ok(with_slots(ctx, |slots| slots.ws_link_clients(link)))
+}
+
+/// `link.clients`: the connected clients, in a `Set` as in MSW.
+fn link_client_set<'js>(ctx: Ctx<'js>, this: This<Object<'js>>) -> ferrijs::js::Result<Value<'js>> {
+    let clients = ferrijs::js::Array::new(ctx.clone())?;
+    for (index, client) in link_clients(&ctx, &this.0)?.into_iter().enumerate() {
+        let client = WsClient::new(client.connection, client.outbound, client.url);
+        clients.set(index, Class::instance(ctx.clone(), client)?)?;
+    }
+    let set: ferrijs::js::Constructor<'js> = ctx.globals().get("Set")?;
+    set.construct((clients,))
+}
+
+/// `link.broadcast(data)`.
+fn link_broadcast<'js>(
+    ctx: Ctx<'js>,
+    this: This<Object<'js>>,
+    data: Value<'js>,
+) -> ferrijs::js::Result<()> {
+    let frame = value_to_frame(&ctx, &data)?;
+    for client in link_clients(&ctx, &this.0)? {
+        let _ = client.outbound.send(WsOutbound::Frame(frame.clone()));
+    }
+    Ok(())
+}
+
+/// `link.broadcastExcept(client | clients, data)`.
+fn link_broadcast_except<'js>(
+    ctx: Ctx<'js>,
+    this: This<Object<'js>>,
+    except: Value<'js>,
+    data: Value<'js>,
+) -> ferrijs::js::Result<()> {
+    let except: Vec<Value<'js>> = match except.as_array() {
+        Some(clients) => clients.iter().collect::<ferrijs::js::Result<_>>()?,
+        None => vec![except],
+    };
+    let except = except
+        .iter()
+        .map(|client| Ok(Class::<WsClient>::from_value(client)?.borrow().conn_id))
+        .collect::<ferrijs::js::Result<Vec<u64>>>()?;
+    let frame = value_to_frame(&ctx, &data)?;
+    for client in link_clients(&ctx, &this.0)? {
+        if !except.contains(&client.connection) {
+            let _ = client.outbound.send(WsOutbound::Frame(frame.clone()));
+        }
+    }
+    Ok(())
+}
+
 fn link_add_event_listener<'js>(
     ctx: Ctx<'js>,
     this: This<Object<'js>>,
     event: String,
     listener: Function<'js>,
-) -> ferrijs::js::Result<()> {
+) -> ferrijs::js::Result<Class<'js, Handler>> {
     if event != "connection" {
         return Err(Exception::throw_type(
             &ctx,
             "ws links only emit the 'connection' event",
         ));
     }
-    let link: Option<String> = this.get("__ferrimockWsLink")?;
-    let Some(link) = link else {
-        return Err(Exception::throw_type(
-            &ctx,
-            "ws.link handlers must be called on the link object (const chat = ws.link(url); chat.addEventListener(...))",
-        ));
-    };
-    let link_id: u64 = link
-        .parse()
-        .map_err(|_| Exception::throw_type(&ctx, "corrupt ws link id"))?;
-
-    let persistent = Saved::save(&ctx, listener);
-    with_slots(&ctx, |slots| {
-        if slots.add_ws_link_listener(link_id, persistent)
-            && let Some(path) = slots.ws_link_path(link_id)
-        {
-            slots.push_spec(ScriptMockSpec {
-                kind: ScriptMockKind::Ws { path },
-                slot: link_id,
-                once: false,
-                is_generator: false,
-            });
+    let link_id = link_of(&ctx, &this.0)?;
+    let listener = Saved::save(&ctx, listener);
+    let spec = with_slots(&ctx, |slots| {
+        let is_first = slots.add_ws_link_listener(link_id, listener.clone());
+        let spec = slots.ws_link_path(link_id).map(|path| ScriptMockSpec {
+            kind: ScriptMockKind::Ws { path },
+            slot: link_id,
+            once: false,
+            is_generator: false,
+        });
+        if is_first && let Some(spec) = &spec {
+            slots.push_spec(spec.clone());
         }
+        spec
     });
-    Ok(())
+    let spec = spec.ok_or_else(|| Exception::throw_type(&ctx, "the ws link is gone"))?;
+    Handler::instance(&ctx, spec, listener)
 }
 
 fn ws_link<'js>(ctx: Ctx<'js>, url: Value<'js>) -> ferrijs::js::Result<Object<'js>> {
@@ -226,6 +279,9 @@ fn ws_link<'js>(ctx: Ctx<'js>, url: Value<'js>) -> ferrijs::js::Result<Object<'j
     let link = Object::new(ctx)?;
     link.set("__ferrimockWsLink", link_id.to_string())?;
     link.set("addEventListener", Func::from(link_add_event_listener))?;
+    link.set("broadcast", Func::from(link_broadcast))?;
+    link.set("broadcastExcept", Func::from(link_broadcast_except))?;
+    link.prop("clients", Accessor::from(link_client_set))?;
     Ok(link)
 }
 
