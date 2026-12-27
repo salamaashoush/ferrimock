@@ -173,11 +173,11 @@ pub type Generator = fn(&Args) -> Result<Value>;
 type Result<T> = std::result::Result<T, FerrimockError>;
 
 /// More than this no field of a mock has. It would be built in memory for each request.
-const MOST_ITEMS: u64 = 100_000;
+pub(super) const MOST_ITEMS: u64 = 100_000;
 const MOST_CHARACTERS: u64 = 10_000_000;
 
 /// How many of something, which a template may write as `5` or `5.0`.
-fn size(args: &Args, key: &str, default: usize, most: u64) -> Result<usize> {
+pub(super) fn size(args: &Args, key: &str, default: usize, most: u64) -> Result<usize> {
     let Some(given) = args.get(key).filter(|given| !given.is_null()) else {
         return Ok(default);
     };
@@ -233,24 +233,14 @@ fn build_registry() -> HashMap<&'static str, Generator> {
         generators.insert(name, f);
     };
 
+    super::fake_records::register(&mut register);
+
     // uuid() - Generates a random UUID v4 (commonly used, so we include it here)
     register("uuid", |_: &Args| -> Result<Value> {
         Ok(Value::from(crate::fake_data::rng::uuid_v4().to_string()))
     });
 
     // ========== Identity & Personal Data ==========
-    register("fake_name", |_: &Args| -> Result<Value> {
-        Ok(Value::from(crate::fake_data::identity::fake_name()))
-    });
-
-    register("fake_first_name", |_: &Args| -> Result<Value> {
-        Ok(Value::from(crate::fake_data::identity::fake_first_name()))
-    });
-
-    register("fake_last_name", |_: &Args| -> Result<Value> {
-        Ok(Value::from(crate::fake_data::identity::fake_last_name()))
-    });
-
     register("fake_username", |_: &Args| -> Result<Value> {
         Ok(Value::from(crate::fake_data::identity::fake_username()))
     });
@@ -276,47 +266,9 @@ fn build_registry() -> HashMap<&'static str, Generator> {
         Ok(Value::from(crate::fake_data::contact::fake_free_email()))
     });
 
-    register("fake_phone", |_: &Args| -> Result<Value> {
-        Ok(Value::from(crate::fake_data::contact::fake_phone()))
-    });
-
-    register("fake_cell_phone", |_: &Args| -> Result<Value> {
-        Ok(Value::from(crate::fake_data::contact::fake_cell_phone()))
-    });
-
     // ========== Location & Address ==========
     register("fake_street", |_: &Args| -> Result<Value> {
         Ok(Value::from(crate::fake_data::location::fake_street()))
-    });
-
-    register("fake_street_address", |_: &Args| -> Result<Value> {
-        Ok(Value::from(
-            crate::fake_data::location::fake_street_address(),
-        ))
-    });
-
-    register("fake_city", |_: &Args| -> Result<Value> {
-        Ok(Value::from(crate::fake_data::location::fake_city()))
-    });
-
-    register("fake_state", |_: &Args| -> Result<Value> {
-        Ok(Value::from(crate::fake_data::location::fake_state()))
-    });
-
-    register("fake_state_abbr", |_: &Args| -> Result<Value> {
-        Ok(Value::from(crate::fake_data::location::fake_state_abbr()))
-    });
-
-    register("fake_zip", |_: &Args| -> Result<Value> {
-        Ok(Value::from(crate::fake_data::location::fake_zip()))
-    });
-
-    register("fake_country", |_: &Args| -> Result<Value> {
-        Ok(Value::from(crate::fake_data::location::fake_country()))
-    });
-
-    register("fake_country_code", |_: &Args| -> Result<Value> {
-        Ok(Value::from(crate::fake_data::location::fake_country_code()))
     });
 
     register("fake_latitude", |_: &Args| -> Result<Value> {
@@ -325,10 +277,6 @@ fn build_registry() -> HashMap<&'static str, Generator> {
 
     register("fake_longitude", |_: &Args| -> Result<Value> {
         Ok(Value::from(crate::fake_data::location::fake_longitude()))
-    });
-
-    register("fake_postal_code", |_: &Args| -> Result<Value> {
-        Ok(Value::from(crate::fake_data::location::fake_postal_code()))
     });
 
     register("fake_building_number", |_: &Args| -> Result<Value> {
@@ -485,10 +433,6 @@ fn build_registry() -> HashMap<&'static str, Generator> {
         Ok(Value::from(crate::fake_data::finance::fake_credit_card()))
     });
 
-    register("fake_currency_code", |_: &Args| -> Result<Value> {
-        Ok(Value::from(crate::fake_data::finance::fake_currency_code()))
-    });
-
     register("fake_currency_name", |_: &Args| -> Result<Value> {
         Ok(Value::from(crate::fake_data::finance::fake_currency_name()))
     });
@@ -628,6 +572,10 @@ fn build_registry() -> HashMap<&'static str, Generator> {
     // that is what the field held.
     register("fake_boolean", |args: &Args| -> Result<Value> {
         use crate::type_detector::BooleanSpelling;
+        if let Some(chance) = args.get("chance").and_then(Value::as_f64) {
+            let drawn = crate::fake_data::web::fake_float(0.0, 1.0);
+            return Ok(Value::from(drawn < chance));
+        }
         let Some(spelling) = args.get("spelling").and_then(Value::as_str) else {
             return Ok(Value::from(crate::fake_data::web::fake_boolean()));
         };
@@ -690,10 +638,6 @@ fn build_registry() -> HashMap<&'static str, Generator> {
         Ok(Value::from(crate::fake_data::web::fake_locale()))
     });
 
-    register("fake_timezone", |_: &Args| -> Result<Value> {
-        Ok(Value::from(crate::fake_data::web::fake_timezone()))
-    });
-
     register("fake_semver", |_: &Args| -> Result<Value> {
         Ok(Value::from(crate::fake_data::web::fake_semver()))
     });
@@ -713,7 +657,11 @@ fn build_registry() -> HashMap<&'static str, Generator> {
 
     register("fake_float", |args: &Args| -> Result<Value> {
         let (min, max) = bounds(args, (0.0, 1.0));
-        let float_val = crate::fake_data::web::fake_float(min, max);
+        let mut float_val = crate::fake_data::web::fake_float(min, max);
+        if args.contains_key("decimals") {
+            let scale = 10_f64.powi(i32::try_from(size(args, "decimals", 2, 15)?).unwrap_or(2));
+            float_val = (float_val * scale).round() / scale;
+        }
         Ok(Value::from(float_val))
     });
 
@@ -1090,9 +1038,7 @@ fn build_registry() -> HashMap<&'static str, Generator> {
     // The type is any generator by its name, with or without `fake_`.
     // Example: {{ fake_array(type="name", count=3) }} -> ["John Doe", "Jane Smith", "Bob Wilson"]
     register("fake_array", |args: &Args| -> Result<Value> {
-        let kind = args.get("type").and_then(Value::as_str).ok_or_else(|| {
-            FerrimockError::Template("fake_array requires 'type' parameter".to_string())
-        })?;
+        let kind = args.get("type").and_then(Value::as_str).unwrap_or("name");
         let name = match kind.strip_prefix("fake_").unwrap_or(kind) {
             // A day, as it was before there were moments.
             "date" => "iso_date",
@@ -1108,10 +1054,31 @@ fn build_registry() -> HashMap<&'static str, Generator> {
         let mut rest = args.clone();
         rest.remove("type");
         rest.remove("count");
-        (0..count)
-            .map(|_| one(&rest))
-            .collect::<Result<Vec<_>>>()
-            .map(Value::Array)
+        if rest.remove("unique") != Some(Value::Bool(true)) {
+            return (0..count)
+                .map(|_| one(&rest))
+                .collect::<Result<Vec<_>>>()
+                .map(Value::Array);
+        }
+        let mut seen = std::collections::HashSet::new();
+        let mut items = Vec::new();
+        // Of what there is only little, the last ones take many turns to be drawn.
+        for _ in 0..count.saturating_mul(20).saturating_add(100) {
+            if items.len() == count {
+                break;
+            }
+            let item = one(&rest)?;
+            if seen.insert(item.to_string()) {
+                items.push(item);
+            }
+        }
+        if items.len() < count {
+            return Err(FerrimockError::Template(format!(
+                "`{kind}` does not make {count} values that differ, only {}",
+                items.len()
+            )));
+        }
+        Ok(Value::Array(items))
     });
 
     generators

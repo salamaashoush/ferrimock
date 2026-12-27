@@ -7,6 +7,7 @@
 //! fake.uuid()     // "550e8400-..."
 //! ```
 
+use napi::bindgen_prelude::*;
 use napi_derive::napi;
 
 // ===== Identity =====
@@ -403,6 +404,158 @@ pub fn float(min: Option<f64>, max: Option<f64>) -> f64 {
 pub fn file_size(min: Option<i64>, max: Option<i64>) -> i64 {
     let (min, max) = ferrimock::fake_data::range::between_whole(min, max, (1024, 1_048_576));
     ferrimock::fake_data::fake_file_size(min, max)
+}
+
+// ===== Any generator =====
+type Args = std::collections::HashMap<String, serde_json::Value>;
+
+fn made(name: &str, args: Args) -> Result<serde_json::Value> {
+    let generator = ferrimock::services::fake_data::find(name)
+        .ok_or_else(|| Error::from_reason(format!("there is no generator `{name}`")))?;
+    generator(&args).map_err(|error| Error::from_reason(error.to_string()))
+}
+
+fn text(name: &str, args: Args) -> Result<String> {
+    made(name, args).map(|value| ferrimock::services::fake_data::shown(&value))
+}
+
+/// The arguments that were given.
+fn given<const N: usize>(all: [(&str, Option<serde_json::Value>); N]) -> Args {
+    all.into_iter()
+        .filter_map(|(name, value)| Some((name.to_owned(), value?)))
+        .collect()
+}
+
+/// What the generator of that name makes, with the arguments it takes in a template:
+/// `fake.generate('name', { locale: 'de-DE' })`. `services.listGenerators()` has them all.
+#[napi(
+    namespace = "fake",
+    ts_args_type = "name: string, args?: Record<string, unknown>"
+)]
+pub fn generate(name: String, args: Option<Args>) -> Result<serde_json::Value> {
+    made(&name, args.unwrap_or_default())
+}
+
+// ===== Records, money, identifiers and formats =====
+/// Somebody whose name, email and username agree.
+#[napi(namespace = "fake")]
+pub fn person(locale: Option<String>) -> Result<serde_json::Value> {
+    made("person", given([("locale", locale.map(Into::into))]))
+}
+/// An address whose parts belong together.
+#[napi(namespace = "fake")]
+pub fn address(locale: Option<String>) -> Result<serde_json::Value> {
+    made("address", given([("locale", locale.map(Into::into))]))
+}
+/// An order whose lines, tax and shipping make its total.
+#[napi(namespace = "fake")]
+pub fn order(items: Option<u32>) -> Result<serde_json::Value> {
+    made("order", given([("items", items.map(Into::into))]))
+}
+#[napi(namespace = "fake")]
+pub fn product() -> Result<serde_json::Value> {
+    made("product", Args::new())
+}
+#[napi(namespace = "fake")]
+pub fn transaction() -> Result<serde_json::Value> {
+    made("transaction", Args::new())
+}
+#[napi(namespace = "fake")]
+pub fn product_name() -> Result<String> {
+    text("product_name", Args::new())
+}
+#[napi(namespace = "fake")]
+pub fn sku() -> Result<String> {
+    text("sku", Args::new())
+}
+/// An IBAN with right check digits.
+#[napi(namespace = "fake")]
+pub fn iban(country: Option<String>) -> Result<String> {
+    text("iban", given([("country", country.map(Into::into))]))
+}
+#[napi(namespace = "fake")]
+pub fn bic() -> Result<String> {
+    text("bic", Args::new())
+}
+#[napi(namespace = "fake")]
+pub fn card_expiry() -> Result<String> {
+    text("card_expiry", Args::new())
+}
+#[napi(namespace = "fake")]
+pub fn cvv() -> Result<String> {
+    text("cvv", Args::new())
+}
+#[napi(namespace = "fake")]
+pub fn ulid() -> Result<String> {
+    text("ulid", Args::new())
+}
+#[napi(namespace = "fake")]
+pub fn uuid_v7() -> Result<String> {
+    text("uuid_v7", Args::new())
+}
+#[napi(namespace = "fake")]
+pub fn nanoid(length: Option<u32>) -> Result<String> {
+    text("nanoid", given([("length", length.map(Into::into))]))
+}
+#[napi(namespace = "fake")]
+pub fn ean13() -> Result<String> {
+    text("ean13", Args::new())
+}
+#[napi(namespace = "fake")]
+pub fn birthdate(min_age: Option<u32>, max_age: Option<u32>) -> Result<String> {
+    text(
+        "birthdate",
+        given([
+            ("min_age", min_age.map(Into::into)),
+            ("max_age", max_age.map(Into::into)),
+        ]),
+    )
+}
+/// Text that a regular expression matches.
+#[napi(namespace = "fake")]
+pub fn pattern(pattern: Option<String>) -> Result<String> {
+    text("pattern", given([("pattern", pattern.map(Into::into))]))
+}
+/// A table with a generator for each column, such as `id,name,price`.
+#[napi(namespace = "fake")]
+pub fn csv(columns: Option<String>, rows: Option<u32>) -> Result<String> {
+    text(
+        "csv",
+        given([
+            ("columns", columns.map(Into::into)),
+            ("rows", rows.map(Into::into)),
+        ]),
+    )
+}
+/// A table as XML, with a generator for each column.
+#[napi(namespace = "fake")]
+pub fn xml(columns: Option<String>, rows: Option<u32>) -> Result<String> {
+    text(
+        "xml",
+        given([
+            ("columns", columns.map(Into::into)),
+            ("rows", rows.map(Into::into)),
+        ]),
+    )
+}
+#[napi(namespace = "fake")]
+pub fn html(paragraphs: Option<u32>) -> Result<String> {
+    text("html", given([("paragraphs", paragraphs.map(Into::into))]))
+}
+#[napi(namespace = "fake")]
+pub fn markdown(paragraphs: Option<u32>) -> Result<String> {
+    text(
+        "markdown",
+        given([("paragraphs", paragraphs.map(Into::into))]),
+    )
+}
+/// A day from the first to the last of them, each as `2024-03-17`.
+#[napi(namespace = "fake")]
+pub fn date_between(start: String, end: String) -> Result<String> {
+    text(
+        "date_between",
+        given([("start", Some(start.into())), ("end", Some(end.into()))]),
+    )
 }
 
 // ===== Determinism =====

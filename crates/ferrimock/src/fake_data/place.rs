@@ -21,10 +21,36 @@ use rand::RngExt;
 pub enum PostalShape {
     /// `94107`
     Digits(usize),
+    /// `060-0042`: so many digits, and as many behind a dash
+    Dashed(usize, usize),
     /// `SW1A 2AA`
     UkOutwardInward,
     /// `1015 CJ`
     DigitsThenLetters,
+}
+
+/// A city, and what an address in it has to agree with.
+#[derive(Debug, Clone, Copy)]
+pub struct Town {
+    pub city: &'static str,
+    pub region: &'static str,
+    pub region_code: &'static str,
+    /// What the postal codes of the city begin with.
+    pub postal: &'static str,
+}
+
+const fn town(
+    city: &'static str,
+    region: &'static str,
+    region_code: &'static str,
+    postal: &'static str,
+) -> Town {
+    Town {
+        city,
+        region,
+        region_code,
+        postal,
+    }
 }
 
 /// One place, and the values that have to agree with it.
@@ -36,7 +62,10 @@ pub struct Place {
     pub currency: &'static str,
     pub timezone: &'static str,
     pub calling_code: &'static str,
-    pub cities: &'static [&'static str],
+    pub towns: &'static [Town],
+    pub streets: &'static [&'static str],
+    /// Whether the number stands before the street.
+    pub number_first: bool,
     pub given: &'static [&'static str],
     pub family: &'static [&'static str],
     pub postal: PostalShape,
@@ -45,15 +74,40 @@ pub struct Place {
 impl Place {
     #[must_use]
     pub fn person(&self) -> String {
-        let mut source = rng();
-        let given = pick(self.given, &mut source);
-        let family = pick(self.family, &mut source);
+        let (given, family) = self.names();
         format!("{given} {family}")
+    }
+
+    /// A given and a family name.
+    #[must_use]
+    pub fn names(&self) -> (&'static str, &'static str) {
+        let mut source = rng();
+        (
+            pick(self.given, &mut source),
+            pick(self.family, &mut source),
+        )
     }
 
     #[must_use]
     pub fn city(&self) -> String {
-        pick(self.cities, &mut rng()).to_string()
+        self.town().city.to_string()
+    }
+
+    #[must_use]
+    pub fn town(&self) -> &Town {
+        let at = rng().random_range(0..self.towns.len().max(1));
+        self.towns.get(at).unwrap_or(&NOWHERE)
+    }
+
+    #[must_use]
+    pub fn street_address(&self) -> String {
+        let street = pick(self.streets, &mut rng());
+        let number = rng().random_range(1..200);
+        if self.number_first {
+            format!("{number} {street}")
+        } else {
+            format!("{street} {number}")
+        }
     }
 
     #[must_use]
@@ -76,40 +130,47 @@ impl Place {
 
     #[must_use]
     pub fn postal_code(&self) -> String {
-        const LETTERS: &[u8] = b"ABCDEFGHJKLMNPRSTUVWXY";
+        self.postal_code_in(self.town())
+    }
+
+    /// A postal code of that town.
+    #[must_use]
+    pub fn postal_code_in(&self, town: &Town) -> String {
+        const LETTERS: &[u8] = b"ABCDEFGHJLNPRSTUWXYZ";
         let mut source = rng();
-        let letter = |source: &mut _| {
-            char::from(
-                LETTERS
-                    .get(rand::RngExt::random_range(source, 0..LETTERS.len()))
-                    .copied()
-                    .unwrap_or(b'A'),
-            )
+        let mut digits = |known: &str, width: usize| {
+            let mut code = known.to_owned();
+            while code.len() < width {
+                code.push(char::from(source.random_range(b'0'..=b'9')));
+            }
+            code
         };
         match self.postal {
-            PostalShape::Digits(width) => (0..width)
-                .map(|_| char::from(b'0' + u8::try_from(source.random_range(0..10)).unwrap_or(0)))
-                .collect(),
-            PostalShape::UkOutwardInward => format!(
-                "{}{}{} {}{}{}",
-                letter(&mut source),
-                letter(&mut source),
-                source.random_range(1..99),
-                source.random_range(0..9),
-                letter(&mut source),
-                letter(&mut source)
-            ),
-            PostalShape::DigitsThenLetters => format!(
-                "{:04} {}{}",
-                source.random_range(1000..9999),
-                letter(&mut source),
-                letter(&mut source)
-            ),
+            PostalShape::Digits(width) => digits(town.postal, width),
+            PostalShape::Dashed(first, second) => {
+                format!("{}-{}", digits(town.postal, first), digits("", second))
+            }
+            shape => {
+                let numbers = match shape {
+                    PostalShape::UkOutwardInward => format!(
+                        "{}{} {}",
+                        town.postal,
+                        source.random_range(1..20),
+                        source.random_range(1..10)
+                    ),
+                    _ => format!("{} ", digits(town.postal, 4)),
+                };
+                let letter = || {
+                    let at = rng().random_range(0..LETTERS.len());
+                    char::from(LETTERS.get(at).copied().unwrap_or(b'A'))
+                };
+                format!("{numbers}{}{}", letter(), letter())
+            }
         }
     }
 }
 
-fn pick<'a>(from: &'a [&'a str], source: &mut impl rand::Rng) -> &'a str {
+fn pick(from: &'static [&'static str], source: &mut impl rand::Rng) -> &'static str {
     if from.is_empty() {
         return "";
     }
@@ -129,7 +190,22 @@ pub fn places() -> &'static [Place] {
             currency: "USD",
             timezone: "America/New_York",
             calling_code: "+1",
-            cities: &["Austin", "Denver", "Portland", "Boston", "Atlanta"],
+            towns: &[
+                town("Austin", "Texas", "TX", "787"),
+                town("Denver", "Colorado", "CO", "802"),
+                town("Portland", "Oregon", "OR", "972"),
+                town("Boston", "Massachusetts", "MA", "021"),
+                town("Atlanta", "Georgia", "GA", "303"),
+            ],
+            streets: &[
+                "Harbor Lane",
+                "Maple Street",
+                "Juniper Avenue",
+                "Mill Road",
+                "Summit Drive",
+                "Orchard Court",
+            ],
+            number_first: true,
             given: &[
                 "Ava", "Marcus", "Priya", "Devon", "Rosa", "Elliot", "Naomi", "Cole",
             ],
@@ -152,7 +228,22 @@ pub fn places() -> &'static [Place] {
             currency: "GBP",
             timezone: "Europe/London",
             calling_code: "+44",
-            cities: &["Bristol", "Leeds", "Glasgow", "Cardiff", "Sheffield"],
+            towns: &[
+                town("Bristol", "England", "ENG", "BS"),
+                town("Leeds", "England", "ENG", "LS"),
+                town("Glasgow", "Scotland", "SCT", "G"),
+                town("Cardiff", "Wales", "WLS", "CF"),
+                town("Sheffield", "England", "ENG", "S"),
+            ],
+            streets: &[
+                "Station Road",
+                "Church Lane",
+                "Victoria Street",
+                "Mill Close",
+                "Queens Terrace",
+                "Elm Grove",
+            ],
+            number_first: true,
             given: &[
                 "Imogen", "Rhys", "Aisha", "Callum", "Freya", "Dermot", "Nia", "Oscar",
             ],
@@ -175,7 +266,22 @@ pub fn places() -> &'static [Place] {
             currency: "EUR",
             timezone: "Europe/Paris",
             calling_code: "+33",
-            cities: &["Lyon", "Nantes", "Toulouse", "Rennes", "Strasbourg"],
+            towns: &[
+                town("Lyon", "Auvergne-Rhône-Alpes", "ARA", "6900"),
+                town("Nantes", "Pays de la Loire", "PDL", "4400"),
+                town("Toulouse", "Occitanie", "OCC", "3100"),
+                town("Rennes", "Bretagne", "BRE", "3500"),
+                town("Strasbourg", "Grand Est", "GES", "6700"),
+            ],
+            streets: &[
+                "rue des Lilas",
+                "avenue de la Gare",
+                "rue du Moulin",
+                "boulevard Carnot",
+                "place du Marché",
+                "rue des Tilleuls",
+            ],
+            number_first: true,
             given: &[
                 "Camille", "Thibault", "Alizee", "Mathis", "Solene", "Gaspard", "Amina", "Lucien",
             ],
@@ -198,7 +304,22 @@ pub fn places() -> &'static [Place] {
             currency: "EUR",
             timezone: "Europe/Berlin",
             calling_code: "+49",
-            cities: &["Leipzig", "Freiburg", "Bremen", "Aachen", "Rostock"],
+            towns: &[
+                town("Leipzig", "Sachsen", "SN", "041"),
+                town("Freiburg", "Baden-Württemberg", "BW", "791"),
+                town("Bremen", "Bremen", "HB", "281"),
+                town("Aachen", "Nordrhein-Westfalen", "NW", "520"),
+                town("Rostock", "Mecklenburg-Vorpommern", "MV", "180"),
+            ],
+            streets: &[
+                "Lindenstraße",
+                "Bahnhofstraße",
+                "Gartenweg",
+                "Schillerstraße",
+                "Am Markt",
+                "Mühlenweg",
+            ],
+            number_first: false,
             given: &[
                 "Lena",
                 "Jonas",
@@ -228,7 +349,22 @@ pub fn places() -> &'static [Place] {
             currency: "EUR",
             timezone: "Europe/Madrid",
             calling_code: "+34",
-            cities: &["Valencia", "Sevilla", "Bilbao", "Granada", "Zaragoza"],
+            towns: &[
+                town("Valencia", "Comunidad Valenciana", "VC", "460"),
+                town("Sevilla", "Andalucía", "AN", "410"),
+                town("Bilbao", "País Vasco", "PV", "480"),
+                town("Granada", "Andalucía", "AN", "180"),
+                town("Zaragoza", "Aragón", "AR", "500"),
+            ],
+            streets: &[
+                "Calle Mayor",
+                "Avenida del Puerto",
+                "Calle de la Luna",
+                "Plaza Nueva",
+                "Calle del Olmo",
+                "Paseo del Río",
+            ],
+            number_first: false,
             given: &[
                 "Lucia", "Alvaro", "Nuria", "Iker", "Carmen", "Sergio", "Elena", "Bruno",
             ],
@@ -245,7 +381,22 @@ pub fn places() -> &'static [Place] {
             currency: "JPY",
             timezone: "Asia/Tokyo",
             calling_code: "+81",
-            cities: &["Sapporo", "Fukuoka", "Sendai", "Nagoya", "Kanazawa"],
+            towns: &[
+                town("Sapporo", "Hokkaido", "01", "060"),
+                town("Fukuoka", "Fukuoka", "40", "810"),
+                town("Sendai", "Miyagi", "04", "980"),
+                town("Nagoya", "Aichi", "23", "460"),
+                town("Kanazawa", "Ishikawa", "17", "920"),
+            ],
+            streets: &[
+                "Sakura-dori",
+                "Honmachi",
+                "Midori-cho",
+                "Asahi-machi",
+                "Chuo-dori",
+                "Minami-machi",
+            ],
+            number_first: false,
             given: &[
                 "Haruka", "Sota", "Yuina", "Kenji", "Mio", "Takumi", "Nanami", "Riku",
             ],
@@ -259,7 +410,7 @@ pub fn places() -> &'static [Place] {
                 "Uehara",
                 "Morita",
             ],
-            postal: PostalShape::Digits(7),
+            postal: PostalShape::Dashed(3, 4),
         },
         Place {
             locale: "pt-BR",
@@ -268,7 +419,22 @@ pub fn places() -> &'static [Place] {
             currency: "BRL",
             timezone: "America/Sao_Paulo",
             calling_code: "+55",
-            cities: &["Curitiba", "Recife", "Salvador", "Fortaleza", "Manaus"],
+            towns: &[
+                town("Curitiba", "Paraná", "PR", "80"),
+                town("Recife", "Pernambuco", "PE", "50"),
+                town("Salvador", "Bahia", "BA", "40"),
+                town("Fortaleza", "Ceará", "CE", "60"),
+                town("Manaus", "Amazonas", "AM", "690"),
+            ],
+            streets: &[
+                "Rua das Flores",
+                "Avenida Brasil",
+                "Rua do Sol",
+                "Rua da Praia",
+                "Travessa São José",
+                "Avenida das Palmeiras",
+            ],
+            number_first: false,
             given: &[
                 "Beatriz", "Thiago", "Larissa", "Rafael", "Juliana", "Caio", "Renata", "Vinicius",
             ],
@@ -282,7 +448,7 @@ pub fn places() -> &'static [Place] {
                 "Rocha",
                 "Batista",
             ],
-            postal: PostalShape::Digits(8),
+            postal: PostalShape::Dashed(5, 3),
         },
         Place {
             locale: "nl-NL",
@@ -291,7 +457,22 @@ pub fn places() -> &'static [Place] {
             currency: "EUR",
             timezone: "Europe/Amsterdam",
             calling_code: "+31",
-            cities: &["Utrecht", "Eindhoven", "Groningen", "Haarlem", "Delft"],
+            towns: &[
+                town("Utrecht", "Utrecht", "UT", "35"),
+                town("Eindhoven", "Noord-Brabant", "NB", "56"),
+                town("Groningen", "Groningen", "GR", "97"),
+                town("Haarlem", "Noord-Holland", "NH", "20"),
+                town("Delft", "Zuid-Holland", "ZH", "26"),
+            ],
+            streets: &[
+                "Dorpsstraat",
+                "Molenweg",
+                "Kerkstraat",
+                "Lindelaan",
+                "Stationsweg",
+                "Julianalaan",
+            ],
+            number_first: false,
             given: &[
                 "Sanne", "Bram", "Fenna", "Joost", "Maaike", "Ruben", "Lotte", "Daan",
             ],
@@ -323,6 +504,19 @@ pub fn place_of(derived: u64) -> &'static Place {
     })
 }
 
+const NOWHERE: Town = town("Springfield", "Illinois", "IL", "627");
+
+/// The place that a locale, a language or a country names: `de-DE`, `de_DE`, `de`, `DE`.
+#[must_use]
+pub fn place_in(name: &str) -> Option<&'static Place> {
+    let same = |known: &str| known.eq_ignore_ascii_case(&name.replace('_', "-"));
+    let find = |is_it: &dyn Fn(&Place) -> bool| places().iter().find(|place| is_it(place));
+    find(&|place| same(place.locale))
+        .or_else(|| find(&|place| name == place.country_code))
+        .or_else(|| find(&|place| place.locale.split('-').next().is_some_and(same)))
+        .or_else(|| find(&|place| same(place.country_code)))
+}
+
 /// The fallback a table with no entries would need, which the table above
 /// never is.
 static PLACELESS: Place = Place {
@@ -332,7 +526,9 @@ static PLACELESS: Place = Place {
     currency: "USD",
     timezone: "UTC",
     calling_code: "+1",
-    cities: &["Springfield"],
+    towns: &[NOWHERE],
+    streets: &["Main Street"],
+    number_first: true,
     given: &["Alex"],
     family: &["Doe"],
     postal: PostalShape::Digits(5),

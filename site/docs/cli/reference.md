@@ -425,6 +425,7 @@ ferrimock --seed 42 fake data name -n 3 -f csv   # the same every time
 | `--max <N>` | Largest number |
 | `--words <N>` | Words in a text |
 | `--length <N>` | Characters in a token |
+| `--with <NAME=VALUE>` | Any other argument of the generator, such as `locale=de-DE` |
 | `--copy` | Copy it to the clipboard as well |
 | `-f, --format <FORMAT>` | How to print the result: `text`, `json`, `csv` (default: `text`) |
 

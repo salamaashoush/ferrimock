@@ -176,6 +176,63 @@ pub fn fake_jwt() -> String {
     )
 }
 
+/// The letters of Crockford's base 32, which has none that look alike.
+const CROCKFORD: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+
+/// Generate a ULID: 26 letters that sort by the time they begin with
+pub fn fake_ulid() -> String {
+    let random: u128 = rng().random_range(0..1 << 80);
+    let mut left = (u128::from(recent_millis()) << 80) | random;
+    let mut letters = [b'0'; 26];
+    for letter in letters.iter_mut().rev() {
+        let at = usize::try_from(left % 32).unwrap_or(0);
+        *letter = CROCKFORD.get(at).copied().unwrap_or(b'0');
+        left /= 32;
+    }
+    letters.into_iter().map(char::from).collect()
+}
+
+/// Generate a UUID of version 7, which sorts by the time it begins with
+pub fn fake_uuid_v7() -> String {
+    let random: [u8; 10] = std::array::from_fn(|_| rng().random_range(0..=u8::MAX));
+    uuid::Builder::from_unix_timestamp_millis(recent_millis(), &random)
+        .into_uuid()
+        .to_string()
+}
+
+/// Generate a Nano ID, of 21 letters unless told otherwise
+pub fn fake_nanoid(length: usize) -> String {
+    const LETTERS: &[u8] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_-";
+    (0..length)
+        .map(|_| {
+            let at = rng().random_range(0..LETTERS.len());
+            char::from(LETTERS.get(at).copied().unwrap_or(b'0'))
+        })
+        .collect()
+}
+
+/// Generate the 13 digits below a barcode, the last of which checks the others
+pub fn fake_ean13() -> String {
+    let digits: Vec<u32> = (0..12).map(|_| rng().random_range(0..10)).collect();
+    let sum: u32 = digits
+        .iter()
+        .enumerate()
+        .map(|(at, digit)| digit * if at % 2 == 0 { 1 } else { 3 })
+        .sum();
+    let check = (10 - sum % 10) % 10;
+    digits
+        .into_iter()
+        .chain([check])
+        .filter_map(|digit| char::from_digit(digit, 10))
+        .collect()
+}
+
+/// A moment of late, in milliseconds
+fn recent_millis() -> u64 {
+    let seconds = u64::try_from(super::datetime::fake_unix_timestamp()).unwrap_or(0);
+    seconds * 1000 + rng().random_range(0..1000)
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {

@@ -35,12 +35,32 @@ pub enum TemplateSegment {
     Method,
     Uri,
     Path,
-    Capture(Box<str>),
-    Query(Box<str>),
+    Capture(Box<str>, Written),
+    Query(Box<str>, Written),
     Header(Box<str>),
     Var(Box<str>),
     NowUtc,
     Fake { func: Generator, args: Args },
+}
+
+/// How a value of the request is written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Written {
+    Plain,
+    /// `| json_encode`
+    Text,
+    /// `| json_value`
+    Json,
+}
+
+impl Written {
+    fn push(self, value: &str, out: &mut String) {
+        match self {
+            Self::Plain => out.push_str(value),
+            Self::Text => out.push_str(&serde_json::Value::from(value).to_string()),
+            Self::Json => out.push_str(&super::functions::json_value_of(value)),
+        }
+    }
 }
 
 /// Pre-compiled template plan cached per thread by template hash.
@@ -247,7 +267,17 @@ fn is_ident(s: &str) -> bool {
 
 /// Parse one trimmed `{{ expr }}` expression into a [`TemplateSegment`].
 fn parse_fast_expr(expr: &str) -> Option<TemplateSegment> {
+    let (expr, written) = if let Some(expr) = expr.strip_suffix("| json_encode") {
+        (expr.trim_end(), Written::Text)
+    } else if let Some(expr) = expr.strip_suffix("| json_value") {
+        (expr.trim_end(), Written::Json)
+    } else {
+        (expr, Written::Plain)
+    };
     if expr.is_empty() || expr.contains('|') || expr.contains('~') {
+        return None;
+    }
+    if written != Written::Plain && !expr.starts_with("captures.") && !expr.starts_with("query.") {
         return None;
     }
 
@@ -266,8 +296,8 @@ fn parse_fast_expr(expr: &str) -> Option<TemplateSegment> {
         && is_ident(key)
     {
         return match ns {
-            "captures" => Some(TemplateSegment::Capture(key.into())),
-            "query" => Some(TemplateSegment::Query(key.into())),
+            "captures" => Some(TemplateSegment::Capture(key.into(), written)),
+            "query" => Some(TemplateSegment::Query(key.into(), written)),
             "headers" => Some(TemplateSegment::Header(key.to_ascii_lowercase().into())),
             "vars" => Some(TemplateSegment::Var(key.into())),
             _ => None,
@@ -498,7 +528,7 @@ pub fn try_render_fast(
                     TemplateSegment::Method => out.push_str(method),
                     TemplateSegment::Uri => out.push_str(uri),
                     TemplateSegment::Path => out.push_str(path),
-                    TemplateSegment::Capture(key) => {
+                    TemplateSegment::Capture(key, written) => {
                         let direct = captures.get(key.as_ref());
                         let value = direct.or_else(|| {
                             // Support repeatable-param `__rp{key}` markers identically to Tera
@@ -512,16 +542,16 @@ pub fn try_render_fast(
                                 may_be_envelope,
                             };
                         };
-                        out.push_str(&crate::types::decode_path_part(v));
+                        written.push(&crate::types::decode_path_part(v), &mut out);
                     }
-                    TemplateSegment::Query(key) => {
+                    TemplateSegment::Query(key, written) => {
                         let Some(v) = find_query_param(query, key) else {
                             return FastRenderOutcome::FallbackToTera {
                                 may_produce_base64,
                                 may_be_envelope,
                             };
                         };
-                        out.push_str(&v);
+                        written.push(&v, &mut out);
                     }
                     TemplateSegment::Header(key) => {
                         let Some(v) = headers.get(key.as_ref()).and_then(|hv| hv.to_str().ok())

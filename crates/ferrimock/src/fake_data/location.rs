@@ -23,12 +23,12 @@ pub fn fake_city() -> String {
 
 /// Generate a random state name
 pub fn fake_state() -> String {
-    StateName().fake_with_rng(&mut rng())
+    fake_state_and_zip().0.to_owned()
 }
 
 /// Generate a random state abbreviation
 pub fn fake_state_abbr() -> String {
-    StateAbbr().fake_with_rng(&mut rng())
+    fake_state_and_zip().1.to_owned()
 }
 
 /// Generate a random ZIP code of five digits
@@ -74,69 +74,70 @@ pub fn fake_secondary_address() -> String {
 }
 
 /// Each state, and the first three digits of the ZIP codes in it, from and to.
-const STATES: [(&str, u16, u16); 50] = [
-    ("Alabama", 350, 369),
-    ("Alaska", 995, 999),
-    ("Arizona", 850, 865),
-    ("Arkansas", 716, 729),
-    ("California", 900, 961),
-    ("Colorado", 800, 816),
-    ("Connecticut", 60, 69),
-    ("Delaware", 197, 199),
-    ("Florida", 320, 349),
-    ("Georgia", 300, 319),
-    ("Hawaii", 967, 968),
-    ("Idaho", 832, 838),
-    ("Illinois", 600, 629),
-    ("Indiana", 460, 479),
-    ("Iowa", 500, 528),
-    ("Kansas", 660, 679),
-    ("Kentucky", 400, 427),
-    ("Louisiana", 700, 714),
-    ("Maine", 39, 49),
-    ("Maryland", 206, 219),
-    ("Massachusetts", 10, 27),
-    ("Michigan", 480, 499),
-    ("Minnesota", 550, 567),
-    ("Mississippi", 386, 397),
-    ("Missouri", 630, 658),
-    ("Montana", 590, 599),
-    ("Nebraska", 680, 693),
-    ("Nevada", 889, 898),
-    ("New Hampshire", 30, 38),
-    ("New Jersey", 70, 89),
-    ("New Mexico", 870, 884),
-    ("New York", 100, 149),
-    ("North Carolina", 270, 289),
-    ("North Dakota", 580, 588),
-    ("Ohio", 430, 459),
-    ("Oklahoma", 730, 749),
-    ("Oregon", 970, 979),
-    ("Pennsylvania", 150, 196),
-    ("Rhode Island", 28, 29),
-    ("South Carolina", 290, 299),
-    ("South Dakota", 570, 577),
-    ("Tennessee", 370, 385),
-    ("Texas", 750, 799),
-    ("Utah", 840, 847),
-    ("Vermont", 50, 59),
-    ("Virginia", 220, 246),
-    ("Washington", 980, 994),
-    ("West Virginia", 247, 268),
-    ("Wisconsin", 530, 549),
-    ("Wyoming", 820, 831),
+const STATES: [(&str, &str, u16, u16); 50] = [
+    ("Alabama", "AL", 350, 369),
+    ("Alaska", "AK", 995, 999),
+    ("Arizona", "AZ", 850, 865),
+    ("Arkansas", "AR", 716, 729),
+    ("California", "CA", 900, 961),
+    ("Colorado", "CO", 800, 816),
+    ("Connecticut", "CT", 60, 69),
+    ("Delaware", "DE", 197, 199),
+    ("Florida", "FL", 320, 349),
+    ("Georgia", "GA", 300, 319),
+    ("Hawaii", "HI", 967, 968),
+    ("Idaho", "ID", 832, 838),
+    ("Illinois", "IL", 600, 629),
+    ("Indiana", "IN", 460, 479),
+    ("Iowa", "IA", 500, 528),
+    ("Kansas", "KS", 660, 679),
+    ("Kentucky", "KY", 400, 427),
+    ("Louisiana", "LA", 700, 714),
+    ("Maine", "ME", 39, 49),
+    ("Maryland", "MD", 206, 219),
+    ("Massachusetts", "MA", 10, 27),
+    ("Michigan", "MI", 480, 499),
+    ("Minnesota", "MN", 550, 567),
+    ("Mississippi", "MS", 386, 397),
+    ("Missouri", "MO", 630, 658),
+    ("Montana", "MT", 590, 599),
+    ("Nebraska", "NE", 680, 693),
+    ("Nevada", "NV", 889, 898),
+    ("New Hampshire", "NH", 30, 38),
+    ("New Jersey", "NJ", 70, 89),
+    ("New Mexico", "NM", 870, 884),
+    ("New York", "NY", 100, 149),
+    ("North Carolina", "NC", 270, 289),
+    ("North Dakota", "ND", 580, 588),
+    ("Ohio", "OH", 430, 459),
+    ("Oklahoma", "OK", 730, 749),
+    ("Oregon", "OR", 970, 979),
+    ("Pennsylvania", "PA", 150, 196),
+    ("Rhode Island", "RI", 28, 29),
+    ("South Carolina", "SC", 290, 299),
+    ("South Dakota", "SD", 570, 577),
+    ("Tennessee", "TN", 370, 385),
+    ("Texas", "TX", 750, 799),
+    ("Utah", "UT", 840, 847),
+    ("Vermont", "VT", 50, 59),
+    ("Virginia", "VA", 220, 246),
+    ("Washington", "WA", 980, 994),
+    ("West Virginia", "WV", 247, 268),
+    ("Wisconsin", "WI", 530, 549),
+    ("Wyoming", "WY", 820, 831),
 ];
 
-/// Generate a state and a ZIP code of that state
-pub fn fake_state_and_zip() -> (&'static str, String) {
+/// Generate a state, its abbreviation and a ZIP code of it
+pub fn fake_state_and_zip() -> (&'static str, &'static str, String) {
     let mut source = rng();
-    let (state, first, last) = STATES
+    let (state, code, first, last) = STATES
         .choose(&mut source)
         .copied()
-        .unwrap_or(("Ohio", 430, 459));
+        .unwrap_or(("Ohio", "OH", 430, 459));
     let area = source.random_range(first..=last);
     (
         state,
+        code,
         format!("{area:03}{:02}", source.random_range(1..=99)),
     )
 }

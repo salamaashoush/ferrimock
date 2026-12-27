@@ -24,6 +24,7 @@ ferrimock fake data email -n 5
 
 | Name | Function | What | Example |
 |---|---|---|---|
+| `product_name` | `fake_product_name()` | Name of a product | `Compact Oak Lamp` |
 | `company` | `fake_company()` | Company name | `TechCorp Industries` |
 | `company_suffix` | `fake_company_suffix()` | Company suffix | `Inc.` |
 | `job_title` | `fake_job_title()` | Job title/profession | `Software Engineer` |
@@ -36,8 +37,13 @@ ferrimock fake data email -n 5
 
 | Name | Function | What | Example |
 |---|---|---|---|
-| `user` | command only | User object (name, email, id) | `{name, email, id, created_at}` |
-| `address` | command only | Address object | `{street, city, state, zip, country}` |
+| `array` | `fake_array()` | List of what another generator makes | `[...]` |
+| `person` | `fake_person()` | Somebody: name, email, username, phone and birthdate that agree | `{ name, email, username, ... }` |
+| `order` | `fake_order()` | Order with lines, tax and a total that adds up | `{ number, items, total, ... }` |
+| `product` | `fake_product()` | Product with a price and stock | `{ sku, name, price, ... }` |
+| `transaction` | `fake_transaction()` | Payment, refund or transfer | `{ type, status, amount, ... }` |
+| `user` | `fake_user()` | User object (name, email, id) | `{name, email, id, created_at}` |
+| `address` | `fake_address()` | Address object | `{street, city, state, zip, country}` |
 
 ### Contact
 
@@ -52,6 +58,12 @@ ferrimock fake data email -n 5
 
 | Name | Function | What | Example |
 |---|---|---|---|
+| `iso_date_offset` | `fake_iso_date_offset()` | Day so far from today | `2026-03-17` |
+| `now_plus` | `now_plus()` | The moment, and so much later | `2026-03-17T09:41:22Z` |
+| `now_minus` | `now_minus()` | The moment, and so much earlier | `2026-03-17T09:41:22Z` |
+| `timestamp` | `fake_timestamp()` | Moment, as RFC 3339 has it | `2026-03-17T09:41:22Z` |
+| `birthdate` | `fake_birthdate()` | Day somebody was born | `1987-05-23` |
+| `date_between` | `fake_date_between()` | Day from one to another | `2026-03-17` |
 | `date` | `fake_date()` | Full datetime (RFC3339) | `2024-01-15T10:30:45Z` |
 | `time` | `fake_time()` | Time only | `10:30:45` |
 | `iso_date` | `fake_iso_date()` | ISO date only | `2024-01-15` |
@@ -62,6 +74,10 @@ ferrimock fake data email -n 5
 
 | Name | Function | What | Example |
 |---|---|---|---|
+| `iban` | `fake_iban()` | IBAN with right check digits | `DE75512108001245126199` |
+| `bic` | `fake_bic()` | BIC of a bank | `KRTZDEFF` |
+| `card_expiry` | `fake_card_expiry()` | Month and year a card ends with | `09/29` |
+| `cvv` | `fake_cvv()` | Three digits on the back of a card | `417` |
 | `credit_card` | `fake_credit_card()` | Credit card number | `4532015112830366` |
 | `currency_code` | `fake_currency_code()` | Currency code | `USD` |
 | `currency_name` | `fake_currency_name()` | Currency name | `US Dollar` |
@@ -73,6 +89,13 @@ ferrimock fake data email -n 5
 
 | Name | Function | What | Example |
 |---|---|---|---|
+| `hex` | `fake_hex()` | Hexadecimal digits | `3f2a9c1b` |
+| `sha1` | `fake_sha1()` | SHA-1 hash | `2fd4e1c67a2d28fced849ee1bb76e7391b93eb12` |
+| `sku` | `fake_sku()` | Stock number | `KTR-48213` |
+| `ulid` | `fake_ulid()` | ULID, which sorts by time | `01JG2M4W8Z7Q3R5T6V8X9Y0ABC` |
+| `uuid_v7` | `fake_uuid_v7()` | UUID of version 7, which sorts by time | `01941a2e-7c3b-7d1f-9a4e-2b6c8d0e1f3a` |
+| `nanoid` | `fake_nanoid()` | Nano ID | `V1StGXR8_Z5jdHi6B-myT` |
+| `ean13` | `fake_ean13()` | Number of a product's barcode, with its check digit | `4006381333931` |
 | `uuid` | `fake_uuid()` | UUID v4 | `550e8400-e29b-41d4-a716-446655440000` |
 | `token` | `fake_token()` | 32-char token | `a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6` |
 | `numeric_id` | `fake_numeric_id()` | Numeric ID (10-13 digits) | `1234567890123` |
@@ -101,6 +124,14 @@ ferrimock fake data email -n 5
 
 | Name | Function | What | Example |
 |---|---|---|---|
+| `api_url` | `fake_api_url()` | URL of an endpoint | `https://api.example.com/v2/documents/6737` |
+| `download_url` | `fake_download_url()` | Long URL of a download | `https://dl.example.com/d/1/...` |
+| `file_download_url` | `fake_file_download_url()` | URL of a file | `https://cdn.example.com/files/...` |
+| `pagination_url` | `fake_pagination_url()` | URL of a page | `https://api.example.com/v1/items?page=35&limit=31` |
+| `pagination_url_offset` | `fake_pagination_url_offset()` | URL of a page by its offset | `https://api.example.com/v1/items?offset=40&limit=20` |
+| `search_url` | `fake_search_url()` | URL of a search | `https://api.example.com/v1/search?q=harbor` |
+| `user_agent_modern` | `fake_user_agent_modern()` | User agent of a browser of today | `Mozilla/5.0 ...` |
+| `webhook_url` | `fake_webhook_url()` | URL of a webhook | `https://webhooks.example.com/callbacks/user.created` |
 | `url` | `fake_url()` | Full URL | `https://harbor.example.com/north-summit` |
 | `domain` | `fake_domain()` | Domain name | `harbor.example.com` |
 | `ipv4` | `fake_ipv4()` | IPv4 address | `192.168.1.1` |
@@ -113,6 +144,9 @@ ferrimock fake data email -n 5
 
 | Name | Function | What | Example |
 |---|---|---|---|
+| `building_number` | `fake_building_number()` | Number of a house | `1548` |
+| `postal_code` | `fake_postal_code()` | Postal code | `90210` |
+| `secondary_address` | `fake_secondary_address()` | Second line of an address | `Apt. 42` |
 | `street` | `fake_street()` | Street name | `Main Street` |
 | `street_address` | `fake_street_address()` | Full street address | `4821 Harbor Lane` |
 | `city` | `fake_city()` | City name | `New York` |
@@ -128,6 +162,11 @@ ferrimock fake data email -n 5
 
 | Name | Function | What | Example |
 |---|---|---|---|
+| `pattern` | `fake_pattern()` | Text that a regular expression matches | `KTR-4821` |
+| `csv` | `fake_csv()` | Table as CSV, a generator for each column | `id,name,email` |
+| `xml` | `fake_xml()` | Table as XML | `<items><item>...` |
+| `html` | `fake_html()` | Article in HTML | `<h1>...</h1>` |
+| `markdown` | `fake_markdown()` | Article in Markdown | `# ...` |
 | `word` | `fake_word()` | Single word | `lorem` |
 | `words` | `fake_words()` | Multiple words | `lorem ipsum dolor` |
 | `sentence` | `fake_sentence()` | Sentence | `Lorem ipsum dolor sit amet.` |
@@ -139,6 +178,11 @@ ferrimock fake data email -n 5
 
 | Name | Function | What | Example |
 |---|---|---|---|
+| `api_endpoint` | `fake_api_endpoint()` | Path of an endpoint | `/api/v2/tasks/6737` |
+| `api_version` | `fake_api_version()` | Version of an API | `v5.1.9` |
+| `resource_path` | `fake_resource_path()` | Path of a resource | `/posts/1586` |
+| `semver_prerelease` | `fake_semver_prerelease()` | Version of a prerelease | `1.5.29-rc.8` |
+| `status_message` | `fake_status_message()` | Message of a status | `Unauthorized` |
 | `boolean` | `fake_boolean()` | Random boolean | `true` |
 | `filename` | `fake_filename()` | Filename with extension | `document.pdf` |
 | `file_size` | `fake_file_size()` | File size in bytes | `1048576` |

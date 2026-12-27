@@ -288,148 +288,8 @@ fn extract_function_name(message: &str) -> Option<String> {
 
 /// Find similar function names using simple string distance
 fn find_similar_function(name: &str) -> Vec<String> {
-    const AVAILABLE_FUNCTIONS: &[&str] = &[
-        // Custom functions - Identity & Personal
+    const OTHERS: &[&str] = &[
         "uuid",
-        "fake_name",
-        "fake_first_name",
-        "fake_last_name",
-        "fake_username",
-        "fake_password",
-        "fake_title",
-        "fake_suffix",
-        // Contact
-        "fake_email",
-        "fake_free_email",
-        "fake_phone",
-        "fake_cell_phone",
-        // Location & Address
-        "fake_street",
-        "fake_street_address",
-        "fake_city",
-        "fake_state",
-        "fake_state_abbr",
-        "fake_zip",
-        "fake_country",
-        "fake_country_code",
-        "fake_latitude",
-        "fake_longitude",
-        "fake_postal_code",
-        "fake_building_number",
-        "fake_secondary_address",
-        // Company & Job
-        "fake_company",
-        "fake_company_suffix",
-        "fake_job_title",
-        "fake_industry",
-        "fake_job_field",
-        "fake_job_position",
-        "fake_job_seniority",
-        // Internet
-        "fake_url",
-        "fake_domain",
-        "fake_ipv4",
-        "fake_ipv6",
-        "fake_mac_address",
-        "fake_user_agent",
-        "fake_color",
-        // Text
-        "fake_words",
-        "fake_sentence",
-        "fake_paragraph",
-        "fake_word",
-        "fake_slug",
-        "fake_alphanumeric",
-        // Web & Files
-        "fake_boolean",
-        "fake_filename",
-        "fake_file_size",
-        "fake_download_url",
-        "fake_token",
-        "fake_etag",
-        "fake_mime_type",
-        "fake_file_extension",
-        // Dates
-        "fake_date",
-        "fake_time",
-        "fake_iso_date",
-        "fake_unix_timestamp",
-        "fake_relative_time",
-        // Finance
-        "fake_credit_card",
-        "fake_currency_code",
-        "fake_currency_name",
-        "fake_currency_symbol",
-        "fake_price",
-        "fake_amount",
-        // Identifiers
-        "fake_uuid",
-        "fake_isbn",
-        "fake_isbn13",
-        "fake_numeric_id",
-        "fake_short_hash",
-        "fake_sha256",
-        "fake_md5",
-        "fake_base64",
-        "fake_jwt",
-        // Numbers
-        "fake_number",
-        "fake_float",
-        "fake_digit",
-        // Semantic
-        "fake_status_message",
-        "fake_api_version",
-        "fake_version",
-        "fake_hex_color",
-        "fake_rgb_color",
-        "fake_locale",
-        "fake_timezone",
-        "fake_semver",
-        "fake_semver_prerelease",
-        // URL Generators (Specialized)
-        "fake_pagination_url",
-        "fake_pagination_url_offset",
-        "fake_search_url",
-        "fake_file_download_url",
-        "fake_api_url",
-        "fake_webhook_url",
-        // API & Path
-        "fake_api_endpoint",
-        "fake_resource_path",
-        "fake_user_agent_modern",
-        // File Generation (binary)
-        "fake_pdf",
-        "fake_png",
-        "fake_jpeg",
-        // Data URI Generation
-        "fake_pdf_data_uri",
-        "fake_png_data_uri",
-        "fake_jpeg_data_uri",
-        // Image Generation
-        "fake_image_with_text",
-        "fake_image_gradient",
-        "fake_image_checkerboard",
-        "fake_image_noise",
-        "fake_image_stripes",
-        "fake_placeholder",
-        "fake_avatar",
-        "fake_image_mesh",
-        "fake_image_plasma",
-        "fake_image_photo",
-        "fake_image_scan",
-        "fake_image_chart",
-        "fake_image_qr",
-        "fake_image_barcode",
-        "fake_image_identicon",
-        "fake_image_screenshot",
-        "fake_image_heatmap",
-        "fake_image_waveform",
-        "fake_image_map",
-        "fake_image_blueprint",
-        // Stock documents
-        "fake_document",
-        "fake_document_data_uri",
-        // Persistence Store
         "store_get",
         "store_set",
         "store_set_nx",
@@ -441,18 +301,12 @@ fn find_similar_function(name: &str) -> Vec<String> {
         "store_clear",
         "store_keys",
         "store_ttl",
-        // GraphQL Helpers
         "graphql_error",
         "graphql_field_error",
         "graphql_type",
         "graphql_schema",
-        // Date Arithmetic
         "now_plus",
         "now_minus",
-        "fake_iso_date_offset",
-        // Array Generation
-        "fake_array",
-        // Tera built-ins
         "now",
         "range",
         "get_random",
@@ -460,11 +314,16 @@ fn find_similar_function(name: &str) -> Vec<String> {
         "get_env",
     ];
 
-    AVAILABLE_FUNCTIONS
-        .iter()
-        .filter(|&func| levenshtein_distance(name, func) <= 2)
+    let mut near: Vec<(usize, &str)> = super::fake_data::registry()
+        .keys()
+        .chain(OTHERS)
+        .map(|known| (levenshtein_distance(name, known), *known))
+        .filter(|(distance, _)| *distance <= 2)
+        .collect();
+    near.sort_unstable();
+    near.into_iter()
         .take(3)
-        .map(std::string::ToString::to_string)
+        .map(|(_, known)| known.to_owned())
         .collect()
 }
 

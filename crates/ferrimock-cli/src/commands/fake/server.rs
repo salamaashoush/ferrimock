@@ -4,7 +4,7 @@ use crate::commands::ui;
 use base64::Engine;
 use ferrimock::types::RequestContext;
 
-use super::data::generate_single_value;
+use crate::ops::fake::{self, Data};
 
 /// Start a fake data HTTP server
 #[allow(clippy::disallowed_types)] // axum Query extractor requires std HashMap
@@ -35,24 +35,30 @@ pub async fn serve_fake_data(
         Path(generator): Path<String>,
         Query(params): Query<HashMap<String, String>>,
     ) -> Response {
-        let count: usize = params
-            .get("count")
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(1);
-        let min: Option<f64> = params.get("min").and_then(|v| v.parse().ok());
-        let max: Option<f64> = params.get("max").and_then(|v| v.parse().ok());
-        let words: Option<usize> = params.get("words").and_then(|v| v.parse().ok());
-        let length: Option<usize> = params.get("length").and_then(|v| v.parse().ok());
-
-        let mut results = Vec::new();
-        for _ in 0..count {
-            match generate_single_value(&generator, min, max, words, length) {
-                Ok(v) => results.push(v),
-                Err(e) => {
-                    return (StatusCode::BAD_REQUEST, e.to_string()).into_response();
-                }
-            }
-        }
+        // Whatever is a number or a flag is one, as it would be in a template.
+        let mut with: HashMap<String, serde_json::Value> = params
+            .into_iter()
+            .map(|(name, value)| {
+                let says = serde_json::from_str::<serde_json::Value>(&value).ok();
+                let says = says.filter(|says| says.is_number() || says.is_boolean());
+                (name, says.unwrap_or_else(|| value.into()))
+            })
+            .collect();
+        let mut whole = |name: &str| {
+            let given = with.remove(name)?.as_u64()?;
+            usize::try_from(given).ok()
+        };
+        let options = Data {
+            generator,
+            count: whole("count").unwrap_or(1),
+            words: whole("words"),
+            with,
+            ..Data::default()
+        };
+        let results = match fake::generate_values(&options) {
+            Ok(results) => results,
+            Err(e) => return (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+        };
 
         let mut headers = HeaderMap::new();
         headers.insert(
@@ -60,11 +66,7 @@ pub async fn serve_fake_data(
             HeaderValue::from_static("application/json"),
         );
 
-        let json_values: Vec<serde_json::Value> = results
-            .iter()
-            .map(|s| serde_json::from_str(s).unwrap_or(serde_json::Value::String(s.clone())))
-            .collect();
-        let body = serde_json::to_string(&json_values).unwrap_or_default();
+        let body = serde_json::to_string(&results).unwrap_or_default();
 
         (headers, body).into_response()
     }

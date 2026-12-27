@@ -9,6 +9,9 @@ pub struct JsFakeDataInput {
     pub max: Option<f64>,
     pub words: Option<u32>,
     pub length: Option<u32>,
+    /// Any other argument of the generator, such as `{ locale: 'de-DE' }`.
+    #[napi(ts_type = "Record<string, unknown>")]
+    pub args: Option<std::collections::HashMap<String, serde_json::Value>>,
 }
 
 #[napi(object, namespace = "services")]
@@ -29,6 +32,7 @@ pub fn fake_data(input: JsFakeDataInput) -> Result<Vec<String>> {
         max: input.max,
         words: input.words.map(|v| v as usize),
         length: input.length.map(|v| v as usize),
+        args: input.args.unwrap_or_default(),
     })
     .map_err(|e| Error::from_reason(e.to_string()))
 }

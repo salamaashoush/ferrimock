@@ -212,6 +212,53 @@ pub fn fake_relative_time() -> String {
         .to_string()
 }
 
+/// Generate the day somebody was born who is of that age today
+pub fn fake_birthdate(least: i64, most: i64) -> String {
+    let today = Timestamp::now()
+        .to_zoned_datetime(jiff::tz::TimeZone::UTC)
+        .date();
+    // One more year has nearly gone by for whoever has a birthday tomorrow.
+    let years = |count: i64| jiff::Span::new().years(count.clamp(0, 150));
+    let first = today.saturating_sub(years(most.max(least) + 1)).tomorrow();
+    let last = today.saturating_sub(years(least.min(most)));
+    date_in(first.unwrap_or(today), last).to_string()
+}
+
+/// Generate a day from the first to the last of them
+///
+/// # Errors
+///
+/// When one of them is not a day as `2024-03-17` is.
+pub fn fake_date_between(start: &str, end: &str) -> Result<String, crate::FerrimockError> {
+    let day = |text: &str| {
+        text.parse::<jiff::civil::Date>().map_err(|_| {
+            crate::FerrimockError::Template(format!("{text:?} is not a day as 2024-03-17 is"))
+        })
+    };
+    let (start, end) = (day(start)?, day(end)?);
+    Ok(date_in(start.min(end), start.max(end)).to_string())
+}
+
+/// The day a year ago, and today
+pub fn last_year() -> (String, String) {
+    let today = Timestamp::now()
+        .to_zoned_datetime(jiff::tz::TimeZone::UTC)
+        .date();
+    let first = today.saturating_sub(jiff::Span::new().years(1));
+    (first.to_string(), today.to_string())
+}
+
+/// Generate a moment, as RFC 3339 has it
+pub fn fake_timestamp() -> String {
+    fake_timestamp_in(crate::type_detector::TimestampFormat::default())
+}
+
+fn date_in(first: jiff::civil::Date, last: jiff::civil::Date) -> jiff::civil::Date {
+    let days = last.duration_since(first).as_hours() / 24;
+    let after = jiff::Span::new().days(rng().random_range(0..=days.max(0)));
+    first.saturating_add(after)
+}
+
 #[cfg(test)]
 #[allow(
     clippy::indexing_slicing,

@@ -107,6 +107,16 @@ pub enum DataFormat {
 ///   ferrimock fake data email -n 5
 ///   ferrimock fake data price --min 10 --max 500 -f json
 ///   ferrimock fake list
+/// `locale=de-DE`, or `rows=5`, which is a number.
+fn argument(text: &str) -> Result<(String, serde_json::Value), String> {
+    let (name, value) = text
+        .split_once('=')
+        .ok_or_else(|| format!("`{text}` is not NAME=VALUE"))?;
+    let says = serde_json::from_str(value).ok();
+    let says = says.filter(|says: &serde_json::Value| !says.is_object());
+    Ok((name.to_owned(), says.unwrap_or_else(|| value.into())))
+}
+
 #[derive(Args, Debug, Clone)]
 #[command(verbatim_doc_comment)]
 pub struct FakeDataArgs {
@@ -133,6 +143,10 @@ pub struct FakeDataArgs {
     /// Characters in a token
     #[arg(long, value_name = "N")]
     pub length: Option<usize>,
+
+    /// Any other argument of the generator, such as `locale=de-DE`
+    #[arg(long = "with", value_name = "NAME=VALUE", value_parser = argument)]
+    pub with: Vec<(String, serde_json::Value)>,
 
     /// Copy it to the clipboard as well
     #[arg(long)]
@@ -396,6 +410,7 @@ pub async fn execute(cmd: FakeCommand) -> anyhow::Result<()> {
             max: args.max,
             words: args.words,
             length: args.length,
+            with: args.with.into_iter().collect(),
             format: match args.format {
                 DataFormat::Text => "text",
                 DataFormat::Json => "json",

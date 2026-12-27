@@ -116,6 +116,8 @@ pub mod fake {
         pub words: Option<usize>,
         /// Length, for the alphanumeric and token generators.
         pub length: Option<usize>,
+        /// Any other argument of the generator.
+        pub with: std::collections::HashMap<String, serde_json::Value>,
         /// `text`, `json`, or `csv`.
         pub format: String,
         /// Also put the result on the clipboard.
@@ -131,6 +133,7 @@ pub mod fake {
                 max: None,
                 words: None,
                 length: None,
+                with: std::collections::HashMap::new(),
                 format: "text".to_string(),
                 copy: false,
             }
@@ -139,20 +142,31 @@ pub mod fake {
 
     /// Generate `count` values of `generator` and return them as strings.
     pub fn generate_data(opts: &Data) -> anyhow::Result<Vec<String>> {
-        ferrimock::services::fake_data::generate(ferrimock::services::fake_data::FakeDataInput {
+        let values = generate_values(opts)?;
+        Ok(values
+            .iter()
+            .map(ferrimock::services::fake_data::shown)
+            .collect())
+    }
+
+    /// Generate `count` values of `generator`, each as the JSON it is.
+    pub fn generate_values(opts: &Data) -> anyhow::Result<Vec<serde_json::Value>> {
+        use ferrimock::services::fake_data;
+        if fake_data::find(&opts.generator).is_none() {
+            anyhow::bail!(
+                "Unknown generator: '{}'. Use 'fake list' to see available generators.",
+                opts.generator
+            );
+        }
+        Ok(fake_data::generate_values(&fake_data::FakeDataInput {
             generator: opts.generator.clone(),
             count: opts.count.max(1),
             min: opts.min,
             max: opts.max,
             words: opts.words,
             length: opts.length,
-        })
-        .map_err(|_| {
-            anyhow::anyhow!(
-                "Unknown generator: '{}'. Use 'fake list' to see available generators.",
-                opts.generator
-            )
-        })
+            args: opts.with.clone(),
+        })?)
     }
 
     /// Return the canonical generator catalogue, optionally filtered by category and search term.
@@ -162,16 +176,7 @@ pub mod fake {
 
     /// Print `count` values of `generator` in `format`.
     pub fn data(opts: &Data) -> anyhow::Result<()> {
-        data::generate_fake_data(
-            &opts.generator,
-            opts.count,
-            opts.min,
-            opts.max,
-            opts.words,
-            opts.length,
-            &opts.format,
-            opts.copy,
-        )
+        data::generate_fake_data(opts)
     }
 
     /// Print the generators in `category` (all of them when `None`) in `format`.

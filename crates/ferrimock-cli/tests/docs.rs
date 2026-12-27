@@ -379,7 +379,9 @@ fn the_generators_page_lists_the_generators_there_are() {
             )
             .unwrap();
         }
-        let call = format!("fake_{}()", generator.name);
+        let full = format!("fake_{}", generator.name);
+        let known = ferrimock::template::fake_data::generator(&full);
+        let call = known.map_or_else(|| format!("{}()", generator.name), |_| full + "()");
         let renders =
             ferrimock::template::render_template(&format!("{{{{ {call} }}}}"), &request).is_ok();
         let function = if renders {

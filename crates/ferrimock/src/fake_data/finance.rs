@@ -116,6 +116,70 @@ pub fn fake_amount() -> String {
     format!("{},{:03}.{rest:02}", whole / 1000, whole % 1000)
 }
 
+/// The countries there is an IBAN for, and what theirs is made of: letters of the bank, and
+/// the digits behind them.
+const IBANS: [(&str, usize, usize); 8] = [
+    ("DE", 0, 18),
+    ("GB", 4, 14),
+    ("NL", 4, 10),
+    ("FR", 0, 23),
+    ("ES", 0, 20),
+    ("AT", 0, 16),
+    ("CH", 0, 17),
+    ("IE", 4, 14),
+];
+
+/// Generate an IBAN whose check digits are right, of one of those countries or of any.
+/// `None` when there is none for the country.
+pub fn fake_iban(country: Option<&str>) -> Option<String> {
+    let (country, letters, digits) = match country {
+        Some(country) => IBANS
+            .iter()
+            .find(|(known, ..)| known.eq_ignore_ascii_case(country))
+            .copied()?,
+        None => IBANS.choose(&mut rng()).copied()?,
+    };
+    let mut account: String = (0..letters)
+        .map(|_| char::from(rng().random_range(b'A'..=b'Z')))
+        .collect();
+    account.extend((0..digits).map(|_| char::from(rng().random_range(b'0'..=b'9'))));
+    // As ISO 13616 has it: the country goes behind, letters count from 10, and all of it
+    // leaves 1 when divided by 97.
+    let left = format!("{account}{country}00")
+        .chars()
+        .filter_map(|letter| letter.to_digit(36))
+        .fold(0, |left, value| {
+            (left * if value < 10 { 10 } else { 100 } + value) % 97
+        });
+    Some(format!("{country}{:02}{account}", 98 - left))
+}
+
+/// Generate the code of a bank, such as `KRTZDEFF`
+pub fn fake_bic() -> String {
+    let letters = |count: usize| -> String {
+        (0..count)
+            .map(|_| char::from(rng().random_range(b'A'..=b'Z')))
+            .collect()
+    };
+    let (bank, place) = (letters(4), letters(2));
+    let country = IBANS
+        .choose(&mut rng())
+        .map_or("DE", |(country, ..)| country);
+    format!("{bank}{country}{place}")
+}
+
+/// Generate the month and year a card ends with, within the next five years
+pub fn fake_card_expiry() -> String {
+    let today = jiff::Timestamp::now().to_zoned_datetime(jiff::tz::TimeZone::UTC);
+    let year = today.year() % 100 + rng().random_range(1..=5);
+    format!("{:02}/{year:02}", rng().random_range(1..=12))
+}
+
+/// Generate the three digits on the back of a card
+pub fn fake_cvv() -> String {
+    format!("{:03}", rng().random_range(0..1000))
+}
+
 #[cfg(test)]
 #[allow(clippy::indexing_slicing)]
 mod tests {

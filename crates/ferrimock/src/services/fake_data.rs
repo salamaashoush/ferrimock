@@ -1,5 +1,7 @@
 //! Fake data generation service and single-source-of-truth generator catalogue.
 
+use crate::template::fake_data::{Args, Generator};
+
 /// Input for generating fake data.
 #[derive(Debug, Clone, Default)]
 pub struct FakeDataInput {
@@ -15,6 +17,8 @@ pub struct FakeDataInput {
     pub words: Option<usize>,
     /// Length (for alphanumeric/token generators)
     pub length: Option<usize>,
+    /// Any other argument of the generator, as a template gives it
+    pub args: Args,
 }
 
 /// Information about a fake data generator.
@@ -35,28 +39,61 @@ pub struct GeneratorInfo {
     pub params: String,
 }
 
-/// Generate fake data values.
+impl FakeDataInput {
+    fn arguments(&self) -> Args {
+        let mut args = self.args.clone();
+        let mut given = |key: &str, value: Option<serde_json::Value>| {
+            if let Some(value) = value {
+                args.insert(key.to_owned(), value);
+            }
+        };
+        let number = |value: Option<f64>| {
+            // A whole number is one, also for a generator of whole numbers.
+            #[allow(clippy::cast_possible_truncation)]
+            value.map(|value| match value {
+                value if value.fract() == 0.0 && value.abs() < 9e15 => (value as i64).into(),
+                value => value.into(),
+            })
+        };
+        given("min", number(self.min));
+        given("max", number(self.max));
+        for name in ["count", "word_count", "sentence_count"] {
+            given(name, self.words.map(serde_json::Value::from));
+        }
+        given("length", self.length.map(serde_json::Value::from));
+        args
+    }
+}
+
+/// Generate fake data values as text.
+///
+/// # Errors
+///
+/// When there is no such generator, or its arguments are not ones it takes.
 #[allow(clippy::needless_pass_by_value)] // owned input is the service API boundary
 pub fn generate(input: FakeDataInput) -> Result<Vec<String>, crate::FerrimockError> {
-    let count = input.count.max(1);
-    let mut values = Vec::with_capacity(count);
+    Ok(generate_values(&input)?.iter().map(shown).collect())
+}
 
-    for _ in 0..count {
-        let value = generate_single(
-            &input.generator,
-            input.min,
-            input.max,
-            input.words,
-            input.length,
-        )?;
-        values.push(value);
-    }
-
-    Ok(values)
+/// Generate fake data values as the JSON a template has of them.
+///
+/// # Errors
+///
+/// When there is no such generator, or its arguments are not ones it takes.
+pub fn generate_values(
+    input: &FakeDataInput,
+) -> Result<Vec<serde_json::Value>, crate::FerrimockError> {
+    let generator = find(&input.generator)
+        .ok_or_else(|| crate::mp_err!("Unknown generator: {}", input.generator))?;
+    let args = input.arguments();
+    (0..input.count.max(1)).map(|_| generator(&args)).collect()
 }
 
 /// Generate a single fake data value.
-#[allow(clippy::too_many_lines, clippy::cast_possible_truncation)]
+///
+/// # Errors
+///
+/// As [`generate`].
 pub fn generate_single(
     generator: &str,
     min: Option<f64>,
@@ -64,159 +101,64 @@ pub fn generate_single(
     words: Option<usize>,
     length: Option<usize>,
 ) -> Result<String, crate::FerrimockError> {
-    use crate::fake_data::range::{between, between_whole};
-    use crate::fake_data::*;
+    let values = generate(FakeDataInput {
+        generator: generator.to_owned(),
+        count: 1,
+        min,
+        max,
+        words,
+        length,
+        args: Args::default(),
+    })?;
+    Ok(values.into_iter().next().unwrap_or_default())
+}
 
-    let whole = |given: Option<f64>| given.map(|given| given as i64);
-
-    let lower = generator.to_ascii_lowercase();
-    let result = match normalize_generator(&lower) {
-        // Identity
-        "name" | "full_name" => fake_name(),
-        "first_name" => fake_first_name(),
-        "last_name" => fake_last_name(),
-        "username" => fake_username(),
-        "password" => fake_password(),
-        "title" => fake_title(),
-        "suffix" => fake_suffix(),
-
-        // Contact
-        "email" => fake_email(),
-        "free_email" => fake_free_email(),
-        "phone" | "phone_number" => fake_phone(),
-        "cell_phone" => fake_cell_phone(),
-
-        // Company
-        "company" | "company_name" => fake_company(),
-        "company_suffix" => fake_company_suffix(),
-        "job_title" => fake_job_title(),
-        "industry" => fake_industry(),
-        "job_field" => fake_job_field(),
-        "job_position" => fake_job_position(),
-        "job_seniority" => fake_job_seniority(),
-
-        // Internet
-        "url" => fake_url(),
-        "domain" | "domain_name" => fake_domain(),
-        "ipv4" | "ip" => fake_ipv4(),
-        "ipv6" => fake_ipv6(),
-        "mac_address" | "mac" => fake_mac_address(),
-        "user_agent" => fake_user_agent(),
-        "color" | "hex_color" => fake_hex_color(),
-        "rgb_color" => fake_rgb_color(),
-
-        // Finance
-        "credit_card" => fake_credit_card(),
-        "currency_code" => fake_currency_code(),
-        "currency_name" => fake_currency_name(),
-        "currency_symbol" => fake_currency_symbol(),
-        "amount" => fake_amount(),
-
-        // DateTime
-        "date" | "datetime" | "date_time" => fake_date(),
-        "time" => fake_time(),
-        "iso_date" => fake_iso_date(),
-        "unix_timestamp" => fake_unix_timestamp().to_string(),
-        "relative_time" => fake_relative_time(),
-
-        // Identifiers
-        "uuid" | "uuid_v4" => fake_uuid(),
-        "token" => fake_token(),
-        "etag" => fake_etag(),
-        "numeric_id" => fake_numeric_id(),
-        "short_hash" => fake_short_hash(),
-        "sha256" => fake_sha256(),
-        "md5" => fake_md5(),
-        "base64" => fake_base64(),
-        "jwt" => fake_jwt(),
-        "isbn" => fake_isbn(),
-        "isbn13" => fake_isbn13(),
-
-        // Text
-        "word" => fake_word(),
-        "words" => fake_words(words.unwrap_or(3)),
-        "sentence" => fake_sentence(words.unwrap_or(6)),
-        "paragraph" => fake_paragraph(words.unwrap_or(3)),
-        "slug" => fake_slug(),
-        "alphanumeric" => fake_alphanumeric(length.unwrap_or(32)),
-
-        // Location
-        "city" => fake_city(),
-        "country" => fake_country(),
-        "country_code" => fake_country_code(),
-        "timezone" => fake_timezone(),
-        "latitude" | "lat" => fake_latitude(),
-        "longitude" | "lng" | "lon" => fake_longitude(),
-
-        // Web
-        "boolean" | "bool" => fake_boolean().to_string(),
-        "filename" => fake_filename(),
-        "mime_type" => fake_mime_type(),
-        "file_extension" => fake_file_extension(),
-        "version" => fake_version(),
-        "locale" => fake_locale(),
-        "digit" => fake_digit().to_string(),
-
-        // Numbers
-        "number" | "integer" | "int" => {
-            let (min, max) = between_whole(whole(min), whole(max), (0, 1000));
-            fake_number(min, max).to_string()
-        }
-        "float" | "decimal" => {
-            let (min, max) = between(min, max, (0.0, 1000.0));
-            fake_float(min, max).to_string()
-        }
-
-        // Location (extended)
-        "street" => fake_street(),
-        "street_address" => fake_street_address(),
-        "state" => fake_state(),
-        "state_abbr" => fake_state_abbr(),
-        "zip" => fake_zip(),
-        "building_number" => fake_building_number(),
-
-        // Finance / web (extended)
-        "price" => {
-            let (min, max) = between(min, max, (1.0, 999.99));
-            format!("{:.2}", fake_price(min, max))
-        }
-        "file_size" => {
-            let (min, max) = between_whole(whole(min), whole(max), (1024, 1_048_576));
-            fake_file_size(min, max).to_string()
-        }
-
-        // Composite objects
-        "user" => {
-            let (first, last) = (fake_first_name(), fake_last_name());
-            serde_json::to_string_pretty(&serde_json::json!({
-                "id": fake_uuid(),
-                "name": format!("{first} {last}"),
-                "email": fake_email_of(&first, &last),
-                "username": fake_username_of(&first, &last),
-                "created_at": fake_iso_date(),
-            }))?
-        }
-        "address" => {
-            let (state, zip) = fake_state_and_zip();
-            serde_json::to_string_pretty(&serde_json::json!({
-                "street": fake_street_address(),
-                "city": fake_city(),
-                "state": state,
-                "zip": zip,
-                "country": "United States",
-            }))?
-        }
-
-        other => crate::mp_bail!("Unknown generator: {other}"),
+/// The generator of that name, in any of the spellings it is known by.
+#[must_use]
+pub fn find(name: &str) -> Option<Generator> {
+    let lower = name.to_ascii_lowercase();
+    let name = lower.strip_prefix("fake_").unwrap_or(&lower);
+    let registry = crate::template::fake_data::registry();
+    let named = |name: &str| {
+        let full = format!("fake_{name}");
+        registry.get(full.as_str()).or_else(|| registry.get(name))
     };
+    named(name)
+        .or_else(|| named(normalize_generator(name)))
+        .copied()
+}
 
-    Ok(result)
+/// A value as text: a record as JSON, a price with its cents.
+#[must_use]
+pub fn shown(value: &serde_json::Value) -> String {
+    match value {
+        serde_json::Value::String(text) => text.clone(),
+        serde_json::Value::Object(_) | serde_json::Value::Array(_) => {
+            serde_json::to_string_pretty(value).unwrap_or_default()
+        }
+        other => other.to_string(),
+    }
 }
 
 /// Normalize alternate generator spellings (no-underscore, abbreviations) to the
 /// canonical name handled by [`generate_single`]. Keeps a single generator table.
 fn normalize_generator(generator: &str) -> &str {
     match generator {
+        "full_name" => "name",
+        "phone_number" => "phone",
+        "company_name" => "company",
+        "domain_name" => "domain",
+        "ip" => "ipv4",
+        "mac" | "macaddress" => "mac_address",
+        "lat" => "latitude",
+        "lng" | "lon" => "longitude",
+        "bool" => "boolean",
+        "integer" | "int" => "number",
+        "decimal" | "double" => "float",
+        "swift" => "bic",
+        "uuidv7" => "uuid_v7",
+        "birthday" | "date_of_birth" => "birthdate",
+        "regex" => "pattern",
         "firstname" => "first_name",
         "lastname" => "last_name",
         "freeemail" => "free_email",
@@ -226,18 +168,18 @@ fn normalize_generator(generator: &str) -> &str {
         "jobfield" => "job_field",
         "jobposition" | "position" => "job_position",
         "jobseniority" | "seniority" => "job_seniority",
-        "macaddress" => "mac_address",
         "useragent" | "ua" => "user_agent",
         "creditcard" | "cc" => "credit_card",
         "currencycode" => "currency_code",
         "currencyname" => "currency_name",
         "currencysymbol" => "currency_symbol",
         "isodate" => "iso_date",
-        "unixtimestamp" | "timestamp" => "unix_timestamp",
+        "unixtimestamp" => "unix_timestamp",
         "relativetime" => "relative_time",
         "streetaddress" => "street_address",
         "stateabbr" => "state_abbr",
-        "zipcode" | "postal_code" | "postalcode" => "zip",
+        "zipcode" => "zip",
+        "postalcode" => "postal_code",
         "countrycode" => "country_code",
         "buildingnumber" => "building_number",
         "alphanum" => "alphanumeric",
@@ -251,8 +193,7 @@ fn normalize_generator(generator: &str) -> &str {
         "hexcolor" => "hex_color",
         "rgbcolor" => "rgb_color",
         "tz" => "timezone",
-        "double" => "float",
-        "datetime" => "date",
+        "datetime" | "date_time" => "date",
         other => other,
     }
 }
@@ -290,6 +231,290 @@ pub fn all_generators() -> Vec<GeneratorInfo> {
 
 fn scalar_and_composite_generators() -> Vec<GeneratorInfo> {
     vec![
+        generator_info(
+            "array",
+            "composite",
+            "List of what another generator makes",
+            "[...]",
+            "type, count, unique",
+        ),
+        generator_info(
+            "api_endpoint",
+            "web",
+            "Path of an endpoint",
+            "/api/v2/tasks/6737",
+            "",
+        ),
+        generator_info(
+            "api_url",
+            "internet",
+            "URL of an endpoint",
+            "https://api.example.com/v2/documents/6737",
+            "",
+        ),
+        generator_info("api_version", "web", "Version of an API", "v5.1.9", ""),
+        generator_info(
+            "building_number",
+            "location",
+            "Number of a house",
+            "1548",
+            "",
+        ),
+        generator_info(
+            "download_url",
+            "internet",
+            "Long URL of a download",
+            "https://dl.example.com/d/1/...",
+            "",
+        ),
+        generator_info(
+            "file_download_url",
+            "internet",
+            "URL of a file",
+            "https://cdn.example.com/files/...",
+            "",
+        ),
+        generator_info(
+            "hex",
+            "identifiers",
+            "Hexadecimal digits",
+            "3f2a9c1b",
+            "length, upper",
+        ),
+        generator_info(
+            "iso_date_offset",
+            "datetime",
+            "Day so far from today",
+            "2026-03-17",
+            "days",
+        ),
+        generator_info(
+            "now_plus",
+            "datetime",
+            "The moment, and so much later",
+            "2026-03-17T09:41:22Z",
+            "days, hours, minutes, seconds",
+        ),
+        generator_info(
+            "now_minus",
+            "datetime",
+            "The moment, and so much earlier",
+            "2026-03-17T09:41:22Z",
+            "days, hours, minutes, seconds",
+        ),
+        generator_info(
+            "pagination_url",
+            "internet",
+            "URL of a page",
+            "https://api.example.com/v1/items?page=35&limit=31",
+            "",
+        ),
+        generator_info(
+            "pagination_url_offset",
+            "internet",
+            "URL of a page by its offset",
+            "https://api.example.com/v1/items?offset=40&limit=20",
+            "",
+        ),
+        generator_info("postal_code", "location", "Postal code", "90210", "locale"),
+        generator_info(
+            "resource_path",
+            "web",
+            "Path of a resource",
+            "/posts/1586",
+            "",
+        ),
+        generator_info(
+            "search_url",
+            "internet",
+            "URL of a search",
+            "https://api.example.com/v1/search?q=harbor",
+            "",
+        ),
+        generator_info(
+            "secondary_address",
+            "location",
+            "Second line of an address",
+            "Apt. 42",
+            "",
+        ),
+        generator_info(
+            "semver_prerelease",
+            "web",
+            "Version of a prerelease",
+            "1.5.29-rc.8",
+            "",
+        ),
+        generator_info(
+            "sha1",
+            "identifiers",
+            "SHA-1 hash",
+            "2fd4e1c67a2d28fced849ee1bb76e7391b93eb12",
+            "",
+        ),
+        generator_info(
+            "status_message",
+            "web",
+            "Message of a status",
+            "Unauthorized",
+            "",
+        ),
+        generator_info(
+            "timestamp",
+            "datetime",
+            "Moment, as RFC 3339 has it",
+            "2026-03-17T09:41:22Z",
+            "format",
+        ),
+        generator_info(
+            "user_agent_modern",
+            "internet",
+            "User agent of a browser of today",
+            "Mozilla/5.0 ...",
+            "",
+        ),
+        generator_info(
+            "webhook_url",
+            "internet",
+            "URL of a webhook",
+            "https://webhooks.example.com/callbacks/user.created",
+            "",
+        ),
+        generator_info(
+            "person",
+            "composite",
+            "Somebody: name, email, username, phone and birthdate that agree",
+            "{ name, email, username, ... }",
+            "locale",
+        ),
+        generator_info(
+            "order",
+            "composite",
+            "Order with lines, tax and a total that adds up",
+            "{ number, items, total, ... }",
+            "items",
+        ),
+        generator_info(
+            "product",
+            "composite",
+            "Product with a price and stock",
+            "{ sku, name, price, ... }",
+            "",
+        ),
+        generator_info(
+            "transaction",
+            "composite",
+            "Payment, refund or transfer",
+            "{ type, status, amount, ... }",
+            "",
+        ),
+        generator_info(
+            "product_name",
+            "company",
+            "Name of a product",
+            "Compact Oak Lamp",
+            "",
+        ),
+        generator_info("sku", "identifiers", "Stock number", "KTR-48213", ""),
+        generator_info(
+            "iban",
+            "finance",
+            "IBAN with right check digits",
+            "DE75512108001245126199",
+            "country, locale",
+        ),
+        generator_info("bic", "finance", "BIC of a bank", "KRTZDEFF", ""),
+        generator_info(
+            "card_expiry",
+            "finance",
+            "Month and year a card ends with",
+            "09/29",
+            "",
+        ),
+        generator_info(
+            "cvv",
+            "finance",
+            "Three digits on the back of a card",
+            "417",
+            "",
+        ),
+        generator_info(
+            "ulid",
+            "identifiers",
+            "ULID, which sorts by time",
+            "01JG2M4W8Z7Q3R5T6V8X9Y0ABC",
+            "",
+        ),
+        generator_info(
+            "uuid_v7",
+            "identifiers",
+            "UUID of version 7, which sorts by time",
+            "01941a2e-7c3b-7d1f-9a4e-2b6c8d0e1f3a",
+            "",
+        ),
+        generator_info(
+            "nanoid",
+            "identifiers",
+            "Nano ID",
+            "V1StGXR8_Z5jdHi6B-myT",
+            "length",
+        ),
+        generator_info(
+            "ean13",
+            "identifiers",
+            "Number of a product's barcode, with its check digit",
+            "4006381333931",
+            "",
+        ),
+        generator_info(
+            "birthdate",
+            "datetime",
+            "Day somebody was born",
+            "1987-05-23",
+            "min_age, max_age",
+        ),
+        generator_info(
+            "date_between",
+            "datetime",
+            "Day from one to another",
+            "2026-03-17",
+            "start, end",
+        ),
+        generator_info(
+            "pattern",
+            "text",
+            "Text that a regular expression matches",
+            "KTR-4821",
+            "pattern",
+        ),
+        generator_info(
+            "csv",
+            "text",
+            "Table as CSV, a generator for each column",
+            "id,name,email",
+            "columns, rows",
+        ),
+        generator_info(
+            "xml",
+            "text",
+            "Table as XML",
+            "<items><item>...",
+            "columns, rows, root, item",
+        ),
+        generator_info(
+            "html",
+            "text",
+            "Article in HTML",
+            "<h1>...</h1>",
+            "paragraphs",
+        ),
+        generator_info(
+            "markdown",
+            "text",
+            "Article in Markdown",
+            "# ...",
+            "paragraphs",
+        ),
         // Identity
         generator_info(
             "name",

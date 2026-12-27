@@ -92,6 +92,16 @@ Large HAR recordings often contain hundreds of repetitive requests to `/api/user
 | 2,000 HAR entries | **4.08 ms** | ~490k entries/s |
 | 5,000 HAR entries | **10.76 ms** | **465k entries/s** |
 
+What a recording shows is kept:
+
+- A value of the request that the answer repeated, from the path, the query, the headers or the body, is repeated for every request.
+- Lists are as long as they were. A paginated list ends where it was seen to end, with the client's own names for page and limit, and no two of its elements have the same `id`.
+- A field that was null in some answers is null as often.
+- A name, an email and a username of one object are of one person, and a city, state and postal code of one address.
+- A URL goes before a pattern that takes it as well: `/users/me` is not a `/users/{id}`.
+
+The result passes `ferrimock check`.
+
 ### Declarative JSON / YAML `ConsolidationProfile` (`--profile`)
 
 Teach the consolidator your API's domain conventions (version segments, custom IDs, download hosts, pagination fields, and secret redaction) with a portable YAML or JSON profile file — no compiled Rust plugin required (both `camelCase` and `snake_case` keys are accepted):

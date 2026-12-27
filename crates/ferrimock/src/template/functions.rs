@@ -23,6 +23,7 @@ pub fn register_custom_functions(tera: &mut Tera) {
 /// and its ICU4X transitive dependency tree.
 fn register_builtins(tera: &mut Tera) {
     tera.register_filter("json_encode", json_encode);
+    tera.register_filter("json_value", json_value);
     tera.register_filter("date", date_filter);
     tera.register_function("now", now_function);
     tera.register_function("get_random", get_random);
@@ -38,6 +39,26 @@ fn json_encode(value: Value, kwargs: Kwargs, _state: &State<'_>) -> TeraResult<S
         serde_json::to_string(&json_val)
     }
     .map_err(|e| tera::Error::message(format!("json_encode failed: {e}")))
+}
+
+/// The JSON of a value that arrived as text, as a capture or a query parameter does:
+/// `42` and `true` are what they say, and anything else is a string.
+#[must_use]
+pub fn json_value_of(text: &str) -> String {
+    let says = serde_json::from_str::<serde_json::Value>(text);
+    if says.is_ok_and(|says| says.is_number() || says.is_boolean()) {
+        text.trim().to_owned()
+    } else {
+        serde_json::Value::from(text).to_string()
+    }
+}
+
+#[allow(clippy::needless_pass_by_value)]
+fn json_value(value: Value, kwargs: Kwargs, state: &State<'_>) -> TeraResult<String> {
+    match value.as_str() {
+        Some(text) => Ok(json_value_of(text)),
+        None => json_encode(value, kwargs, state),
+    }
 }
 
 #[allow(clippy::needless_pass_by_value)]

@@ -103,15 +103,55 @@ pub fn urldecode(value: &str, _kwargs: Kwargs, _state: &State<'_>) -> TeraResult
 // UTILITY FILTERS
 // ============================================================================
 
-/// Select a random element from an array
+/// The value, or null as often as `chance` says
+///
+/// # Example
+/// ```text
+/// {{ fake_name() | or_null(chance=0.1) | json_encode }}
+/// ```
+// Tera fixes the signature.
+#[allow(clippy::needless_pass_by_value)]
+pub fn or_null(value: TeraValue, kwargs: Kwargs, _state: &State<'_>) -> TeraResult<TeraValue> {
+    let chance = kwargs.get::<f64>("chance")?.unwrap_or(0.5);
+    let drawn = crate::fake_data::web::fake_float(0.0, 1.0);
+    Ok(if drawn < chance {
+        TeraValue::none()
+    } else {
+        value
+    })
+}
+
+/// The weights of `random_choice`, one for each element.
+fn weights_of(kwargs: &Kwargs, elements: usize) -> TeraResult<Option<Vec<f64>>> {
+    let Some(weights) = kwargs.get::<Vec<f64>>("weights")? else {
+        return Ok(None);
+    };
+    let is_fit = weights.len() == elements
+        && weights
+            .iter()
+            .all(|weight| weight.is_finite() && *weight >= 0.0)
+        && weights.iter().sum::<f64>() > 0.0;
+    if is_fit {
+        Ok(Some(weights))
+    } else {
+        Err(tera::Error::message(format!(
+            "random_choice: `weights` are {elements} numbers, none below 0 and not all 0"
+        )))
+    }
+}
+
+/// Select a random element from an array, each as often as its weight says
 ///
 /// # Example
 /// ```text
 /// {{ ["option1", "option2", "option3"] | random_choice }}
+/// {{ ["paid", "failed"] | random_choice(weights=[9, 1]) }}
 /// ```
+// Tera fixes the signature.
+#[allow(clippy::needless_pass_by_value)]
 pub fn random_choice(
     value: &[TeraValue],
-    _kwargs: Kwargs,
+    kwargs: Kwargs,
     _state: &State<'_>,
 ) -> TeraResult<TeraValue> {
     use rand::RngExt;
@@ -122,7 +162,18 @@ pub fn random_choice(
         ));
     }
 
-    let index = crate::fake_data::rng::rng().random_range(0..value.len());
+    let index = match weights_of(&kwargs, value.len())? {
+        Some(weights) => {
+            let mut left = crate::fake_data::web::fake_float(0.0, weights.iter().sum());
+            let passed = |weight: &f64| {
+                left -= weight;
+                left < 0.0
+            };
+            let last = weights.iter().rposition(|weight| *weight > 0.0);
+            weights.iter().position(passed).or(last).unwrap_or(0)
+        }
+        None => crate::fake_data::rng::rng().random_range(0..value.len()),
+    };
     value
         .get(index)
         .cloned()
@@ -153,6 +204,7 @@ pub fn register_all_filters(tera: &mut tera::Tera) {
 
     // Utility filters
     tera.register_filter("random_choice", random_choice);
+    tera.register_filter("or_null", or_null);
 }
 
 #[cfg(test)]

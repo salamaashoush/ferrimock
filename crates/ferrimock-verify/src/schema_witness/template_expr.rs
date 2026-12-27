@@ -634,7 +634,7 @@ fn filter(value: Value, name: &str, arguments: &[(String, Value)]) -> Value {
     };
     match name {
         "safe" => value,
-        "json_encode" => value.with_kind(Kind::Json),
+        "json_encode" | "json_value" => value.with_kind(Kind::Json),
         "int" | "length" | "wordcount" => value.with_kind(Kind::Int),
         "float" => value.with_kind(match kind {
             Kind::Int | Kind::Finite if !nan => Kind::Finite,
@@ -713,6 +713,7 @@ mod tests {
                 "round",
                 "abs",
                 "json_encode",
+                "json_value",
                 "upper",
                 "trim",
                 "truncate(length=2)",
