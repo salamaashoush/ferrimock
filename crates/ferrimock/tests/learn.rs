@@ -553,6 +553,32 @@ async fn two_apis_are_two_and_what_a_page_is_made_of_is_none() {
     );
 }
 
+/// The files of several servers are in one folder, where an id is for one mock.
+#[tokio::test]
+async fn what_two_servers_said_is_all_there() {
+    let mut traffic = Traffic::default();
+    for host in ["one.example.com", "two.example.org"] {
+        traffic.get(&format!("https://{host}/health"), json!(host));
+    }
+    let options = LearnOptions {
+        language: Language::Yaml,
+        ..LearnOptions::default()
+    };
+    let learned = learn(std::slice::from_ref(&traffic.0), &options)
+        .await
+        .unwrap();
+    let mut ids = std::collections::BTreeSet::new();
+    let mut mocks = 0;
+    for file in &learned.files {
+        let written = std::str::from_utf8(&file.content).unwrap();
+        for id in written.lines().filter(|line| line.starts_with("- id:")) {
+            mocks += 1;
+            assert!(ids.insert(id.to_string()), "{id} is there twice");
+        }
+    }
+    assert_eq!(mocks, 2, "{ids:?}");
+}
+
 #[tokio::test]
 async fn numbers_in_common_do_not_make_two_things_one() {
     let mut traffic = Traffic::default();

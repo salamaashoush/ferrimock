@@ -56,7 +56,7 @@ mocks:
 
 | Key | What it says |
 |---|---|
-| `id` | Its name, in logs, coverage and `verify()`. Needed, and only once in all files |
+| `id` | Its name, in logs, coverage and `verify()`. Needed, and only once in all files. Where a second file has the same, as recordings do, its mocks get the name of the file before theirs: `checkout-recorded-1` |
 | `match` | [Which requests](#match) it is for |
 | `response` | [What it answers](#response) |
 | `machine`, `responses`, `refused` | [By a state](#by-a-state) |

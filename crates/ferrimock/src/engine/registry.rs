@@ -71,6 +71,17 @@ pub struct LoadIssue {
     pub message: String,
 }
 
+/// The name of a file as a part of an id: `mocks/first day.har.gz` is `first-day`.
+fn name_of_file(path: &std::path::Path) -> String {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let name = [".gz", ".zip"]
+        .iter()
+        .find_map(|packed| name.strip_suffix(packed))
+        .unwrap_or(&name);
+    let name = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
+    crate::core::as_id(name)
+}
+
 /// Options for [`MockRegistry::load_from_directory_with`].
 #[derive(Debug, Clone, Copy)]
 pub struct DirLoadOptions {
@@ -782,30 +793,25 @@ impl MockRegistry {
         // Register phase: `serve:` can now resolve.
         let collection_results = futures_util::future::join_all(collections.into_iter().map(
             |(file, collection)| async move {
-                let path = file.clone();
-                self.register_collection(collection, &path)
-                    .await
-                    .map_err(|e| (file, e))
+                let mocks = self.collection_mocks(collection, &file).await;
+                (file, mocks)
             },
         ))
         .await;
 
         // Load all HAR files in parallel
-        let har_tasks: Vec<_> = har_files
-            .iter()
-            .map(|path| self.load_har_file(path))
-            .collect();
+        let har_tasks: Vec<_> = har_files.iter().map(|path| self.har_mocks(path)).collect();
 
         let har_results = futures_util::future::join_all(har_tasks).await;
 
         // Sum up loaded counts and log errors for collection files
         let mut loaded_count = 0;
-        for result in collection_results {
+        for (file, result) in collection_results {
             match result {
-                Ok(count) => {
-                    loaded_count += count;
+                Ok(mocks) => {
+                    loaded_count += self.add_file_mocks(mocks, &file);
                 }
-                Err((file, e)) => {
+                Err(e) => {
                     tracing::warn!(file = %file.display(), error = %e, "failed to load mock collection");
                     self.record_load_issue(file.display(), Some(&file), &e);
                 }
@@ -813,16 +819,14 @@ impl MockRegistry {
         }
 
         // Sum up loaded counts and log errors for HAR files
-        for (i, result) in har_results.into_iter().enumerate() {
+        for (file, result) in har_files.iter().zip(har_results) {
             match result {
-                Ok(count) => {
-                    loaded_count += count;
+                Ok(mocks) => {
+                    loaded_count += self.add_file_mocks(mocks, file);
                 }
                 Err(e) => {
-                    if let Some(file) = har_files.get(i) {
-                        tracing::warn!(file = %file.display(), error = %e, "failed to load HAR file");
-                        self.record_load_issue(file.display(), Some(file), &e);
-                    }
+                    tracing::warn!(file = %file.display(), error = %e, "failed to load HAR file");
+                    self.record_load_issue(file.display(), Some(file), &e);
                 }
             }
         }
@@ -877,11 +881,7 @@ impl MockRegistry {
         root: Option<&std::path::Path>,
     ) -> crate::Result<usize> {
         let definitions = self.script_host.load_file(path, root).await?;
-        let count = definitions.len();
-        for mock in definitions {
-            self.add_mock(mock);
-        }
-        Ok(count)
+        Ok(self.add_file_mocks(definitions, path))
     }
 
     /// Inputs the loaders skipped since the last directory load began.
@@ -1081,22 +1081,65 @@ impl MockRegistry {
         collection: crate::config::MockCollectionConfig,
         path: &std::path::Path,
     ) -> crate::Result<usize> {
-        let definitions = self.lower_collection(collection, path).await?;
+        let mocks = self.collection_mocks(collection, path).await?;
+        Ok(self.add_file_mocks(mocks, path))
+    }
 
-        // Validate all templates after conversion
+    async fn collection_mocks(
+        &self,
+        collection: crate::config::MockCollectionConfig,
+        path: &std::path::Path,
+    ) -> crate::Result<Vec<MockDefinition>> {
+        let definitions = self.lower_collection(collection, path).await?;
         for def in &definitions {
             Self::validate_mock_templates(def)?;
         }
+        Ok(definitions)
+    }
 
-        let count = definitions.len();
-        let source_path = path.to_string_lossy().to_string();
-        for mut mock in definitions {
-            // Set source file for hot reload tracking
-            mock.source_file = Some(source_path.clone());
+    /// Add the mocks of a file, and none in the place of another file's.
+    ///
+    /// Recordings number their mocks, so files that never knew of each other have the
+    /// same ids. The mocks of the later file get its name before theirs.
+    fn add_file_mocks(&self, mocks: Vec<MockDefinition>, path: &std::path::Path) -> usize {
+        let source = path.to_string_lossy().to_string();
+        let whole = |file: &str| std::path::Path::new(file).canonicalize().ok();
+        let mut same: FxHashMap<String, bool> = FxHashMap::default();
+        let mut is_of_another = |id: &str| {
+            let Some(other) = self
+                .get_mock(id)
+                .and_then(|known| known.source_file.clone())
+            else {
+                return false;
+            };
+            // One file can be written in two ways, and replaces itself.
+            !*same.entry(other).or_insert_with_key(|other| {
+                *other == source || whole(other).is_some_and(|file| Some(file) == whole(&source))
+            })
+        };
+
+        let count = mocks.len();
+        let mut renamed = 0;
+        for mut mock in mocks {
+            if is_of_another(&mock.id) {
+                let mut id = format!("{}-{}", name_of_file(path), mock.id);
+                while is_of_another(&id) {
+                    id.push_str("-2");
+                }
+                mock.id = id.into();
+                renamed += 1;
+            }
+            mock.source_file = Some(source.clone());
             self.add_mock(mock);
         }
-
-        Ok(count)
+        if renamed > 0 {
+            tracing::warn!(
+                file = %path.display(),
+                mocks = renamed,
+                "another file has mocks with these ids, so they have the name of the file before theirs"
+            );
+        }
+        count
     }
 
     /// The definitions `collection` stands for, without registering them. Its
@@ -1189,30 +1232,44 @@ impl MockRegistry {
         path: impl AsRef<std::path::Path>,
         options: crate::config::HarLoadOptions,
     ) -> crate::Result<usize> {
-        use crate::config::HarLoader;
-
         let path = path.as_ref();
-        let loader = HarLoader::with_options(options);
+        let mocks = self.har_mocks_with_options(path, options).await?;
+        Ok(self.add_file_mocks(mocks, path))
+    }
+
+    #[cfg(not(feature = "har"))]
+    async fn har_mocks(&self, path: &std::path::Path) -> crate::Result<Vec<MockDefinition>> {
+        std::future::ready(Err(crate::config::har_is_off(path))).await
+    }
+
+    #[cfg(feature = "har")]
+    async fn har_mocks(&self, path: &std::path::Path) -> crate::Result<Vec<MockDefinition>> {
+        self.har_mocks_with_options(path, crate::config::HarLoadOptions::default())
+            .await
+    }
+
+    #[cfg(feature = "har")]
+    async fn har_mocks_with_options(
+        &self,
+        path: &std::path::Path,
+        options: crate::config::HarLoadOptions,
+    ) -> crate::Result<Vec<MockDefinition>> {
+        let loader = crate::config::HarLoader::with_options(options);
         let mock_configs = loader
             .load_from_file(path)
             .await
             .map_err(|e| crate::mp_err!("Failed to load HAR file {}: {}", path.display(), e))?;
 
-        let count = mock_configs.len();
-        let source_path = path.to_string_lossy().to_string();
-
-        // Convert MockConfigs to MockDefinitions and add them
+        let mut mocks = Vec::with_capacity(mock_configs.len());
         for config in mock_configs {
-            let mut definition = config
-                .into_mock_definition()
-                .await
-                .map_err(|e| crate::mp_err!("Failed to convert HAR entry to mock: {e}"))?;
-            // Set source file for hot reload tracking
-            definition.source_file = Some(source_path.clone());
-            self.add_mock(definition);
+            mocks.push(
+                config
+                    .into_mock_definition()
+                    .await
+                    .map_err(|e| crate::mp_err!("Failed to convert HAR entry to mock: {e}"))?,
+            );
         }
-
-        Ok(count)
+        Ok(mocks)
     }
 
     /// Load mocks from raw HAR bytes (plain JSON, `.har.gz`, or `.har.zip`) without touching disk.
@@ -2370,11 +2427,7 @@ impl MockRegistry {
                 #[cfg(feature = "scripting")]
                 "js" | "mjs" | "ts" | "mts" => {
                     let definitions = self.script_host.reload_file(path).await?;
-                    let count = definitions.len();
-                    for mock in definitions {
-                        self.add_mock(mock);
-                    }
-                    Ok(count)
+                    Ok(self.add_file_mocks(definitions, path))
                 }
                 #[cfg(feature = "spec")]
                 "graphql" | "gql" | "graphqls" => self.reload_schema_file(path).await,

@@ -4,6 +4,11 @@ Behaviour that changed between releases, and what to do about it. The
 [CHANGELOG](CHANGELOG.md) lists every commit; this lists only the ones that can
 break a working setup.
 
+## 0.15.0 to 0.15.1
+
+- **A file keeps its mocks beside a file with the same ids.** Recordings and HAR files number their mocks from one, and of two in a folder the second replaced those of the first. Now the mocks of the second have the name of its file before theirs, such as `checkout-har-entry-1`. Mocks that were lost answer again.
+- **A new recording has its name in its ids**, `checkout-1` where it was `recorded-1`. So `verify("recorded-1")` needs the new one after recording again. Files that are there stay as they are.
+
 ## 0.14.0 to 0.15.0
 
 ### One format

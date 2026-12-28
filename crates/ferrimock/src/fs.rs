@@ -7,7 +7,8 @@
 #[cfg(not(target_family = "wasm"))]
 pub use tokio::fs::{read, read_to_string};
 
-/// The paths of what is in a directory.
+/// The paths of what is in a directory, by name: which file comes first decides between
+/// their mocks, and a disk gives them in any order.
 #[cfg(not(target_family = "wasm"))]
 pub async fn list(directory: &std::path::Path) -> std::io::Result<Vec<std::path::PathBuf>> {
     let mut entries = tokio::fs::read_dir(directory).await?;
@@ -15,6 +16,7 @@ pub async fn list(directory: &std::path::Path) -> std::io::Result<Vec<std::path:
     while let Some(entry) = entries.next_entry().await? {
         paths.push(entry.path());
     }
+    paths.sort_unstable();
     Ok(paths)
 }
 

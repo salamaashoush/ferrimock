@@ -449,6 +449,12 @@ async fn learn_api(
     let mut one_by_one: BTreeSet<Unit> = BTreeSet::new();
     let (all, files, last) = loop {
         let scoped = origin.is_some();
+        // Each of several servers has files of its own, which are served together.
+        let prefix = if scoped {
+            format!("{}-recorded-", names.id)
+        } else {
+            "recorded-".to_string()
+        };
         let (recorded, files) = recorded_mocks(
             traffic,
             &exchanges,
@@ -457,6 +463,7 @@ async fn learn_api(
             &one_by_one,
             &superseded,
             scoped,
+            &prefix,
         );
         let mut mocks = served(names, origin, &compact, &api, &turns, &left_out);
         mocks.extend(recorded);
@@ -745,6 +752,7 @@ fn recorded_mocks(
     one_by_one: &BTreeSet<Unit>,
     superseded: &BTreeSet<usize>,
     is_scoped: bool,
+    prefix: &str,
 ) -> (Vec<MockConfig>, Vec<BodyFile>) {
     let served: BTreeSet<usize> = turns
         .iter()
@@ -774,10 +782,10 @@ fn recorded_mocks(
     free.sort_by_key(|interaction| interaction.timestamp);
 
     let (mut mocks, mut files) =
-        crate::recorder::mocks_of(&exact, "recorded-", 1, true, Some(is_scoped));
+        crate::recorder::mocks_of(&exact, prefix, 1, true, Some(is_scoped));
     let first = mocks.len() + 1;
     let free = one_of_each(free);
-    let (free, more) = crate::recorder::mocks_of(&free, "recorded-", first, true, Some(is_scoped));
+    let (free, more) = crate::recorder::mocks_of(&free, prefix, first, true, Some(is_scoped));
     mocks.extend(free);
     files.extend(more);
     files.sort_unstable();

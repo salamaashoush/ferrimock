@@ -18,3 +18,8 @@ pub use machine::Machine;
 pub use persistence::PersistenceStore;
 pub use utils::levenshtein_distance;
 pub use world::{EntityPage, EntityQuery, World, WorldSettings, global_world, set_global_world};
+
+/// A name as a part of an id or of a file's name, whatever is in it.
+pub(crate) fn as_id(name: &str) -> String {
+    name.replace([' ', '/', '\\', ':'], "-")
+}
