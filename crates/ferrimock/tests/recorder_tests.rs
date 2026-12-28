@@ -3573,3 +3573,33 @@ async fn a_genuinely_repeated_request_is_not_pinned() -> Result<()> {
     }
     Ok(())
 }
+
+/// A registry has one mock for an id, so sessions that shared theirs replaced each other.
+#[tokio::test]
+async fn recordings_in_one_directory_are_all_loaded() {
+    let temp_dir = TempDir::new().unwrap();
+    for (session, path) in [("first day", "/a"), ("second", "/b")] {
+        let recorder = MockRecorder::with_format(session, temp_dir.path(), RecordingFormat::Yaml);
+        recorder.init_file().await.unwrap();
+        recorder
+            .record(
+                &Method::GET,
+                path,
+                None,
+                &HeaderMap::new(),
+                None,
+                StatusCode::OK,
+                &HeaderMap::new(),
+                &Bytes::from("ok"),
+                Duration::from_millis(10),
+            )
+            .await
+            .unwrap();
+        recorder.finalize_file().await.unwrap();
+    }
+
+    let registry = ferrimock::engine::MockRegistry::new();
+    registry.load_from_directory(temp_dir.path()).await.unwrap();
+    assert!(registry.get_mock("first-day-1").is_some());
+    assert!(registry.get_mock("second-1").is_some());
+}

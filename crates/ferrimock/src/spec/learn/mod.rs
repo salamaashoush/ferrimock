@@ -773,10 +773,11 @@ fn recorded_mocks(
     }
     free.sort_by_key(|interaction| interaction.timestamp);
 
-    let (mut mocks, mut files) = crate::recorder::mocks_of(&exact, 1, true, Some(is_scoped));
+    let (mut mocks, mut files) =
+        crate::recorder::mocks_of(&exact, "recorded-", 1, true, Some(is_scoped));
     let first = mocks.len() + 1;
     let free = one_of_each(free);
-    let (free, more) = crate::recorder::mocks_of(&free, first, true, Some(is_scoped));
+    let (free, more) = crate::recorder::mocks_of(&free, "recorded-", first, true, Some(is_scoped));
     mocks.extend(free);
     files.extend(more);
     files.sort_unstable();
