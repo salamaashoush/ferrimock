@@ -655,9 +655,9 @@ export function EcosystemSection() {
             </h3>
             <p className="fm-bento-tile-desc">
               <code>ferrimock serve api.yaml</code> answers a whole API with
-              linked records. No specification? Describe them in a line each,
-              or let <code>ferrimock learn https://…</code> write the mocks
-              from what goes through. What <code>POST</code> creates,{' '}
+              linked records. No specification? Describe them in a line each, or
+              let <code>ferrimock learn https://…</code> write the mocks from
+              what goes through. What <code>POST</code> creates,{' '}
               <code>GET</code> finds.
             </p>
             <div className="fm-bento-pills">

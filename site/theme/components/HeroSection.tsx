@@ -6,6 +6,7 @@ import {
   type WorkbenchScenario,
 } from '../data/landingData';
 import { CodeView } from './CodeView';
+import { OrderFan } from './OrderFan';
 
 type ScenarioId = WorkbenchScenario['id'];
 
@@ -1169,7 +1170,10 @@ export function HeroSection() {
   );
 
   return (
-    <section className="fm-hero fm-hero-centered" aria-label="Introduction">
+    <section
+      className="fm-hero fm-hero-centered fm-hero-split"
+      aria-label="Introduction"
+    >
       <style>{WORKBENCH_STYLES}</style>
 
       <div className="fm-hero-centered-backdrop" aria-hidden="true">
@@ -1178,99 +1182,94 @@ export function HeroSection() {
       </div>
 
       <div className="fm-container">
-        {/* Centered Editorial Headline Block */}
-        <div className="fm-hero-editorial">
-          <Link href="/guide/whats-new" className="fm-live-pill">
-            <span className="fm-live-dot" aria-hidden="true" />
-            <span>
-              New in 0.15: learns an API from its traffic, makes any file
-            </span>
-            <span aria-hidden="true">→</span>
-          </Link>
-
-          <h1 className="fm-hero-display">
-            <span className="fm-hero-display-line">
-              Intercept every protocol.
-            </span>
-            <span className="fm-hero-gradient">
-              Prove the rules it follows.
-            </span>
-          </h1>
-
-          <p className="fm-hero-subtitle">
-            Write down how an API behaves, once. <code>ferrimock</code> serves
-            it as a mock for HTTP, GraphQL, MCP and LLM streams, proves that the
-            design holds, and tests the real server against the same file.
-          </p>
-
-          <div className="fm-hero-cta-row">
-            <Link href="/guide/quickstart" className="fm-cta-primary">
-              Get Started
+        <div className="fm-hero-stage">
+          <div className="fm-hero-editorial">
+            <Link href="/guide/whats-new" className="fm-live-pill">
+              <span className="fm-live-dot" aria-hidden="true" />
+              <span>
+                New in 0.15: learns an API from its traffic, makes any file
+              </span>
               <span aria-hidden="true">→</span>
             </Link>
-            <Link href="/playground" className="fm-cta-secondary">
-              Try it in this page
-            </Link>
-            <Link href="/verify/overview" className="fm-cta-secondary">
-              See what it proves
-            </Link>
-            <a
-              href="https://github.com/salamaashoush/ferrimock"
-              target="_blank"
-              rel="noreferrer"
-              className="fm-cta-ghost"
-            >
-              GitHub
-              <span aria-hidden="true">↗</span>
-            </a>
-          </div>
 
-          {/* Inline Segmented Install Command Bar */}
-          <div className="fm-install-strip">
-            <div className="fm-install-bar">
-              <div
-                className="fm-install-seg"
-                role="tablist"
-                aria-label="Install method"
-              >
-                {INSTALL_METHODS.map((method) => {
-                  const isActive = method.id === activeInstall.id;
-                  return (
-                    <button
-                      key={method.id}
-                      type="button"
-                      role="tab"
-                      aria-selected={isActive}
-                      className={`fm-install-seg-btn${isActive ? ' is-active' : ''}`}
-                      onClick={() => {
-                        setInstallId(method.id);
-                        setInstallCopied(false);
-                      }}
-                    >
-                      {method.label}
-                    </button>
-                  );
-                })}
-              </div>
+            <h1 className="fm-hero-display">
+              <span className="fm-hero-display-line">
+                Intercept every protocol.
+              </span>
+              <span className="fm-hero-gradient">
+                Prove the rules it follows.
+              </span>
+            </h1>
 
-              <div className="fm-install-code-wrap">
-                <span className="fm-install-dollar" aria-hidden="true">
-                  $
-                </span>
-                <code className="fm-install-text">{activeInstall.command}</code>
-              </div>
+            <p className="fm-hero-subtitle">
+              Write down how an API behaves, once. <code>ferrimock</code> serves
+              it as a mock for HTTP, GraphQL, MCP and LLM streams, proves that
+              the design holds, and tests the real server against the same file.
+            </p>
 
-              <button
-                type="button"
-                className={`fm-install-copy${installCopied ? ' is-copied' : ''}`}
-                onClick={handleCopyInstall}
-                aria-label="Copy install command"
-              >
-                {installCopied ? 'Copied ✓' : 'Copy'}
-              </button>
+            <div className="fm-hero-cta-row">
+              <Link href="/guide/quickstart" className="fm-cta-primary">
+                Get Started
+                <span aria-hidden="true">→</span>
+              </Link>
+              <Link href="/playground" className="fm-cta-secondary">
+                Try it in this page
+              </Link>
+              <Link href="/verify/overview" className="fm-cta-secondary">
+                See what it proves
+              </Link>
             </div>
-            <p className="fm-install-caption">{activeInstall.note}</p>
+
+            {/* Inline Segmented Install Command Bar */}
+            <div className="fm-install-strip">
+              <div className="fm-install-bar">
+                <div
+                  className="fm-install-seg"
+                  role="tablist"
+                  aria-label="Install method"
+                >
+                  {INSTALL_METHODS.map((method) => {
+                    const isActive = method.id === activeInstall.id;
+                    return (
+                      <button
+                        key={method.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={isActive}
+                        className={`fm-install-seg-btn${isActive ? ' is-active' : ''}`}
+                        onClick={() => {
+                          setInstallId(method.id);
+                          setInstallCopied(false);
+                        }}
+                      >
+                        {method.label}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="fm-install-code-wrap">
+                  <span className="fm-install-dollar" aria-hidden="true">
+                    $
+                  </span>
+                  <code className="fm-install-text">
+                    {activeInstall.command}
+                  </code>
+                </div>
+
+                <button
+                  type="button"
+                  className={`fm-install-copy${installCopied ? ' is-copied' : ''}`}
+                  onClick={handleCopyInstall}
+                  aria-label="Copy install command"
+                >
+                  {installCopied ? 'Copied ✓' : 'Copy'}
+                </button>
+              </div>
+              <p className="fm-install-caption">{activeInstall.note}</p>
+            </div>
           </div>
+          <OrderFan />
         </div>
 
         {/* Full-Width Interactive Live Wire Intercept & Proof Workbench */}
