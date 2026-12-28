@@ -313,7 +313,9 @@ impl Binding {
         let item = config
             .observe
             .as_ref()
-            .and_then(|o| o.get.clone())
+            .and_then(BoundRequest::target)
+            .filter(|(method, _)| *method == "GET")
+            .map(|(_, path)| path.to_string())
             .or_else(|| {
                 // `/orders/{id}/pay` is about `/orders/{id}`.
                 events.values().find_map(|t| {
@@ -613,7 +615,7 @@ fn guards_on(machine: &CompiledMachine, event: &str) -> BTreeMap<String, String>
         .collect()
 }
 
-/// The request a mock with `fire:` answers, with its key as `{id}`.
+/// The request a mock that fires an event answers, with its key as `{id}`.
 fn from_mock(machine: &CompiledMachine, event: &str) -> Result<Option<Template>, String> {
     for fire in machine.fire_routes.iter().filter(|f| f.event == event) {
         let (Some(mock), Some(base)) = (&fire.route.mock, &fire.route.base) else {

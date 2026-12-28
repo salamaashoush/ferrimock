@@ -102,7 +102,6 @@ mod tests {
             response: ResponseGenerator::new(StatusCode::OK, body)
                 .with_header("content-type", "application/json"),
             enabled: true,
-            once: false,
             times: None,
             chaos: None,
             scope: None,

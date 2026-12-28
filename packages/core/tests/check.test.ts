@@ -167,7 +167,7 @@ describe("Formal verification: server.check() and services.check()", () => {
     expect(aiUnsat!.rule).toBe("unsatisfiable-matcher");
   });
 
-  it("4. server.check({ accept: ['dead-mock'] }) suppresses the accepted rule and turns ok to true", async () => {
+  it("4. server.check({ accept: ['shadowed-mock'] }) suppresses the accepted rule and turns ok to true", async () => {
     const server = setupServer();
     activeServer = server;
 
@@ -199,7 +199,7 @@ describe("Formal verification: server.check() and services.check()", () => {
     const failing = server.check();
     expect(failing.ok).toBe(false);
 
-    const accepted = server.check({ accept: ["dead-mock"] });
+    const accepted = server.check({ accept: ["shadowed-mock"] });
     expect(accepted.ok).toBe(true);
     expect(accepted.summaryCounts.accepted).toBeGreaterThanOrEqual(1);
     expect(accepted.summaryCounts.errors).toBe(0);
@@ -228,32 +228,19 @@ mocks:
     match:
       method: POST
       url: /api/orders/:id/pay
-    fire:
-      machine: order
-      event: pay
-      key: "{{ captures.id }}"
+    machine: { name: order, key: "{{ captures.id }}", fire: pay }
     response:
       status: 200
       json: { ok: true }
   - id: ship-order
-    match:
-      method: POST
-      url: /api/orders/:id/ship
-    fire:
-      machine: order
-      event: ship
-      key: "{{ captures.id }}"
+    match: POST /api/orders/:id/ship
+    machine: { name: order, key: "{{ captures.id }}", fire: ship }
     response:
       status: 200
       json: { ok: true }
   - id: cancel-order
-    match:
-      method: POST
-      url: /api/orders/:id/cancel
-    fire:
-      machine: order
-      event: cancel
-      key: "{{ captures.id }}"
+    match: POST /api/orders/:id/cancel
+    machine: { name: order, key: "{{ captures.id }}", fire: cancel }
     response:
       status: 200
       json: { ok: true }
@@ -569,7 +556,7 @@ mocks:
     const mixed = makeTempDir("fm-check-mixed-");
     writeFileSync(
       join(mixed, "good.yaml"),
-      "mocks:\n  - id: ok\n    match: { GET: /ok }\n    response: { json: {} }\n"
+      "mocks:\n  - id: ok\n    match: GET /ok\n    response: { json: {} }\n"
     );
     writeFileSync(join(mixed, "script.ts"), "export {}\n");
     const partial = await services.check({ dir: mixed });

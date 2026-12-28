@@ -24,7 +24,7 @@ use axum::body::Body;
 use axum::extract::Request;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
-use ferrimock::config::ai::AiConfig;
+use ferrimock::config::ai::AiResponseConfig;
 use ferrimock::config::invariants::{
     ForbidUntilRule, InvariantConfig, InvariantScope, InvariantSeverity, PrecedesRule,
 };
@@ -282,75 +282,73 @@ async fn mcp_oracle_passes_ferrimock_own_serve_mcp_server() {
         r#"
 mocks:
   - id: compliant-mcp
-    match:
-      url: /mcp
-    serve:
-      protocol: mcp
-      behaviour:
-        validate: strict
-      mcp:
-        server_name: ferrimock-compliant-mcp
-        server_version: "2.1.0"
-        instructions: "Read-only weather lookup and deployment tooling."
-        sessions:
-          enabled: true
-          required: true
-          event_buffer_size: 64
-        tools:
-          - name: get_weather
-            title: Get Weather
-            description: Fetch current weather for a city
-            annotations:
-              readOnlyHint: true
-              idempotentHint: true
-            input_schema:
-              type: object
-              required: [city]
-              properties:
-                city:
-                  type: string
-                days:
-                  type: integer
-                  minimum: 1
-                  maximum: 7
-            output_schema:
-              type: object
-              required: [city, tempC]
-              properties:
-                city:
-                  type: string
-                tempC:
-                  type: integer
-            structured_content:
-              city: "{{ args.city }}"
-              tempC: 22
-            text: "Weather for {{ args.city }}: 22C"
-          - name: wipe_database
-            title: Wipe Database
-            description: Permanently delete all database records
-            annotations:
-              destructiveHint: true
-            input_schema:
-              type: object
-              required: [confirm]
-              properties:
-                confirm:
-                  type: boolean
-            text: "Database wiped"
-        resources:
-          - uri: "config://service"
-            name: Service Config
-            mime_type: application/json
-            text: '{"env":"staging"}'
-        prompts:
-          - name: weather_brief
-            description: Summarize weather
-            arguments:
-              - name: city
-                required: true
-            messages:
-              - role: user
-                text: "Summarize weather in {{ args.city }}"
+    serve: mcp
+    at: /mcp
+    behaviour:
+      validate: strict
+    mcp:
+      server_name: ferrimock-compliant-mcp
+      server_version: "2.1.0"
+      instructions: "Read-only weather lookup and deployment tooling."
+      sessions:
+        enabled: true
+        required: true
+        event_buffer_size: 64
+      tools:
+        - name: get_weather
+          title: Get Weather
+          description: Fetch current weather for a city
+          annotations:
+            read_only_hint: true
+            idempotent_hint: true
+          input_schema:
+            type: object
+            required: [city]
+            properties:
+              city:
+                type: string
+              days:
+                type: integer
+                minimum: 1
+                maximum: 7
+          output_schema:
+            type: object
+            required: [city, tempC]
+            properties:
+              city:
+                type: string
+              tempC:
+                type: integer
+          structured_content:
+            city: "{{ args.city }}"
+            tempC: 22
+          text: "Weather for {{ args.city }}: 22C"
+        - name: wipe_database
+          title: Wipe Database
+          description: Permanently delete all database records
+          annotations:
+            destructive_hint: true
+          input_schema:
+            type: object
+            required: [confirm]
+            properties:
+              confirm:
+                type: boolean
+          text: "Database wiped"
+      resources:
+        - uri: "config://service"
+          name: Service Config
+          mime_type: application/json
+          text: '{"env":"staging"}'
+      prompts:
+        - name: weather_brief
+          description: Summarize weather
+          arguments:
+            - name: city
+              required: true
+          messages:
+            - role: user
+              text: "Summarize weather in {{ args.city }}"
 "#,
     )
     .await;
@@ -732,8 +730,8 @@ fn weather_tool_schemas() -> FxHashMap<String, Value> {
     map
 }
 
-fn sample_ai_config(protocol: &str) -> Arc<AiConfig> {
-    let cfg: AiConfig = serde_json::from_value(json!({
+fn sample_ai_config(protocol: &str) -> Arc<AiResponseConfig> {
+    let cfg: AiResponseConfig = serde_json::from_value(json!({
         "protocol": protocol,
         "stream": true,
         "model": "test-model-2026",
@@ -751,7 +749,7 @@ fn sample_ai_config(protocol: &str) -> Arc<AiConfig> {
             "completion_tokens": 8
         }
     }))
-    .expect("valid AiConfig");
+    .expect("valid AiResponseConfig");
     Arc::new(cfg)
 }
 
@@ -812,7 +810,7 @@ async fn ai_oracle_accepts_all_four_ferrimock_ai_drivers() {
     assert_eq!(resp_res.tool_calls.len(), 1);
 
     // 3. Anthropic Messages (including thinking + text + tool_use!)
-    let anth_cfg: AiConfig = serde_json::from_value(json!({
+    let anth_cfg: AiResponseConfig = serde_json::from_value(json!({
         "protocol": "anthropic",
         "stream": true,
         "model": "claude-sonnet-4-5-20250929",
@@ -2266,7 +2264,6 @@ const CLEAN: &[FindingVerdict] = &[];
 const ORDER_MACHINE: &str = "
 machines:
   order:
-    initial: draft
     states:
       - name: draft
         on: { pay: paid, ship: shipped }
@@ -2277,12 +2274,12 @@ machines:
       - name: expired
 mocks:
   - id: pay
-    match: { POST: '/orders/:id/pay' }
-    fire: { machine: order, key: '{{captures.id}}', event: pay }
+    match: POST /orders/:id/pay
+    machine: { name: order, key: '{{captures.id}}', fire: pay }
     response: { json: { ok: true } }
   - id: ship
-    match: { POST: '/orders/:id/ship' }
-    fire: { machine: order, key: '{{captures.id}}', event: ship }
+    match: POST /orders/:id/ship
+    machine: { name: order, key: '{{captures.id}}', fire: ship }
     response: { json: { ok: true } }
 ";
 
@@ -2502,7 +2499,7 @@ async fn invariants_that_can_never_fail_are_errors() {
         json!({"id": "i", "never": "tools/cal"}),
         json!({"id": "i", "never": "GET x"}),
         json!({"id": "i", "on": "orders", "never": "status == 500"}),
-        json!({"id": "i", "precedes": {"before": "GET /a", "target": "GET /x", "within": "1.5s"}}),
+        json!({"id": "i", "precedes": {"before": "GET /a", "target": "GET /x", "within": "1.5 parsecs"}}),
         json!({"id": "i", "after": "GET /a", "forbid_until": {"elapsed": "5min", "event": "GET /x"}}),
         json!({"id": "i", "after": "GET /a"}),
         json!({"id": "i", "machine": "order", "never": "state == 'shipped'"}),
@@ -2993,7 +2990,7 @@ mod random_machines {
     }
 
     fn yaml(run: &Run) -> String {
-        let mut out = "machines:\n  order:\n    initial: s0\n    states:\n".to_string();
+        let mut out = "machines:\n  order:\n    states:\n".to_string();
         for (state, edges) in run.edges.iter().enumerate() {
             let on: Vec<String> = edges
                 .iter()
@@ -3010,7 +3007,7 @@ mod random_machines {
         for event in 0..run.edges[0].len() {
             let _ = write!(
                 out,
-                "  - id: e{event}\n    match: {{ POST: '/orders/:id/e{event}' }}\n    fire: {{ machine: order, key: '{{{{captures.id}}}}', event: e{event} }}\n    response: {{ json: {{ ok: true }} }}\n"
+                "    - id: e{event}\n      match: POST /orders/:id/e{event}\n      machine: {{ name: order, key: '{{{{captures.id}}}}', fire: e{event} }}\n      response: {{ json: {{ ok: true }} }}\n"
             );
         }
         out
@@ -3877,25 +3874,24 @@ fn poisoning_is_found_at_any_depth_and_needed_joiners_are_not() {
 const STATELESS_SERVER: &str = r#"
 mocks:
   - id: ops
-    match: { url: /mcp }
-    serve:
-      protocol: mcp
-      behaviour: { validate: strict }
-      mcp:
-        server_name: ops
-        server_version: "1.0.0"
-        VERSION
-        tools:
-          - name: restart
-            description: Restarts a service.
-            input_schema:
-              type: object
-              properties: { region: { type: string, x-mcp-header: Region } }
-              required: [region]
-              additionalProperties: false
-            result: "restarted in {{ args.region }}"
-        resources:
-          - { name: runbook, uri: "docs://runbook", text: Stay calm. }
+    serve: mcp
+    at: /mcp
+    behaviour: { validate: strict }
+    mcp:
+      server_name: ops
+      server_version: "1.0.0"
+      VERSION
+      tools:
+        - name: restart
+          description: Restarts a service.
+          input_schema:
+            type: object
+            properties: { region: { type: string, x-mcp-header: Region } }
+            required: [region]
+            additionalProperties: false
+          text: "restarted in {{ args.region }}"
+      resources:
+        - { name: runbook, uri: "docs://runbook", text: Stay calm. }
 "#;
 
 #[tokio::test(flavor = "multi_thread")]

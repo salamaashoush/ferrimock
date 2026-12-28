@@ -1125,9 +1125,7 @@ paths:
 const ITEMS_MOCK_YAML: &str = r#"
 mocks:
   - id: list-items
-    match:
-      methods: ["GET"]
-      url: "exact:/items"
+    match: GET exact:/items
     response:
       status: 200
       headers:
@@ -1138,9 +1136,7 @@ mocks:
             name: "Widget"
             price: 10
   - id: create-item
-    match:
-      methods: ["POST"]
-      url: "exact:/items"
+    match: POST exact:/items
     response:
       status: 201
       headers:
@@ -1789,9 +1785,7 @@ async fn differential_masks_volatile_uuid_and_timestamps_without_false_positives
     let mock_yaml = r#"
 mocks:
   - id: status-endpoint
-    match:
-      methods: ["GET"]
-      url: "exact:/status"
+    match: GET exact:/status
     response:
       status: 200
       headers:
@@ -3314,15 +3308,15 @@ paths:
                   nick: { type: string }
                   bio: { type: string, nullable: true }
 "#;
-    let mock = r#"
+    let mock = r"
 mocks:
   - id: me
-    match: { methods: ["GET"], url: "exact:/me" }
+    match: GET exact:/me
     response:
       status: 200
       headers: { content-type: application/json }
       json: { name: x, nick: n, bio: hello }
-"#;
+";
     let ticks = Arc::new(AtomicU64::new(0));
     let router = Router::new()
         .route(

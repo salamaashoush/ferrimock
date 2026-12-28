@@ -89,7 +89,7 @@ export interface CheckOptions {
   maxDepth?: number;
   /** Maximum automaton/state-space size before reporting unchecked. */
   maxStates?: number;
-  /** Rule names or diagnostic codes to accept (e.g. `["shadowed-mock"]`, `["dead-mock"]`, `["V002"]`). */
+  /** Rule names or diagnostic codes to accept (e.g. `["shadowed-mock"]`, `["V002"]`). */
   accept?: string[];
   /** When `true`, warnings do not cause `ok` to be `false`. */
   lenient?: boolean;

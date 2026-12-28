@@ -77,11 +77,8 @@ struct Mocks {
 
 impl Mocks {
     fn new(all: &[Arc<MockDefinition>], max_states: usize) -> Self {
-        let permanent: Vec<Arc<MockDefinition>> = all
-            .iter()
-            .filter(|m| m.effective_times().is_none())
-            .cloned()
-            .collect();
+        let permanent: Vec<Arc<MockDefinition>> =
+            all.iter().filter(|m| m.times.is_none()).cloned().collect();
         let candidates = permanent
             .iter()
             .filter_map(|mock| {

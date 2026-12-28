@@ -1,6 +1,6 @@
 //! Algebraic consistency verification for `ferrimock::core::World`,
 //! `EntityGraph`, `world.fields` overrides, `State::empty` lifecycles,
-//! `serve.behaviour` + `validate: strict` interactions, and cascade-delete cycles.
+//! `behaviour` + `validate: strict` interactions, and cascade-delete cycles.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -65,7 +65,7 @@ pub fn check_world_consistency(
     // 3. Contradictory `world.fields` constraints (`min > max`, `one_of` outside enum, etc.)
     check_field_constraints(&graph, &contributions, &rules, &mut output);
 
-    // 4. `serve.behaviour` contradictions against strict OpenAPI contracts
+    // 4. `behaviour` contradictions against strict OpenAPI contracts
     check_serve_behaviour_contradictions(serve_behaviours, openapi_tables, &mut output);
 
     // 5. Non-nullable self-relations & cascade-delete cycles
@@ -658,10 +658,15 @@ fn rule_expr(rule: &FieldRule) -> Option<SchemaExpr> {
                 pattern: Some(pattern.to_string()),
             },
         ])),
-        FieldRule::Semantic(_)
-        | FieldRule::Shape(_)
-        | FieldRule::Lifecycle(_)
-        | FieldRule::Template(_) => None,
+        FieldRule::Lifecycle(machine) => {
+            let states: Vec<_> = machine
+                .states()
+                .iter()
+                .map(|state| state.name.clone())
+                .collect();
+            Some(strings_expr(&states))
+        }
+        FieldRule::Semantic(_) | FieldRule::Shape(_) | FieldRule::Template(_) => None,
     }
 }
 
@@ -1201,7 +1206,7 @@ fn describe_rule_key(key: &RuleKey) -> String {
 }
 
 // ----------------------------------------------------------------------------
-// 4. `serve.behaviour` Contradictions vs Strict OpenAPI (V023)
+// 4. `behaviour` Contradictions vs Strict OpenAPI (V023)
 // ----------------------------------------------------------------------------
 
 fn check_serve_behaviour_contradictions(

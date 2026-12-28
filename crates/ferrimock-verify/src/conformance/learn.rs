@@ -387,7 +387,10 @@ fn write_yaml(binding: &Binding, machine: &Reference<Answer>, notes: &mut Vec<St
         } else {
             format!(", headers: {{ {} }}", headers.join(", "))
         };
-        format!("{}: {}{json}{headers}", t.method, text(&t.path))
+        format!(
+            "request: {}{json}{headers}",
+            text(&format!("{} {}", t.method, t.path))
+        )
     };
     let option = |name: &str, value: Option<&str>| {
         value.map_or_else(String::new, |v| format!(", {name}: {}", text(v)))

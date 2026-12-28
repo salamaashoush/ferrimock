@@ -158,13 +158,13 @@ impl<'a> Verifier<'a> {
         self
     }
 
-    /// Attach a [`MockCollectionConfig`] to also check `states:`, `on_conflict:`,
+    /// Attach a [`MockCollectionConfig`] to also check `responses`, `refused`,
     /// and `serve:` behaviour blocks.
     #[must_use]
     pub fn with_collection_config(mut self, config: MockCollectionConfig) -> Self {
         for mock in &config.mocks {
             if let Some(ref serve) = mock.serve {
-                let b = serve.behaviour();
+                let b = serve.behaviour;
                 if !b.is_none() && !self.serve_behaviours.contains(&b) {
                     self.serve_behaviours.push(b);
                 }
@@ -191,6 +191,10 @@ impl<'a> Verifier<'a> {
         let mut graphql_schemas = self.graphql_schemas.clone();
 
         for loaded in self.registry.world().schemas() {
+            // Types of its own promise nobody a path.
+            if loaded.path == ferrimock::spec::define::source() {
+                continue;
+            }
             match loaded.binding {
                 Binding::OpenApi(table) => {
                     if !openapi_tables.iter().any(|t| Arc::ptr_eq(t, &table)) {

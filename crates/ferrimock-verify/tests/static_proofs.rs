@@ -54,7 +54,6 @@ fn base_mock(id: &str, priority: u32, request: RequestMatcher) -> MockDefinition
         response: ResponseGenerator::new(StatusCode::OK, BodySource::inline(r#"{"ok":true}"#))
             .with_header("content-type", "application/json"),
         enabled: true,
-        once: false,
         times: None,
         chaos: None,
         scope: None,
@@ -190,7 +189,7 @@ fn times_and_once_predecessor_is_conditionally_shadowed_not_dead_code() {
     let registry = MockRegistry::isolated();
 
     let mut first = base_mock("first-once", 100, req_get(UrlPattern::exact("/api/status")));
-    first.once = true;
+    first.times = Some(1);
     let second = base_mock(
         "second-steady",
         50,
@@ -1498,7 +1497,7 @@ fn host_matcher_exact_vs_exact_origin_https_self_verification_and_v004_symmetry(
         req_get(UrlPattern::exact("/sym")),
     ));
     let mut once_second = base_mock("once-second", 100, req_get(UrlPattern::exact("/sym")));
-    once_second.once = true;
+    once_second.times = Some(1);
     sym_reg.add_mock(once_second);
     let sym_report = Verifier::new(&sym_reg).run();
     assert!(
@@ -1893,21 +1892,17 @@ paths:
     let col_yaml = r"
 mocks:
   - id: rest-a
-    match:
-      url: /items
-    serve:
-      protocol: rest
-      behaviour:
-        soft_delete: true
-        validate: strict
+    serve: rest
+    at: /items
+    behaviour:
+      soft_delete: true
+      validate: strict
   - id: rest-b
-    match:
-      url: /items
-    serve:
-      protocol: rest
-      behaviour:
-        soft_delete: true
-        validate: strict
+    serve: rest
+    at: /items
+    behaviour:
+      soft_delete: true
+      validate: strict
 ";
     let col: MockCollectionConfig = ferrimock::yaml::from_str(col_yaml).unwrap();
     let dedup_report = Verifier::new(&registry)
@@ -2385,7 +2380,7 @@ mod contract_regressions {
 
     fn get(url: &str, conditions: &str, response: &str) -> String {
         format!(
-            "mocks:\n  - id: m\n{conditions}    match:\n      GET: {url}\n    response:\n      headers: {{ content-type: application/json }}\n      {response}\n"
+            "mocks:\n  - id: m\n{conditions}    match:\n      method: GET\n      url: {url}\n    response:\n      headers: {{ content-type: application/json }}\n      {response}\n"
         )
     }
 
@@ -2402,7 +2397,7 @@ mod contract_regressions {
 
     const TOTAL: &str =
         "{ type: object, required: [total], properties: { total: { type: integer } } }";
-    const BODY: &str = "body: '{\"total\": 1}'";
+    const BODY: &str = "text: '{\"total\": 1}'";
 
     #[tokio::test]
     async fn fixed_responses_are_proved_and_templates_are_only_sampled() {
@@ -2447,8 +2442,8 @@ mod contract_regressions {
     #[tokio::test]
     async fn a_capture_is_judged_by_what_it_decodes_to() {
         for (pattern, breaks) in [
-            (r#"^/x/(?P<id>[^/"\\]+)$"#, true),
-            (r"^/x/(?P<id>[a-z0-9]+)$", false),
+            (r#"~^/x/(?P<id>[^/"\\]+)$"#, true),
+            (r"~^/x/(?P<id>[a-z0-9]+)$", false),
         ] {
             let out = contracts(&template(pattern, "{\"id\": \"{{ captures.id }}\"}"), None).await;
             assert_eq!(
@@ -2492,7 +2487,7 @@ mod contract_regressions {
                 "{\"x-a\": \"s\"}",
             ),
         ] {
-            let mock = get("/x", "", &format!("body: '{body}'"));
+            let mock = get("/x", "", &format!("text: '{body}'"));
             let out = contracts(&mock, Some(&spec("/x", "[]", schema))).await;
             assert_eq!(out.codes(), ["U011"], "{schema}: {:?}", out.findings);
             assert!(out.proofs.is_empty());
@@ -2503,7 +2498,7 @@ mod contract_regressions {
     async fn recursive_schemas_are_evaluated_on_concrete_bodies() {
         let spec = spec("/x", "[]", "{ $ref: '#/components/schemas/Node' }")
             + "components: { schemas: { Node: { type: object, required: [v], properties: { v: { type: integer }, next: { $ref: '#/components/schemas/Node' } } } } }\n";
-        let mock = |body: &str| get("/x", "", &format!("body: '{body}'"));
+        let mock = |body: &str| get("/x", "", &format!("text: '{body}'"));
         let good = contracts(
             &mock("{\"v\": 1, \"next\": {\"v\": 2, \"next\": {\"v\": 3}}}"),
             Some(&spec),
@@ -2537,7 +2532,7 @@ mod contract_regressions {
     async fn a_response_answers_for_the_most_specific_operation() {
         let spec = "openapi: 3.1.0\ninfo: { title: T }\npaths:\n  /users/me:\n    get: { operationId: me, responses: { '200': { content: { application/json: { schema: { type: object, required: [email] } } } } } }\n  /users/{id}:\n    get: { operationId: getUser, parameters: [ { name: id, in: path, required: true, schema: { type: string } } ], responses: { '200': { content: { application/json: { schema: { type: object, required: [id] } } } } } }\n";
         let out = contracts(
-            &get("/users/me", "", "body: '{\"email\": \"a@example.com\"}'"),
+            &get("/users/me", "", "text: '{\"email\": \"a@example.com\"}'"),
             Some(spec),
         )
         .await;
@@ -2549,9 +2544,9 @@ mod contract_regressions {
     async fn responses_that_are_not_in_the_definition_are_unchecked() {
         let spec = spec("/x", "[]", TOTAL);
         for mock in [
-            "mocks:\n  - id: m\n    match:\n      GET: /x\n    patch:\n      jsonpath: { $.total: 1 }\n",
-            "mocks:\n  - id: m\n    match:\n      GET: /x\n    sse:\n      events: [ { data: hi } ]\n",
-            &get(r"'regex:^/x\b'", "", BODY),
+            "mocks:\n  - id: m\n    match: GET /x\n    patch:\n      jsonpath: { $.total: 1 }\n",
+            "mocks:\n  - id: m\n    match: GET /x\n    response:\n      sse:\n        events: [{ data: hi }]\n",
+            &get(r"'~^/x\b'", "", BODY),
         ] {
             let out = contracts(mock, Some(&spec)).await;
             assert_eq!(out.codes(), ["U011"], "{mock}: {:?}", out.findings);
@@ -2563,7 +2558,7 @@ mod contract_regressions {
         let params = "[ { name: id, in: path, required: true, schema: { type: string } } ]";
         let mock = |body: &str| {
             format!(
-                "machines:\n  order:\n    states:\n      - name: draft\nmocks:\n  - id: m\n    match:\n      GET: /x/:id\n    when:\n      machine: order\n      key: \"{{{{ captures.id }}}}\"\n    states:\n      draft:\n        status: 200\n        headers: {{ content-type: application/json }}\n        template: '{body}'\n"
+                "machines:\n  order:\n    states:\n      - name: draft\nmocks:\n  - id: m\n    match: GET /x/:id\n    machine: {{ name: order, key: \"{{{{ captures.id }}}}\" }}\n    responses:\n      draft:\n        status: 200\n        headers: {{ content-type: application/json }}\n        template: '{body}'\n"
             )
         };
         let spec = spec("/x/{id}", params, TOTAL);
@@ -2576,7 +2571,7 @@ mod contract_regressions {
             !good
                 .findings
                 .iter()
-                .any(|f| f.subject.contains("states.draft")),
+                .any(|f| f.subject.contains("responses.draft")),
             "{:?}",
             good.findings
         );
@@ -2589,7 +2584,7 @@ mod contract_regressions {
         assert!(
             bad.findings
                 .iter()
-                .any(|f| f.code == "V011" && f.subject.contains("states.draft")),
+                .any(|f| f.code == "V011" && f.subject.contains("responses.draft")),
             "{:?}",
             bad.findings
         );
@@ -2633,11 +2628,11 @@ mod contract_regressions {
             ),
             ("/u/:name", r#"{"n": {{ captures.name | length }}}"#),
             (
-                r"'regex:^/u/(?P<name>[0-9a-f]+)$'",
+                r"'~^/u/(?P<name>[0-9a-f]+)$'",
                 r#"{"n": "id-{{ captures.name }}"}"#,
             ),
             (
-                r"'regex:^/u/(?P<name>[1-9][0-9]*)$'",
+                r"'~^/u/(?P<name>[1-9][0-9]*)$'",
                 r#"{"n": {{ captures.name }}}"#,
             ),
         ] {
@@ -2673,10 +2668,10 @@ mod contract_regressions {
             "[ { name: q, in: query, required: true, schema: { type: string } } ]",
             TOTAL,
         );
-        let regex = |r: &str| get(&format!("'regex:{r}'"), "", BODY);
+        let regex = |r: &str| get(&format!("'~{r}'"), "", BODY);
         let gated = |value: &str| {
             format!(
-                "mocks:\n  - id: m\n    match:\n      GET: /x\n      query: {{ q: \"{value}\" }}\n    response:\n      {BODY}\n"
+                "mocks:\n  - id: m\n    match:\n      method: GET\n      url: /x\n      query: {{ q: \"{value}\" }}\n    response: {{ {BODY} }}\n"
             )
         };
         for (mock, spec) in [
@@ -2703,7 +2698,7 @@ mod contract_regressions {
         }
         for (mock, spec) in [
             (regex("^/x/[0-9]+$"), id("{ type: integer }")),
-            (get("/x", "    once: true\n", BODY), spec("/x", "[]", TOTAL)),
+            (get("/x", "    times: 1\n", BODY), spec("/x", "[]", TOTAL)),
             (get("/x", "    times: 3\n", BODY), spec("/x", "[]", TOTAL)),
             (gated("fixed"), query),
             (get("'exact:/x?a=1'", "", BODY), spec("/x", "[]", TOTAL)),
@@ -2738,7 +2733,7 @@ mod contract_regressions {
             let registry = MockRegistry::with_world(world);
             registry
                 .load_yaml_str(&format!(
-                    "mocks:\n  - id: m\n    match:\n      url: {base}\n    serve: rest\n"
+                    "mocks:\n  - id: m\n    serve: rest\n    at: {base}\n"
                 ))
                 .await
                 .unwrap();
@@ -2762,7 +2757,7 @@ mod contract_regressions {
         let spec = "openapi: 3.1.0\ninfo: { title: T }\npaths:\n  /e:\n    post:\n      operationId: e\n      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [amount], properties: { amount: { type: integer } } } } } }\n      responses: { '200': { description: ok } }\n";
         let mock = |gate: &str| {
             format!(
-                "mocks:\n  - id: m\n    match:\n      POST: /e\n      body:\n        {gate}\n    response:\n      body: ok\n"
+                "mocks:\n  - id: m\n    match:\n      method: POST\n      url: /e\n      body: {{ {gate} }}\n    response:\n      text: ok\n"
             )
         };
         for amount in ["0", "1", "5"] {
@@ -2796,7 +2791,7 @@ mod contract_regressions {
     async fn mcp_calls_and_results_are_never_passed_in_silence() {
         let mock = |extra: &str, arguments: &str, body: &str| {
             format!(
-                "mocks:\n  - id: m\n{extra}    match:\n      url: /mcp\n      mcp:\n        tool: weather\n{arguments}    response:\n      headers: {{ content-type: application/json }}\n      body: '{body}'\n"
+                "mocks:\n  - id: m\n{extra}    match:\n      url: /mcp\n      mcp:\n        tool: weather\n{arguments}    response:\n      headers: {{ content-type: application/json }}\n      text: '{body}'\n"
             )
         };
         let good = r#"{"result":{"structuredContent":{"t":1}}}"#;
@@ -2815,7 +2810,7 @@ mod contract_regressions {
         ))
         .await;
         assert_eq!(calls.codes(), ["V010"], "{:?}", calls.findings);
-        let (calls, _) = mcp(&mock("    once: true\n", "", good)).await;
+        let (calls, _) = mcp(&mock("    times: 1\n", "", good)).await;
         assert!(calls.codes().contains(&"V010"));
 
         let (_, results) = mcp(&mock("", "", "not json")).await;
@@ -2828,7 +2823,7 @@ mod contract_regressions {
         .await;
         assert_eq!(results.codes(), ["V011"]);
         let (_, results) =
-            mcp(&mock("", "", good).replace(&format!("body: '{good}'"), "file: ./missing.json"))
+            mcp(&mock("", "", good).replace(&format!("text: '{good}'"), "file: ./missing.json"))
                 .await;
         assert_eq!(results.codes(), ["U007"]);
     }
@@ -2924,7 +2919,7 @@ mod contract_regressions {
         let registry = MockRegistry::with_world(world);
         registry
             .load_yaml_str(
-                "mocks:\n  - id: m\n    match:\n      url: /\n    serve: { protocol: rest, behaviour: { soft_delete: true } }\n",
+                "mocks:\n  - id: m\n    serve: rest\n    at: /\n    behaviour: { soft_delete: true }\n",
             )
             .await
             .unwrap();
@@ -2958,4 +2953,65 @@ mod contract_regressions {
         let answer = handler(context).await.unwrap();
         assert_eq!(answer.status, Some(StatusCode::GONE));
     }
+}
+
+/// A form is tried out: a mock behind another form is reached, and one behind
+/// everything is not.
+#[tokio::test]
+async fn mocks_for_forms_are_reached_by_forms() {
+    let api = |body: &'static str| async move {
+        let registry = MockRegistry::isolated();
+        registry.load_yaml_str(body).await.unwrap();
+        ferrimock_verify::lattice::verify_routing(&registry, &CheckConfig::default())
+            .findings
+            .iter()
+            .map(|f| (f.code.clone(), f.subject.clone()))
+            .collect::<Vec<_>>()
+    };
+    let fine = api("
+mocks:
+  - id: large
+    priority: 120
+    match: { method: POST, url: /avatar, files: { avatar: { min_size: 5MB } } }
+    response: { status: 413 }
+  - id: image
+    match: { method: POST, url: /avatar, files: { '~^ava': { type: 'image/*' } } }
+    response: { status: 201 }
+  - id: anything-else
+    priority: 50
+    match: POST /avatar
+    response: { status: 415 }
+  - id: by-password
+    match: { method: POST, url: /token, form: { grant_type: password, user: '~^[a-z]+$' } }
+    response: { status: 200 }
+  - id: by-code
+    match: { method: POST, url: /token, form: { grant_type: code } }
+    response: { status: 200 }
+")
+    .await;
+    assert!(fine.is_empty(), "{fine:?}");
+    let dead = api("
+mocks:
+  - id: all
+    priority: 120
+    match: POST /avatar
+    response: { status: 200 }
+  - id: image
+    match: { method: POST, url: /avatar, files: { avatar: true } }
+    response: { status: 201 }
+  - id: note
+    match: { method: POST, url: /note, form: { text: '*' } }
+    response: { status: 200 }
+  - id: note-of-a-user
+    match: { method: POST, url: /note, form: { user: '*' } }
+    response: { status: 200 }
+")
+    .await;
+    assert_eq!(
+        dead,
+        [
+            ("V002".to_string(), "image".to_string()),
+            ("V004".to_string(), "note <> note-of-a-user".to_string())
+        ]
+    );
 }

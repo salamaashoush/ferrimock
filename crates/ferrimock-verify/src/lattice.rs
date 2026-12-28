@@ -20,6 +20,7 @@ use ferrimock::types::{
     MockDefinition, MockRequest, QueryMatcher, RequestMatcher, UrlPattern, normalize_host,
     normalize_host_preserving_port,
 };
+use ferrimock::uploads::FormMatcher;
 use http::{HeaderMap, Method};
 use lean_string::LeanString;
 use serde_json::{Map as JsonMap, Value as JsonValue, json};
@@ -1241,6 +1242,9 @@ pub struct RequestDomain {
     pub body_bytes: Option<Sfa>,
     /// Structural JSON body constraint (`BodyMatcher::JsonPath` / `BodyMatcher::JsonEquals`).
     pub body_json: Option<JsonTree>,
+    /// The form that a request has to have. It makes witnesses, and is no part
+    /// of the algebra: a domain that has one is `approximate`.
+    pub form: Option<FormMatcher>,
     /// Negated JSON body constraints accumulated during domain subtraction (for witness synthesis).
     pub avoid_body_json: Vec<JsonTree>,
     /// MCP domain constraint.
@@ -1342,7 +1346,7 @@ impl RequestDomain {
             }
             union_path
         };
-        let (lines, approximate) = lower_request_lines(req, max_states)?;
+        let (lines, mut approximate) = lower_request_lines(req, max_states)?;
         if lines.is_empty() {
             return Ok(Err(
                 "URL pattern matches no request path: paths start with `/` and hold no `#` or whitespace"
@@ -1505,11 +1509,15 @@ impl RequestDomain {
         // --- Body Matcher (Axiom 5: BodyMatcher::All / JSON Path-Tree / byte regex conflicts) ---
         let mut body_bytes: Option<Sfa> = None;
         let mut body_json: Option<JsonTree> = None;
+        let mut form: Option<FormMatcher> = None;
         if let Some(ref bm) = req.body_matcher
             && let Err(reason) =
-                lower_body_matcher(bm, &mut body_bytes, &mut body_json, max_states)?
+                lower_body_matcher(bm, &mut body_bytes, &mut body_json, &mut form, max_states)?
         {
             return Ok(Err(reason));
+        }
+        if form.is_some() {
+            approximate = Some("what a form holds is not compared".to_string());
         }
         // Cross-domain JSON + raw byte constraint check (never silently drop `body_bytes`!)
         if let (Some(jt), Some(bb)) = (&body_json, &body_bytes)
@@ -1794,6 +1802,7 @@ impl RequestDomain {
             query,
             body_bytes,
             body_json,
+            form,
             avoid_body_json: Vec::new(),
             mcp,
             ai,
@@ -1938,6 +1947,14 @@ impl RequestDomain {
             }
         }
 
+        let form = match (&self.form, &other.form) {
+            (Some(one), Some(two)) => match one.and(two) {
+                Some(both) => Some(both),
+                None => return Ok(None),
+            },
+            (one, two) => one.clone().or_else(|| two.clone()),
+        };
+
         let merged = Self {
             methods,
             host,
@@ -1954,6 +1971,7 @@ impl RequestDomain {
             query,
             body_bytes,
             body_json,
+            form,
             avoid_body_json,
             mcp,
             ai,
@@ -2658,7 +2676,8 @@ impl RequestDomain {
             || self.ai.is_some()
             || self.graphql.is_some()
             || self.body_json.is_some()
-            || self.body_bytes.is_some();
+            || self.body_bytes.is_some()
+            || self.form.is_some();
         let method = self.methods.witness(prefer_post)?;
 
         // Host
@@ -2696,7 +2715,19 @@ impl RequestDomain {
         }
 
         // Body
-        let body = if let Some(ref mcp) = self.mcp {
+        let mut kind = "application/json";
+        let body = if let Some(ref form) = self.form {
+            let matched = |regex: &regex::Regex| {
+                let mut avoid = ByteSet::range(0x00, 0x1F);
+                avoid.insert(b'"');
+                Sfa::from_regex(regex.as_str(), DEFAULT_MAX_DFA_STATES)
+                    .ok()?
+                    .shortest_witness_avoiding(avoid)
+            };
+            let (form_kind, body) = form.example(matched)?;
+            kind = form_kind;
+            Some(body)
+        } else if let Some(ref mcp) = self.mcp {
             synthesize_mcp_body(mcp)
         } else if let Some(ref ai) = self.ai {
             synthesize_ai_body(ai)
@@ -2732,7 +2763,7 @@ impl RequestDomain {
                 .iter()
                 .any(|(k, _)| k.eq_ignore_ascii_case("content-type"))
         {
-            headers.push(("content-type".to_string(), "application/json".to_string()));
+            headers.push(("content-type".to_string(), kind.to_string()));
         }
 
         Some(ConcreteRequest {
@@ -3243,6 +3274,7 @@ fn lower_body_matcher(
     bm: &BodyMatcher,
     body_bytes: &mut Option<Sfa>,
     body_json: &mut Option<JsonTree>,
+    form: &mut Option<FormMatcher>,
     max_states: usize,
 ) -> Result<Result<(), String>, UncheckedReason> {
     match bm {
@@ -3322,10 +3354,22 @@ fn lower_body_matcher(
             }
             Ok(Ok(()))
         }
-        BodyMatcher::Form(_) => Err(UncheckedReason::FormMatcher),
+        BodyMatcher::Form(asked) => {
+            let both = match form.as_ref() {
+                Some(held) => held.and(asked),
+                None => Some(asked.clone()),
+            };
+            let Some(both) = both else {
+                return Ok(Err("a field of the form has to be two things".to_string()));
+            };
+            *form = Some(both);
+            Ok(Ok(()))
+        }
         BodyMatcher::All(items) => {
             for item in items {
-                if let Err(reason) = lower_body_matcher(item, body_bytes, body_json, max_states)? {
+                if let Err(reason) =
+                    lower_body_matcher(item, body_bytes, body_json, form, max_states)?
+                {
                     return Ok(Err(reason));
                 }
             }
@@ -3347,7 +3391,6 @@ pub(crate) fn build_reusable_matcher(mocks: &[Arc<MockDefinition>]) -> MockMatch
     for m in mocks {
         let mut cloned = (**m).clone();
         cloned.enabled = true;
-        cloned.once = false;
         cloned.times = None;
         reg.add_mock(cloned);
     }
@@ -3422,7 +3465,7 @@ const REFUTATION_SAMPLES: usize = 64;
 /// or folder that could fall through.
 #[must_use]
 fn is_permanent_blocker(mock: &MockDefinition) -> bool {
-    mock.effective_times().is_none() && !mock.response.body.may_decline()
+    mock.times.is_none() && !mock.response.body.may_decline()
 }
 
 /// Whether `blocker` is still there whenever `target` is. The matcher ignores
@@ -3595,9 +3638,12 @@ fn check_reachability(
         return;
     }
 
+    let shares_requests =
+        |other: &RequestDomain| !matches!(domain.intersect(other, config.max_states), Ok(None));
     let passing: Vec<&LoweredMock> = earlier
         .iter()
         .filter(|p| !p.blocks_permanently(mock))
+        .filter(|p| p.domain.as_ref().is_none_or(shares_requests))
         .collect();
     if !passing.is_empty() {
         let mut lasting: Vec<Arc<MockDefinition>> =

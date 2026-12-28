@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use ferrimock::config::{MockCollectionConfig, ReturnConfig};
+use ferrimock::config::{MockCollectionConfig, ResponseConfig};
 use ferrimock::engine::MockRegistry;
 use ferrimock::mcp::manifest::McpManifest;
 use ferrimock::spec::infer::openapi::document::{
@@ -38,7 +38,7 @@ use crate::verdict::{
 /// Captured text long and varied enough to miss a bound a short one meets.
 const LONG_CAPTURE: &str = "sample-value-0123456789";
 
-/// Check static, templated and `states:` responses against the attached
+/// Check static, templated and by-state responses against the attached
 /// OpenAPI operations and MCP output schemas, and templates on their own.
 #[must_use]
 pub fn check_response_contracts(
@@ -796,14 +796,14 @@ impl<'a> Routes<'a> {
         generate_witness(&expr, self.max_states).ok()?
     }
 
-    /// Check the `states:` and `on_conflict:` responses of a collection entry.
+    /// Check the `responses` and `refused` answers of a collection entry.
     fn check_states(&self, mock: &ferrimock::config::MockConfig, output: &mut ContractProofOutput) {
-        let mut answers: Vec<(String, &ReturnConfig, u16)> = Vec::new();
-        for (state, answer) in mock.states.iter().flatten() {
-            answers.push((format!("{}.states.{state}", mock.id), answer, 200));
+        let mut answers: Vec<(String, &ResponseConfig, u16)> = Vec::new();
+        for (state, answer) in mock.responses.iter().flatten() {
+            answers.push((format!("{}.responses.{state}", mock.id), answer, 200));
         }
-        if let Some(answer) = &mock.on_conflict {
-            answers.push((format!("{}.on_conflict", mock.id), answer, 409));
+        if let Some(answer) = &mock.refused {
+            answers.push((format!("{}.refused", mock.id), answer, 409));
         }
         if answers.is_empty() {
             return;
@@ -822,7 +822,7 @@ impl<'a> Routes<'a> {
                 ),
             )
         };
-        let request = match matcher.clone().into_request_config().into_request_matcher() {
+        let request = match matcher.clone().into_request_matcher() {
             Ok(request) => request,
             Err(error) => {
                 output.findings.push(undecided(error.to_string()));
@@ -837,33 +837,32 @@ impl<'a> Routes<'a> {
             }
         };
         for (label, answer, default_status) in answers {
-            if matches!(answer, ReturnConfig::Structured { mcp: Some(_), .. }) {
+            if answer.mcp().is_some() {
                 output
                     .findings
                     .push(undecided(format!("`{label}` is an MCP response")));
                 continue;
             }
-            for (status, content_type, body) in state_cases(answer, default_status) {
-                let Ok(status) = StatusCode::from_u16(status) else {
-                    output.findings.push(undecided(format!(
-                        "`{label}` names the invalid status {status}"
-                    )));
-                    continue;
-                };
-                for op in &ops {
-                    self.check_state(
-                        &label,
-                        &request,
-                        op,
-                        &Answer {
-                            status,
-                            content_type: Some(&content_type),
-                            headers: state_headers(answer),
-                            body: body.as_bytes(),
-                        },
-                        output,
-                    );
-                }
+            let (status, content_type, body) = state_case(answer, default_status);
+            let Ok(status) = StatusCode::from_u16(status) else {
+                output.findings.push(undecided(format!(
+                    "`{label}` names the invalid status {status}"
+                )));
+                continue;
+            };
+            for op in &ops {
+                self.check_state(
+                    &label,
+                    &request,
+                    op,
+                    &Answer {
+                        status,
+                        content_type: Some(&content_type),
+                        headers: state_headers(answer),
+                        body: body.as_bytes(),
+                    },
+                    output,
+                );
             }
         }
     }
@@ -957,48 +956,28 @@ fn request_captures(request: &RequestMatcher) -> Vec<(String, String)> {
         .collect()
 }
 
-/// The status, media type and body template of a per-state response.
-fn state_cases(answer: &ReturnConfig, default_status: u16) -> Vec<(u16, String, String)> {
-    let json = || "application/json".to_string();
-    match answer {
-        ReturnConfig::Template(body) => vec![(default_status, json(), body.clone())],
-        ReturnConfig::StatusShortcuts(cases) => cases
-            .iter()
-            .map(|(status, body)| (*status, json(), body.clone()))
-            .collect(),
-        ReturnConfig::Structured {
-            status,
-            headers,
-            body,
-            template,
-            json: value,
-            ..
-        } => {
-            let content_type = headers
-                .iter()
-                .find(|(name, _)| name.eq_ignore_ascii_case("content-type"))
-                .map_or_else(json, |(_, value)| value.clone());
-            let body = if value.is_null() {
-                template
-                    .clone()
-                    .or_else(|| body.clone())
-                    .unwrap_or_else(|| "{}".to_string())
-            } else {
-                value.to_string()
-            };
-            vec![(status.unwrap_or(default_status), content_type, body)]
-        }
-    }
+/// The status, media type and body template of a response for a state.
+fn state_case(answer: &ResponseConfig, default_status: u16) -> (u16, String, String) {
+    let content_type = answer
+        .headers
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("content-type"))
+        .map_or_else(
+            || "application/json".to_string(),
+            |(_, value)| value.clone(),
+        );
+    let body = answer
+        .written()
+        .map_or_else(|| "{}".to_string(), std::borrow::Cow::into_owned);
+    (answer.status.unwrap_or(default_status), content_type, body)
 }
 
-fn state_headers(answer: &ReturnConfig) -> Vec<(&str, &str)> {
-    match answer {
-        ReturnConfig::Structured { headers, .. } => headers
-            .iter()
-            .map(|(name, value)| (name.as_str(), value.as_str()))
-            .collect(),
-        _ => Vec::new(),
-    }
+fn state_headers(answer: &ResponseConfig) -> Vec<(&str, &str)> {
+    answer
+        .headers
+        .iter()
+        .map(|(name, value)| (name.as_str(), value.as_str()))
+        .collect()
 }
 
 fn own_headers(mock: &MockDefinition) -> Vec<(&str, &str)> {

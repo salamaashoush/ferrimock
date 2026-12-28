@@ -3,7 +3,7 @@
 //! This module provides validation for mock collection configurations,
 //! catching errors before runtime with helpful, compiler-style error messages.
 
-use crate::config::MockCollectionConfig;
+use crate::config::{Body, MockCollectionConfig};
 use crate::engine::types::MockDefinition;
 use crate::template;
 use http::Method;
@@ -131,12 +131,11 @@ impl MockValidator {
     #[cfg(feature = "scripting")]
     async fn validate_script_file(&self, path: &Path) -> ValidationResult {
         // What a script defines while it is checked is nobody else's business.
-        let host = crate::scripting::ScriptHost::with_runtime(
-            crate::engine::MockRegistry::isolated().template_runtime(),
-        );
+        let registry = crate::engine::MockRegistry::isolated();
+        let host = crate::scripting::ScriptHost::with_runtime(registry.template_runtime());
         match host.load_file(path, None).await {
             Ok(defs) => {
-                let warnings = if defs.is_empty() {
+                let warnings = if defs.is_empty() && registry.world().is_empty() {
                     vec![ValidationWarning {
                         mock_id: None,
                         message: "Script evaluated but registered no handlers".to_string(),
@@ -349,69 +348,46 @@ impl MockValidator {
                 });
             }
 
-            // Validate streaming (ws/sse) configuration
-            if mock.sse.is_some() || mock.ws.is_some() {
-                let mut conflict = |message: &str| {
-                    let line_number = Self::find_line_number(file_content, &mock.id);
-                    errors.push(ValidationError {
-                        mock_id: mock_id.clone(),
-                        error_type: ErrorType::ConflictingModes,
-                        message: message.to_string(),
-                        snippet: None,
-                        suggestion: Some(
-                            "A ws/sse mock may only combine `match`, `response.headers`, and its own block"
-                                .to_string(),
-                        ),
-                        line_number,
-                    });
+            let answers = mock.responses.iter().flat_map(|by_state| by_state.values());
+            for answer in mock.response_config.iter().chain(answers) {
+                let Some((key, call)) = unrendered(&answer.body) else {
+                    continue;
                 };
-                if mock.sse.is_some() && mock.ws.is_some() {
-                    conflict("Cannot combine `sse` and `ws` in one mock");
-                }
-                if mock.patch.is_some() {
-                    conflict("Cannot combine `sse`/`ws` with `patch`");
-                }
-                if mock.delay.is_some() {
-                    conflict("Cannot combine `sse`/`ws` with a top-level `delay`");
-                }
-                if mock.request.as_ref().is_some_and(|r| !r.is_empty()) {
-                    conflict("Cannot combine `sse`/`ws` with request transforms");
-                }
-                if mock
-                    .response_config
-                    .as_ref()
-                    .is_some_and(crate::config::response::ResponseConfig::is_full_mock)
-                {
-                    conflict("Cannot combine `sse`/`ws` with a full mock response body");
-                }
+                warnings.push(ValidationWarning {
+                    mock_id: mock_id.clone(),
+                    message: format!("`{call}` is sent as it is written: `{key}` is no template"),
+                    warning_type: WarningType::UnrenderedTemplate,
+                    line_number: file_content
+                        .lines()
+                        .position(|line| line.contains(&call))
+                        .map(|line| line + 1)
+                        .or_else(|| Self::find_line_number(file_content, &mock.id)),
+                    snippet: None,
+                    suggestion: Some("Write the body under `template`".to_string()),
+                });
+            }
 
-                let script_error = match (&mock.sse, &mock.ws) {
-                    (Some(sse), _) => sse.clone().into_script().err(),
-                    (None, Some(ws)) => ws.clone().into_script().err(),
-                    (None, None) => None,
-                };
-                if let Some(e) = script_error {
-                    let line_number = Self::find_line_number(file_content, &mock.id);
-                    errors.push(ValidationError {
-                        mock_id: mock_id.clone(),
-                        error_type: ErrorType::InvalidStreamingConfig,
-                        message: e.to_string(),
-                        snippet: None,
-                        suggestion: None,
-                        line_number,
-                    });
-                }
+            // Validate streaming (ws/sse) configuration
+            let script_error = match mock.response_config.as_ref().map(|held| &held.body) {
+                Some(Body::Sse(sse)) => sse.clone().into_script().err(),
+                Some(Body::Ws(ws)) => ws.clone().into_script().err(),
+                _ => None,
+            };
+            if let Some(e) = script_error {
+                errors.push(ValidationError {
+                    mock_id: mock_id.clone(),
+                    error_type: ErrorType::InvalidStreamingConfig,
+                    message: e.to_string(),
+                    snippet: None,
+                    suggestion: None,
+                    line_number: Self::find_line_number(file_content, &mock.id),
+                });
             }
 
             // Validate match configuration
             if let Some(ref match_config) = mock.match_config {
                 // Validate HTTP methods
-                let mut all_methods = match_config.methods.clone();
-                if let Some(ref method) = match_config.method {
-                    all_methods.push(method.clone());
-                }
-
-                for method_str in &all_methods {
+                for method_str in &match_config.methods {
                     if let Err(e) = Method::from_str(method_str) {
                         let line_number = Self::find_line_number(file_content, method_str);
                         errors.push(ValidationError {
@@ -427,29 +403,19 @@ impl MockValidator {
                     }
                 }
 
-                // Validate URL patterns (check regex patterns)
-                let mut all_urls = match_config.urls.clone();
-                if let Some(ref url) = match_config.url {
-                    all_urls.push(url.clone());
-                }
-
-                for url_pattern in &all_urls {
-                    // Ask the parser the loader will use, rather than guessing
-                    // again here: an `exact:`-prefixed URL is a literal however
-                    // many brackets it holds, and a query string carrying PHP
-                    // array params (`?ids[]=1`) is not a character class.
-                    if let Err(e) = crate::config::parse_url_pattern(url_pattern) {
+                for url_pattern in &match_config.urls {
+                    if let Err(e) = crate::config::parse_url(url_pattern) {
                         let line_number = Self::find_line_number(file_content, url_pattern);
                         errors.push(ValidationError {
-                mock_id: mock_id.clone(),
-                error_type: ErrorType::InvalidRegex,
-                message: format!("Invalid URL pattern: {e}"),
-                snippet: line_number.and_then(|line| Self::extract_snippet(file_content, line, url_pattern)),
-                suggestion: Some(
-                  "Check pattern syntax: brackets, parentheses, and special characters must be balanced".to_string(),
-                ),
-                line_number,
-              });
+                            mock_id: mock_id.clone(),
+                            error_type: ErrorType::InvalidRegex,
+                            message: e.to_string(),
+                            snippet: line_number.and_then(|line| {
+                                Self::extract_snippet(file_content, line, url_pattern)
+                            }),
+                            suggestion: None,
+                            line_number,
+                        });
                     }
                 }
 
@@ -499,14 +465,14 @@ impl MockValidator {
                         line_number: None,
                     });
                 }
-            } else {
+            } else if mock.serve.is_none() {
                 errors.push(ValidationError {
                     mock_id: mock_id.clone(),
                     error_type: ErrorType::MissingField,
                     message: "Missing 'match' configuration".to_string(),
                     snippet: None,
                     suggestion: Some(
-                        "Add match configuration: match.url or match.methods".to_string(),
+                        "Say which requests it is for, as in `match: GET /users/:id`".to_string(),
                     ),
                     line_number: None,
                 });
@@ -530,26 +496,6 @@ impl MockValidator {
                         suggestion: Some("Status code must be between 100 and 599".to_string()),
                         line_number,
                     });
-                }
-
-                // Validate mutual exclusivity of body type fields
-                {
-                    let body_field_names = response_config.body_producer_names();
-                    if body_field_names.len() > 1 {
-                        errors.push(ValidationError {
-                            mock_id: mock_id.clone(),
-                            error_type: ErrorType::MutuallyExclusiveFields,
-                            message: format!(
-                                "Multiple response body fields set: {}. Only one of body, template, file, template_file, json, mcp, ai may be used.",
-                                body_field_names.join(", ")
-                            ),
-                            snippet: None,
-                            suggestion: Some(
-                                "Remove all but one response body field.".to_string(),
-                            ),
-                            line_number: None,
-                        });
-                    }
                 }
 
                 // Validate response.ai
@@ -626,7 +572,7 @@ impl MockValidator {
                 }
 
                 // Validate template_file (load file, check existence, validate as template)
-                if let Some(tf_ref) = response_config.template_file_ref()
+                if let Some(tf_ref) = response_config.template_file()
                     && let Some(dir) = config_dir
                 {
                     let full_path = dir.join(tf_ref);
@@ -659,7 +605,7 @@ impl MockValidator {
                 }
 
                 // Validate file (check existence only, no template processing)
-                if let Some(file_ref) = response_config.file_ref()
+                if let Some(file_ref) = response_config.file()
                     && !file_ref.starts_with("data:")
                     && let Some(dir) = config_dir
                 {
@@ -682,17 +628,9 @@ impl MockValidator {
                 let has_request_transforms = mock.request.as_ref().is_some_and(|r| !r.is_empty());
                 let has_patch = mock.patch.is_some();
                 let has_delay = mock.delay.is_some();
-                let has_streaming = mock.sse.is_some() || mock.ws.is_some();
                 let has_serve = mock.serve.is_some();
-                let has_machine = mock.when.is_some() || mock.fire.is_some();
-                let has_network_error = mock.network_error == Some(true);
-                if !has_request_transforms
-                    && !has_patch
-                    && !has_delay
-                    && !has_streaming
-                    && !has_serve
-                    && !has_machine
-                    && !has_network_error
+                let has_machine = mock.machine.is_some();
+                if !has_request_transforms && !has_patch && !has_delay && !has_serve && !has_machine
                 {
                     errors.push(ValidationError {
                         mock_id: mock_id.clone(),
@@ -700,9 +638,7 @@ impl MockValidator {
                         message: "Missing 'response' configuration".to_string(),
                         snippet: None,
                         suggestion: Some(
-                            "Add response, serve, sse, ws, patch, delay, network_error, or \
-                             request transform configuration"
-                                .to_string(),
+                            "Add `response`, `serve`, `patch`, `request` or `delay`".to_string(),
                         ),
                         line_number: None,
                     });
@@ -710,47 +646,31 @@ impl MockValidator {
             }
 
             // Validate `serve:` configuration
-            if let Some(ref serve) = mock.serve {
-                if !matches!(serve.protocol(), "graphql" | "rest" | "openapi" | "mcp") {
-                    errors.push(ValidationError {
-                        mock_id: mock_id.clone(),
-                        error_type: ErrorType::ConversionError,
-                        message: format!(
-                            "Unknown serve protocol '{}': expected graphql, rest, or mcp",
-                            serve.protocol()
-                        ),
-                        snippet: None,
-                        suggestion: Some(
-                            "Use serve: graphql, serve: rest, or serve: mcp".to_string(),
-                        ),
-                        line_number: None,
-                    });
-                }
-                if mock
+            if let Some(ref serve) = mock.serve
+                && mock
                     .response_config
                     .as_ref()
-                    .is_some_and(crate::config::ResponseConfig::is_full_mock)
-                {
-                    errors.push(ValidationError {
-                        mock_id: mock_id.clone(),
-                        error_type: ErrorType::ConflictingModes,
-                        message: format!(
-                            "Cannot combine serve: {} with a full mock response body",
-                            serve.protocol()
-                        ),
-                        snippet: None,
-                        suggestion: Some(
-                            "Write a separate higher-priority mock to override individual operations"
-                                .to_string(),
-                        ),
-                        line_number: None,
-                    });
-                }
+                    .is_some_and(crate::config::ResponseConfig::has_body)
+            {
+                errors.push(ValidationError {
+                    mock_id: mock_id.clone(),
+                    error_type: ErrorType::ConflictingModes,
+                    message: format!(
+                        "Cannot combine serve: {} with a full mock response body",
+                        serve.what
+                    ),
+                    snippet: None,
+                    suggestion: Some(
+                        "Write a separate higher-priority mock to override individual operations"
+                            .to_string(),
+                    ),
+                    line_number: None,
+                });
             }
 
             // Validate top-level delay
             if let Some(ref delay) = mock.delay
-                && let Err(_e) = crate::config::response::parse_duration(delay)
+                && let Err(_e) = crate::config::parse_duration(delay)
             {
                 let line_number = Self::find_line_number(file_content, delay);
                 errors.push(ValidationError {
@@ -892,27 +812,9 @@ impl MockValidator {
                     });
                 }
 
-                // Validate delay duration
-                if let Some(ref delay) = request_config.delay
-                    && let Err(_e) = crate::config::response::parse_duration(delay)
-                {
-                    let line_number = Self::find_line_number(file_content, delay);
-                    errors.push(ValidationError {
-                        mock_id: mock_id.clone(),
-                        error_type: ErrorType::InvalidDuration,
-                        message: format!("Invalid request delay duration: '{delay}'"),
-                        snippet: line_number
-                            .and_then(|line| Self::extract_snippet(file_content, line, delay)),
-                        suggestion: Some(
-                            "Duration must have a unit suffix: '100ms', '2s', '500us'".to_string(),
-                        ),
-                        line_number,
-                    });
-                }
-
                 // Validate timeout duration
                 if let Some(ref timeout) = request_config.timeout
-                    && let Err(_e) = crate::config::response::parse_duration(timeout)
+                    && let Err(_e) = crate::config::parse_duration(timeout)
                 {
                     let line_number = Self::find_line_number(file_content, timeout);
                     errors.push(ValidationError {
@@ -1002,7 +904,7 @@ impl MockValidator {
 
                 // Check for conflicting modes: full mock body + request transforms
                 if let Some(ref response_config) = mock.response_config
-                    && response_config.is_full_mock()
+                    && response_config.has_body()
                     && !request_config.is_empty()
                 {
                     let line_number = Self::find_line_number(file_content, "forward_to")
@@ -1178,7 +1080,7 @@ impl MockValidator {
         } else {
             mock2
         };
-        if higher_precedence.effective_times().is_some()
+        if higher_precedence.times.is_some()
             || matches!(
                 higher_precedence.response.body,
                 crate::types::BodySource::Folder(_)
@@ -2324,6 +2226,8 @@ pub enum WarningType {
     EmptyRequestTransform,
     /// Script file registered no handlers
     EmptyScript,
+    /// A template expression in a body that is not rendered
+    UnrenderedTemplate,
 }
 
 impl WarningType {
@@ -2335,7 +2239,35 @@ impl WarningType {
             WarningType::OverlappingPatterns => "W003".to_string(),
             WarningType::EmptyRequestTransform => "W004".to_string(),
             WarningType::EmptyScript => "W005".to_string(),
+            WarningType::UnrenderedTemplate => "W006".to_string(),
         }
+    }
+}
+
+/// An expression of our templates in a body that is not rendered, with the key
+/// that the body is under. Another template language that a mocked page is
+/// written in has neither our functions nor our variables.
+fn unrendered(body: &Body) -> Option<(&'static str, String)> {
+    static CALL: std::sync::LazyLock<Option<regex::Regex>> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r"\{\{-?\s*(?:(?:fake|entity|machine|store|crypto|jwt)_\w+\(|(?:now|uuid)\(|(?:captures|query|headers|vars|body_json)[.\[])[^{}]*\}\}",
+        )
+        .ok()
+    });
+    fn find(value: &serde_json::Value) -> Option<String> {
+        match value {
+            serde_json::Value::String(text) => {
+                Some(CALL.as_ref()?.find(text)?.as_str().to_string())
+            }
+            serde_json::Value::Array(items) => items.iter().find_map(find),
+            serde_json::Value::Object(fields) => fields.values().find_map(find),
+            _ => None,
+        }
+    }
+    match body {
+        Body::Json(value) => Some(("json", find(value)?)),
+        Body::Text(text) => Some(("text", CALL.as_ref()?.find(text)?.as_str().to_string())),
+        _ => None,
     }
 }
 
@@ -2349,6 +2281,18 @@ impl WarningType {
 mod tests {
     use super::*;
     use smallvec::smallvec;
+
+    #[test]
+    fn a_template_under_a_key_that_is_not_rendered_is_noticed() {
+        let nested = serde_json::json!({ "users": [{ "id": "{{ captures.id }}" }] });
+        let (key, call) = unrendered(&Body::Json(nested)).unwrap();
+        assert_eq!((key, call.as_str()), ("json", "{{ captures.id }}"));
+        let text = |text: &str| unrendered(&Body::Text(text.into()));
+        assert!(text("Hello {{ fake_name() }}").is_some());
+        // A page of another template language.
+        assert!(text("<p>{{ user.name }}</p>").is_none());
+        assert!(unrendered(&Body::Template("{{ fake_name() }}".into())).is_none());
+    }
 
     #[tokio::test]
     async fn test_validator_creation() {
@@ -2443,7 +2387,6 @@ mod tests {
             id: "create-user".into(),
             priority: 100,
             enabled: true,
-            once: false,
             times: None,
             chaos: None,
             scope: None,
@@ -2479,7 +2422,6 @@ mod tests {
             id: "get-user".into(),
             priority: 100,
             enabled: true,
-            once: false,
             times: None,
             chaos: None,
             scope: None,
@@ -2591,7 +2533,6 @@ mod tests {
             id: "admin-users".into(),
             priority: 100,
             enabled: true,
-            once: false,
             times: None,
             chaos: None,
             scope: None,
@@ -2627,7 +2568,6 @@ mod tests {
             id: "regular-users".into(),
             priority: 100,
             enabled: true,
-            once: false,
             times: None,
             chaos: None,
             scope: None,
@@ -2679,7 +2619,6 @@ mod tests {
             id: "api-v1".into(),
             priority: 100,
             enabled: true,
-            once: false,
             times: None,
             chaos: None,
             scope: None,
@@ -2718,7 +2657,6 @@ mod tests {
             id: "api-v2".into(),
             priority: 100,
             enabled: true,
-            once: false,
             times: None,
             chaos: None,
             scope: None,

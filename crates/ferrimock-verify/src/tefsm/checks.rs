@@ -320,7 +320,7 @@ fn unfired_events(machine: &CompiledMachine) -> Vec<CheckFinding> {
                 ),
             );
             found.fix_hint = Some(format!(
-                "add a mock with `fire: {{ machine: {}, event: {event} }}`, or remove the event",
+                "add a mock with `machine: {{ name: {}, fire: {event} }}`, or remove the event",
                 machine.name
             ));
             found
@@ -352,7 +352,7 @@ fn why_unreachable(survey: &Survey<'_>, state: usize) -> String {
     if !guards.is_empty() {
         format!("blocked by unsatisfiable guard(s): {}", list(&guards))
     } else if !unrouted.is_empty() {
-        format!("no `fire:` route triggers event(s): {}", list(&unrouted))
+        format!("no mock fires event(s): {}", list(&unrouted))
     } else if shadowed {
         "only a shadowed timer leads to it".to_string()
     } else if entered {
@@ -716,7 +716,7 @@ fn check_lowered_branch(
             continue;
         }
         let message = format!(
-            "mock `{mock}` has no `states:` arm for reachable state `{}` and answers 501",
+            "mock `{mock}` has no answer in `responses` for reachable state `{}` and answers 501",
             survey.subject(state)
         );
         let shown = survey
@@ -727,7 +727,7 @@ fn check_lowered_branch(
             Some((run, mut read, _)) => {
                 read.expected_note = Some(format!("a response for `{}`", survey.subject(state)));
                 read.actual_note = Some(format!(
-                    "HTTP 501: mock `{mock}` has no `states:` arm for `{}`",
+                    "HTTP 501: mock `{mock}` has no answer in `responses` for `{}`",
                     machine.state_name(state)
                 ));
                 let verified = run.steps.is_empty() || run.over_http;
@@ -742,7 +742,7 @@ fn check_lowered_branch(
                         subject,
                         message,
                         format!(
-                            "add a `{}:` arm under `states:` on mock `{mock}`",
+                            "add `{}` to the `responses` of mock `{mock}`",
                             machine.state_name(state)
                         ),
                     )

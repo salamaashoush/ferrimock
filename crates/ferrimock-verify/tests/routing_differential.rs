@@ -34,7 +34,6 @@ fn mock(id: &str, priority: u32, request: RequestMatcher) -> MockDefinition {
         request,
         response: ResponseGenerator::new(StatusCode::OK, BodySource::inline("{}")),
         enabled: true,
-        once: false,
         times: None,
         chaos: None,
         scope: None,
@@ -584,7 +583,6 @@ fn matcher(mocks: &[MockDefinition]) -> MockMatcher {
     for mock in mocks {
         let mut unlimited = mock.clone();
         unlimited.times = None;
-        unlimited.once = false;
         registry.add_mock(unlimited);
     }
     MockMatcher::new(registry)

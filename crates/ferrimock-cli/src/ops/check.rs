@@ -14,6 +14,7 @@ use anyhow::{Context, Result, bail};
 use ferrimock::config::MockCollectionConfig;
 use ferrimock::config::invariants::InvariantConfig;
 use ferrimock::core::world::Binding;
+use ferrimock::engine::registry::DirLoadOptions;
 use ferrimock::engine::{MockRegistry, WarningType};
 use ferrimock::graphql::introspection::ParsedSchema;
 use ferrimock::mcp::manifest::McpManifest;
@@ -140,40 +141,11 @@ impl SharedCheckOptions {
         for rule in &self.accept {
             let trimmed = rule.trim();
             if !trimmed.is_empty() {
-                cfg = accept_rule_with_aliases(cfg, trimmed);
+                cfg = cfg.accept_rule(trimmed);
             }
         }
         cfg
     }
-}
-
-/// Accept a rule name, diagnostic code, or friendly CLI/NAPI alias.
-fn accept_rule_with_aliases(mut cfg: CheckConfig, raw: &str) -> CheckConfig {
-    cfg = cfg.accept_rule(raw);
-    match raw.to_ascii_lowercase().as_str() {
-        "dead-mock" => {
-            cfg = cfg.accept_rule("shadowed-mock").accept_rule("V002");
-        }
-        "shadowed-mock" => {
-            cfg = cfg.accept_rule("V002");
-        }
-        "unsat-matcher" => {
-            cfg = cfg.accept_rule("unsatisfiable-matcher").accept_rule("V001");
-        }
-        "unsatisfiable-matcher" => {
-            cfg = cfg.accept_rule("V001");
-        }
-        "priority-tie" => {
-            cfg = cfg
-                .accept_rule("equal-priority-ambiguity")
-                .accept_rule("V004");
-        }
-        "equal-priority-ambiguity" => {
-            cfg = cfg.accept_rule("V004");
-        }
-        _ => {}
-    }
-    cfg
 }
 
 /// Options for default static verification, HAR traces, or live
@@ -622,6 +594,7 @@ pub async fn file_findings(path: &Path) -> Vec<CheckFinding> {
     let is_document =
         |p: &Path| is_openapi_document(p) || is_mcp_document(p) || is_graphql_document(p);
     let validator = ferrimock::engine::MockValidator::new();
+    let is_alone = !path.is_dir();
     let results = if path.is_dir() {
         validator.validate_directory(path).await
     } else if is_document(path) {
@@ -661,6 +634,7 @@ pub async fn file_findings(path: &Path) -> Vec<CheckFinding> {
                 WarningType::EmptyScript | WarningType::EmptyRequestTransform => {
                     ("V006", "empty-mock")
                 }
+                WarningType::UnrenderedTemplate => ("V008", "unrendered-template"),
                 // Overlaps are decided exactly by the routing checks, and
                 // disabling a mock is a choice.
                 WarningType::OverlappingPatterns | WarningType::DisabledMock => return None,
@@ -679,14 +653,14 @@ pub async fn file_findings(path: &Path) -> Vec<CheckFinding> {
             })
         }));
         if result.errors.is_empty() {
-            findings.extend(misspelled(file));
+            findings.extend(misspelled(file, is_alone));
         }
     }
     findings
 }
 
-/// Keys of a mock file that mean nothing, which loading it passes over.
-fn misspelled(file: &Path) -> Vec<CheckFinding> {
+/// Keys that no mock file has, for which loading it fails.
+fn misspelled(file: &Path, is_alone: bool) -> Vec<CheckFinding> {
     let extension = file.extension().and_then(|e| e.to_str());
     let Ok(text) = std::fs::read_to_string(file) else {
         return Vec::new();
@@ -699,6 +673,10 @@ fn misspelled(file: &Path) -> Vec<CheckFinding> {
     let Some(parsed) = parsed else {
         return Vec::new();
     };
+    // Beside mocks there are other files, such as the bodies they answer with.
+    if !is_alone && !MockCollectionConfig::is_one(&parsed) {
+        return Vec::new();
+    }
     ferrimock::config::schema::unknown_keys(&parsed)
         .into_iter()
         .map(|unknown| {
@@ -717,7 +695,7 @@ fn misspelled(file: &Path) -> Vec<CheckFinding> {
                     .mock_id
                     .clone()
                     .unwrap_or_else(|| file.display().to_string()),
-                message: format!("`{}` is no key of {place}, so it does nothing", unknown.key),
+                message: format!("`{}` is no key of {place}", unknown.key),
                 location: Some(match line_of(&text, &unknown) {
                     Some(line) => format!("{}:{line}", file.display()),
                     None => file.display().to_string(),
@@ -1114,7 +1092,7 @@ async fn load_registry_and_collections(
                 .await
                 .map_err(|e| anyhow::anyhow!("Failed to load '{}': {e}", target_path.display()))?;
         } else {
-            let collection = MockCollectionConfig::from_file(&target_path)
+            let collection = MockCollectionConfig::from_file_telling(&target_path, &mut Vec::new())
                 .await
                 .map_err(|e| {
                     anyhow::anyhow!("Failed to parse mock file '{}': {e}", target_path.display())
@@ -1131,7 +1109,13 @@ async fn load_registry_and_collections(
         }
     } else if target_path.is_dir() {
         registry
-            .load_from_directory(&target_path)
+            .load_from_directory_with(
+                &target_path,
+                DirLoadOptions {
+                    skip_unknown_keys: true,
+                    ..DirLoadOptions::default()
+                },
+            )
             .await
             .map_err(|e| {
                 anyhow::anyhow!(
@@ -1181,7 +1165,7 @@ async fn collect_dir_collection_configs(dir: &Path) -> Result<Vec<MockCollection
 
     let mut collections = Vec::with_capacity(files.len());
     for file in files {
-        match MockCollectionConfig::from_file(&file).await {
+        match MockCollectionConfig::from_file_telling(&file, &mut Vec::new()).await {
             Ok(col) if col.enabled => collections.push(col),
             Ok(_) => {}
             Err(e) => {

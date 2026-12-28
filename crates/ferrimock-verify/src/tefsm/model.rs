@@ -117,7 +117,7 @@ pub(crate) struct FireRoute {
 pub(crate) struct BranchRoute {
     pub(crate) route: Route,
     pub(super) covered: BTreeSet<String>,
-    /// Lowered from `states:`, which answers 501 for a state without an arm.
+    /// Lowered from `responses`, which answers 501 for a state without an arm.
     pub(super) lowered: bool,
     /// The chain testing the state ends in an `else`.
     pub(super) has_else: bool,
@@ -532,26 +532,29 @@ impl Drivers {
             base: None,
             mock: None,
         };
-        if let Some(fire) = &mock.fire {
-            self.fire
-                .entry(fire.machine.clone())
-                .or_default()
-                .push(FireRoute {
-                    event: fire.event.clone(),
-                    handles_refusal: true,
-                    route: route(KeyExpr::from_config(fire.key.as_deref())),
-                });
-        }
-        if let (Some(when), Some(states)) = (&mock.when, &mock.states) {
-            self.branch
-                .entry(when.machine.clone())
-                .or_default()
-                .push(BranchRoute {
-                    route: route(KeyExpr::from_config(when.key.as_deref())),
-                    covered: states.keys().cloned().collect(),
-                    lowered: true,
-                    has_else: false,
-                });
+        if let Some(machine) = &mock.machine {
+            let key = || KeyExpr::from_config(machine.key.as_deref());
+            if let Some(event) = &machine.fire {
+                self.fire
+                    .entry(machine.name.clone())
+                    .or_default()
+                    .push(FireRoute {
+                        event: event.clone(),
+                        handles_refusal: true,
+                        route: route(key()),
+                    });
+            }
+            if let Some(responses) = &mock.responses {
+                self.branch
+                    .entry(machine.name.clone())
+                    .or_default()
+                    .push(BranchRoute {
+                        route: route(key()),
+                        covered: responses.keys().cloned().collect(),
+                        lowered: true,
+                        has_else: false,
+                    });
+            }
         }
         if mentions_fire(&format!("{mock:?}")) {
             self.open_everywhere.get_or_insert_with(|| {

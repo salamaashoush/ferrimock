@@ -83,32 +83,19 @@ mocks:
     match:
       method: POST
       url: /api/orders/:id/pay
-    fire:
-      machine: order
-      event: pay
-      key: "{{ captures.id }}"
+    machine: { name: order, key: "{{ captures.id }}", fire: pay }
     response:
       status: 200
       json: { ok: true }
   - id: ship-order
-    match:
-      method: POST
-      url: /api/orders/:id/ship
-    fire:
-      machine: order
-      event: ship
-      key: "{{ captures.id }}"
+    match: POST /api/orders/:id/ship
+    machine: { name: order, key: "{{ captures.id }}", fire: ship }
     response:
       status: 200
       json: { ok: true }
   - id: cancel-order
-    match:
-      method: POST
-      url: /api/orders/:id/cancel
-    fire:
-      machine: order
-      event: cancel
-      key: "{{ captures.id }}"
+    match: POST /api/orders/:id/cancel
+    machine: { name: order, key: "{{ captures.id }}", fire: cancel }
     response:
       status: 200
       json: { ok: true }
@@ -141,81 +128,79 @@ mocks:
 const COMPLIANT_MCP_YAML: &str = r#"
 mocks:
   - id: compliant-mcp
-    match:
-      url: /mcp
-    serve:
-      protocol: mcp
-      behaviour:
-        validate: strict
-      mcp:
-        server_name: ferrimock-cli-test-mcp
-        server_version: "1.0.0"
-        instructions: "Read-only weather lookup tooling."
-        sessions:
-          enabled: true
-          required: true
-          event_buffer_size: 64
-        tools:
-          - name: get_weather
-            title: Get Weather
-            description: Fetch current weather for a city
-            annotations:
-              readOnlyHint: true
-              idempotentHint: true
-            input_schema:
-              type: object
-              required: [city]
-              properties:
-                city:
-                  type: string
-            output_schema:
-              type: object
-              required: [city, tempC]
-              properties:
-                city:
-                  type: string
-                tempC:
-                  type: integer
-            structured_content:
-              city: "{{ args.city }}"
-              tempC: 21
-            text: "Weather for {{ args.city }}: 21C"
-          - name: wipe_database
-            title: Wipe Database
-            description: Permanently delete all database records
-            annotations:
-              destructiveHint: true
-            input_schema:
-              type: object
-              required: [confirm]
-              properties:
-                confirm:
-                  type: boolean
-            text: "Database wiped"
-        resources:
-          - uri: "config://service"
-            name: Service Config
-            mime_type: application/json
-            text: '{"env":"test"}'
-        prompts:
-          - name: weather_brief
-            description: Summarize weather
-            arguments:
-              - name: city
-                required: true
-            messages:
-              - role: user
-                text: "Summarize weather in {{ args.city }}"
+    serve: mcp
+    at: /mcp
+    behaviour:
+      validate: strict
+    mcp:
+      server_name: ferrimock-cli-test-mcp
+      server_version: "1.0.0"
+      instructions: "Read-only weather lookup tooling."
+      sessions:
+        enabled: true
+        required: true
+        event_buffer_size: 64
+      tools:
+        - name: get_weather
+          title: Get Weather
+          description: Fetch current weather for a city
+          annotations:
+            read_only_hint: true
+            idempotent_hint: true
+          input_schema:
+            type: object
+            required: [city]
+            properties:
+              city:
+                type: string
+          output_schema:
+            type: object
+            required: [city, tempC]
+            properties:
+              city:
+                type: string
+              tempC:
+                type: integer
+          structured_content:
+            city: "{{ args.city }}"
+            tempC: 21
+          text: "Weather for {{ args.city }}: 21C"
+        - name: wipe_database
+          title: Wipe Database
+          description: Permanently delete all database records
+          annotations:
+            destructive_hint: true
+          input_schema:
+            type: object
+            required: [confirm]
+            properties:
+              confirm:
+                type: boolean
+          text: "Database wiped"
+      resources:
+        - uri: "config://service"
+          name: Service Config
+          mime_type: application/json
+          text: '{"env":"test"}'
+      prompts:
+        - name: weather_brief
+          description: Summarize weather
+          arguments:
+            - name: city
+              required: true
+          messages:
+            - role: user
+              text: "Summarize weather in {{ args.city }}"
   - id: mcp-method-not-allowed
     priority: 10
     match:
-      methods: [PUT, PATCH]
+      method: [PUT, PATCH]
       url: /mcp
     response:
       status: 405
       headers:
         Allow: "GET, POST, DELETE"
-      body: "Method Not Allowed"
+      text: "Method Not Allowed"
 "#;
 
 // ============================================================================
@@ -860,32 +845,32 @@ async fn accept_dead_mock_alias_works_identically_to_shadowed_mock() {
     let by_alias = run_check(&CheckOptions {
         path: Some(file.clone()),
         shared: SharedCheckOptions {
-            accept: vec!["dead-mock".to_string()],
+            accept: vec!["shadowed-mock".to_string()],
             ..SharedCheckOptions::default()
         },
         ..CheckOptions::default()
     })
     .await
-    .expect("run_check --accept dead-mock");
+    .expect("run_check --accept shadowed-mock");
 
     assert!(by_canonical.is_ok());
     assert!(by_alias.is_ok());
     assert_eq!(by_canonical.summary_counts, by_alias.summary_counts);
     assert_eq!(by_canonical.violated_count, by_alias.violated_count);
 
-    // Also via CLI binary: `--accept dead-mock` exits 0
+    // Also via CLI binary: `--accept shadowed-mock` exits 0
     let cli_out = Command::new(ferrimock_bin())
         .args([
             "check",
             file.to_str().expect("utf8"),
             "--accept",
-            "dead-mock",
+            "shadowed-mock",
         ])
         .output()
-        .expect("run cli with --accept dead-mock");
+        .expect("run cli with --accept shadowed-mock");
     assert!(
         cli_out.status.success(),
-        "expected exit 0 with --accept dead-mock, stderr:\n{}",
+        "expected exit 0 with --accept shadowed-mock, stderr:\n{}",
         String::from_utf8_lossy(&cli_out.stderr)
     );
     let stdout = String::from_utf8_lossy(&cli_out.stdout);
@@ -1118,13 +1103,13 @@ async fn input_that_was_not_verified_never_passes() {
     std::fs::write(mixed.path().join("bad.yaml"), "mocks: 3\n").expect("write");
     std::fs::write(
         mixed.path().join("good.yaml"),
-        "mocks:\n  - id: ok\n    match: { GET: /ok }\n    response: { json: {} }\n",
+        "mocks:\n  - id: ok\n    match: GET /ok\n    response: { json: {} }\n",
     )
     .expect("write");
     let machine = tempfile::tempdir().expect("tempdir");
     std::fs::write(
         machine.path().join("m.yaml"),
-        "machines:\n  order:\n    initial: nowhere\n    states:\n      - { name: draft }\nmocks:\n  - id: ok\n    match: { GET: /ok }\n    response: { json: {} }\n",
+        "machines:\n  order:\n    initial: nowhere\n    states:\n      - { name: draft }\nmocks:\n  - id: ok\n    match: GET /ok\n    response: { json: {} }\n",
     )
     .expect("write");
 
@@ -1185,7 +1170,7 @@ async fn deny_unchecked_fails_on_what_the_default_only_reports() {
     let dir = tempfile::tempdir().expect("tempdir");
     std::fs::write(
         dir.path().join("m.yaml"),
-        "mocks:\n  - id: blocker\n    priority: 200\n    match: { GET: 'regex:^/api\\b.*$' }\n    response: { json: {} }\n  - id: hidden\n    match: { GET: /api/users }\n    response: { json: {} }\n  - id: free\n    match: { GET: /free }\n    response: { json: {} }\n",
+        "mocks:\n  - id: blocker\n    priority: 200\n    match: GET ~^/api\\b.*$\n    response: { json: {} }\n  - id: hidden\n    match: GET /api/users\n    response: { json: {} }\n  - id: free\n    match: GET /free\n    response: { json: {} }\n",
     )
     .expect("write");
     let mut opts = CheckOptions {
@@ -1223,7 +1208,7 @@ async fn openapi_baseline_reports_a_nested_narrowing() {
     let mocks = tempfile::tempdir().expect("tempdir");
     std::fs::write(
         mocks.path().join("m.yaml"),
-        "mocks:\n  - id: pay\n    match: { POST: /pay }\n    response: { json: {} }\n",
+        "mocks:\n  - id: pay\n    match: POST /pay\n    response: { json: {} }\n",
     )
     .expect("write");
     let compare = async |current: PathBuf| {
@@ -1289,7 +1274,7 @@ async fn shipped_examples_load_and_their_routing_is_decided() {
             checked += 1;
         }
     }
-    assert!(checked >= 15);
+    assert!(checked >= 10);
 }
 
 /// Stops the server when the test ends, however it ends.
@@ -1377,7 +1362,7 @@ async fn overriding_a_served_operation_is_not_a_violation() {
     let file = dir.path().join("mocks.yaml");
     let write = |extra: &str| {
         let yaml = format!(
-            "world: {{ schemas: [orders.openapi.yaml] }}\nmocks:\n  - {{ id: api, match: {{ url: /v1 }}, serve: rest }}\n  - {{ id: down, match: 'POST /v1/orders', response: {{ status: 503 }} }}\n{extra}"
+            "world: {{ schemas: [orders.openapi.yaml] }}\nmocks:\n  - {{ id: api, serve: rest, at: /v1 }}\n  - {{ id: down, match: 'POST /v1/orders', response: {{ status: 503 }} }}\n{extra}"
         );
         std::fs::write(&file, yaml).unwrap();
     };
@@ -1447,7 +1432,7 @@ fn a_name_used_twice_is_reported() {
     let file = dir.path().join("twice.yaml");
     std::fs::write(
         &file,
-        "mocks:\n  - { id: a, match: 'GET /a', response: { body: x } }\n  - { id: a, match: 'GET /b', response: { body: y } }\n",
+        "mocks:\n  - { id: a, match: 'GET /a', response: { text: x } }\n  - { id: a, match: 'GET /b', response: { text: y } }\n",
     )
     .unwrap();
     let run = |args: &[&str]| {

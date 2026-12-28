@@ -2147,7 +2147,7 @@ fn path_params(actual: &str, pattern: &str) -> Vec<(String, String)> {
 #[must_use]
 pub fn parse_duration_ms(raw: &str) -> Option<u64> {
     let raw = raw.trim();
-    if let Ok(duration) = ferrimock::config::response::parse_duration(raw) {
+    if let Ok(duration) = ferrimock::config::parse_duration(raw) {
         return u64::try_from(duration.as_millis()).ok();
     }
     [('m', 60_000u64), ('h', 3_600_000), ('d', 86_400_000)]

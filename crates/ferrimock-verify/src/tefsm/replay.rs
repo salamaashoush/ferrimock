@@ -140,7 +140,6 @@ impl Lab {
             let bare = MockRegistry::isolated();
             for def in &mocks {
                 let mut def = def.clone();
-                def.once = false;
                 def.times = None;
                 bare.add_mock(def);
             }

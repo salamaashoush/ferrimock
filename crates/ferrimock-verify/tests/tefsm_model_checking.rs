@@ -41,32 +41,19 @@ mocks:
     match:
       method: POST
       url: /api/orders/:id/pay
-    fire:
-      machine: order
-      event: pay
-      key: "{{ captures.id }}"
+    machine: { name: order, key: "{{ captures.id }}", fire: pay }
     response:
       status: 200
       json: { ok: true }
   - id: ship-order
-    match:
-      method: POST
-      url: /api/orders/:id/ship
-    fire:
-      machine: order
-      event: ship
-      key: "{{ captures.id }}"
+    match: POST /api/orders/:id/ship
+    machine: { name: order, key: "{{ captures.id }}", fire: ship }
     response:
       status: 200
       json: { ok: true }
   - id: cancel-order
-    match:
-      method: POST
-      url: /api/orders/:id/cancel
-    fire:
-      machine: order
-      event: cancel
-      key: "{{ captures.id }}"
+    match: POST /api/orders/:id/cancel
+    machine: { name: order, key: "{{ captures.id }}", fire: cancel }
     response:
       status: 200
       json: { ok: true }
@@ -664,10 +651,8 @@ mocks:
     match:
       method: GET
       url: /api/orders/:id
-    when:
-      machine: order
-      key: "{{ captures.id }}"
-    states:
+    machine: { name: order, key: "{{ captures.id }}" }
+    responses:
       draft:
         status: 200
         json: { status: "draft" }
@@ -862,10 +847,7 @@ mocks:
     match:
       method: POST
       url: /api/invoices/:id/pay
-    fire:
-      machine: invoice
-      event: pay
-      key: "{{ captures.id }}"
+    machine: { name: invoice, key: "{{ captures.id }}", fire: pay }
     response:
       status: 200
       json: { ok: true }
@@ -1205,10 +1187,7 @@ mocks:
     match:
       method: POST
       url: /api/invoices/:id/pay
-    fire:
-      machine: invoice
-      event: pay
-      key: "{{ captures.id }}"
+    machine: { name: invoice, key: "{{ captures.id }}", fire: pay }
     response:
       status: 200
       json: { ok: true }
@@ -1237,7 +1216,6 @@ mocks:
             })),
         ),
         enabled: true,
-        once: false,
         times: None,
         chaos: None,
         scope: None,
@@ -1284,22 +1262,14 @@ mocks:
   - id: pay-num
     match:
       method: POST
-      url: "regex:^/api/orders/(?P<id>[0-9]+)/pay$"
-    fire:
-      machine: order
-      event: pay
-      key: "{{ captures.id }}"
+      url: "~^/api/orders/(?P<id>[0-9]+)/pay$"
+    machine: { name: order, key: "{{ captures.id }}", fire: pay }
     response:
       status: 200
       json: { ok: true }
   - id: ship-num
-    match:
-      method: POST
-      url: "regex:^/api/orders/(?P<id>[0-9]+)/ship$"
-    fire:
-      machine: order
-      event: ship
-      key: "{{ captures.id }}"
+    match: POST ~^/api/orders/(?P<id>[0-9]+)/ship$
+    machine: { name: order, key: "{{ captures.id }}", fire: ship }
     response:
       status: 200
       json: { ok: true }
@@ -1399,7 +1369,6 @@ fn post(id: &str, path: &str, body: BodySource) -> MockDefinition {
         },
         response: ResponseGenerator::new(http::StatusCode::OK, body),
         enabled: true,
-        once: false,
         times: None,
         chaos: None,
         scope: None,
@@ -1419,8 +1388,8 @@ machines:
       - { name: c }
 mocks:
   - id: go
-    match: { POST: /go }
-    fire: { machine: m, event: go, key: left }
+    match: POST /go
+    machine: { name: m, key: left, fire: go }
     response: { status: 200, json: {} }
 ";
 
@@ -1589,8 +1558,8 @@ machines:
 mocks:
   - id: go
     match: "POST /go/:id"
-    fire: {{ machine: m, key: "{{{{ captures.id }}}}", event: go }}
-    response: {{ body: ok }}
+    machine: {{ name: m, key: "{{{{ captures.id }}}}", fire: go }}
+    response: {{ text: ok }}
 invariants:
   - {{ id: i, machine: m, never: "state == 'b'" }}
 "#
@@ -1638,7 +1607,7 @@ async fn a_handler_beside_the_machine_leaves_invariants_unchecked() {
 async fn an_event_computed_at_request_time_counts_as_any_event() {
     let registry = load(&format!(
         "{TWO_ROUTES}  - id: dynamic
-    match: {{ POST: /dynamic }}
+    match: POST /dynamic
     response: {{ status: 200, template: '{{{{ machine_fire(machine=\"m\", key=\"left\", event=body_json.ev) }}}}' }}
 invariants:
   - {{ id: i, machine: m, never: \"state == 'c'\" }}
@@ -1812,7 +1781,7 @@ machines:
       - {{ name: bb }}
 mocks:
   - id: g
-    match: {{ GET: /g }}
+    match: GET /g
     response:
       status: 200
       template: '{{% if query.v == "1" %}}v1{{% else %}}v2{{% endif %}}{{% set at = machine_state(machine="m", key="k") %}}{{% if at == "aa" %}}A{rest}{{% endif %}}'
@@ -1834,8 +1803,8 @@ mocks:
 async fn a_trace_no_request_can_run_is_not_a_violation() {
     let other_instance = format!(
         "{TWO_ROUTES}  - id: boom
-    match: {{ POST: /boom }}
-    fire: {{ machine: m, event: boom, key: right }}
+    match: POST /boom
+    machine: {{ name: m, key: right, fire: boom }}
     response: {{ status: 200, json: {{}} }}
 invariants:
   - {{ id: i, machine: m, never: \"state == 'c'\" }}
@@ -1850,12 +1819,12 @@ machines:
 mocks:
   - id: go
     priority: 10
-    match: { POST: /go }
-    fire: { machine: m, event: go, key: k }
+    match: POST /go
+    machine: { name: m, key: k, fire: go }
     response: { status: 200, json: {} }
   - id: block
     priority: 500
-    match: { POST: /go }
+    match: POST /go
     response: { status: 403, json: {} }
 invariants:
   - { id: i, machine: m, never: "state == 'b'" }
@@ -1870,12 +1839,12 @@ machines:
       - { name: c }
 mocks:
   - id: go
-    match: { POST: "/m/:id/go" }
-    fire: { machine: m, event: go, key: "{{ captures.id }}" }
+    match: POST /m/:id/go
+    machine: { name: m, key: "{{ captures.id }}", fire: go }
     response: { status: 200, json: {} }
   - id: boom
-    match: { POST: "/m/:id/boom" }
-    fire: { machine: m, event: boom, key: "{{ captures.id }}" }
+    match: POST /m/:id/boom
+    machine: { name: m, key: "{{ captures.id }}", fire: boom }
     response: { status: 200, json: {} }
 invariants:
   - { id: i, machine: m, never: "state == 'c'" }
@@ -1899,12 +1868,12 @@ machines:
       - { name: c }
 mocks:
   - id: go
-    match: { POST: "/m/:id/go" }
-    fire: { machine: m, event: go, key: "{{ captures.id }}" }
+    match: POST /m/:id/go
+    machine: { name: m, key: "{{ captures.id }}", fire: go }
     response: { status: 200, json: {} }
   - id: boom
-    match: { POST: "/m/:id/boom", body: { "$.really": true } }
-    fire: { machine: m, event: boom, key: "{{ captures.id }}" }
+    match: { method: POST, url: "/m/:id/boom", body: { "$.really": true } }
+    machine: { name: m, key: "{{ captures.id }}", fire: boom }
     response: { status: 200, json: {} }
 invariants:
   - { id: i, machine: m, never: "state == 'c'" }
@@ -2208,11 +2177,11 @@ invariants:
 mocks:
   - id: pay
     match: POST /orders/:id/pay
-    fire: {{ machine: order, key: "{{{{ captures.id }}}}", event: pay }}
+    machine: {{ name: order, key: "{{{{ captures.id }}}}", fire: pay }}
     response: {{ json: {{}} }}
   - id: ship
     match: POST /orders/:id/ship
-    fire: {{ machine: order, key: "{{{{ captures.id }}}}", event: ship }}
+    machine: {{ name: order, key: "{{{{ captures.id }}}}", fire: ship }}
     response: {{ json: {{}} }}
 {extra}"#
         )
@@ -2247,7 +2216,7 @@ mocks:
     let fired = check(file(
         r#"  - id: express
     match: POST /orders/:id/express
-    fire: { machine: order, key: "{{ captures.id }}", event: express }
+    machine: { name: order, key: "{{ captures.id }}", fire: express }
     response: { json: {} }
 "#,
     ))

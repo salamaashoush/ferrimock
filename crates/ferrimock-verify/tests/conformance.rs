@@ -119,11 +119,11 @@ impl Behaviour {
             .collect();
         let _ = writeln!(
             out,
-            "conformance:\n  thing:\n    create: {{ POST: /things }}\n    observe: {{ GET: '/things/{{id}}', states: {{ {} }} }}\n    delete: {{ DELETE: '/things/{{id}}' }}\n    events:",
+            "conformance:\n  thing:\n    create: POST /things\n    observe: {{ request: 'GET /things/{{id}}', states: {{ {} }} }}\n    delete: 'DELETE /things/{{id}}'\n    events:",
             names.join(", ")
         );
         for event in 0..self.events() {
-            let _ = writeln!(out, "      e{event}: {{ POST: '/things/{{id}}/e{event}' }}");
+            let _ = writeln!(out, "      e{event}: 'POST /things/{{id}}/e{event}'");
         }
         out
     }
@@ -448,13 +448,13 @@ invariants:
   - { id: work-before-done, machine: job, precedes: { before: running, target: done } }
 conformance:
   job:
-    create: { POST: /jobs, json: { size: 3 } }
-    observe: { GET: '/jobs/{id}' }
+    create: { request: 'POST /jobs', json: { size: 3 } }
+    observe: 'GET /jobs/{id}'
     events:
-      start: { POST: '/jobs/{id}/start' }
-      drop: { POST: '/jobs/{id}/drop' }
-      finish: { POST: '/jobs/{id}/finish', json: { used: 3 }, vary: [{ used: 9 }] }
-    delete: { DELETE: '/jobs/{id}' }
+      start: 'POST /jobs/{id}/start'
+      drop: 'POST /jobs/{id}/drop'
+      finish: { request: 'POST /jobs/{id}/finish', json: { used: 3 }, vary: [{ used: 9 }] }
+    delete: 'DELETE /jobs/{id}'
     rules:
       - { id: size-is-fixed, that: 'after.size == created.size' }
       - { id: used-within-size, on: [finish], that: 'after.used <= after.size' }
@@ -724,17 +724,11 @@ async fn a_binding_that_could_hit_other_data_is_refused() {
     let url = job_server(Flaw::None).await;
     for (good, bad) in [
         (
-            "start: { POST: '/jobs/{id}/start' }",
-            "start: { POST: '/jobs/7/start' }",
+            "start: 'POST /jobs/{id}/start'",
+            "start: 'POST /jobs/7/start'",
         ),
-        (
-            "delete: { DELETE: '/jobs/{id}' }",
-            "delete: { DELETE: '/jobs' }",
-        ),
-        (
-            "observe: { GET: '/jobs/{id}' }",
-            "observe: { GET: '/jobs' }",
-        ),
+        ("delete: 'DELETE /jobs/{id}'", "delete: 'DELETE /jobs'"),
+        ("observe: 'GET /jobs/{id}'", "observe: 'GET /jobs'"),
     ] {
         let yaml = JOB.replace(good, bad);
         assert_ne!(yaml, JOB);
@@ -745,7 +739,7 @@ async fn a_binding_that_could_hit_other_data_is_refused() {
 
 #[tokio::test]
 async fn events_without_a_request_are_listed() {
-    let yaml = JOB.replace("      drop: { POST: '/jobs/{id}/drop' }\n", "");
+    let yaml = JOB.replace("      drop: 'POST /jobs/{id}/drop'\n", "");
     let report = conform(&yaml, at(&job_server(Flaw::None).await)).await;
     let gap = report.findings.iter().find(|f| f.code == "U100").unwrap();
     assert!(gap.message.contains("`drop`"), "{}", gap.message);
@@ -765,7 +759,7 @@ async fn a_limit_that_cuts_the_suite_takes_the_claim_with_it() {
 /// Sharing an instance between tests, or with somebody else, is not an option.
 #[tokio::test]
 async fn an_instance_handed_out_twice_is_left_alone() {
-    let yaml = JOB.replace("    delete: { DELETE: '/jobs/{id}' }\n", "");
+    let yaml = JOB.replace("    delete: 'DELETE /jobs/{id}'\n", "");
     let report = conform(&yaml, at(&job_server(Flaw::Singleton).await)).await;
     let rules: Vec<&str> = report.findings.iter().map(|f| f.rule.as_str()).collect();
     assert!(

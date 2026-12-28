@@ -79,10 +79,6 @@ pub enum UncheckedReason {
     #[error("cross-domain JSON and raw byte-regex constraints cannot be intersected exactly")]
     CrossDomainJsonByteRegex,
 
-    /// A mock is for forms with certain fields or files, which have no algebra yet.
-    #[error("what `match.form` and `match.files` have in common with others is not worked out")]
-    FormMatcher,
-
     /// Synthesized witness disagreed with the live `MockMatcher` runtime during self-verification.
     #[error("witness self-verification mismatch: {detail}")]
     WitnessVerificationMismatch { detail: String },
