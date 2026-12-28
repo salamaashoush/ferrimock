@@ -1157,13 +1157,19 @@ impl HarLoader {
             && (is_base64
                 || should_use_file_body(&body, content_type, self.options.body_size_threshold))
         {
-            let file_path = format!("bodies/{mock_id}.body");
-            let full_path = output_dir.join(&file_path);
             let bytes = if is_base64 {
                 crate::config::response::decoded_body(&body)?
             } else {
                 body.into_bytes()
             };
+            let mut file_path = format!("bodies/{mock_id}.body");
+            // Every recording has a first entry, and one imported before may need its file.
+            if let Ok(known) = tokio::fs::read(output_dir.join(&file_path)).await
+                && known != bytes
+            {
+                file_path = crate::recorder::body_file(&bytes);
+            }
+            let full_path = output_dir.join(&file_path);
             tokio::fs::write(&full_path, &bytes)
                 .await
                 .with_context(|| format!("Failed to write body file: {}", full_path.display()))?;
