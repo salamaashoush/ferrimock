@@ -649,54 +649,52 @@ export function EcosystemSection() {
 
           {/* Bottom Row Tile 1 (4 cols): Stateful World & Timed Machines */}
           <div className="fm-bento-tile fm-bento-bot">
-            <span className="fm-bento-tag">A backend that remembers</span>
+            <span className="fm-bento-tag">In between</span>
             <h3 className="fm-bento-tile-title">
-              From a specification, a few words, or its traffic
+              In front of your server, for the part that is missing
             </h3>
             <p className="fm-bento-tile-desc">
-              <code>ferrimock serve api.yaml</code> answers a whole API with
-              linked records. No specification? Describe them in a line each, or
-              let <code>ferrimock learn https://…</code> write the mocks from
-              what goes through. What <code>POST</code> creates,{' '}
-              <code>GET</code> finds.
+              <code>ferrimock proxy</code> answers what is mocked and forwards
+              the rest, or changes a single field on its way back. One origin,
+              no CORS. Uploads, streams and WebSockets pass as they are.
             </p>
             <div className="fm-bento-pills">
               <Link
-                href="/concepts/serve-and-world"
+                href="/concepts/proxy-vcr-har"
                 className="fm-bento-pill is-accent"
               >
-                OpenAPI and GraphQL →
+                Proxy and VCR →
               </Link>
-              <Link href="/concepts/records" className="fm-bento-pill">
-                Records →
-              </Link>
-              <Link href="/concepts/learn" className="fm-bento-pill">
-                From traffic →
+              <Link
+                href="/protocols/http#changing-a-real-server"
+                className="fm-bento-pill"
+              >
+                Change an answer →
               </Link>
             </div>
           </div>
 
-          {/* Bottom Row Tile 2 (4 cols): Pure-Rust Formal Proof */}
+          {/* CI and editors */}
           <div className="fm-bento-tile is-violet fm-bento-bot">
-            <span className="fm-bento-tag">From design to server</span>
-            <h3 className="fm-bento-tile-title">
-              Prove it, then test the real one
-            </h3>
+            <span className="fm-bento-tag">In CI and your editor</span>
+            <h3 className="fm-bento-tile-title">At the line that is wrong</h3>
             <p className="fm-bento-tile-desc">
-              <code>check</code> proves the rules of a workflow for every path.{' '}
-              <code>check conform</code> tests a server in any language against
-              it, and <code>check learn</code> writes the workflow down from a
-              server you already have.
+              The GitHub Action writes each finding into the pull request.
+              Elsewhere there is SARIF, JUnit and JSON, and a script or a test
+              that repeats it. A JSON Schema completes mock files as you type.
             </p>
             <div className="fm-bento-pills">
-              <Link href="/verify/overview" className="fm-bento-pill is-violet">
-                What is proved →
-              </Link>
               <Link
-                href="/verify/conformance"
+                href="/verify/overview#in-ci"
                 className="fm-bento-pill is-violet"
               >
-                Test a server →
+                In CI →
+              </Link>
+              <Link
+                href="/guide/writing-mocks#in-your-editor"
+                className="fm-bento-pill is-violet"
+              >
+                In your editor →
               </Link>
             </div>
           </div>

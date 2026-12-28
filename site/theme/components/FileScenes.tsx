@@ -1,5 +1,4 @@
 import { withBase } from '@rspress/core/runtime';
-import { Link } from '@rspress/core/theme';
 import { useEffect, useState } from 'react';
 import { useScene } from './useScene';
 
@@ -31,7 +30,7 @@ const WALL: Array<Array<[string, number, string]>> = [
   ],
 ];
 
-const FORMATS =
+export const FORMATS =
   'pdf docx xlsx pptx odt rtf epub csv tsv json ndjson yaml xml sql html md txt png jpeg webp gif bmp ico svg mp3 wav mp4 mov eml ics vcf srt vtt geojson kml gpx log zip tar tgz gz bin env'.split(
     ' ',
   );
@@ -71,7 +70,7 @@ const PROTOCOLS: Protocol[] = [
 
 const BREAK = 62.5;
 
-function UploadScene() {
+export function UploadScene() {
   const { ref, isShown, isStill } = useScene<HTMLDivElement>();
   const [which, setWhich] = useState(0);
   const [step, setStep] = useState(3);
@@ -140,79 +139,31 @@ function UploadScene() {
   );
 }
 
-export function FilesSection() {
+/** What the generators draw, on its way past. */
+export function Wall() {
   return (
-    <section className="fm-section fm-files" aria-label="Files and uploads">
-      <div className="fm-container">
-        <div className="fm-scene-head">
-          <span className="fm-eyebrow">Files, both ways</span>
-          <h2 className="fm-scene-title">
-            Nobody drew these. <em>ferrimock did.</em>
-          </h2>
-          <p className="fm-section-desc">
-            Pictures and documents that look like what they stand for, in 43
-            formats, made of your data and the same for the same seed.
-          </p>
-        </div>
-      </div>
-
-      <div className="fm-wall">
-        {WALL.map((row, index) => (
-          <div key={row[0]?.[0]} className={`fm-wall-row is-${index}`}>
-            {[0, 1].map((copy) => (
-              <div key={copy} className="fm-wall-half" aria-hidden={copy === 1}>
-                {row.map(([file, width, kind]) => (
-                  <figure key={file}>
-                    <img
-                      src={withBase(`/gallery/${file}.webp`)}
-                      width={width}
-                      height={440}
-                      alt={copy ? '' : `A made-up ${kind}`}
-                      loading="lazy"
-                      decoding="async"
-                    />
-                    <figcaption>{kind}</figcaption>
-                  </figure>
-                ))}
-              </div>
-            ))}
-          </div>
-        ))}
-      </div>
-
-      <div className="fm-container">
-        <div className="fm-files-pair">
-          <div className="fm-files-card">
-            <h3>Any format, by its name</h3>
-            <pre className="fm-files-cmd">
-              <code>
-                <span>$</span> ferrimock fake file invoice.docx
-              </code>
-            </pre>
-            <p className="fm-formats">
-              {FORMATS.map((format) => (
-                <span key={format}>{format}</span>
+    <div className="fm-wall">
+      {WALL.map((row, index) => (
+        <div key={row[0]?.[0]} className={`fm-wall-row is-${index}`}>
+          {[0, 1].map((copy) => (
+            <div key={copy} className="fm-wall-half" aria-hidden={copy === 1}>
+              {row.map(([file, width, kind]) => (
+                <figure key={file}>
+                  <img
+                    src={withBase(`/gallery/${file}.webp`)}
+                    width={width}
+                    height={440}
+                    alt={copy ? '' : `A made-up ${kind}`}
+                    loading="lazy"
+                    decoding="async"
+                  />
+                  <figcaption>{kind}</figcaption>
+                </figure>
               ))}
-            </p>
-            <Link href="/concepts/files">
-              Make one in the page <span aria-hidden="true">→</span>
-            </Link>
-          </div>
-          <div className="fm-files-card">
-            <h3>Uploads that break, on purpose</h3>
-            <p>
-              Presigned URLs, parts, forms and resumable uploads. With{' '}
-              <code>interrupt: 5MB</code> each one breaks off once, so you see
-              whether your client goes on.
-            </p>
-            <UploadScene />
-            <Link href="/concepts/files#a-place-for-uploads">
-              S3, tus, the IETF draft and Google Cloud{' '}
-              <span aria-hidden="true">→</span>
-            </Link>
-          </div>
+            </div>
+          ))}
         </div>
-      </div>
-    </section>
+      ))}
+    </div>
   );
 }

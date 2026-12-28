@@ -6,7 +6,7 @@ import {
   type WorkbenchScenario,
 } from '../data/landingData';
 import { CodeView } from './CodeView';
-import { OrderFan } from './OrderFan';
+import { PrismStage } from './PrismStage';
 
 type ScenarioId = WorkbenchScenario['id'];
 
@@ -1186,9 +1186,7 @@ export function HeroSection() {
           <div className="fm-hero-editorial">
             <Link href="/guide/whats-new" className="fm-live-pill">
               <span className="fm-live-dot" aria-hidden="true" />
-              <span>
-                New in 0.15: learns an API from its traffic, makes any file
-              </span>
+              <span>0.15 is out: learn an API from its traffic</span>
               <span aria-hidden="true">→</span>
             </Link>
 
@@ -1219,57 +1217,56 @@ export function HeroSection() {
                 See what it proves
               </Link>
             </div>
-
-            {/* Inline Segmented Install Command Bar */}
-            <div className="fm-install-strip">
-              <div className="fm-install-bar">
-                <div
-                  className="fm-install-seg"
-                  role="tablist"
-                  aria-label="Install method"
-                >
-                  {INSTALL_METHODS.map((method) => {
-                    const isActive = method.id === activeInstall.id;
-                    return (
-                      <button
-                        key={method.id}
-                        type="button"
-                        role="tab"
-                        aria-selected={isActive}
-                        className={`fm-install-seg-btn${isActive ? ' is-active' : ''}`}
-                        onClick={() => {
-                          setInstallId(method.id);
-                          setInstallCopied(false);
-                        }}
-                      >
-                        {method.label}
-                      </button>
-                    );
-                  })}
-                </div>
-
-                <div className="fm-install-code-wrap">
-                  <span className="fm-install-dollar" aria-hidden="true">
-                    $
-                  </span>
-                  <code className="fm-install-text">
-                    {activeInstall.command}
-                  </code>
-                </div>
-
-                <button
-                  type="button"
-                  className={`fm-install-copy${installCopied ? ' is-copied' : ''}`}
-                  onClick={handleCopyInstall}
-                  aria-label="Copy install command"
-                >
-                  {installCopied ? 'Copied ✓' : 'Copy'}
-                </button>
-              </div>
-              <p className="fm-install-caption">{activeInstall.note}</p>
-            </div>
           </div>
-          <OrderFan />
+        </div>
+
+        <PrismStage />
+
+        {/* Inline Segmented Install Command Bar */}
+        <div className="fm-install-strip">
+          <div className="fm-install-bar">
+            <div
+              className="fm-install-seg"
+              role="tablist"
+              aria-label="Install method"
+            >
+              {INSTALL_METHODS.map((method) => {
+                const isActive = method.id === activeInstall.id;
+                return (
+                  <button
+                    key={method.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={isActive}
+                    className={`fm-install-seg-btn${isActive ? ' is-active' : ''}`}
+                    onClick={() => {
+                      setInstallId(method.id);
+                      setInstallCopied(false);
+                    }}
+                  >
+                    {method.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="fm-install-code-wrap">
+              <span className="fm-install-dollar" aria-hidden="true">
+                $
+              </span>
+              <code className="fm-install-text">{activeInstall.command}</code>
+            </div>
+
+            <button
+              type="button"
+              className={`fm-install-copy${installCopied ? ' is-copied' : ''}`}
+              onClick={handleCopyInstall}
+              aria-label="Copy install command"
+            >
+              {installCopied ? 'Copied ✓' : 'Copy'}
+            </button>
+          </div>
+          <p className="fm-install-caption">{activeInstall.note}</p>
         </div>
 
         {/* Full-Width Interactive Live Wire Intercept & Proof Workbench */}
