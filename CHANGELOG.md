@@ -49,6 +49,7 @@ All notable changes to this project will be documented in this file.
 ### Performance
 
 - *(engine)* Routes go by segments, and a miss explains few mocks ([09d7779](https://github.com/salamaashoush/ferrimock/commit/09d777954e38d7338a2adc3f6068260a125e0e5a))
+- *(engine)* A pattern without groups is matched once ([5d11c47](https://github.com/salamaashoush/ferrimock/commit/5d11c47cfdc33bfa252d6b0f9923b7dce1188c5b))
 
 ### Testing
 
