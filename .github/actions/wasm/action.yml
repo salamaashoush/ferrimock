@@ -1,5 +1,9 @@
 name: Browser engine
 description: Builds the WebAssembly engine into packages/core/wasm
+inputs:
+  target:
+    description: "`site` for the one that the documentation has"
+    default: ""
 runs:
   using: composite
   steps:
@@ -8,7 +12,7 @@ runs:
         targets: wasm32-unknown-unknown
     - uses: Swatinem/rust-cache@v2
       with:
-        key: wasm
+        key: wasm${{ inputs.target }}
         save-if: ${{ github.ref == 'refs/heads/main' }}
     # The one that Cargo.lock has: any other refuses what the build makes.
     - name: Version of wasm-bindgen
@@ -24,4 +28,4 @@ runs:
       shell: bash
       run: |
         npm install --global binaryen@132.0.0
-        scripts/build-wasm.sh
+        scripts/build-wasm.sh ${{ inputs.target }}

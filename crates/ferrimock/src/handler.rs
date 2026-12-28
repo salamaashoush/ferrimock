@@ -28,7 +28,8 @@ use crate::config::mcp::{McpResponseConfig, McpRpcErrorConfig};
 use crate::types::{
     AiMatcher, BodySource, DynamicResponse, DynamicStreamFn, DynamicStreamOutcome, HandlerFn,
     HostMatcher, McpMatcher, McpPattern, MockDefinition, RequestContext, RequestMatcher,
-    ResponseGenerator, SseMessage, SseSinkMsg, StreamingResponse, UrlPattern,
+    ResponseGenerator, SseData, SseMessage, SseRepeat, SseScript, SseSinkMsg, StreamingResponse,
+    UrlPattern,
 };
 use ::http::{Method, StatusCode};
 use lean_string::LeanString;
@@ -344,6 +345,58 @@ pub fn format_sse_wire(msg: &SseMessage) -> String {
     }
     out.push('\n');
     out
+}
+
+/// Send the events of a mock's `sse:` in their time, until whoever reads them
+/// stops, or the script ends.
+///
+/// The server has its own player, which ends with its connections and its chaos.
+/// This is for hosts that have a stream of another kind, such as a page.
+#[must_use]
+pub fn play_sse(
+    script: Arc<SseScript>,
+    ctx: RequestContext,
+) -> tokio::sync::mpsc::UnboundedReceiver<SseSinkMsg> {
+    let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+    crate::task::spawn(async move {
+        let mut retry = script.retry;
+        let mut round = 0;
+        while !script.events.is_empty()
+            && match script.repeat {
+                SseRepeat::Count(rounds) => round < rounds.max(1),
+                SseRepeat::Forever => true,
+            }
+        {
+            round = round.saturating_add(1);
+            for event in &script.events {
+                // Events without a delay, for ever, would leave no time for others.
+                crate::task::sleep(event.delay.unwrap_or_default()).await;
+                let data = match &event.data {
+                    SseData::Static(data) => data.clone(),
+                    SseData::Template { source, hash } => {
+                        crate::template::render_template_with_hash(source, *hash, &ctx, None)
+                            .unwrap_or_else(|e| {
+                                tracing::warn!("sse event template failed: {e}");
+                                String::new()
+                            })
+                    }
+                };
+                let message = SseMessage {
+                    id: event.id.clone(),
+                    event: event.event.clone(),
+                    data,
+                    retry: event.retry.or_else(|| retry.take()),
+                };
+                if sender.send(SseSinkMsg::Message(message)).is_err() {
+                    return;
+                }
+            }
+        }
+        if !script.close_after {
+            sender.closed().await;
+        }
+    });
+    receiver
 }
 
 /// Render an [`McpResponseConfig`] into a complete JSON-RPC 2.0 response payload.
@@ -1133,6 +1186,34 @@ mod tests {
     use crate::engine::{MockMatcher, MockRegistry};
 
     // ---- Path pattern tests ----
+
+    #[tokio::test]
+    async fn a_script_of_events_is_played_and_ends() {
+        let event = |data: &str| crate::types::SseEvent {
+            event: None,
+            id: None,
+            retry: None,
+            delay: None,
+            data: SseData::Static(data.to_string()),
+        };
+        let script = Arc::new(SseScript {
+            retry: Some(50),
+            keep_alive: None,
+            repeat: SseRepeat::Count(2),
+            close_after: true,
+            upstream: None,
+            events: vec![event("one"), event("two")],
+        });
+        let mut events = play_sse(script, RequestContext::new());
+        let mut wire = String::new();
+        while let Some(SseSinkMsg::Message(message)) = events.recv().await {
+            wire.push_str(&format_sse_wire(&message));
+        }
+        assert_eq!(
+            wire,
+            "retry: 50\ndata: one\n\ndata: two\n\ndata: one\n\ndata: two\n\n"
+        );
+    }
 
     #[test]
     fn test_path_pattern_simple_param() {

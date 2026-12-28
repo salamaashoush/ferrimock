@@ -9,6 +9,7 @@ bun.lock
 dist/
 # The browser engine, from scripts/build-wasm.sh
 packages/core/wasm/
+site/docs/public/live/ferrimock_wasm*
 # CLI platform packages assembled at release time (npm-shim/scripts/prepare.mjs)
 crates/ferrimock-cli/npm-shim/npm/
 

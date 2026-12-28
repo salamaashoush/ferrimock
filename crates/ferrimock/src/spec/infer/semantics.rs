@@ -353,7 +353,95 @@ pub fn from_field_name(field_name: &str) -> Option<FieldType> {
     if any(&["title", "subject", "headline", "label", "caption"]) {
         return Some(FieldType::Sentence);
     }
-    None
+    if any(&PEOPLE) || ends(&["createdby", "updatedby", "approvedby", "writtenby"]) {
+        return Some(FieldType::Name);
+    }
+    if any(&COMPANIES) {
+        return Some(FieldType::Generated("fake_company"));
+    }
+    if any(&["city", "town"]) {
+        return Some(FieldType::Generated("fake_city"));
+    }
+    if any(&["street", "streetaddress", "address"]) {
+        return Some(FieldType::Generated("fake_street_address"));
+    }
+    usual_range(field_name)
+}
+
+/// Fields that hold somebody, by what they are to the record.
+const PEOPLE: [&str; 20] = [
+    "author",
+    "writer",
+    "editor",
+    "artist",
+    "director",
+    "owner",
+    "creator",
+    "assignee",
+    "reviewer",
+    "approver",
+    "reporter",
+    "manager",
+    "customer",
+    "recipient",
+    "sender",
+    "contactname",
+    "instructor",
+    "teacher",
+    "driver",
+    "patient",
+];
+
+const COMPANIES: [&str; 9] = [
+    "company",
+    "publisher",
+    "vendor",
+    "manufacturer",
+    "supplier",
+    "brand",
+    "employer",
+    "organization",
+    "organisation",
+];
+
+/// Numbers that are known to be of some size, whatever they count.
+///
+/// Without this a year is 35926 and a rating 24114.64: legal, and wrong at a
+/// glance. What the document declares narrows it further.
+fn usual_range(field_name: &str) -> Option<FieldType> {
+    const RANGES: [(&[&str], f64, f64); 12] = [
+        (
+            &["year", "releaseyear", "publishedyear", "birthyear"],
+            1950.0,
+            2026.0,
+        ),
+        (&["month"], 1.0, 12.0),
+        (&["hour"], 0.0, 23.0),
+        (&["minute"], 0.0, 59.0),
+        (&["age"], 18.0, 90.0),
+        (&["rating", "stars", "averagerating"], 1.0, 5.0),
+        (
+            &["percent", "percentage", "progress", "humidity"],
+            0.0,
+            100.0,
+        ),
+        (&["latitude", "lat"], -60.0, 70.0),
+        (&["longitude", "lng", "lon"], -180.0, 180.0),
+        (&["quantity", "qty"], 1.0, 20.0),
+        (&["pages", "pagecount"], 30.0, 900.0),
+        (&["price", "unitprice", "cost"], 1.0, 900.0),
+    ];
+    RANGES
+        .iter()
+        .find(|(names, ..)| {
+            names
+                .iter()
+                .any(|name| matches_field_name(field_name, name))
+        })
+        .map(|(_, min, max)| FieldType::RandomFloat {
+            min: Some(*min),
+            max: Some(*max),
+        })
 }
 
 #[cfg(test)]

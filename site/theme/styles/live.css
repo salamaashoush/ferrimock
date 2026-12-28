@@ -1,0 +1,302 @@
+/* Examples with the engine behind them. Dark in both themes, as code frames are. */
+
+.fm-live {
+  margin: 1.5rem 0;
+  border: 1px solid var(--fm-glass-border);
+  border-radius: 12px;
+  background: var(--fm-glass-bg);
+  color: var(--fm-glass-ink);
+  box-shadow: var(--fm-shadow-md);
+  overflow: hidden;
+  font-size: 14px;
+}
+
+.fm-live button,
+.fm-live input,
+.fm-live select,
+.fm-live textarea {
+  font: 13px / 1.6 var(--rp-font-family-mono);
+  color: inherit;
+}
+
+.fm-live button,
+.fm-play button {
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+.fm-live button:focus-visible,
+.fm-live a:focus-visible,
+.fm-live input:focus-visible,
+.fm-live select:focus-visible,
+.fm-live textarea:focus-visible {
+  outline: 2px solid var(--fm-emerald-bright);
+  outline-offset: -2px;
+}
+
+.fm-live-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 12px;
+  background: var(--fm-glass-header);
+  border-bottom: 1px solid var(--fm-glass-border);
+  color: var(--fm-glass-muted);
+}
+
+.fm-live-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.fm-live-tabs button,
+.fm-live-reset {
+  padding: 3px 10px;
+  border-radius: 6px;
+  color: var(--fm-glass-muted);
+}
+
+.fm-live-tabs button[aria-pressed="true"] {
+  background: rgba(148, 163, 184, 0.14);
+  color: var(--fm-glass-ink);
+}
+
+.fm-live-reset:hover,
+.fm-live-tabs button:hover {
+  color: var(--fm-glass-ink);
+}
+
+.fm-live-editor {
+  max-height: 460px;
+  overflow: auto;
+}
+
+/* The field lies on the colored text, so both need the same metrics. */
+.fm-live-code {
+  position: relative;
+  width: max-content;
+  min-width: 100%;
+}
+
+.fm-live-code .fm-codeview,
+.fm-live-code textarea {
+  margin: 0;
+  padding: 14px 18px;
+  border: 0;
+  font: 13px / 1.6 var(--rp-font-family-mono);
+  letter-spacing: 0;
+  white-space: pre;
+  tab-size: 2;
+  background: none;
+}
+
+.fm-live-code .fm-codeview {
+  overflow: visible;
+}
+
+.fm-live-code .fm-code-line,
+.fm-live-code .fm-code-content {
+  display: block;
+  min-height: 1.6em;
+  font: inherit;
+  white-space: pre;
+}
+
+.fm-live-code textarea {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  resize: none;
+  overflow: hidden;
+  color: transparent;
+  caret-color: var(--fm-emerald-bright);
+}
+
+.fm-live-code textarea::selection {
+  background: rgba(16, 185, 129, 0.35);
+}
+
+.fm-live-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 12px 14px 0;
+  border-top: 1px solid var(--fm-glass-border);
+}
+
+.fm-live-chips button {
+  padding: 3px 12px;
+  border: 1px solid var(--fm-glass-border);
+  border-radius: 999px;
+  color: var(--fm-glass-ink);
+}
+
+.fm-live-chips button:hover {
+  border-color: var(--fm-emerald-bright);
+}
+
+.fm-live-request {
+  display: flex;
+  gap: 8px;
+  padding: 12px 14px;
+}
+
+.fm-live-editor + .fm-live-request {
+  border-top: 1px solid var(--fm-glass-border);
+}
+
+.fm-live-request select,
+.fm-live-request input,
+.fm-live-sent {
+  padding: 5px 10px;
+  border: 1px solid var(--fm-glass-border);
+  border-radius: 8px;
+  background: var(--fm-glass-panel);
+}
+
+.fm-live-request input {
+  flex: 1;
+  min-width: 0;
+}
+
+.fm-live-request button {
+  min-width: 96px;
+  padding: 5px 16px;
+  border-radius: 8px;
+  background: var(--fm-emerald-bright);
+  color: #04130d;
+  font-weight: 700;
+}
+
+.fm-live-request button:disabled {
+  opacity: 0.6;
+}
+
+.fm-live-sent {
+  display: block;
+  width: calc(100% - 28px);
+  margin: 0 14px 12px;
+  resize: vertical;
+}
+
+.fm-live-answer {
+  min-height: 52px;
+  padding: 12px 14px;
+  border-top: 1px solid var(--fm-glass-border);
+  background: var(--fm-glass-panel);
+}
+
+.fm-live-status {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  margin: 0 0 10px;
+  color: var(--fm-glass-muted);
+  font: 12px / 1.6 var(--rp-font-family-mono);
+}
+
+.fm-live-status strong {
+  color: #34d399;
+}
+
+.fm-live-status strong[data-bad="true"] {
+  color: #fb7185;
+}
+
+.fm-live-hint {
+  margin: 0;
+  color: var(--fm-glass-muted);
+}
+
+.fm-live-error {
+  margin: 0;
+  color: #fda4af;
+  font: 13px / 1.6 var(--rp-font-family-mono);
+  white-space: pre-wrap;
+}
+
+.fm-live-body .fm-codeview,
+.fm-live-text {
+  max-height: 380px;
+  margin: 0;
+  padding: 0;
+  overflow: auto;
+  background: none;
+  font: 13px / 1.6 var(--rp-font-family-mono);
+  white-space: pre;
+}
+
+.fm-live-spoken {
+  margin: 0 0 12px;
+  font-size: 17px;
+}
+
+.fm-live-body img,
+.fm-live-body video {
+  display: block;
+  max-width: 100%;
+  max-height: 480px;
+  border-radius: 6px;
+  background: #fff;
+}
+
+.fm-live-body iframe {
+  width: 100%;
+  height: 560px;
+  border: 0;
+  border-radius: 6px;
+  background: #fff;
+}
+
+.fm-live-download {
+  display: inline-block;
+  margin-top: 10px;
+  color: #34d399;
+  text-decoration: underline;
+}
+
+.fm-play {
+  max-width: 1080px;
+  margin: 0 auto;
+  padding: 40px 24px 80px;
+}
+
+.fm-play h1 {
+  margin: 0 0 8px;
+  font: 700 34px / 1.2 var(--fm-font-display);
+}
+
+.fm-play > p {
+  max-width: 62ch;
+  margin: 0 0 20px;
+  color: var(--fm-ink-muted);
+}
+
+.fm-play-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.fm-play .fm-play-about {
+  margin: 20px 0 0;
+}
+
+.fm-play-list button {
+  padding: 6px 14px;
+  border: 1px solid var(--fm-border);
+  border-radius: 8px;
+  background: var(--fm-surface);
+  color: var(--fm-ink);
+  font-size: 14px;
+}
+
+.fm-play-list button[aria-pressed="true"] {
+  border-color: var(--fm-emerald);
+  color: var(--fm-emerald);
+  background: var(--fm-emerald-soft);
+}

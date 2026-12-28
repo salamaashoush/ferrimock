@@ -15,6 +15,30 @@ When `protocol` is omitted from `response.ai`, `ferrimock` automatically infers 
 
 ## Declarative `match.ai` & `response.ai`
 
+```yaml live
+mocks:
+  - id: chat
+    match:
+      url: /v1/chat/completions
+      ai: { protocol: openai_chat }
+    response:
+      ai:
+        content: "This is what your client reads, a word at a time."
+        cadence: { ttft: 300ms, tokens_per_sec: 12, seed: 7 }
+```
+
+```http
+### Stream
+POST /v1/chat/completions
+
+{ "model": "gpt-4o", "stream": true, "messages": [{ "role": "user", "content": "Hi" }] }
+
+### In one piece
+POST /v1/chat/completions
+
+{ "model": "gpt-4o", "messages": [{ "role": "user", "content": "Hi" }] }
+```
+
 `method` automatically defaults to `POST` when `match.ai` is set. Multi-turn agent loops can match cleanly on prompt text, system instructions, tool results, model name, and streaming mode:
 
 ### `match.ai` Fields

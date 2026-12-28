@@ -1183,7 +1183,7 @@ export function HeroSection() {
           <Link href="/guide/whats-new" className="fm-live-pill">
             <span className="fm-live-dot" aria-hidden="true" />
             <span>
-              New in 0.13: runs in the browser, tests your real server
+              New in 0.15: learns an API from its traffic, makes any file
             </span>
             <span aria-hidden="true">→</span>
           </Link>
@@ -1207,6 +1207,9 @@ export function HeroSection() {
             <Link href="/guide/quickstart" className="fm-cta-primary">
               Get Started
               <span aria-hidden="true">→</span>
+            </Link>
+            <Link href="/playground" className="fm-cta-secondary">
+              Try it in this page
             </Link>
             <Link href="/verify/overview" className="fm-cta-secondary">
               See what it proves

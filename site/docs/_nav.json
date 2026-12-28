@@ -5,14 +5,38 @@
       {
         "text": "Guide",
         "items": [
-          { "text": "Quickstart", "link": "/guide/quickstart" },
-          { "text": "Installation", "link": "/guide/installation" },
-          { "text": "Writing Mocks", "link": "/guide/writing-mocks" },
-          { "text": "YAML Grammar", "link": "/guide/yaml-grammar" },
-          { "text": "In the Browser", "link": "/guide/browser" },
-          { "text": "From MSW & WireMock", "link": "/guide/from-msw" },
-          { "text": "Coding Agents", "link": "/guide/agents" },
-          { "text": "New in 0.13", "link": "/guide/whats-new" }
+          {
+            "text": "Quickstart",
+            "link": "/guide/quickstart"
+          },
+          {
+            "text": "Installation",
+            "link": "/guide/installation"
+          },
+          {
+            "text": "Writing Mocks",
+            "link": "/guide/writing-mocks"
+          },
+          {
+            "text": "YAML Grammar",
+            "link": "/guide/yaml-grammar"
+          },
+          {
+            "text": "In the Browser",
+            "link": "/guide/browser"
+          },
+          {
+            "text": "From MSW & WireMock",
+            "link": "/guide/from-msw"
+          },
+          {
+            "text": "Coding Agents",
+            "link": "/guide/agents"
+          },
+          {
+            "text": "New in 0.15",
+            "link": "/guide/whats-new"
+          }
         ]
       },
       {
@@ -27,6 +51,10 @@
             "link": "/concepts/records"
           },
           {
+            "text": "Learn an API From Traffic",
+            "link": "/concepts/learn"
+          },
+          {
             "text": "State Machines",
             "link": "/concepts/state-machines"
           },
@@ -39,12 +67,16 @@
             "link": "/concepts/proxy-vcr-har"
           },
           {
-            "text": "Templates & Fake Data",
+            "text": "Templates",
             "link": "/concepts/templates-and-fake-data"
           },
           {
             "text": "Fake Data Generators",
             "link": "/concepts/generators"
+          },
+          {
+            "text": "Images, Documents & Files",
+            "link": "/concepts/files"
           },
           {
             "text": "HTTP Control API",
@@ -56,28 +88,63 @@
     "activeMatch": "/(guide|concepts)/"
   },
   {
+    "text": "Playground",
+    "link": "/playground",
+    "activeMatch": "/playground"
+  },
+  {
     "text": "Protocols",
     "items": [
-      { "text": "HTTP, SSE & WebSockets", "link": "/protocols/http" },
-      { "text": "GraphQL", "link": "/protocols/graphql" },
-      { "text": "MCP", "link": "/protocols/mcp" },
-      { "text": "AI / LLM Streaming", "link": "/protocols/ai-llm" }
+      {
+        "text": "HTTP, SSE & WebSockets",
+        "link": "/protocols/http"
+      },
+      {
+        "text": "GraphQL",
+        "link": "/protocols/graphql"
+      },
+      {
+        "text": "MCP",
+        "link": "/protocols/mcp"
+      },
+      {
+        "text": "AI / LLM Streaming",
+        "link": "/protocols/ai-llm"
+      }
     ],
     "activeMatch": "/protocols/"
   },
   {
     "text": "Verification",
     "items": [
-      { "text": "Overview", "link": "/verify/overview" },
-      { "text": "Routing, Contracts & World", "link": "/verify/static-proofs" },
+      {
+        "text": "Overview",
+        "link": "/verify/overview"
+      },
+      {
+        "text": "Routing, Contracts & World",
+        "link": "/verify/static-proofs"
+      },
       {
         "text": "State Machines & Invariants",
         "link": "/verify/model-checking"
       },
-      { "text": "Checking an Implementation", "link": "/verify/conformance" },
-      { "text": "Recordings & Live Servers", "link": "/verify/trace-and-live" },
-      { "text": "MCP & AI Servers", "link": "/verify/mcp-ai-oracles" },
-      { "text": "Codes", "link": "/verify/codes" }
+      {
+        "text": "Checking an Implementation",
+        "link": "/verify/conformance"
+      },
+      {
+        "text": "Recordings & Live Servers",
+        "link": "/verify/trace-and-live"
+      },
+      {
+        "text": "MCP & AI Servers",
+        "link": "/verify/mcp-ai-oracles"
+      },
+      {
+        "text": "Codes",
+        "link": "/verify/codes"
+      }
     ],
     "activeMatch": "/verify/"
   },
@@ -87,9 +154,18 @@
       {
         "text": "SDKs & Embedders",
         "items": [
-          { "text": "Rust Library & Embedders", "link": "/sdk/rust" },
-          { "text": "Node & Bun (ferrimock)", "link": "/sdk/node" },
-          { "text": "Playwright Adapter", "link": "/sdk/playwright" },
+          {
+            "text": "Rust Library & Embedders",
+            "link": "/sdk/rust"
+          },
+          {
+            "text": "Node & Bun (ferrimock)",
+            "link": "/sdk/node"
+          },
+          {
+            "text": "Playwright Adapter",
+            "link": "/sdk/playwright"
+          },
           {
             "text": "Inside ferridriver & ferricheck",
             "link": "/sdk/ecosystem"
@@ -98,7 +174,12 @@
       },
       {
         "text": "Command Line",
-        "items": [{ "text": "CLI Reference", "link": "/cli/reference" }]
+        "items": [
+          {
+            "text": "CLI Reference",
+            "link": "/cli/reference"
+          }
+        ]
       }
     ],
     "activeMatch": "/(sdk|cli)/"

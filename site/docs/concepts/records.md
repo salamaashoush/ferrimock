@@ -63,7 +63,7 @@ The words are `string`, `integer`, `number`, `boolean`, `date`, `datetime`, `ema
 
 The same works in a mock file:
 
-```yaml
+```yaml live
 world:
   types:
     Track: { id: string, title: string, album: Album }
@@ -76,6 +76,19 @@ mocks:
   - id: music
     match: { url: /music }
     serve: rest
+```
+
+```http
+### Tracks
+GET /music/tracks
+
+### Albums
+GET /music/albums
+
+### Add one
+POST /music/albums
+
+{ "name": "Green", "released": "2027-01-01" }
 ```
 
 ## Serve them

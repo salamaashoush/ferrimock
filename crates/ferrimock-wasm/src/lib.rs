@@ -545,6 +545,13 @@ impl Engine {
     ) -> Result<()> {
         let outcome = match &mock.streaming {
             Some(StreamingResponse::DynamicStream(run)) => run(context).await.map_err(failure)?,
+            Some(StreamingResponse::Sse(script)) if script.upstream.is_none() => {
+                DynamicStreamOutcome::Sse {
+                    status: mock.response.status,
+                    headers: mock.response.headers.clone(),
+                    rx: handler::play_sse(Arc::clone(script), context),
+                }
+            }
             _ => {
                 return Err(failure(format!(
                     "mock `{}` streams in a way that needs `ferrimock serve`",

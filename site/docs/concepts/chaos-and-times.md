@@ -6,7 +6,7 @@ Test retries, timeouts, partial stream disconnects, corrupted payloads, and back
 
 Retire a mock automatically after `N` matches using `times: N` (or `once: true`, equivalent to `times: 1`). Chaining mocks with descending or equal priorities models sequential retry scenarios without writing a stateful handler:
 
-```yaml
+```yaml live
 mocks:
   # First 2 calls return 503
   - id: checkout-flaky-503
@@ -24,6 +24,12 @@ mocks:
     response:
       status: 200
       json: { status: "confirmed" }
+```
+
+```http
+POST /api/checkout
+
+{ "items": [1, 2] }
 ```
 
 ### Wait-Free CAS with Fallthrough Refund

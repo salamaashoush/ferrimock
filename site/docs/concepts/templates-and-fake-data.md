@@ -1,4 +1,4 @@
-# Templates & Procedural Fake Media
+# Templates
 
 `ferrimock` compiles response templates through a **3-tier engine** so simple interpolations run in hundreds of nanoseconds while full Tera control flow, 150+ seeded fake generators, and procedural PNG/JPEG/PDF synthesis remain available whenever you need them.
 
@@ -79,6 +79,15 @@ All scalar, text, network, finance, auth, place, and media generators share a si
 | **Location** | `fake_street()`, `fake_street_address()`, `fake_city()`, `fake_state()`, `fake_state_abbr()`, `fake_zip()`, `fake_country()`, `fake_country_code()`, `fake_latitude()`, `fake_longitude()` |
 | **Text & Files** | `fake_word()`, `fake_words(count=5)`, `fake_sentence()`, `fake_paragraph()`, `fake_slug()`, `fake_alphanumeric(length=12)`, `fake_filename()`, `fake_mime_type()`, `fake_semver()`, `fake_file_size()` |
 | **Formats** | `fake_pattern(pattern="[A-Z]{3}-\d{4}")`, `fake_csv(columns="id,name,price", rows=10)`, `fake_xml(...)`, `fake_html(paragraphs=2)`, `fake_markdown()` |
+
+```jinja live
+{
+  "id": {{ fake_uuid() | json_encode }},
+  "name": {{ fake_name() | json_encode }},
+  "tags": [{% for tag in range(end=3) %}{{ fake_word() | json_encode }}{% if not loop.last %}, {% endif %}{% endfor %}],
+  "expires": {{ now_plus(days=30, format="%Y-%m-%d") | json_encode }}
+}
+```
 
 ### Values That Belong Together
 

@@ -13,6 +13,10 @@ publish = false
 [lib]
 crate-type = ["cdylib"]
 
+[features]
+# Images, documents and files, which make the engine a megabyte larger.
+media = ["ferrimock/fake-media"]
+
 # Empty for every other target, so that `cargo build --workspace` stays what it is.
 [target.'cfg(target_family = "wasm")'.dependencies]
 ferrimock = { path = "../ferrimock", default-features = false, features = ["spec"] }

@@ -269,7 +269,7 @@ fn every_link_leads_to_a_page() {
                 "upgrading" => root().join("UPGRADING.md"),
                 _ => docs.join(format!("{target}.md")),
             };
-            if !page.exists() {
+            if !page.exists() && !page.with_extension("mdx").exists() {
                 broken.push(format!("{}: {}", source.display(), &found[1]));
             }
         }

@@ -1,6 +1,7 @@
 import * as path from 'node:path';
 import { defineConfig, type RspressPlugin } from '@rspress/core';
 import { RemarkCodeBlockToGlobalComponentPluginFactory } from 'rspress-plugin-devkit';
+import { remarkLive } from './theme/live/remarkLive.mjs';
 
 function ferrimockMermaidPlugin(): RspressPlugin {
   const remarkMermaid = new RemarkCodeBlockToGlobalComponentPluginFactory({
@@ -26,6 +27,19 @@ function ferrimockMermaidPlugin(): RspressPlugin {
   };
 }
 
+/** Code blocks marked `live`, which a reader can change and run. */
+function ferrimockLivePlugin(): RspressPlugin {
+  const component = (name: string) =>
+    path.join(__dirname, `theme/components/${name}.tsx`);
+  return {
+    name: 'ferrimock-live',
+    markdown: {
+      remarkPlugins: [remarkLive],
+      globalComponents: [component('Live'), component('FileMaker')],
+    },
+  };
+}
+
 const SITE_URL = 'https://salamaashoush.github.io/ferrimock';
 const OG_IMAGE = `${SITE_URL}/og.png`;
 const SITE_TITLE = 'ferrimock: mock any API from one file, then check it';
@@ -45,7 +59,7 @@ export default defineConfig({
   },
   logoText: '',
   llms: true,
-  plugins: [ferrimockMermaidPlugin()],
+  plugins: [ferrimockMermaidPlugin(), ferrimockLivePlugin()],
   globalStyles: path.join(__dirname, 'docs', 'styles', 'index.css'),
   head: [
     ['link', { rel: 'preconnect', href: 'https://fonts.googleapis.com' }],

@@ -6,6 +6,59 @@
 
 A machine defines its `states` (at least 2 states, initial state first; names cannot contain `#`), per-state transitions (`on:`), global transitions (`machines.<name>.on:`), declarative Tera `guards:`, automatic timers (`after:`), population weights (`weight:`), and field emptiness invariants (`empty:`):
 
+```yaml live
+machines:
+  order:
+    states:
+      - name: draft
+        on:
+          pay: { target: paid, guard: positive_amount }
+      - name: paid
+        on: { ship: shipped }
+        after: { "30s": expired }
+      - name: shipped
+      - name: expired
+    guards:
+      positive_amount: "body_json.amount > 0"
+
+mocks:
+  - id: get-order
+    match: "GET /orders/:id"
+    when: { machine: order, key: "{{ captures.id }}" }
+    states:
+      draft: { json: { status: draft } }
+      paid: { json: { status: paid } }
+      shipped: { json: { status: shipped } }
+      expired: { status: 410, json: { status: expired } }
+
+  - id: pay
+    match: "POST /orders/:id/pay"
+    fire: { machine: order, event: pay, key: "{{ captures.id }}" }
+    response: { json: { status: paid } }
+
+  - id: ship
+    match: "POST /orders/:id/ship"
+    fire: { machine: order, event: ship, key: "{{ captures.id }}" }
+    response: { json: { status: shipped } }
+```
+
+```http
+### Status
+GET /orders/42
+
+### Pay
+POST /orders/42/pay
+
+{ "amount": 20 }
+
+### Ship
+POST /orders/42/ship
+```
+
+Ship before you pay, or pay twice, and the answer is `409`. Pay and wait half a minute, and the order has expired.
+
+Everything a machine can have:
+
 ```yaml
 machines:
   order:

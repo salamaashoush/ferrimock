@@ -22,6 +22,8 @@ mocks:
 
 The answer is the file itself, with its `Content-Type` unless the mock has one. In the middle of other text, such as a field of some JSON, use the function that ends in `_data_uri`.
 
+<FileMaker />
+
 ## Files by their name
 
 The name says the format, and mostly also what the file is about:
@@ -95,6 +97,11 @@ ferrimock fake file scan.pdf --fault truncated
 | `document` `scan` | A page of a document, by `style`, such as `invoice` |
 | `qr` `barcode` | Codes that scan, of `text` |
 | `placeholder` `avatar` `identicon` `gradient` `mesh` `plasma` `noise` `checkerboard` `stripes` `text` `solid` | |
+
+```jinja live
+{{ fake_image_chart(style="line", title="Visitors", dark=true, width=720,
+     data={"Mon": 3, "Tue": 5, "Wed": 4, "Thu": 9}) }}
+```
 
 ```jinja
 {{ fake_image(kind="product", style="chair", width=800) }}

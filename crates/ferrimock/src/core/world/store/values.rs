@@ -625,13 +625,30 @@ fn semantic_value(
             JsonValue::Number(spread.whole(derived, low, high).into())
         }
         FieldType::RandomFloat { min, max } => {
-            let low = constraints.min.or(*min).unwrap_or(0.0);
-            let high = constraints.max.or(*max).unwrap_or(1000.0);
-            json_float(bounded_spread(low, high).draw(derived), low, high)
+            let (low, high) = within(constraints, min.unwrap_or(0.0), max.unwrap_or(1000.0));
+            let spread = bounded_spread(low, high);
+            if scalar.kind == ScalarKind::Int {
+                let drawn = spread.whole(derived, clamp_to_i64(low.ceil()), clamp_to_i64(high));
+                JsonValue::Number(drawn.into())
+            } else {
+                json_float(spread.draw(derived), low, high)
+            }
         }
         _ => return None,
     };
     Some(value)
+}
+
+/// The usual range, as far as it is in the declared one. Where they have nothing
+/// in common, the declared one is right.
+fn within(constraints: &Constraints, usual_low: f64, usual_high: f64) -> (f64, f64) {
+    let low = constraints.min.unwrap_or(f64::MIN).max(usual_low);
+    let high = constraints.max.unwrap_or(f64::MAX).min(usual_high);
+    if low <= high {
+        return (low, high);
+    }
+    let low = constraints.min.unwrap_or(0.0);
+    (low, constraints.max.unwrap_or_else(|| low.max(1000.0)))
 }
 
 fn kind_value(scalar: &Scalar, path: &str, seed: ValueSeed<'_>, derived: u64) -> JsonValue {

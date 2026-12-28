@@ -15,9 +15,9 @@ Have an OpenAPI or GraphQL file already? `ferrimock serve api.yaml` answers from
 
 ## 2. Write a mock
 
-Create `mocks/users.yaml`:
+Create `mocks/users.yaml`. The one here runs in the page, so you can try it first:
 
-```yaml
+```yaml live
 mocks:
   - id: get-user
     match: "GET /api/users/:id"
@@ -29,6 +29,10 @@ mocks:
           "name": {{ fake_name() | json_encode }},
           "email": {{ fake_email() | json_encode }}
         }
+```
+
+```http
+GET /api/users/42
 ```
 
 `match` says which requests it answers, `response` says with what. `captures.id` is the `:id` from the URL.

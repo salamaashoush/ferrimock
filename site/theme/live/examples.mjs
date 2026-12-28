@@ -1,0 +1,342 @@
+/** What the playground opens with. `scripts/check-live.mjs` runs every request. */
+export const EXAMPLES = [
+  {
+    name: 'A backend from an OpenAPI file',
+    about:
+      'Nobody wrote a mock here. The routes, the records and the checks come from the document. What you create is in the list afterwards.',
+    files: {
+      'mocks.yaml': `world:
+  schemas: [api.yaml]
+  counts: { Book: 24 }
+
+mocks:
+  - id: library
+    match: { url: / }
+    serve: rest
+`,
+      'api.yaml': `openapi: 3.1.0
+info: { title: Library, version: "1" }
+paths:
+  /books:
+    get:
+      parameters:
+        - { name: limit, in: query, schema: { type: integer, default: 5 } }
+        - { name: offset, in: query, schema: { type: integer } }
+      responses:
+        "200":
+          description: Books
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/Book" }
+    post:
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/NewBook" }
+      responses:
+        "201":
+          description: Made
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Book" }
+  /books/{id}:
+    get:
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+      responses:
+        "200":
+          description: One
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Book" }
+components:
+  schemas:
+    NewBook:
+      type: object
+      required: [title, author]
+      properties:
+        title: { type: string }
+        author: { type: string }
+        pages: { type: integer, minimum: 1, maximum: 900 }
+    Book:
+      type: object
+      required: [id, title, author, pages]
+      properties:
+        id: { type: integer }
+        title: { type: string }
+        author: { type: string }
+        pages: { type: integer, minimum: 1, maximum: 900 }
+`,
+    },
+    requests: `### List books
+GET /books?limit=3
+
+### Add one
+POST /books
+
+{ "title": "The Bridge", "author": "Ada Example", "pages": 212 }
+
+### The new one
+GET /books/25
+
+### Without a title
+POST /books
+
+{ "author": "Ada Example" }
+`,
+  },
+  {
+    name: 'Records of your own types',
+    about:
+      'Three types, and a REST API for each. An order belongs to a customer who is there.',
+    files: {
+      'mocks.yaml': `world:
+  types:
+    Customer: { id: string, name: string, email: email }
+    Order: { id: string, customer: Customer, total: number, placed: date }
+  counts: { Customer: 3, Order: 8 }
+  fields:
+    Order.total: { float: { min: 5, max: 400 } }
+
+mocks:
+  - id: shop
+    match: { url: /shop }
+    serve: rest
+`,
+    },
+    requests: `### Orders
+GET /shop/orders
+
+### Customers
+GET /shop/customers
+
+### Order something
+POST /shop/orders
+
+{ "total": 12.5, "placed": "2027-01-04" }
+`,
+  },
+  {
+    name: 'An order that has rules',
+    about:
+      'The machine says what may happen when. Ship before you pay, or pay twice, and the answer is 409.',
+    files: {
+      'mocks.yaml': `machines:
+  order:
+    states:
+      - name: draft
+        on:
+          pay: { target: paid, guard: positive_amount }
+      - name: paid
+        on: { ship: shipped }
+      - name: shipped
+    guards:
+      positive_amount: "body_json.amount > 0"
+
+mocks:
+  - id: get-order
+    match: "GET /orders/:id"
+    when: { machine: order, key: "{{ captures.id }}" }
+    states:
+      draft: { json: { status: draft } }
+      paid: { json: { status: paid } }
+      shipped: { json: { status: shipped } }
+
+  - id: pay
+    match: "POST /orders/:id/pay"
+    fire: { machine: order, event: pay, key: "{{ captures.id }}" }
+    response: { json: { status: paid } }
+
+  - id: ship
+    match: "POST /orders/:id/ship"
+    fire: { machine: order, event: ship, key: "{{ captures.id }}" }
+    response: { json: { status: shipped } }
+`,
+    },
+    requests: `### Status
+GET /orders/42
+
+### Pay
+POST /orders/42/pay
+
+{ "amount": 20 }
+
+### Ship
+POST /orders/42/ship
+`,
+  },
+  {
+    name: 'A language model that streams',
+    about:
+      'The answer comes word by word, in the events that the OpenAI client reads. No key, no bill.',
+    files: {
+      'mocks.yaml': `mocks:
+  - id: weather
+    priority: 120
+    match:
+      url: /v1/chat/completions
+      ai: { protocol: openai_chat, prompt: weather }
+    response:
+      ai:
+        tool_calls:
+          - { name: get_weather, arguments: { city: Lisbon } }
+
+  - id: chat
+    match:
+      url: /v1/chat/completions
+      ai: { protocol: openai_chat }
+    response:
+      ai:
+        content: "Hello! I am a mock, and I say the same thing every time."
+        cadence: { ttft: 300ms, tokens_per_sec: 12, seed: 7 }
+`,
+    },
+    requests: `### Stream an answer
+POST /v1/chat/completions
+
+{ "model": "gpt-4o", "stream": true, "messages": [{ "role": "user", "content": "Hi" }] }
+
+### Call a tool
+POST /v1/chat/completions
+
+{ "model": "gpt-4o", "messages": [{ "role": "user", "content": "How is the weather?" }] }
+`,
+  },
+  {
+    name: 'A server that fails at first',
+    about:
+      'Two failures, then a success. Run it three times, as the retries of your client would.',
+    files: {
+      'mocks.yaml': `mocks:
+  - id: busy
+    priority: 120
+    times: 2
+    match: "POST /checkout"
+    response:
+      status: 503
+      headers: { retry-after: "1" }
+      json: { error: temporarily_unavailable }
+
+  - id: checkout
+    match: "POST /checkout"
+    delay: 300ms
+    response:
+      template: '{ "order": {{ fake_uuid() | json_encode }}, "status": "confirmed" }'
+`,
+    },
+    requests: `POST /checkout
+
+{ "items": [1, 2] }
+`,
+  },
+  {
+    name: 'Files made of the request',
+    about:
+      'An invoice of what you send, as a PDF, and a page of other files. Change the items, the name or the format.',
+    files: {
+      'mocks.yaml': `mocks:
+  - id: invoice
+    match: "POST /invoice"
+    response:
+      template: '{{ fake_file(name="invoice.pdf", data=body_json) }}'
+
+  - id: picture
+    match: "GET /pictures/:kind"
+    response:
+      template: '{{ fake_image(kind=captures.kind, width=640, height=400) }}'
+
+  - id: chart
+    match: "GET /chart"
+    response:
+      template: |
+        {{ fake_image_chart(style="donut", title="Orders", format="svg",
+             data={"Lisbon": 30, "Porto": 12, "Faro": 7}) }}
+`,
+    },
+    requests: `### Invoice
+POST /invoice
+
+{
+  "id": "A-1007",
+  "customer": { "name": "Ada Example" },
+  "currency": "EUR",
+  "items": [
+    { "name": "Coffee beans, 1 kg", "quantity": 2, "price": 18.5 },
+    { "name": "Mug", "quantity": 4, "price": 7.25 }
+  ]
+}
+
+### A photo
+GET /pictures/photo
+
+### A product
+GET /pictures/product
+
+### A chart
+GET /chart
+`,
+  },
+  {
+    name: 'GraphQL from a schema',
+    about:
+      'The schema is the backend. Ask for any fields, follow links, or change something.',
+    files: {
+      'mocks.yaml': `world:
+  schemas: [shop.graphql]
+  counts: { Author: 3, Post: 9 }
+
+mocks:
+  - id: graphql
+    match: { url: /graphql }
+    serve: graphql
+`,
+      'shop.graphql': `type Author {
+  id: ID!
+  name: String!
+  posts: [Post!]!
+}
+
+type Post {
+  id: ID!
+  title: String!
+  author: Author!
+}
+
+type Query {
+  authors: [Author!]!
+  post(id: ID!): Post
+}
+`,
+    },
+    requests: `POST /graphql
+
+{ "query": "{ authors { id name posts { title } } }" }
+`,
+  },
+  {
+    name: 'Events as they happen',
+    about: 'A stream of server-sent events, with pauses between them.',
+    files: {
+      'mocks.yaml': `mocks:
+  - id: job
+    match: "GET /jobs/:id/events"
+    sse:
+      close_after: true
+      events:
+        - event: started
+          data_template: '{ "job": {{ captures.id | json_encode }} }'
+        - event: progress
+          delay: 600ms
+          data: { percent: 50 }
+        - event: done
+          delay: 600ms
+          data: { percent: 100 }
+`,
+    },
+    requests: `GET /jobs/7/events
+`,
+  },
+];
