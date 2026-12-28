@@ -2987,6 +2987,9 @@ mocks:
   - id: by-code
     match: { method: POST, url: /token, form: { grant_type: code } }
     response: { status: 200 }
+  - id: any-operation
+    match: { url: /graphql, graphql: { query: '~.*' } }
+    response: { status: 200 }
 ")
     .await;
     assert!(fine.is_empty(), "{fine:?}");

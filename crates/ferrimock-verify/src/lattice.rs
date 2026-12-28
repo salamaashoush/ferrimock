@@ -2954,7 +2954,12 @@ fn synthesize_graphql_body(gql: &GraphQLDomain) -> Option<String> {
         "subscription"
     };
     let op_name = match &gql.op_name {
-        Some(sfa) => sfa.shortest_witness()?,
+        Some(sfa) => {
+            // No text is a name but one that GraphQL takes for one.
+            let names = Sfa::from_regex("^[_A-Za-z][_0-9A-Za-z]*$", DEFAULT_MAX_DFA_STATES).ok()?;
+            let names = names.intersect(sfa, DEFAULT_MAX_DFA_STATES).ok()?;
+            names.shortest_witness()?
+        }
         None => "Op".to_string(),
     };
     let field = |kind: &IntrospectionMatcher| match kind {

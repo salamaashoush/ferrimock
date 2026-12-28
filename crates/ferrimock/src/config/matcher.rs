@@ -450,6 +450,16 @@ fn body_matcher(asked: &FxHashMap<String, serde_json::Value>) -> crate::Result<B
     }
 }
 
+/// A name, or after `~` a regular expression for one.
+fn operation_named(name: Option<String>) -> crate::Result<(Option<String>, Option<regex::Regex>)> {
+    let Some(pattern) = name.as_deref().and_then(|name| name.strip_prefix('~')) else {
+        return Ok((name, None));
+    };
+    let regex = regex::Regex::new(pattern)
+        .map_err(|e| crate::mp_err!("Invalid operation name regex '{pattern}': {e}"))?;
+    Ok((None, Some(regex)))
+}
+
 /// GraphQL matcher configuration
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -601,9 +611,11 @@ impl GraphQLMatchConfig {
                 }
                 operation_name => {
                     // Match specific operation name (any type)
+                    let (operation_name, operation_name_regex) =
+                        operation_named(Some(operation_name.to_string()))?;
                     Ok(GraphQLMatcher {
-                        operation_name_regex: None,
-                        operation_name: Some(operation_name.to_string()),
+                        operation_name_regex,
+                        operation_name,
                         operation_type: None,
                         match_any: false,
                         variable_matchers: FxHashMap::default(),
@@ -654,8 +666,11 @@ impl GraphQLMatchConfig {
                     (None, None)
                 };
 
+                let (operation_name, operation_name_regex) = operation_named(operation_name)?;
+
                 // Require at least operation name/type, variables, or introspection
                 if operation_name.is_none()
+                    && operation_name_regex.is_none()
                     && operation_type.is_none()
                     && variables.is_empty()
                     && introspection_matcher.is_none()
@@ -666,7 +681,7 @@ impl GraphQLMatchConfig {
                 }
 
                 Ok(GraphQLMatcher {
-                    operation_name_regex: None,
+                    operation_name_regex,
                     operation_name,
                     operation_type,
                     match_any: false,
@@ -688,6 +703,25 @@ impl GraphQLMatchConfig {
 )]
 mod tests {
     use super::*;
+
+    /// It was compared as text, `~` and all, and matched nothing.
+    #[test]
+    fn a_graphql_operation_can_be_named_by_a_regular_expression() {
+        for asked in [
+            r#""~^Create""#,
+            r#"{ mutation: "~^Create" }"#,
+            r#"{ operation: "~^Create" }"#,
+        ] {
+            let yaml = format!("url: /graphql\ngraphql: {asked}\n");
+            let config: MatchConfig = crate::yaml::from_str(&yaml).unwrap();
+            let matcher = config.into_request_matcher().unwrap();
+            let matcher = matcher.graphql_matcher.unwrap();
+            assert!(matcher.operation_name.is_none(), "{asked}");
+            assert!(matcher.operation_name_regex.unwrap().is_match("CreateUser"));
+        }
+        let config: MatchConfig = crate::yaml::from_str("graphql: '~['").unwrap();
+        assert!(config.into_request_matcher().is_err());
+    }
 
     #[test]
     fn test_header_match_simple() {
