@@ -1,7 +1,10 @@
 /** What the playground opens with. `scripts/check-live.mjs` runs every request. */
 export const EXAMPLES = [
   {
-    name: 'A backend from an OpenAPI file',
+    slug: 'openapi',
+    opens: 'api.yaml',
+    group: 'Backends',
+    name: 'OpenAPI file',
     about:
       'Nobody wrote a mock here. The routes, the records and the checks come from the document. What you create is in the list afterwards.',
     files: {
@@ -12,8 +15,7 @@ export const EXAMPLES = [
 mocks:
   - id: library
     match: { url: / }
-    serve: rest
-`,
+    serve: rest`,
       'api.yaml': `openapi: 3.1.0
 info: { title: Library, version: "1" }
 paths:
@@ -68,8 +70,7 @@ components:
         id: { type: integer }
         title: { type: string }
         author: { type: string }
-        pages: { type: integer, minimum: 1, maximum: 900 }
-`,
+        pages: { type: integer, minimum: 1, maximum: 900 }`,
     },
     requests: `### List books
 GET /books?limit=3
@@ -85,11 +86,12 @@ GET /books/25
 ### Without a title
 POST /books
 
-{ "author": "Ada Example" }
-`,
+{ "author": "Ada Example" }`,
   },
   {
-    name: 'Records of your own types',
+    slug: 'types',
+    group: 'Backends',
+    name: 'Your own types',
     about:
       'Three types, and a REST API for each. An order belongs to a customer who is there.',
     files: {
@@ -104,8 +106,7 @@ POST /books
 mocks:
   - id: shop
     match: { url: /shop }
-    serve: rest
-`,
+    serve: rest`,
     },
     requests: `### Orders
 GET /shop/orders
@@ -116,11 +117,12 @@ GET /shop/customers
 ### Order something
 POST /shop/orders
 
-{ "total": 12.5, "placed": "2027-01-04" }
-`,
+{ "total": 12.5, "placed": "2027-01-04" }`,
   },
   {
-    name: 'An order that has rules',
+    slug: 'workflow',
+    group: 'Behavior',
+    name: 'Order workflow',
     about:
       'The machine says what may happen when. Ship before you pay, or pay twice, and the answer is 409.',
     files: {
@@ -153,8 +155,7 @@ mocks:
   - id: ship
     match: "POST /orders/:id/ship"
     fire: { machine: order, event: ship, key: "{{ captures.id }}" }
-    response: { json: { status: shipped } }
-`,
+    response: { json: { status: shipped } }`,
     },
     requests: `### Status
 GET /orders/42
@@ -165,11 +166,12 @@ POST /orders/42/pay
 { "amount": 20 }
 
 ### Ship
-POST /orders/42/ship
-`,
+POST /orders/42/ship`,
   },
   {
-    name: 'A language model that streams',
+    slug: 'llm',
+    group: 'Streams',
+    name: 'LLM answer',
     about:
       'The answer comes word by word, in the events that the OpenAI client reads. No key, no bill.',
     files: {
@@ -191,8 +193,7 @@ POST /orders/42/ship
     response:
       ai:
         content: "Hello! I am a mock, and I say the same thing every time."
-        cadence: { ttft: 300ms, tokens_per_sec: 12, seed: 7 }
-`,
+        cadence: { ttft: 300ms, tokens_per_sec: 12, seed: 7 }`,
     },
     requests: `### Stream an answer
 POST /v1/chat/completions
@@ -202,13 +203,14 @@ POST /v1/chat/completions
 ### Call a tool
 POST /v1/chat/completions
 
-{ "model": "gpt-4o", "messages": [{ "role": "user", "content": "How is the weather?" }] }
-`,
+{ "model": "gpt-4o", "messages": [{ "role": "user", "content": "How is the weather?" }] }`,
   },
   {
-    name: 'A server that fails at first',
+    slug: 'retries',
+    group: 'Behavior',
+    name: 'Fails, then recovers',
     about:
-      'Two failures, then a success. Run it three times, as the retries of your client would.',
+      'Two failures, then a success. Send it three times, as a client that retries would.',
     files: {
       'mocks.yaml': `mocks:
   - id: busy
@@ -224,18 +226,18 @@ POST /v1/chat/completions
     match: "POST /checkout"
     delay: 300ms
     response:
-      template: '{ "order": {{ fake_uuid() | json_encode }}, "status": "confirmed" }'
-`,
+      template: '{ "order": {{ fake_uuid() | json_encode }}, "status": "confirmed" }'`,
     },
     requests: `POST /checkout
 
-{ "items": [1, 2] }
-`,
+{ "items": [1, 2] }`,
   },
   {
-    name: 'Files made of the request',
+    slug: 'files',
+    group: 'Files',
+    name: 'PDFs and images',
     about:
-      'An invoice of what you send, as a PDF, and a page of other files. Change the items, the name or the format.',
+      'An invoice of what you send, as a PDF, and pictures by their kind. Change the items, or invoice.pdf to invoice.docx.',
     files: {
       'mocks.yaml': `mocks:
   - id: invoice
@@ -253,8 +255,7 @@ POST /v1/chat/completions
     response:
       template: |
         {{ fake_image_chart(style="donut", title="Orders", format="svg",
-             data={"Lisbon": 30, "Porto": 12, "Faro": 7}) }}
-`,
+             data={"Lisbon": 30, "Porto": 12, "Faro": 7}) }}`,
     },
     requests: `### Invoice
 POST /invoice
@@ -276,11 +277,12 @@ GET /pictures/photo
 GET /pictures/product
 
 ### A chart
-GET /chart
-`,
+GET /chart`,
   },
   {
-    name: 'GraphQL from a schema',
+    slug: 'graphql',
+    group: 'Backends',
+    name: 'GraphQL schema',
     about:
       'The schema is the backend. Ask for any fields, follow links, or change something.',
     files: {
@@ -291,8 +293,7 @@ GET /chart
 mocks:
   - id: graphql
     match: { url: /graphql }
-    serve: graphql
-`,
+    serve: graphql`,
       'shop.graphql': `type Author {
   id: ID!
   name: String!
@@ -308,16 +309,16 @@ type Post {
 type Query {
   authors: [Author!]!
   post(id: ID!): Post
-}
-`,
+}`,
     },
     requests: `POST /graphql
 
-{ "query": "{ authors { id name posts { title } } }" }
-`,
+{ "query": "{ authors { id name posts { title } } }" }`,
   },
   {
-    name: 'Events as they happen',
+    slug: 'events',
+    group: 'Streams',
+    name: 'Server-sent events',
     about: 'A stream of server-sent events, with pauses between them.',
     files: {
       'mocks.yaml': `mocks:
@@ -333,10 +334,8 @@ type Query {
           data: { percent: 50 }
         - event: done
           delay: 600ms
-          data: { percent: 100 }
-`,
+          data: { percent: 100 }`,
     },
-    requests: `GET /jobs/7/events
-`,
+    requests: `GET /jobs/7/events`,
   },
 ];

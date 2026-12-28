@@ -939,7 +939,16 @@ fn fragment_of(id: &str, response: &ResponseConfig, default_status: u16) -> crat
                 } else {
                     "{}".to_string()
                 };
-                (status.unwrap_or(default_status), headers.clone(), rendered)
+                let mut headers = headers.clone();
+                // As `json:` has it in a mock that has no states.
+                if !json.is_null()
+                    && !headers
+                        .keys()
+                        .any(|name| name.eq_ignore_ascii_case("content-type"))
+                {
+                    headers.insert("content-type".into(), "application/json".into());
+                }
+                (status.unwrap_or(default_status), headers, rendered)
             }
         }
         ResponseConfig::StatusShortcuts(_) => {

@@ -1,7 +1,7 @@
 import { useSite } from '@rspress/core/runtime';
 import { useEffect, useRef, useState } from 'react';
 import { Example } from '../live/engine';
-import { ResponseBody } from '../live/ResponseBody';
+import { Download, ResponseBody, size } from '../live/ResponseBody';
 
 interface Made {
   name: string;
@@ -69,66 +69,77 @@ export function FileMaker() {
   };
 
   return (
-    <section className="fm-live" aria-label="Make a file">
-      <header className="fm-live-bar">
-        <span>Make a file in this page</span>
+    <section className="fm-lv" aria-label="Make a file">
+      <header className="fm-lv-bar">
+        <span className="fm-lv-name">Make a file in this page</span>
       </header>
-      <div className="fm-live-chips">
-        {NAMES.map((one) => (
-          <button
-            type="button"
-            key={one}
-            onClick={() => {
-              setName(one);
-              void make(one);
+      <div className="fm-lv-requests">
+        <div className="fm-lv-saved">
+          {NAMES.map((one) => (
+            <button
+              type="button"
+              key={one}
+              onClick={() => {
+                setName(one);
+                void make(one);
+              }}
+            >
+              {one}
+            </button>
+          ))}
+        </div>
+        <div className="fm-lv-form">
+          <form
+            className="fm-lv-line"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void make(name);
             }}
           >
-            {one}
-          </button>
-        ))}
-      </div>
-      <form
-        className="fm-live-request"
-        onSubmit={(event) => {
-          event.preventDefault();
-          void make(name);
-        }}
-      >
-        <input
-          aria-label="Name of the file"
-          value={name}
-          spellCheck={false}
-          onChange={(event) => setName(event.target.value)}
-        />
-        <button type="submit" disabled={isBusy}>
-          {isBusy ? 'Making…' : 'Make'}
-        </button>
-      </form>
-      <textarea
-        className="fm-live-sent"
-        aria-label="Data"
-        rows={2}
-        value={data}
-        spellCheck={false}
-        placeholder='Data, if you like: {"customer": "Ada", "items": [{"name": "Tea", "price": 3}]}'
-        onChange={(event) => setData(event.target.value)}
-      />
-      <div className="fm-live-answer" aria-live="polite">
-        {error && <pre className="fm-live-error">{error}</pre>}
-        {made && (
-          <ResponseBody
-            key={made.name}
-            type={made.type}
-            bytes={made.bytes}
-            name={made.name}
+            <input
+              aria-label="Name of the file"
+              value={name}
+              spellCheck={false}
+              autoCapitalize="off"
+              onChange={(event) => setName(event.target.value)}
+            />
+            <button type="submit" disabled={isBusy}>
+              {isBusy ? 'Making…' : 'Make'}
+            </button>
+          </form>
+          <textarea
+            className="fm-lv-data"
+            aria-label="Data"
+            rows={2}
+            value={data}
+            spellCheck={false}
+            placeholder='Your data, if you like: {"customer": "Ada", "items": [{"name": "Tea", "price": 3}]}'
+            onChange={(event) => setData(event.target.value)}
           />
-        )}
-        {!made && !error && (
-          <p className="fm-live-hint">
-            The first one loads the engine, 4 MB. Nothing is sent anywhere.
-          </p>
-        )}
+        </div>
       </div>
+      {error && (
+        <div className="fm-lv-answer">
+          <div className="fm-lv-trouble" role="alert">
+            <strong>That file cannot be made</strong>
+            <pre>{error}</pre>
+          </div>
+        </div>
+      )}
+      {made && (
+        <div className="fm-lv-answer">
+          <div className="fm-lv-status">
+            <span className="fm-lv-code" data-class="2">
+              {made.name}
+            </span>
+            <span>{size(made.bytes.length)}</span>
+            <span className="fm-lv-tools">
+              <Download type={made.type} bytes={made.bytes} name={made.name} />
+            </span>
+          </div>
+          <ResponseBody key={made.name} type={made.type} bytes={made.bytes} />
+        </div>
+      )}
     </section>
   );
 }

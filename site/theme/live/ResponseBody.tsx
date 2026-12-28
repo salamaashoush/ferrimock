@@ -4,8 +4,6 @@ import { CodeView } from '../components/CodeView';
 interface ResponseBodyProps {
   type: string;
   bytes: Uint8Array;
-  /** What a download is called, without its extension. */
-  name: string;
 }
 
 const EXTENSIONS: Record<string, string> = {
@@ -54,21 +52,48 @@ function spoken(events: string): string {
 
 const isText = (bytes: Uint8Array) => !bytes.subarray(0, 512).includes(0);
 
-/** An answer as what it is: a picture, a document, sound, or text. */
-export function ResponseBody({ type, bytes, name }: ResponseBodyProps) {
-  const media = type.split(';')[0].trim();
+function useUrl(bytes: Uint8Array, media: string): string {
   const url = useMemo(
     () => URL.createObjectURL(new Blob([bytes as BlobPart], { type: media })),
     [bytes, media],
   );
   useEffect(() => () => URL.revokeObjectURL(url), [url]);
+  return url;
+}
+
+const mediaOf = (type: string) => type.split(';')[0].trim();
+
+interface DownloadProps extends ResponseBodyProps {
+  /** Its name, to which an extension is added where it has none. */
+  name: string;
+}
+
+export function Download({ type, bytes, name }: DownloadProps) {
+  const media = mediaOf(type);
+  const url = useUrl(bytes, media);
+  const extension = EXTENSIONS[media] ?? media.split('/')[1] ?? 'bin';
+  return (
+    <a
+      className="fm-lv-link"
+      href={url}
+      download={/\.\w+$/.test(name) ? name : `${name}.${extension}`}
+    >
+      Download
+    </a>
+  );
+}
+
+/** An answer as what it is: a picture, a document, sound, or text. */
+export function ResponseBody({ type, bytes }: ResponseBodyProps) {
+  const media = mediaOf(type);
+  const url = useUrl(bytes, media);
 
   const [kind] = media.split('/');
   let shown: React.ReactNode = null;
   if (kind === 'image') {
     shown = <img src={url} alt="What the mock answered" />;
   } else if (media === 'application/pdf') {
-    shown = <iframe src={url} title="The document" />;
+    shown = <iframe src={`${url}#view=FitH`} title="The document" />;
   } else if (kind === 'audio') {
     // biome-ignore lint/a11y/useMediaCaption: a melody has no words
     shown = <audio src={url} controls />;
@@ -85,25 +110,19 @@ export function ResponseBody({ type, bytes, name }: ResponseBodyProps) {
     ) : (
       <>
         {media === 'text/event-stream' && spoken(text) && (
-          <p className="fm-live-spoken">{spoken(text)}</p>
+          <p className="fm-lv-spoken">{spoken(text)}</p>
         )}
-        <pre className="fm-live-text">{code}</pre>
+        <pre className="fm-lv-text">{code}</pre>
       </>
     );
   }
-  const isFile = kind !== 'text' && !media.includes('json') && media !== '';
-  const extension = EXTENSIONS[media] ?? media.split('/')[1] ?? 'bin';
   return (
-    <div className="fm-live-body">
-      {shown}
-      {(isFile || !shown) && (
-        <a
-          className="fm-live-download"
-          href={url}
-          download={/\.\w+$/.test(name) ? name : `${name}.${extension}`}
-        >
-          Download, {size(bytes.length)}
-        </a>
+    <div className="fm-lv-body" data-kind={kind}>
+      {shown ?? (
+        <p className="fm-lv-hint">
+          {size(bytes.length)} that a browser does not show. Download it to open
+          it.
+        </p>
       )}
     </div>
   );

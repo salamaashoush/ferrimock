@@ -127,3 +127,42 @@ mocks:
         assert_eq!(types, [media], "{path}");
     }
 }
+
+#[tokio::test]
+async fn json_of_a_state_has_the_type_of_json() {
+    let registry = MockRegistry::isolated();
+    registry
+        .load_yaml_str(
+            r#"
+machines:
+  typed: { states: [{ name: draft, on: { pay: paid } }, { name: paid }] }
+mocks:
+  - id: status
+    match: GET /order
+    when: { machine: typed, key: "1" }
+    states:
+      draft: { json: { status: draft } }
+      paid: { headers: { Content-Type: application/vnd.order+json }, json: { status: paid } }
+  - id: pay
+    match: POST /pay
+    fire: { machine: typed, event: pay, key: "1" }
+    response: { json: { status: paid } }
+"#,
+        )
+        .await
+        .unwrap();
+    let matcher = MockMatcher::new(registry);
+    for (method, path, media) in [
+        (Method::GET, "/order", "application/json"),
+        (Method::POST, "/pay", "application/json"),
+        (Method::GET, "/order", "application/vnd.order+json"),
+    ] {
+        let answer = matcher
+            .try_match_parts(&method, path, None, &HeaderMap::new(), None)
+            .await;
+        let Some(MockAction::FullMock(response)) = answer else {
+            panic!("{path} was not answered");
+        };
+        assert_eq!(response.headers()["content-type"], media, "{method} {path}");
+    }
+}
