@@ -239,15 +239,16 @@ impl MockRecorder {
                 } else {
                     self.empty_collection()
                 };
+                let prefix = self.id_prefix();
                 let first = known
                     .mocks
                     .iter()
-                    .filter_map(|mock| mock.id.strip_prefix("recorded-")?.parse::<usize>().ok())
+                    .filter_map(|mock| mock.id.strip_prefix(prefix.as_str())?.parse::<usize>().ok())
                     .max()
                     .unwrap_or(0)
                     + 1;
                 let strip_delay = self.filter_options.strip_delay;
-                let (mocks, files) = mocks_of(interactions, first, strip_delay, None);
+                let (mocks, files) = mocks_of(interactions, &prefix, first, strip_delay, None);
                 write_files(&self.storage_dir, &files).await?;
                 known.mocks.extend(mocks);
                 match format {
@@ -968,9 +969,15 @@ impl MockRecorder {
     pub fn to_mock_collection(&self) -> MockCollectionConfig {
         let strip_delay = self.filter_options.strip_delay;
         MockCollectionConfig {
-            mocks: mocks_of(&self.get_all(), 1, strip_delay, None).0,
+            mocks: mocks_of(&self.get_all(), &self.id_prefix(), 1, strip_delay, None).0,
             ..self.empty_collection()
         }
+    }
+
+    /// What the ids of this session begin with. A registry has one mock for an id, so
+    /// recordings that are loaded together must not share theirs.
+    fn id_prefix(&self) -> String {
+        format!("{}-", self.session_name.replace(' ', "-"))
     }
 
     fn empty_collection(&self) -> MockCollectionConfig {

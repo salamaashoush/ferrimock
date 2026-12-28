@@ -16,12 +16,13 @@ use std::sync::Arc;
 /// A body that has a file of its own, by its name in the folder of the recording.
 pub type BodyFile = (String, Vec<u8>);
 
-/// The mocks of these interactions, numbered from `first`, and the files they refer to.
+/// The mocks of these interactions, with ids of `prefix` and a number from `first`, and the files they refer to.
 ///
 /// They are for one host each if `is_scoped`, which is what they are by themselves where
 /// there is more than one in them.
 pub fn mocks_of(
     interactions: &[RecordedInteraction],
+    prefix: &str,
     first: usize,
     strip_delay: bool,
     is_scoped: Option<bool>,
@@ -45,7 +46,7 @@ pub fn mocks_of(
         .iter()
         .enumerate()
         .map(|(at, interaction)| {
-            let id = format!("recorded-{}", first + at);
+            let id = format!("{prefix}{}", first + at);
             mock_of(&loader, id, interaction, strip_delay, &mut files)
         })
         .collect();
