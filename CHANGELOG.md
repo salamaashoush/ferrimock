@@ -13,6 +13,8 @@ All notable changes to this project will be documented in this file.
 - *(consolidator)* A few values that recur stay those, and null comes back ([f682a13](https://github.com/salamaashoush/ferrimock/commit/f682a13102a66cd4e86b0bbbecaa9f2900617925))
 - *(proxy)* Servers that speak HTTP/2 answer, and are recorded whole ([b41c678](https://github.com/salamaashoush/ferrimock/commit/b41c6785c100c416fda1d2857ad1c41ad7208fa3))
 - The browser build, and Node generators by their names ([7c54c6c](https://github.com/salamaashoush/ferrimock/commit/7c54c6cacb0a2cee390fafdb07bea468ad57909b))
+- *(consolidator)* Answers under json are compared like text ([ba4759f](https://github.com/salamaashoush/ferrimock/commit/ba4759fb1ee296596cb81968595c65473a8b0eb9))
+- *(graphql)* A name after ~ is a regular expression ([9091381](https://github.com/salamaashoush/ferrimock/commit/9091381f41742aa780ef93142c2c6ed5023cbb3f))
 
 ### Build
 
@@ -22,6 +24,7 @@ All notable changes to this project will be documented in this file.
 
 - A playground, and samples that run in the page ([358bc14](https://github.com/salamaashoush/ferrimock/commit/358bc149ebec2cf317f5c9b52a7d8d8cb34048c0))
 - The playground is a workbench ([ff48718](https://github.com/salamaashoush/ferrimock/commit/ff4871856f2ae1b534cbc86201829bf782d4197a))
+- One format in every page, sample and example ([4945ca7](https://github.com/salamaashoush/ferrimock/commit/4945ca7a4cf73a614318b538f994d3d1f8422547))
 
 ### Features
 
@@ -36,10 +39,19 @@ All notable changes to this project will be documented in this file.
 - *(fake)* Pictures and documents that look like what they stand for ([7159b5b](https://github.com/salamaashoush/ferrimock/commit/7159b5b3c5132b33fc06f43fb65314e223eab6fb))
 - *(fake)* Files of 43 formats, by their name ([ac610f7](https://github.com/salamaashoush/ferrimock/commit/ac610f70bc0e66023de290f4a1bdb1fe9bf371c7))
 - *(files)* Files, folders, uploads and streams, the same on every host ([2ebaad7](https://github.com/salamaashoush/ferrimock/commit/2ebaad72f3ec6736cedb9c605bfcf960b5f603cb))
+- *(uploads)* A place that takes files as S3, tus and Google do ([406329a](https://github.com/salamaashoush/ferrimock/commit/406329af59aca16e228b6e6b2df55ff0e1c3bd1a))
+- *(learn)* Traffic becomes records, handlers and states ([c3fae14](https://github.com/salamaashoush/ferrimock/commit/c3fae14f41f0ac3d0b19bcab50ecad515713a31e))
+- *(verify)* Forms are tried out, and plain template text is told ([191c41e](https://github.com/salamaashoush/ferrimock/commit/191c41e029c29e6a859b8e2090f1275698d2cdd2))
+- *(config)* One way to write each thing, in files and in code ([e2e7477](https://github.com/salamaashoush/ferrimock/commit/e2e74775da67bfadd8cae2e8136537d1153fc4e5))
 
 ### Performance
 
 - *(engine)* Routes go by segments, and a miss explains few mocks ([09d7779](https://github.com/salamaashoush/ferrimock/commit/09d777954e38d7338a2adc3f6068260a125e0e5a))
+
+### Testing
+
+- Fuzz targets and servers take what they find ([c0029c1](https://github.com/salamaashoush/ferrimock/commit/c0029c1d4f76e14a22bcdc3859d375de681c231f))
+- *(fuzz)* The protocol target loads its mocks ([28bab58](https://github.com/salamaashoush/ferrimock/commit/28bab588ce4e274c941252ad2a3e63cbf9f6d26f))
 
 ## [0.14.0] - 2026-12-27
 
