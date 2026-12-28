@@ -1056,6 +1056,10 @@ impl UrlPattern {
     pub fn extract_captures(&self, path: &str) -> Option<FxHashMap<String, String>> {
         match self {
             UrlPattern::Regex(re) | UrlPattern::HrefRegex(re) => {
+                // It has matched already, and to run it again would find nothing.
+                if !re.has_groups() {
+                    return None;
+                }
                 let captures = params_of(re.named(path)?);
                 (!captures.is_empty()).then_some(captures)
             }
