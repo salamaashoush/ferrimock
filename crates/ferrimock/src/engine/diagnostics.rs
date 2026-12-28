@@ -263,6 +263,7 @@ fn describe_body_matcher(matcher: &BodyMatcher) -> String {
             )
         }
         BodyMatcher::JsonEquals(value) => format!("json equals {}", excerpt(&value.to_string())),
+        BodyMatcher::Form(form) => form.to_string(),
         BodyMatcher::All(matchers) => matchers
             .iter()
             .map(describe_body_matcher)

@@ -28,7 +28,7 @@ async fn call_handler(
     ctx: RequestContext,
 ) -> ferrimock::Result<ferrimock::types::DynamicResponse> {
     match &mock.response.body {
-        BodySource::Handler { handler, .. } => handler(ctx).await,
+        BodySource::Handler { handler, .. } => Ok(handler(ctx).await?.whole().await?),
         other => panic!("expected handler body, got {other:?}"),
     }
 }
@@ -2969,4 +2969,102 @@ globalThis.room = ws.link('wss://chat.test/room');
             .expect("open");
         assert_eq!(socket.text().await, "echo hello");
     }
+}
+
+/// A client reads what a script has written so far, and not when it is done.
+#[cfg(feature = "server")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_streamed_body_is_sent_as_it_is_written() {
+    use std::time::{Duration, Instant};
+
+    use futures_util::StreamExt as _;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = write_mock(
+        dir.path(),
+        "stream.mjs",
+        r"
+let stopped = 0;
+const ticks = (count, end) => {
+    let at = 0;
+    return new ReadableStream({
+        async pull(controller) {
+            if (at === count) return end(controller);
+            if (at > 0) await delay(150);
+            controller.enqueue(at % 2 ? `tick ${at};` : new TextEncoder().encode(`tick ${at};`));
+            at += 1;
+        },
+        cancel() { stopped += 1; },
+    });
+};
+http.get('/ticks', () => new HttpResponse(ticks(4, (c) => c.close()), { status: 201 }));
+http.get('/broken', () => new HttpResponse(ticks(2, (c) => c.error(new Error('no more')))));
+http.get('/endless', () => new HttpResponse(ticks(-1, () => {})));
+http.get('/stopped', () => HttpResponse.json({ stopped }));
+",
+    );
+    // Less than any of these streams takes: the budget is for the handler.
+    let config = ferrimock::scripting::ScriptEngineConfig {
+        handler_timeout: Duration::from_millis(250),
+        ..Default::default()
+    };
+    let host = ScriptHost::new();
+    host.set_config(config);
+    let registry = ferrimock::engine::MockRegistry::isolated();
+    for mock in host.load_file(&path, None).await.unwrap() {
+        registry.add_mock(mock);
+    }
+    let matcher = ferrimock::engine::MockMatcher::new(registry);
+    let get = |path: &str| {
+        let request = http::Request::get(path);
+        let request = request.body(axum::body::Body::empty()).unwrap();
+        let matcher = matcher.clone();
+        async move { ferrimock::services::serve::handle_request(&matcher, request).await }
+    };
+
+    let began = Instant::now();
+    let answer = get("/ticks").await;
+    assert_eq!(answer.status(), 201);
+    let mut pieces = answer.into_body().into_data_stream();
+    assert_eq!(pieces.next().await.unwrap().unwrap(), "tick 0;");
+    assert!(
+        began.elapsed() < Duration::from_millis(140),
+        "{:?}",
+        began.elapsed()
+    );
+    let mut rest = Vec::new();
+    while let Some(piece) = pieces.next().await {
+        rest.extend(piece.unwrap());
+    }
+    assert_eq!(rest, b"tick 1;tick 2;tick 3;");
+    assert!(began.elapsed() >= Duration::from_millis(400));
+
+    let mut pieces = get("/broken").await.into_body().into_data_stream();
+    assert_eq!(pieces.next().await.unwrap().unwrap(), "tick 0;");
+    assert_eq!(pieces.next().await.unwrap().unwrap(), "tick 1;");
+    assert!(pieces.next().await.unwrap().is_err());
+
+    // Somebody who hangs up stops the script that writes for them.
+    let mut pieces = get("/endless").await.into_body().into_data_stream();
+    assert_eq!(pieces.next().await.unwrap().unwrap(), "tick 0;");
+    drop(pieces);
+    let mut said = Vec::new();
+    for _ in 0..40 {
+        let body = get("/stopped").await.into_body();
+        said = axum::body::to_bytes(body, 1000).await.unwrap().to_vec();
+        if said == br#"{"stopped":1}"# {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    panic!("it goes on: {}", String::from_utf8_lossy(&said));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_script_is_a_mock_file_like_any_other() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = "http.get('/hi', () => HttpResponse.text('hi'));";
+    let path = write_mock(dir.path(), "hi.ts", source);
+    let registry = ferrimock::engine::MockRegistry::isolated();
+    assert_eq!(registry.load_collection_file(&path).await.unwrap(), 1);
 }

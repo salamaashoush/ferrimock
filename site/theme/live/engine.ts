@@ -1,5 +1,7 @@
 /** Talks to `public/live/worker.js`, where the engine of an example runs. */
 
+import { bodyOf } from './requests.mjs';
+
 export interface Answer {
   kind: 'response' | 'error' | 'passthrough' | 'none' | 'piece' | 'end';
   mockId?: string;
@@ -95,7 +97,8 @@ export class Example {
     if (request.body && !has('content-type')) {
       headers['content-type'] = 'application/json';
     }
-    return this.call('send', { ...request, headers }, (value) =>
+    const body = bodyOf(request);
+    return this.call('send', { ...request, headers, body }, (value) =>
       tell(value as Answer),
     );
   }

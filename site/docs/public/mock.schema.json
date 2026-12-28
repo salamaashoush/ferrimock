@@ -352,6 +352,59 @@
               "type": "object",
               "description": "Body matcher (key prefix: $ for JSONPath, ~ for regex, @ for contains)"
             },
+            "form": {
+              "type": "object",
+              "description": "Fields of a form, by name: text, `~regex`, or `*` for any",
+              "additionalProperties": {
+                "type": [
+                  "string",
+                  "number",
+                  "boolean"
+                ]
+              }
+            },
+            "files": {
+              "type": "object",
+              "description": "Files of a form, by the name of their field, or `*` for any field",
+              "additionalProperties": {
+                "oneOf": [
+                  {
+                    "const": true
+                  },
+                  {
+                    "const": "*"
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "name": {
+                        "type": "string",
+                        "description": "Name of the file, or `~regex`"
+                      },
+                      "type": {
+                        "type": "string",
+                        "description": "Media type, such as `image/png` or `image/*`"
+                      },
+                      "min_size": {
+                        "type": [
+                          "string",
+                          "integer"
+                        ],
+                        "description": "At least so large, such as `5MB`"
+                      },
+                      "max_size": {
+                        "type": [
+                          "string",
+                          "integer"
+                        ],
+                        "description": "At most so large, such as `5MB`"
+                      }
+                    }
+                  }
+                ]
+              }
+            },
             "graphql": {
               "$ref": "#/$defs/GraphQLMatchConfig"
             },
@@ -844,7 +897,7 @@
             },
             "file": {
               "type": "string",
-              "description": "Path to file for static body content"
+              "description": "Path to a file, or to a folder of which the `*` of the URL is a file"
             },
             "template_file": {
               "type": "string",

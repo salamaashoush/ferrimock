@@ -416,9 +416,12 @@ fn resolve_mock_body(
     render_templates: bool,
 ) -> Result<ResolvedBody> {
     match &mock.response.body {
-        BodySource::Inline(content) | BodySource::FileCached(content) => {
-            Ok(ResolvedBody::Bytes(content.to_vec()))
-        }
+        BodySource::Inline(content) => Ok(ResolvedBody::Bytes(content.to_vec())),
+        BodySource::FileCached(file) => Ok(ResolvedBody::Bytes(file.bytes.to_vec())),
+        BodySource::Folder(folder) => Ok(ResolvedBody::Placeholder(format!(
+            "<folder: {}>",
+            folder.root.display()
+        ))),
         BodySource::File(path) => Ok(ResolvedBody::Placeholder(format!(
             "<file: {}>",
             path.display()

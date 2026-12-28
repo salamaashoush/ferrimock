@@ -1636,6 +1636,9 @@ impl MockConfig {
         let mut response = resolved_response
             .into_response_generator_with_dir(config_dir)
             .await?;
+        if let crate::types::BodySource::Folder(folder) = &mut response.body {
+            folder.mount(&request.url_patterns);
+        }
 
         // Machine transition/guard functions evaluate declarative and callback
         // guards against the live HTTP request (`body_json`, `headers`, etc.),

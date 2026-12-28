@@ -97,6 +97,14 @@ pub fn is_records_path(path: &std::path::Path) -> bool {
         .is_some_and(|name| RECORDS_SUFFIXES.iter().any(|suffix| name.ends_with(suffix)))
 }
 
+/// Whether a path names a script with handlers.
+#[must_use]
+pub fn is_script_path(path: &std::path::Path) -> bool {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| matches!(extension, "js" | "mjs" | "ts" | "mts"))
+}
+
 /// Return `true` when `path` names a HAR file or compressed HAR archive
 /// (`.har`, `.har.gz`, or `.har.zip`, matched ASCII case-insensitively).
 pub fn is_har_path(path: &std::path::Path) -> bool {

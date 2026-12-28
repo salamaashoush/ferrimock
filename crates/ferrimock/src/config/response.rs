@@ -45,7 +45,7 @@ pub struct ResponsePatchesConfig {
 /// 3. JSON shorthand: `response.json.*` - structured JSON response (static)
 /// 4. Status as key: `response.200 = "body"` - ultra-flat syntax (static)
 /// 5. Template: `response.template = '{{ expr }}'` - inline Tera template
-/// 6. File: `response.file = "path"` - static body from file
+/// 6. File: `response.file = "path"` - static body from file, or a whole folder
 /// 7. Template file: `response.template_file = "path"` - Tera template from file
 ///
 /// Only one of `body`, `template`, `file`, `template_file`, `json` may be set per mock.
@@ -132,7 +132,7 @@ impl schemars::JsonSchema for ResponseConfig {
                   ]
                 },
                 "template": { "type": "string", "description": "Inline Tera template (always processed by template engine)" },
-                "file": { "type": "string", "description": "Path to file for static body content" },
+                "file": { "type": "string", "description": "Path to a file, or to a folder of which the `*` of the URL is a file" },
                 "template_file": { "type": "string", "description": "Path to file containing a Tera template (alias: templateFile)" },
                 "templateFile": { "type": "string", "description": "Alias for template_file" },
                 "json": { "description": "Structured JSON body (static, no template processing)" },
@@ -739,7 +739,7 @@ impl ResolvedResponse {
                 let (_, content) = file
                     .split_once(";base64,")
                     .ok_or_else(|| crate::mp_err!("a `data:` file has to be base64"))?;
-                BodySource::FileCached(decoded_body(content)?.into())
+                BodySource::Inline(decoded_body(content)?.into())
             }
             BodyConfig::File { file } => {
                 // Resolve file path relative to config directory if provided
@@ -749,26 +749,11 @@ impl ResolvedResponse {
                     std::path::PathBuf::from(&file)
                 };
 
-                if cache_files {
-                    // Pre-load file contents into memory for performance
-                    match crate::fs::read(&path).await {
-                        Ok(content) => {
-                            // Cache the file content in memory
-                            BodySource::FileCached(bytes::Bytes::from(content))
-                        }
-                        Err(e) => {
-                            // Fall back to on-demand loading if file can't be read at config time
-                            tracing::warn!(
-                                file = %path.display(),
-                                error = %e,
-                                "failed to pre-load response body; falling back to loading it on demand"
-                            );
-                            BodySource::File(path)
-                        }
-                    }
+                // One that is not built yet is a folder if it is written as one.
+                if file.ends_with('/') {
+                    BodySource::Folder(crate::files::Folder::new(path))
                 } else {
-                    // Don't pre-cache (for tests/scenarios)
-                    BodySource::File(path)
+                    Box::pin(stored(path, cache_files)).await
                 }
             }
             BodyConfig::Template { template } => BodySource::template(template),
@@ -792,6 +777,38 @@ impl ResolvedResponse {
         response.headers = self.headers;
 
         Ok(response)
+    }
+}
+
+/// A file or a folder, as it is best kept for answering.
+async fn stored(path: std::path::PathBuf, may_keep: bool) -> BodySource {
+    if crate::fs::is_folder(&path).await {
+        return BodySource::Folder(crate::files::Folder::new(path));
+    }
+    let known = crate::fs::stat(&path).await.ok().flatten();
+    if !may_keep
+        || known
+            .as_ref()
+            .is_some_and(|known| known.size > crate::files::LARGE)
+    {
+        return BodySource::File(path);
+    }
+    match crate::fs::read(&path).await {
+        Ok(content) => {
+            let modified = known.map(|known| known.modified);
+            let file = crate::files::StoredFile::new(&path, content.into(), modified);
+            BodySource::FileCached(std::sync::Arc::new(file))
+        }
+        // It is asked for again with each request, so that it can be made while
+        // the mocks are up.
+        Err(e) => {
+            tracing::warn!(
+                file = %path.display(),
+                error = %e,
+                "failed to pre-load response body; falling back to loading it on demand"
+            );
+            BodySource::File(path)
+        }
     }
 }
 

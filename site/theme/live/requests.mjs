@@ -40,6 +40,13 @@ export function parseRequests(text) {
     .filter(Boolean);
 }
 
+/** The body as it goes out: the lines of a form end as those of mail do. */
+export function bodyOf(request) {
+  return /^--\S+\n/.test(request.body)
+    ? request.body.replace(/\r?\n/g, '\r\n')
+    : request.body;
+}
+
 /** A template on its own, as the mock that answers with it. */
 export function templateMock(template) {
   const lines = template.trimEnd().split('\n');

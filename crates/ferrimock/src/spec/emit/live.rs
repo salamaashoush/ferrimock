@@ -264,6 +264,7 @@ fn method_not_allowed_response() -> DynamicResponse {
         status_text: None,
         headers: Some(headers),
         body: Bytes::from(body.to_string()),
+        stream: None,
     }
 }
 

@@ -82,6 +82,7 @@ server = [
   "dep:axum",
   "dep:tower-http",
   "dep:tokio-tungstenite",
+  "dep:http-body-util",
   "tokio/net",
   "tokio/signal",
   "tokio/rt-multi-thread",
@@ -165,6 +166,7 @@ smallvec = { workspace = true }
 form_urlencoded = { workspace = true }
 url = { workspace = true, optional = true }
 urlencoding = { workspace = true }
+memchr = { workspace = true }
 uuid = { workspace = true }
 
 # HTTP

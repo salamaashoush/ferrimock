@@ -289,3 +289,71 @@ pub type WsHandlerFn = Arc<
         + Send
         + Sync,
 >;
+
+// ---------- Bodies that come in pieces ----------
+
+/// Pieces that wait for a client that reads slower than they are made.
+const PIECES_AHEAD: usize = 8;
+
+/// A body whose bytes are still being made, or are too many to hold.
+///
+/// One reader has it. Whoever makes it stops when that one is gone.
+#[derive(Clone)]
+pub struct BodyStream(Arc<Pieces>);
+
+struct Pieces {
+    receiver: parking_lot::Mutex<Option<mpsc::Receiver<std::io::Result<Bytes>>>>,
+    /// How long, and how much of it, a host that needs all of it waits for.
+    limit: Option<(Duration, usize)>,
+}
+
+impl std::fmt::Debug for BodyStream {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BodyStream").finish_non_exhaustive()
+    }
+}
+
+impl BodyStream {
+    #[must_use]
+    pub fn new(limit: Option<(Duration, usize)>) -> (mpsc::Sender<std::io::Result<Bytes>>, Self) {
+        let (sender, receiver) = mpsc::channel(PIECES_AHEAD);
+        let receiver = parking_lot::Mutex::new(Some(receiver));
+        (sender, Self(Arc::new(Pieces { receiver, limit })))
+    }
+
+    /// The pieces, for the first that asks.
+    #[must_use]
+    pub fn take(&self) -> Option<mpsc::Receiver<std::io::Result<Bytes>>> {
+        self.0.receiver.lock().take()
+    }
+
+    /// All of it, for a host that has nothing to stream with.
+    pub async fn read(&self) -> std::io::Result<Bytes> {
+        let Some(mut pieces) = self.take() else {
+            return Err(std::io::Error::other("the body was read already"));
+        };
+        let most = self.0.limit.map_or(usize::MAX, |(_, most)| most);
+        let reading = async {
+            let mut all = bytes::BytesMut::new();
+            while let Some(piece) = pieces.recv().await {
+                let piece = piece?;
+                if piece.len() > most - all.len() {
+                    let why = format!("a streamed body exceeded {most} bytes");
+                    return Err(std::io::Error::other(why));
+                }
+                all.extend_from_slice(&piece);
+            }
+            Ok(all.freeze())
+        };
+        let Some((time, _)) = self.0.limit else {
+            return reading.await;
+        };
+        tokio::select! {
+            all = reading => all,
+            () = crate::task::sleep(time) => Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                format!("a streamed body did not end within {time:?}"),
+            )),
+        }
+    }
+}

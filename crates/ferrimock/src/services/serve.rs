@@ -400,22 +400,69 @@ async fn buffered_respond(
     let body_bytes = if skip_body {
         None
     } else {
-        axum::body::to_bytes(body, 10 * 1024 * 1024).await.ok()
+        match axum::body::to_bytes(body, LARGEST_BODY).await {
+            Ok(bytes) => Some(bytes),
+            Err(e) => return refused_body(&e),
+        }
     };
     let body_ref = body_bytes
         .as_ref()
         .filter(|b| !b.is_empty())
         .map(std::convert::AsRef::as_ref);
 
+    let (path, query) = (parts.uri.path(), parts.uri.query());
+    if parts.method == http::Method::HEAD
+        && matcher
+            .find_match(&parts.method, path, query, &parts.headers, None)
+            .is_none()
+    {
+        // What has an answer to GET has one to HEAD: the same without its body.
+        let get = http::Method::GET;
+        let response = respond(matcher, &get, path, query, &parts.headers, body_ref).await;
+        return without_body(response);
+    }
     respond(
         matcher,
         &parts.method,
-        parts.uri.path(),
-        parts.uri.query(),
+        path,
+        query,
         &parts.headers,
         body_ref,
     )
     .await
+}
+
+/// What a mock that reads bodies has room for. More is refused and not left out,
+/// or a mock would take a large upload for an empty one.
+const LARGEST_BODY: usize = 512 * 1024 * 1024;
+
+fn refused_body(error: &axum::Error) -> axum::response::Response {
+    use axum::response::IntoResponse;
+
+    let is_large = std::error::Error::source(error)
+        .is_some_and(<dyn std::error::Error>::is::<http_body_util::LengthLimitError>);
+    let (status, why) = if is_large {
+        (
+            http::StatusCode::PAYLOAD_TOO_LARGE,
+            format!("ferrimock holds bodies of up to {LARGEST_BODY} bytes"),
+        )
+    } else {
+        (http::StatusCode::BAD_REQUEST, error.to_string())
+    };
+    (status, axum::Json(serde_json::json!({ "error": why }))).into_response()
+}
+
+fn without_body(response: axum::response::Response) -> axum::response::Response {
+    use axum::body::HttpBody as _;
+
+    let (mut parts, body) = response.into_parts();
+    if let Some(size) = body.size_hint().exact() {
+        parts
+            .headers
+            .entry(http::header::CONTENT_LENGTH)
+            .or_insert(size.into());
+    }
+    http::Response::from_parts(parts, axum::body::Body::empty())
 }
 
 /// A response that fails the request at the transport, for
@@ -443,6 +490,16 @@ pub fn network_error_response(mock_id: &str) -> axum::response::Response {
             )
                 .into_response()
         })
+}
+
+/// A body that is sent as its pieces come.
+pub(crate) fn streamed_body(stream: Option<&crate::types::BodyStream>) -> Option<axum::body::Body> {
+    let pieces = stream?.take()?;
+    let pieces = futures_util::stream::unfold(pieces, |mut pieces| async move {
+        let piece = pieces.recv().await?;
+        Some((piece, pieces))
+    });
+    Some(axum::body::Body::from_stream(pieces))
 }
 
 /// Stream `prefix` bytes and then abort the connection with a `ConnectionReset` error
@@ -1004,9 +1061,9 @@ async fn respond_single(
             return resp;
         }
 
-        let dynamic = mock_def
+        let mut dynamic = mock_def
             .response
-            .generate_dynamic_with_runtime(
+            .generate_open(
                 method.as_str(),
                 path,
                 effective_query,
@@ -1017,6 +1074,12 @@ async fn respond_single(
                 Some(matcher.registry().template_runtime()),
             )
             .await;
+        // Chaos cuts and bends bytes, for which it has to have them.
+        if chaos.as_ref().is_some_and(|chaos| chaos.fault.is_some())
+            && let Ok(open) = dynamic
+        {
+            dynamic = open.whole().await.map_err(crate::FerrimockError::from);
+        }
 
         return match dynamic {
             Ok(resp) => {
@@ -1085,7 +1148,7 @@ async fn respond_single(
                         | crate::engine::chaos::ChaosFault::Status { .. } => Body::from(resp.body),
                     }
                 } else {
-                    Body::from(resp.body)
+                    streamed_body(resp.stream.as_ref()).unwrap_or_else(|| Body::from(resp.body))
                 };
 
                 let mut out = http::Response::new(out_body);

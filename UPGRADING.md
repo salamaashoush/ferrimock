@@ -30,6 +30,12 @@ break a working setup.
 - **A generated file has its `Content-Type`**, unless the mock names one. It had none.
 - **Rust: `FakeImageRequest` has `style`, `title` and `data`**, `FakePdfRequest` and `PdfSpec` have `data`, `locale`, `scanned` and `password`, and `Block`, `Doc` and `Town` have more fields and variants. `ops::fake::Image` and `Pdf` have the same.
 - **Records of `serve:` are what their fields are called.** `author`, `owner` and `created_by` are people, `publisher` is a company, a `year` is one of ours and a `rating` is from 1 to 5. They were phrases, and numbers of any size. The same seed gives other values for such fields.
+- **`response.file` is served as by a file server**: with a `Content-Type`, an `ETag` and `Last-Modified`, `206` for a `Range` and `304` for what a client has. A path that is a folder serves what is in it.
+- **`ferrimock serve` answers `HEAD` with the mock for `GET`**, where no mock is for `HEAD`. It answered `404`.
+- **A body of more than 10 MB is read.** A mock that looks at bodies was given none. The most is 512 MB now, and more is answered with `413`.
+- **A `ReadableStream` of a script handler is sent as it is written**, by the server and the proxy. It was read whole first, and could not go on for longer than a handler may run. In Rust, `DynamicResponse` has a `stream`, which `whole()` reads into `body`, and `MockMatcher::try_match_open` is for hosts that send bodies in pieces.
+- **`json:` below `states:` and `fire:` has the type `application/json`**, as elsewhere.
+- **Rust: `BodySource::FileCached` holds a `StoredFile`**, there is a `BodySource::Folder`, and `BodyMatcher` has `Form`. `BodySource::fixed` gives the bytes of either kind that is in memory.
 - **`sse:` mocks work in the browser build**, where they were refused.
 - **Rust: `UrlPattern::Regex` and `HrefRegex` hold a `UrlRegex`**, which `UrlRegex::new` and `Regex::into` make. A route such as `/users/:id` is told by its segments and no longer compiled, which takes a third of the memory. `MockMatcher::explain_closest` is `explain` for the few mocks that came closest.
 - **A recording leaves secrets out.** Passwords, tokens, cookies and `Authorization` are `[REDACTED]` in what `proxy --record` and a cassette write, and every status is recorded, not only `2xx`. `--record-secrets` keeps them. A cassette keeps the name you gave it, and a recording that is cut short is in a `.journal` file.

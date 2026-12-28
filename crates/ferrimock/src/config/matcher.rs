@@ -82,6 +82,31 @@ impl schemars::JsonSchema for MatchConfig {
                 "headers": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Header matching conditions" },
                 "query": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Query parameter matching" },
                 "body": { "type": "object", "description": "Body matcher (key prefix: $ for JSONPath, ~ for regex, @ for contains)" },
+                "form": {
+                  "type": "object",
+                  "description": "Fields of a form, by name: text, `~regex`, or `*` for any",
+                  "additionalProperties": { "type": ["string", "number", "boolean"] }
+                },
+                "files": {
+                  "type": "object",
+                  "description": "Files of a form, by the name of their field, or `*` for any field",
+                  "additionalProperties": {
+                    "oneOf": [
+                      { "const": true },
+                      { "const": "*" },
+                      {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {
+                          "name": { "type": "string", "description": "Name of the file, or `~regex`" },
+                          "type": { "type": "string", "description": "Media type, such as `image/png` or `image/*`" },
+                          "min_size": { "type": ["string", "integer"], "description": "At least so large, such as `5MB`" },
+                          "max_size": { "type": ["string", "integer"], "description": "At most so large, such as `5MB`" }
+                        }
+                      }
+                    ]
+                  }
+                },
                 "graphql": graphql,
                 "mcp": mcp,
                 "ai": ai,
@@ -189,6 +214,10 @@ impl<'de> serde::Deserialize<'de> for MatchConfig {
                 #[serde(default)]
                 body: FxHashMap<String, serde_json::Value>,
                 #[serde(default)]
+                form: Option<serde_json::Value>,
+                #[serde(default)]
+                files: Option<serde_json::Value>,
+                #[serde(default)]
                 graphql: Option<GraphQLMatchConfig>,
                 #[serde(default)]
                 mcp: Option<McpMatchConfig>,
@@ -245,12 +274,21 @@ impl<'de> serde::Deserialize<'de> for MatchConfig {
                 host,
                 headers,
                 query,
-                body,
+                mut body,
+                form,
+                files,
                 graphql,
                 mcp,
                 ai,
                 extra,
             } => {
+                // A form is what a body can be, and is matched as one.
+                for (name, held) in [("form", form), ("files", files)] {
+                    if let Some(held) = held {
+                        body.insert(name.to_string(), held);
+                    }
+                }
+
                 // Check for HTTP method shortcuts (e.g., match.GET = "/url")
                 for (key, value) in &extra {
                     if is_valid_http_method(key) {
@@ -552,7 +590,20 @@ impl BodyMatcherConfig {
                 }
 
                 let mut matchers: Vec<BodyMatcher> = Vec::with_capacity(map.len());
+                let mut form = crate::uploads::FormMatcher::default();
+                if let Some(fields) = map.get("form") {
+                    form = form.with_fields(fields)?;
+                }
+                if let Some(files) = map.get("files") {
+                    form = form.with_files(files)?;
+                }
+                if map.contains_key("form") || map.contains_key("files") {
+                    matchers.push(BodyMatcher::Form(form));
+                }
                 for (key, value) in &map {
+                    if key == "form" || key == "files" {
+                        continue;
+                    }
                     if key == "contains" {
                         if let Some(arr) = value.as_array() {
                             if arr.is_empty() {

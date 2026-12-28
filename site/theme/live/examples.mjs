@@ -233,6 +233,64 @@ POST /v1/chat/completions
 { "items": [1, 2] }`,
   },
   {
+    slug: 'uploads',
+    group: 'Files',
+    name: 'Uploads',
+    about:
+      'A form is told by its files: their field, type and size. Make the limit smaller, or send another type.',
+    files: {
+      'mocks.yaml': `mocks:
+  - id: too-large
+    priority: 120
+    match:
+      POST: /avatar
+      files: { avatar: { min_size: 5MB } }
+    response: { status: 413, json: { error: too large } }
+
+  - id: avatar
+    match:
+      POST: /avatar
+      files: { avatar: { type: "image/*" } }
+    response:
+      status: 201
+      template: |
+        { "stored": {{ files[0].name | json_encode }},
+          "size": {{ files[0].size }},
+          "note": {{ form.note | default(value="none") | json_encode }} }
+
+  - id: not-an-image
+    priority: 50
+    match: "POST /avatar"
+    response: { status: 415, json: { error: an image is needed } }`,
+    },
+    requests: `### An image
+POST /avatar
+Content-Type: multipart/form-data; boundary=x
+
+--x
+Content-Disposition: form-data; name="note"
+
+hello
+--x
+Content-Disposition: form-data; name="avatar"; filename="me.svg"
+Content-Type: image/svg+xml
+
+<svg xmlns="http://www.w3.org/2000/svg"/>
+--x--
+
+### Some text
+POST /avatar
+Content-Type: multipart/form-data; boundary=x
+
+--x
+Content-Disposition: form-data; name="avatar"; filename="notes.txt"
+Content-Type: text/plain
+
+not an image
+--x--
+`,
+  },
+  {
     slug: 'files',
     group: 'Files',
     name: 'PDFs and images',

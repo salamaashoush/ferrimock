@@ -69,6 +69,129 @@ In a mock, that can be the request: `fake_file(name="receipt.pdf", data=body_jso
 
 `locale` decides whose names, addresses, money and dates a document has: `en-US`, `en-GB`, `fr-FR`, `de-DE`, `es-ES`, `ja-JP`, `pt-BR` or `nl-NL`. The headings stay English.
 
+## Files of your own
+
+`file` takes a path beside the mock file. One that is a folder, or ends with `/`, serves all that is in it, by what the `*` stands for:
+
+```yaml
+mocks:
+  - id: video
+    match: "GET /intro.mp4"
+    response: { file: media/intro.mp4 }
+
+  - id: site
+    match: "GET /app/*"
+    response: { file: dist/ }
+
+  # What the folder does not have goes to the next mock, such as the page of an app.
+  - id: page
+    priority: 50
+    match: "GET /app/*"
+    response: { file: dist/index.html }
+```
+
+They are served as a file server does it, whether the mocks run in `ferrimock serve`, in the proxy, in Node or in a page:
+
+- **`Content-Type`** by the extension, unless the mock names one.
+- **`Range`** gets the part it asks for, with `206`, so that players can seek and downloads go on where they stopped.
+- **`ETag` and `Last-Modified`**, and `304` for a client that has the file already.
+- **`HEAD`** is answered by the mock for `GET`, from `ferrimock serve`.
+
+Files of up to 16 MB are held in memory and shared by all requests. Larger ones stay on the disk and are sent as they are read. Nothing outside the folder is served, through `..` or a link.
+
+`chaos: { faults: [{ type: throttle, rate: 1, bytes_per_sec: 100000 }] }` makes a download slow, and `truncate_body` breaks it off. See [Chaos](/concepts/chaos-and-times).
+
+## Uploads
+
+`match.files` and `match.form` look into a form, and a template has what they found as `files` and `form`:
+
+```yaml live
+mocks:
+  - id: too-large
+    priority: 120
+    match:
+      POST: /avatar
+      files: { avatar: { min_size: 5MB } }
+    response: { status: 413, json: { error: too large } }
+
+  - id: avatar
+    match:
+      POST: /avatar
+      files: { avatar: { type: "image/*" } }
+    response:
+      status: 201
+      template: |
+        { "stored": {{ files[0].name | json_encode }}, "size": {{ files[0].size }},
+          "note": {{ form.note | default(value="none") | json_encode }} }
+
+  - id: not-an-image
+    priority: 50
+    match: "POST /avatar"
+    response: { status: 415, json: { error: an image is needed } }
+```
+
+```http
+### An image
+POST /avatar
+Content-Type: multipart/form-data; boundary=x
+
+--x
+Content-Disposition: form-data; name="note"
+
+hello
+--x
+Content-Disposition: form-data; name="avatar"; filename="me.svg"
+Content-Type: image/svg+xml
+
+<svg xmlns="http://www.w3.org/2000/svg"/>
+--x--
+
+### Some text
+POST /avatar
+Content-Type: multipart/form-data; boundary=x
+
+--x
+Content-Disposition: form-data; name="avatar"; filename="notes.txt"
+Content-Type: text/plain
+
+not an image
+--x--
+```
+
+A file is told by the name of its field, or `*` for any, and by any of these:
+
+| | |
+|---|---|
+| `name` | Its name, or `~regex` |
+| `type` | Its media type, such as `image/png` or `image/*` |
+| `min_size`, `max_size` | How large it is, such as `5MB`, `10KiB` or `2048` |
+
+In a template, `files` is a list of `{ field, name, type, size, text }`, where `text` is there for a text of up to 64 kB. `form` has the other fields, and a field that was sent twice is a list. A form that is not `multipart` has a `form` as well: `match: { POST: /login, form: { user: ada } }`.
+
+In JavaScript, `await request.formData()` is what it is in any handler.
+
+## Bodies in pieces
+
+A handler may answer with a `ReadableStream`, and its client gets each piece when it is written. That goes for handlers in Node and for mock files in JavaScript, in `ferrimock serve` and in the proxy:
+
+```ts
+import { delay, http, HttpResponse } from "ferrimock";
+
+http.get("/report.ndjson", () => {
+  let row = 0;
+  const rows = new ReadableStream({
+    async pull(controller) {
+      if (row === 5) return controller.close();
+      await delay(200);
+      controller.enqueue(new TextEncoder().encode(`${JSON.stringify({ row: row++ })}\n`));
+    },
+  });
+  return new HttpResponse(rows, { headers: { "content-type": "application/x-ndjson" } });
+});
+```
+
+A client that hangs up cancels the stream. In YAML, `sse:` sends events with a `delay` between them.
+
 ## Files for testing uploads
 
 ```bash

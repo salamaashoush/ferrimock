@@ -83,7 +83,7 @@ pub fn current_persistence_store() -> Arc<PersistenceStore> {
 }
 
 /// Build a Tera context from a RequestContext, skipping empty/None fields.
-fn build_tera_context(context: &RequestContext) -> Context {
+fn build_tera_context(template: &str, context: &RequestContext) -> Context {
     let mut tera_context = Context::new();
     if !context.method.is_empty() {
         tera_context.insert("method", &context.method);
@@ -99,8 +99,16 @@ fn build_tera_context(context: &RequestContext) -> Context {
     tera_context.insert("captures", &context.decoded_captures());
     tera_context.insert("query", &context.decoded_query());
     tera_context.insert("headers", &context.headers);
-    if let Some(body) = &context.body {
+    if let Some(body) = &context.body
+        && template.contains("body")
+    {
         tera_context.insert("body", body);
+    }
+    if ["form", "files"].iter().any(|name| template.contains(name)) {
+        let body = context.body_as_bytes().unwrap_or_default();
+        let (form, files) = crate::uploads::for_template(body);
+        tera_context.insert_value("form", super::convert::to_tera(form));
+        tera_context.insert_value("files", super::convert::to_tera(files));
     }
     if let Some(body_json) = &context.body_json {
         // JSON values go through the explicit converter, never serde: see
@@ -165,7 +173,7 @@ pub fn render_template_with_id(
     let _seeded = seed_scope(mock_id);
     TEMPLATE_ENGINE.with(|engine| {
         let mut engine = engine.borrow_mut();
-        let tera_context = build_tera_context(context);
+        let tera_context = build_tera_context(template, context);
 
         engine
             .render(template, &tera_context)
@@ -186,7 +194,7 @@ pub fn render_template_with_hash(
     let _seeded = seed_scope(mock_id);
     TEMPLATE_ENGINE.with(|engine| {
         let mut engine = engine.borrow_mut();
-        let tera_context = build_tera_context(context);
+        let tera_context = build_tera_context(template, context);
 
         engine
             .render_with_hash(template, hash, &tera_context)
@@ -212,7 +220,7 @@ pub fn render_patch_template(
     let _seeded = seed_scope(mock_id);
     TEMPLATE_ENGINE.with(|engine| {
         let mut engine = engine.borrow_mut();
-        let mut tera_context = build_tera_context(&context.request);
+        let mut tera_context = build_tera_context(template, &context.request);
 
         // Add upstream response context under "response" namespace
         let mut response_map = serde_json::Map::new();

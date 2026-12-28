@@ -36,6 +36,21 @@ pub trait ResponseGeneratorExt {
         vars: Option<&serde_json::Map<String, serde_json::Value>>,
     ) -> impl std::future::Future<Output = Result<DynamicResponse, crate::FerrimockError>> + Send;
 
+    /// [`Self::generate_dynamic_with_runtime`] for a host that can send a body in
+    /// pieces: see [`DynamicResponse::stream`].
+    #[allow(clippy::too_many_arguments)]
+    fn generate_open(
+        &self,
+        method: &str,
+        uri: &str,
+        query: Option<&str>,
+        headers: &HeaderMap,
+        body: Option<&[u8]>,
+        captures: FxHashMap<String, String>,
+        vars: Option<&serde_json::Map<String, serde_json::Value>>,
+        runtime: Option<crate::template::TemplateRuntime>,
+    ) -> impl std::future::Future<Output = Result<DynamicResponse, crate::FerrimockError>> + Send;
+
     /// Generate response dynamically with an optional registry-scoped template runtime.
     #[allow(clippy::too_many_arguments)]
     fn generate_dynamic_with_runtime(
@@ -192,13 +207,16 @@ impl ResponseGeneratorExt for ResponseGenerator {
         }
 
         match &self.body {
-            BodySource::Inline(cached_bytes) | BodySource::FileCached(cached_bytes) => {
-                Ok(cached_bytes.clone())
-            }
+            BodySource::Inline(cached_bytes) => Ok(cached_bytes.clone()),
+            BodySource::FileCached(file) => Ok(file.bytes.clone()),
             BodySource::File(path) => {
                 let content = crate::fs::read(path).await?;
                 Ok(bytes::Bytes::from(content))
             }
+            BodySource::Folder(folder) => Err(crate::mp_err!(
+                "which file of {} it is depends on the request",
+                folder.root.display()
+            )),
             BodySource::Template { source, hash } => {
                 let dynamic = render_to_dynamic(
                     source,
@@ -213,7 +231,7 @@ impl ResponseGeneratorExt for ResponseGenerator {
                 Ok(dynamic.body)
             }
             BodySource::Handler { handler, .. } | BodySource::ForeignHandler(handler) => {
-                let dynamic = handler(context.clone()).await?;
+                let dynamic = handler(context.clone()).await?.whole().await?;
                 Ok(dynamic.body)
             }
         }
@@ -236,6 +254,24 @@ impl ResponseGeneratorExt for ResponseGenerator {
 
     #[allow(clippy::too_many_arguments)]
     async fn generate_dynamic_with_runtime(
+        &self,
+        method: &str,
+        uri: &str,
+        query: Option<&str>,
+        headers: &HeaderMap,
+        body: Option<&[u8]>,
+        captures: FxHashMap<String, String>,
+        vars: Option<&serde_json::Map<String, serde_json::Value>>,
+        runtime: Option<crate::template::TemplateRuntime>,
+    ) -> Result<DynamicResponse, crate::FerrimockError> {
+        let open = self
+            .generate_open(method, uri, query, headers, body, captures, vars, runtime)
+            .await?;
+        Ok(open.whole().await?)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn generate_open(
         &self,
         method: &str,
         uri: &str,
@@ -313,12 +349,24 @@ impl ResponseGeneratorExt for ResponseGenerator {
             }
             // Read here rather than through `generate`, which would wait for the
             // delay a second time.
-            BodySource::Inline(bytes) | BodySource::FileCached(bytes) => {
-                Ok(DynamicResponse::body_only(bytes.clone()))
-            }
-            BodySource::File(path) => {
-                let content = crate::fs::read(path).await?;
-                Ok(DynamicResponse::body_only(bytes::Bytes::from(content)))
+            BodySource::Inline(bytes) => Ok(DynamicResponse::body_only(bytes.clone())),
+            file @ (BodySource::FileCached(_) | BodySource::File(_) | BodySource::Folder(_)) => {
+                let asked = crate::files::Asked {
+                    status: self.status,
+                    named: &self.headers,
+                    method,
+                    path: uri,
+                    headers,
+                    captures: &captures,
+                };
+                // Few mocks are files, and the others need not make room for this.
+                let answered = Box::pin(async move {
+                    match crate::files::answer(file, asked).await? {
+                        Some(answer) => answer.open().await,
+                        None => Ok(DynamicResponse::fallthrough()),
+                    }
+                });
+                Ok(answered.await?)
             }
         }
     }
@@ -356,9 +404,10 @@ impl ResponseGeneratorExt for ResponseGenerator {
         }
 
         match &self.body {
-            BodySource::File(_) | BodySource::Handler { .. } | BodySource::ForeignHandler(_) => {
-                Err(crate::mp_err!("NEEDS_ASYNC"))
-            }
+            BodySource::File(_)
+            | BodySource::Folder(_)
+            | BodySource::Handler { .. }
+            | BodySource::ForeignHandler(_) => Err(crate::mp_err!("NEEDS_ASYNC")),
             BodySource::Template { source, hash } => {
                 let _runtime_guard = runtime.map(crate::template::ScopedTemplateRuntime::enter);
                 match crate::template::fast::try_render_fast(
@@ -403,15 +452,38 @@ impl ResponseGeneratorExt for ResponseGenerator {
                     }
                 }
             }
-            BodySource::Inline(cached_bytes) | BodySource::FileCached(cached_bytes) => {
+            BodySource::Inline(cached_bytes) => {
                 Ok(DynamicResponse::body_only(cached_bytes.clone()))
+            }
+            BodySource::FileCached(file) => {
+                let asked = crate::files::Asked {
+                    status: self.status,
+                    named: &self.headers,
+                    method,
+                    path: uri,
+                    headers,
+                    captures: &captures,
+                };
+                let answer = crate::files::answer_from_memory(file, asked);
+                let body = match answer.content {
+                    crate::files::Content::Memory(bytes) => bytes,
+                    crate::files::Content::Disk { .. } => {
+                        return Err(crate::mp_err!("NEEDS_ASYNC"));
+                    }
+                };
+                Ok(DynamicResponse {
+                    status: Some(answer.status),
+                    headers: Some(answer.headers),
+                    body,
+                    ..DynamicResponse::default()
+                })
             }
         }
     }
 
     fn can_generate_sync(&self) -> bool {
         self.delay.is_none()
-            && !matches!(&self.body, BodySource::File(_))
+            && !matches!(&self.body, BodySource::File(_) | BodySource::Folder(_))
             && !self.body.is_handler()
     }
 }

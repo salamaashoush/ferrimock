@@ -211,7 +211,11 @@ mod tests {
     use crate::core::machine::{Edge, Machine, State as MachineState};
     use lean_string::LeanString;
 
-    fn install() {
+    /// Machines of the test's own, as long as the guard lives.
+    #[must_use]
+    fn install() -> crate::template::ScopedTemplateRuntime {
+        let registry = crate::engine::MockRegistry::isolated();
+        let own = crate::template::ScopedTemplateRuntime::enter(registry.template_runtime());
         let state = |name: &str, on: &[(&str, &str)]| MachineState {
             name: LeanString::from(name),
             weight: 1.0,
@@ -226,8 +230,7 @@ mod tests {
                 .collect(),
             after: Vec::new(),
         };
-        let machines = get_global_machines();
-        machines.forget_declarations();
+        let machines = active_machines();
         machines.declare(
             "order",
             Machine::new(vec![
@@ -236,6 +239,7 @@ mod tests {
                 state("shipped", &[]),
             ]),
         );
+        own
     }
 
     fn render(body: &str) -> String {
@@ -249,8 +253,7 @@ mod tests {
     /// a `GET` that advances a lifecycle is a mock lying about a safe method.
     #[test]
     fn reading_a_machine_does_not_move_it_and_firing_does() {
-        install();
-        get_global_machines().reset();
+        let _own = install();
 
         assert_eq!(
             render(r#"{{ machine_state(machine="order", key="7") }}"#),
@@ -279,8 +282,7 @@ mod tests {
 
     #[test]
     fn an_edge_that_does_not_exist_says_so_and_names_what_does() {
-        install();
-        get_global_machines().reset();
+        let _own = install();
 
         let mut tera = tera::Tera::default();
         super::register_all_functions(&mut tera);
@@ -311,7 +313,7 @@ mod tests {
     /// says what was declared instead.
     #[test]
     fn an_undeclared_machine_names_the_ones_that_exist() {
-        install();
+        let _own = install();
         let mut tera = tera::Tera::default();
         super::register_all_functions(&mut tera);
         tera.add_raw_template("t", r#"{{ machine_state(machine="nosuch") }}"#)

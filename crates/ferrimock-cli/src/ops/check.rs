@@ -1108,6 +1108,11 @@ async fn load_registry_and_collections(
             registry.load_schema_file(&target_path).await.map_err(|e| {
                 anyhow::anyhow!("Failed to load schema '{}': {e}", target_path.display())
             })?;
+        } else if ferrimock::config::is_script_path(&target_path) {
+            registry
+                .load_collection_file(&target_path)
+                .await
+                .map_err(|e| anyhow::anyhow!("Failed to load '{}': {e}", target_path.display()))?;
         } else {
             let collection = MockCollectionConfig::from_file(&target_path)
                 .await

@@ -1,0 +1,167 @@
+//! Files and forms over the server, as a client sees them.
+
+#![cfg(feature = "server")]
+#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+use axum::body::Body;
+use ferrimock::engine::{MockMatcher, MockRegistry};
+use ferrimock::services::serve::handle_request;
+use http::{HeaderMap, Request, StatusCode};
+
+struct Site {
+    matcher: MockMatcher,
+    place: tempfile::TempDir,
+}
+
+impl Site {
+    async fn new(yaml: &str) -> Self {
+        let place = tempfile::tempdir().unwrap();
+        let public = place.path().join("public");
+        std::fs::create_dir_all(public.join("css")).unwrap();
+        std::fs::write(public.join("index.html"), "home").unwrap();
+        std::fs::write(public.join("css/a.css"), "a{}").unwrap();
+        std::fs::write(place.path().join("secret.txt"), "secret").unwrap();
+        std::fs::write(place.path().join("small.txt"), "0123456789").unwrap();
+        let large: Vec<u8> = (0..17 * 1024 * 1024_u32)
+            .map(|at| (at % 251) as u8)
+            .collect();
+        std::fs::write(place.path().join("large.bin"), large).unwrap();
+        let mocks = place.path().join("mocks.yaml");
+        std::fs::write(&mocks, yaml).unwrap();
+        let registry = MockRegistry::isolated();
+        registry.load_collection_file(&mocks).await.unwrap();
+        Self {
+            matcher: MockMatcher::new(registry),
+            place,
+        }
+    }
+
+    async fn send(&self, request: Request<Body>) -> (StatusCode, HeaderMap, Vec<u8>) {
+        let response = handle_request(&self.matcher, request).await;
+        let (parts, body) = response.into_parts();
+        let body = axum::body::to_bytes(body, usize::MAX).await.unwrap();
+        (parts.status, parts.headers, body.to_vec())
+    }
+
+    async fn get(&self, path: &str, headers: &[(&str, &str)]) -> (StatusCode, HeaderMap, Vec<u8>) {
+        let mut request = Request::get(path);
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        self.send(request.body(Body::empty()).unwrap()).await
+    }
+}
+
+const FILES: &str = r#"
+mocks:
+  - { id: small, match: GET /small.txt, response: { file: small.txt } }
+  - { id: large, match: GET /large.bin, response: { file: large.bin } }
+  - { id: typed, match: GET /typed, response: { headers: { Content-Type: x/y }, file: small.txt } }
+  - { id: site, match: "GET /site/*", response: { file: public } }
+  - { id: route, priority: 50, match: "GET /site/*", response: { status: 404, json: { gone: true } } }
+"#;
+
+#[tokio::test]
+async fn a_file_is_served_as_by_a_file_server() {
+    let site = Site::new(FILES).await;
+    let (status, headers, body) = site.get("/small.txt", &[]).await;
+    assert_eq!((status.as_u16(), &body[..]), (200, &b"0123456789"[..]));
+    assert_eq!(headers["content-type"], "text/plain; charset=utf-8");
+    let etag = headers["etag"].to_str().unwrap().to_string();
+
+    let (status, _, body) = site.get("/small.txt", &[("if-none-match", &etag)]).await;
+    assert_eq!((status.as_u16(), body.len()), (304, 0));
+    let (_, headers, _) = site.get("/typed", &[]).await;
+    assert_eq!(headers["content-type"], "x/y");
+
+    let all = std::fs::read(site.place.path().join("large.bin")).unwrap();
+    for (path, whole) in [("/small.txt", &b"0123456789"[..]), ("/large.bin", &all[..])] {
+        let (status, headers, body) = site.get(path, &[("range", "bytes=2-5")]).await;
+        assert_eq!((status.as_u16(), &body[..]), (206, &whole[2..6]), "{path}");
+        assert_eq!(
+            headers["content-range"],
+            format!("bytes 2-5/{}", whole.len())
+        );
+        let (status, headers, body) = site.get(path, &[]).await;
+        assert!(status == 200 && body == whole, "{path}");
+        assert_eq!(headers["accept-ranges"], "bytes");
+    }
+    // Large enough to be sent as it is read.
+    let (_, headers, body) = site.get("/large.bin", &[("range", "bytes=3000000-")]).await;
+    assert!(body == all[3_000_000..]);
+    assert_eq!(headers["content-length"], body.len().to_string());
+}
+
+#[tokio::test]
+async fn head_is_get_without_its_body() {
+    let site = Site::new(FILES).await;
+    for (path, size) in [("/small.txt", "10"), ("/large.bin", "17825792")] {
+        let request = Request::head(path).body(Body::empty()).unwrap();
+        let (status, headers, body) = site.send(request).await;
+        assert_eq!((status.as_u16(), body.len()), (200, 0), "{path}");
+        assert_eq!(headers["content-length"], size, "{path}");
+    }
+    let request = Request::head("/nothing").body(Body::empty()).unwrap();
+    assert_eq!(site.send(request).await.0, 404);
+}
+
+#[tokio::test]
+async fn a_folder_leaves_what_it_does_not_have_to_the_next_mock() {
+    let site = Site::new(FILES).await;
+    for (path, status, body) in [
+        ("/site/", 200, "home"),
+        ("/site/css/a.css", 200, "a{}"),
+        ("/site/css/b.css", 404, r#"{"gone":true}"#),
+        ("/site/../secret.txt", 404, r#"{"gone":true}"#),
+        ("/site/%2e%2e/secret.txt", 404, r#"{"gone":true}"#),
+    ] {
+        let (found, _, held) = site.get(path, &[]).await;
+        let held = String::from_utf8(held).unwrap();
+        assert_eq!((found.as_u16(), held.as_str()), (status, body), "{path}");
+    }
+}
+
+const FORMS: &str = r#"
+mocks:
+  - id: too-large
+    priority: 120
+    match: { POST: /avatar, files: { avatar: { min_size: 1kB } } }
+    response: { status: 413, json: { error: too large } }
+  - id: avatar
+    match: { POST: /avatar, files: { avatar: { type: "image/*" } } }
+    response:
+      status: 201
+      template: '{{ files[0].name }} {{ files[0].size }} {{ form.note | default(value="-") }}'
+  - { id: wrong, priority: 50, match: POST /avatar, response: { status: 415, json: {} } }
+  - { id: login, match: { POST: /login, form: { user: ada } }, response: { template: "hi {{ form.user }}" } }
+"#;
+
+fn form(media: &str, content: &[u8]) -> Request<Body> {
+    let mut body =
+        b"--b\r\nContent-Disposition: form-data; name=\"note\"\r\n\r\nhello\r\n".to_vec();
+    body.extend(b"--b\r\nContent-Disposition: form-data; name=\"avatar\"; filename=\"me.png\"\r\n");
+    body.extend(format!("Content-Type: {media}\r\n\r\n").as_bytes());
+    body.extend(content);
+    body.extend(b"\r\n--b--\r\n");
+    Request::post("/avatar")
+        .header("content-type", "multipart/form-data; boundary=b")
+        .body(body.into())
+        .unwrap()
+}
+
+#[tokio::test]
+async fn an_upload_is_told_by_its_files() {
+    let site = Site::new(FORMS).await;
+    let png = b"\x89PNG\r\n\xff\xfe";
+    let (status, _, body) = site.send(form("image/png", png)).await;
+    assert_eq!((status.as_u16(), &body[..]), (201, &b"me.png 8 hello"[..]));
+    assert_eq!(site.send(form("text/plain", b"x")).await.0, 415);
+    // More than the ten megabytes at which a body used to be lost.
+    let large = vec![0; 11_000_000];
+    assert_eq!(site.send(form("image/png", &large)).await.0, 413);
+
+    let login = |body: &'static str| Request::post("/login").body(body.into()).unwrap();
+    let (_, _, body) = site.send(login("user=ada&pass=x")).await;
+    assert_eq!(body, b"hi ada");
+    assert_eq!(site.send(login("user=eve")).await.0, 404);
+}

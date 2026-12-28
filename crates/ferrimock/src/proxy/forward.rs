@@ -94,7 +94,9 @@ pub async fn handle(
                                );
             }
             let (response_parts, bytes) = response.into_parts();
-            http::Response::from_parts(response_parts, Body::from(bytes))
+            let stream = response_parts.extensions.get();
+            let body = crate::services::serve::streamed_body(stream);
+            http::Response::from_parts(response_parts, body.unwrap_or_else(|| Body::from(bytes)))
         }
         Some(MockAction::Streaming { mock, captures }) => {
             if state.config.verbose {
@@ -232,7 +234,7 @@ async fn match_mock(
         req = req.with_host(h);
     }
 
-    matcher.try_match_request(&req).await
+    matcher.try_match_open(&req, true).await
 }
 
 /// Drive a matched streaming mock (`sse:`, `SseHandler`, `ai:`, `mcp:`) live

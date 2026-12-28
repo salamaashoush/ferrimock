@@ -10,13 +10,17 @@
 //! parked on a host await, and either outcome poisons the realm.
 
 use std::sync::Arc;
+use std::time::Duration;
 
+use bytes::Bytes;
 use ferrijs::host::Saved;
-use ferrijs::js::{Class, Ctx, Function, IntoJs, Object, This, Value};
+use ferrijs::js::{Class, Ctx, FromJs, Function, IntoJs, Object, This, Value};
 use ferrijs::value::settle;
-use ferrijs::{JsResultExt, RunOptions, ScriptError, vm_try};
+use ferrijs::web::ReadableStream;
+use ferrijs::{JsResultExt, RunOptions, ScriptError, VmHandle, vm_try};
+use tokio::sync::mpsc;
 
-use crate::types::{DynamicResponse, HandlerFn, RequestContext};
+use crate::types::{BodyStream, DynamicResponse, HandlerFn, RequestContext};
 
 use super::bindings::request::{GraphQLRequestInfo, RequestInfo};
 use super::bindings::response::{ConvertedResponse, value_to_dynamic_response};
@@ -120,13 +124,18 @@ fn finish_generator_step<'js>(
     Ok(value)
 }
 
-/// Most that a streamed body may come to, which is kept whole.
+/// Most that a streamed body may come to where a host needs all of it.
 const MAX_BODY: usize = 64 << 20;
+/// And how long it may take in a realm of an embedder, which has no limit of ours.
+const DEFAULT_LIMIT: Duration = Duration::from_secs(10);
+
+/// What a handler answered: the response, and the number of the stream that its body
+/// is yet to be read from.
+type Answered = (DynamicResponse, Option<u64>);
 
 /// Call the handler in `slot` with a request, and make a response of what it answers.
 ///
-/// A streamed body is read whole. An async producer keeps running while it is, and the
-/// deadline of the run bounds one that never closes.
+/// A streamed body is not read here: it may go on for longer than a handler may run.
 // Polled on the realm's own loop, which is where a value of a script can be.
 #[allow(clippy::future_not_send)]
 async fn answer(
@@ -135,7 +144,7 @@ async fn answer(
     kind: HandlerKind,
     is_generator: bool,
     request: RequestContext,
-) -> Result<DynamicResponse, ScriptError> {
+) -> Result<Answered, ScriptError> {
     let pending = if is_generator {
         begin_generator_step(&ctx, slot, request, kind)?
     } else {
@@ -149,17 +158,73 @@ async fn answer(
         answer = finish_generator_step(&ctx, slot, answer)?;
     }
     match value_to_dynamic_response(&ctx, answer)? {
-        ConvertedResponse::Ready(response) => Ok(response),
-        ConvertedResponse::Streaming { mut meta, stream } => {
-            let body = stream.read_to_end(MAX_BODY).await;
-            let body = body.or_script_error(&ctx).map_err(|mut error| {
-                error.message = format!("response stream errored: {}", error.message);
-                error
-            })?;
-            meta.body = body.into();
-            Ok(meta)
+        ConvertedResponse::Ready(response) => Ok((response, None)),
+        ConvertedResponse::Streaming { meta, stream } => {
+            let stream = Saved::save(&ctx, stream.as_value().clone());
+            let id = with_slots(&ctx, |slots| slots.keep_stream(stream));
+            Ok((meta, Some(id)))
         }
     }
+}
+
+/// Hand on what a stream of a script gives, until it ends or nobody reads it.
+///
+/// This runs outside the bracket of a run, as `sse()` and WebSocket handlers do, for
+/// a client may listen for as long as it likes.
+#[allow(clippy::future_not_send)]
+async fn pump(
+    ctx: Ctx<'_>,
+    stream: u64,
+    pieces: mpsc::Sender<std::io::Result<Bytes>>,
+) -> Result<(), ScriptError> {
+    let stream = with_slots(&ctx, |slots| slots.take_stream(stream))
+        .ok_or_else(|| ScriptError::internal("the stream of a response is gone"))?;
+    let stream = stream.restore(&ctx).or_script_error(&ctx)?;
+    let stream = ReadableStream::from_js(&ctx, stream).or_script_error(&ctx)?;
+    let reader = stream.reader().or_script_error(&ctx)?;
+    loop {
+        let chunk = tokio::select! {
+            chunk = reader.next() => chunk,
+            // The producer hears of it, and may stop as well.
+            () = pieces.closed() => return stream.end().or_script_error(&ctx),
+        };
+        let chunk = match chunk {
+            Ok(None) => return Ok(()),
+            Ok(Some(chunk)) => match chunk.as_string() {
+                Some(text) => text.to_string().map(String::into_bytes),
+                None => ferrijs::value::buffer_source_bytes(&ctx, &chunk),
+            },
+            Err(e) => Err(e),
+        };
+        match chunk.or_script_error(&ctx) {
+            Ok(bytes) => {
+                let _ = pieces.send(Ok(bytes.into())).await;
+            }
+            Err(e) => {
+                let why = format!("response stream errored: {}", e.message);
+                let _ = pieces.send(Err(std::io::Error::other(why))).await;
+                return stream.end().or_script_error(&ctx);
+            }
+        }
+    }
+}
+
+/// The response with the stream of its body, which `vm` reads from now on.
+fn opened(vm: &VmHandle, limit: Duration, answered: Answered) -> DynamicResponse {
+    let (mut response, stream) = answered;
+    if let Some(stream) = stream {
+        let (pieces, body) = BodyStream::new(Some((limit, MAX_BODY)));
+        response.stream = Some(body);
+        let vm = vm.clone();
+        tokio::spawn(async move {
+            let done: Result<(), ScriptError> =
+                vm_try!(vm => |ctx| { pump(ctx, stream, pieces).await }).await;
+            if let Err(e) = done {
+                tracing::warn!("a streamed response ended early: {}", e.message);
+            }
+        });
+    }
+    response
 }
 
 /// Build a [`HandlerFn`] dispatching to the JS handler stored in `slot`.
@@ -177,7 +242,8 @@ pub(super) fn build_handler_fn(
                 let answered = vm_try!(vm => |ctx| {
                     answer(ctx, slot, kind, is_generator, request).await
                 });
-                return answered.await.map_err(|e| realm.explain(e));
+                let answered = answered.await.map_err(|e| realm.explain(e))?;
+                return Ok(opened(&vm, DEFAULT_LIMIT, answered));
             };
             let options = RunOptions {
                 timeout: Some(engine.config().handler_timeout),
@@ -185,10 +251,11 @@ pub(super) fn build_handler_fn(
             };
             // A client that hangs up drops this future, and the run finishes inside its
             // timeout all the same.
-            let body: ferrijs::RunBody<DynamicResponse> =
+            let body: ferrijs::RunBody<Answered> =
                 Box::new(move |ctx| Box::pin(answer(ctx, slot, kind, is_generator, request)));
             let run = Arc::clone(engine.runtime()).run_to_end(options, body).await;
-            run.result.map_err(|e| realm.explain(e))
+            let answered = run.result.map_err(|e| realm.explain(e))?;
+            Ok(opened(&vm, engine.config().handler_timeout, answered))
         })
     })
 }

@@ -194,6 +194,7 @@ fn response_parts(response: Response<'_>) -> ConvertedResponse<'_> {
         status_text: Some(response.status_text).filter(|text| !text.is_empty()),
         headers: Some(headers).filter(|headers| !headers.is_empty()),
         body: Bytes::new(),
+        stream: None,
     };
     match response.content {
         Some(Content::Stream(stream)) => return ConvertedResponse::Streaming { meta, stream },

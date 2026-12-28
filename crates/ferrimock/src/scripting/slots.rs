@@ -177,6 +177,8 @@ pub struct HandlerSlots {
     sse_connections: FxHashMap<u64, FxHashMap<String, Vec<Saved<Function<'static>>>>>,
     /// The connected clients of each link a script has, in the order they came.
     ws_clients: FxHashMap<u64, Vec<WsLinkClient>>,
+    /// Bodies that a response has yet to read, by a number of their own.
+    streams: FxHashMap<u64, Saved<Value<'static>>>,
     next_slot: u64,
     next_connection: u64,
     specs: Vec<ScriptMockSpec>,
@@ -331,6 +333,19 @@ impl HandlerSlots {
             clients.retain(|client| client.connection != connection);
             !clients.is_empty()
         });
+    }
+
+    /// Keep the stream of a body until its response is on its way. What is kept here
+    /// has a number that may go to another thread, and it has not.
+    pub fn keep_stream(&mut self, stream: Saved<Value<'static>>) -> u64 {
+        let id = self.next_connection;
+        self.next_connection += 1;
+        self.streams.insert(id, stream);
+        id
+    }
+
+    pub fn take_stream(&mut self, id: u64) -> Option<Saved<Value<'static>>> {
+        self.streams.remove(&id)
     }
 
     /// Allocate an SSE connection id (shared counter with WS connections).

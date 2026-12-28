@@ -3322,6 +3322,7 @@ fn lower_body_matcher(
             }
             Ok(Ok(()))
         }
+        BodyMatcher::Form(_) => Err(UncheckedReason::FormMatcher),
         BodyMatcher::All(items) => {
             for item in items {
                 if let Err(reason) = lower_body_matcher(item, body_bytes, body_json, max_states)? {
@@ -3418,10 +3419,10 @@ const WITNESSES_PER_FRAGMENT: usize = 8;
 const REFUTATION_SAMPLES: usize = 64;
 
 /// A mock that takes every request it matches: no use budget, and no handler
-/// that could fall through.
+/// or folder that could fall through.
 #[must_use]
 fn is_permanent_blocker(mock: &MockDefinition) -> bool {
-    mock.effective_times().is_none() && !mock.response.body.is_handler()
+    mock.effective_times().is_none() && !mock.response.body.may_decline()
 }
 
 /// Whether `blocker` is still there whenever `target` is. The matcher ignores

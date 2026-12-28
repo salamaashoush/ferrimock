@@ -61,6 +61,7 @@ impl From<HandlerResponse> for ferrimock::types::DynamicResponse {
             status_text: resp.status_text,
             headers,
             body,
+            stream: None,
         }
     }
 }

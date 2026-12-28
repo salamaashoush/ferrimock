@@ -1003,6 +1003,10 @@ impl FerrimockServer {
             };
 
             let mock_def = &mock_match.mock;
+            if ferrimock::files::declines(&mock_match, &path) {
+                self.matcher.decline(mock_def, &mut exclude);
+                continue;
+            }
             let captures = mock_match.captures;
 
             // DynamicStream mock (McpAutoLifecycle, serve: mcp, declarative response.ai, match.mcp)
@@ -1388,6 +1392,10 @@ impl FerrimockServer {
             };
 
             let mock_def = &mock_match.mock;
+            if ferrimock::files::declines(&mock_match, &path) {
+                self.matcher.decline(mock_def, &mut exclude);
+                continue;
+            }
             let captures = mock_match.captures;
 
             // PatchUpstream: request transforms or response patch mode
@@ -1942,6 +1950,10 @@ impl FerrimockServer {
                     };
 
                     let mock_def = &mock_match.mock;
+                    if ferrimock::files::declines(&mock_match, &path) {
+                        matcher.decline(mock_def, &mut exclude);
+                        continue;
+                    }
                     let captures = mock_match.captures;
 
                     if let Some(ferrimock::types::StreamingResponse::DynamicStream(stream_fn)) =
@@ -2498,6 +2510,10 @@ fn continue_async_fallthrough(
         };
 
         let mock_def = &mock_match.mock;
+        if ferrimock::files::declines(&mock_match, &path) {
+            matcher.decline(mock_def, &mut exclude);
+            continue;
+        }
         let captures = mock_match.captures;
 
         if let Some(ferrimock::types::StreamingResponse::DynamicStream(stream_fn)) =
@@ -3175,6 +3191,10 @@ fn continue_async_action_fallthrough(
         };
 
         let mock_def = &mock_match.mock;
+        if ferrimock::files::declines(&mock_match, &path) {
+            matcher.decline(mock_def, &mut exclude);
+            continue;
+        }
         let captures = mock_match.captures;
 
         let has_request_transforms = mock_def.request_transforms.is_some();

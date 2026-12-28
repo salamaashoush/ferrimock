@@ -1592,6 +1592,13 @@ impl MockMatcher {
 
     /// Match a borrowed [`MockRequest`] and resolve its [`MockAction`] asynchronously.
     pub async fn try_match_request(&self, req: &MockRequest<'_>) -> Option<MockAction> {
+        self.try_match_open(req, false).await
+    }
+
+    /// [`try_match_request`](Self::try_match_request) for a host that can send a body
+    /// in pieces. With `is_open`, a response whose body comes so has a
+    /// [`BodyStream`](crate::types::BodyStream) among its extensions, and an empty body.
+    pub async fn try_match_open(&self, req: &MockRequest<'_>, is_open: bool) -> Option<MockAction> {
         if !self.registry.is_enabled() {
             return None;
         }
@@ -1602,7 +1609,7 @@ impl MockMatcher {
                 self.find_match_request_with_headers(req, &exclude)?;
             let mock = Arc::clone(&mock_match.mock);
             match self
-                .resolve_match(mock_match, compiled_headers, req)
+                .resolve_match(mock_match, compiled_headers, req, is_open)
                 .await?
             {
                 Resolution::Answer(action) => return Some(action),
@@ -1640,7 +1647,10 @@ impl MockMatcher {
                     captures: found.captures,
                 });
             }
-            match self.resolve_match(found, compiled_headers, req).await? {
+            match self
+                .resolve_match(found, compiled_headers, req, false)
+                .await?
+            {
                 Resolution::Answer(action) => return Some(HostAnswer::Action(action)),
                 Resolution::Passthrough => return Some(HostAnswer::Passthrough),
                 Resolution::FallThrough => self.decline(&mock, exclude),
@@ -1734,6 +1744,9 @@ impl MockMatcher {
         let final_status = dynamic_response.status.unwrap_or(mock_def.response.status);
         dynamic_response.append_to_header_map(&mut compiled_headers);
         let mut resp = http::Response::new(dynamic_response.body);
+        if let Some(stream) = dynamic_response.stream {
+            resp.extensions_mut().insert(stream);
+        }
         *resp.status_mut() = final_status;
         *resp.headers_mut() = compiled_headers;
         resp
@@ -1746,6 +1759,7 @@ impl MockMatcher {
         mock_match: MockMatch,
         compiled_headers: HeaderMap,
         req: &MockRequest<'_>,
+        is_open: bool,
     ) -> Option<Resolution> {
         let mock_def = &mock_match.mock;
         let captures = mock_match.captures;
@@ -1815,29 +1829,18 @@ impl MockMatcher {
         };
 
         // Generate the response (may include dynamic status/headers from templates/handlers)
-        let dynamic_result = if matches!(
-            response_generator.body,
-            crate::types::BodySource::Template { .. }
-        ) || response_generator.body.is_handler()
-        {
-            response_generator
-                .generate_dynamic_with_runtime(
-                    req.method.as_str(),
-                    &uri,
-                    req.query,
-                    req.headers,
-                    req.body,
-                    captures,
-                    mock_def.vars.as_ref(),
-                    Some(self.registry.template_runtime()),
-                )
-                .await
-        } else {
-            response_generator
-                .generate()
-                .await
-                .map(crate::types::DynamicResponse::body_only)
-        };
+        let dynamic_result = response_generator
+            .generate_open(
+                req.method.as_str(),
+                &uri,
+                req.query,
+                req.headers,
+                req.body,
+                captures,
+                mock_def.vars.as_ref(),
+                Some(self.registry.template_runtime()),
+            )
+            .await;
 
         // Handle response generation errors
         let dynamic_response = match dynamic_result {
@@ -1861,6 +1864,20 @@ impl MockMatcher {
             }));
         }
 
+        // Chaos cuts and bends bytes, for which it has to have them.
+        let has_fault = chaos.as_ref().is_some_and(|chaos| chaos.fault.is_some());
+        let dynamic_response = if is_open && !has_fault {
+            dynamic_response
+        } else {
+            match dynamic_response.whole().await {
+                Ok(whole) => whole,
+                Err(e) => {
+                    return Some(Resolution::Answer(MockAction::FullMock(
+                        Self::build_error_response(mock_def, &e.into()),
+                    )));
+                }
+            }
+        };
         let mut final_response =
             Self::assemble_response(mock_def, compiled_headers, dynamic_response);
         if let Some(ref decision) = chaos

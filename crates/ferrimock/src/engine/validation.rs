@@ -1178,7 +1178,12 @@ impl MockValidator {
         } else {
             mock2
         };
-        if higher_precedence.effective_times().is_some() {
+        if higher_precedence.effective_times().is_some()
+            || matches!(
+                higher_precedence.response.body,
+                crate::types::BodySource::Folder(_)
+            )
+        {
             return false;
         }
 

@@ -927,7 +927,7 @@ impl MockRegistry {
         }
     }
 
-    /// Load a single mock collection file.
+    /// Load a single mock file: a collection, or a script with handlers.
     ///
     /// Runs the collection's `world:` block first, because a `serve:` mock in
     /// the same file resolves against the world that block populates. Loading
@@ -935,6 +935,11 @@ impl MockRegistry {
     /// directory loader batches the phase across every file instead.
     pub async fn load_collection_file(&self, path: &std::path::Path) -> crate::Result<usize> {
         use crate::config::MockCollectionConfig;
+
+        #[cfg(feature = "scripting")]
+        if crate::config::is_script_path(path) {
+            return Box::pin(self.load_script_file(path, None)).await;
+        }
 
         let collection = MockCollectionConfig::from_file(path)
             .await

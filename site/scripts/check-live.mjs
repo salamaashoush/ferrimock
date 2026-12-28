@@ -9,7 +9,11 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { EXAMPLES } from '../theme/live/examples.mjs';
-import { parseRequests, templateMock } from '../theme/live/requests.mjs';
+import {
+  bodyOf,
+  parseRequests,
+  templateMock,
+} from '../theme/live/requests.mjs';
 
 const site = join(import.meta.dir, '..');
 const live = join(site, 'docs/public/live');
@@ -70,7 +74,11 @@ for (const { name, files, requests } of cases) {
         'content-type': 'application/json',
         ...request.headers,
       };
-      const answers = await engine.call('send', { ...request, headers });
+      const answers = await engine.call('send', {
+        ...request,
+        headers,
+        body: bodyOf(request),
+      });
       const [answer] = answers;
       const what = `${request.method} ${request.path}`;
       if (answer.kind !== 'response')

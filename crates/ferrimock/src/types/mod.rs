@@ -400,7 +400,10 @@ impl MockDefinition {
         self.chaos.is_none()
             && self.streaming.is_none()
             && self.response.delay.is_none()
-            && !matches!(&self.response.body, BodySource::File(_))
+            && !matches!(
+                &self.response.body,
+                BodySource::File(_) | BodySource::Folder(_)
+            )
             && !self.response.body.is_handler()
     }
 }
@@ -1367,6 +1370,8 @@ pub enum BodyMatcher {
     },
     /// Exact JSON match
     JsonEquals(serde_json::Value),
+    /// Fields and files of a form
+    Form(crate::uploads::FormMatcher),
     /// Logical AND of multiple body predicates (every sub-matcher must match).
     All(Vec<BodyMatcher>),
 }
@@ -1512,7 +1517,7 @@ impl BodyMatcher {
     pub fn needs_json(&self) -> bool {
         match self {
             BodyMatcher::JsonPath { .. } | BodyMatcher::JsonEquals(_) => true,
-            BodyMatcher::Contains(_) | BodyMatcher::Regex(_) => false,
+            BodyMatcher::Contains(_) | BodyMatcher::Regex(_) | BodyMatcher::Form(_) => false,
             BodyMatcher::All(items) => items.iter().any(Self::needs_json),
         }
     }
@@ -1544,6 +1549,7 @@ impl BodyMatcher {
             BodyMatcher::JsonEquals(expected) => {
                 Self::with_json(body, parsed_json, |json| json == expected)
             }
+            BodyMatcher::Form(form) => form.matches(body),
             BodyMatcher::All(matchers) => matchers.iter().all(|m| m.matches(body, parsed_json)),
         }
     }
@@ -1814,9 +1820,19 @@ pub struct DynamicResponse {
     pub headers: Option<FxHashMap<String, String>>,
     /// Response body bytes
     pub body: bytes::Bytes,
+    /// The body instead of `body`, where it comes in pieces
+    pub stream: Option<BodyStream>,
 }
 
 impl DynamicResponse {
+    /// With all of its body in `body`, for a host that has nothing to stream with.
+    pub async fn whole(mut self) -> std::io::Result<Self> {
+        if let Some(stream) = self.stream.take() {
+            self.body = stream.read().await?;
+        }
+        Ok(self)
+    }
+
     /// Create a new dynamic response with just a body (uses mock defaults for status/headers)
     pub fn body_only(body: bytes::Bytes) -> Self {
         Self {
@@ -2174,10 +2190,11 @@ impl ResponseGenerator {
                 let content = crate::fs::read(path).await?;
                 Ok(bytes::Bytes::from(content))
             }
-            BodySource::FileCached(cached_bytes) => {
-                // Zero-copy cached file content
-                Ok(cached_bytes.clone())
-            }
+            BodySource::FileCached(file) => Ok(file.bytes.clone()),
+            BodySource::Folder(folder) => Err(crate::mp_err!(
+                "which file of {} it is depends on the request",
+                folder.root.display()
+            )),
             BodySource::Template { .. } => Err(crate::mp_err!(
                 "Template rendering not available here. Use the engine's ResponseGeneratorExt."
             )),
@@ -2246,11 +2263,13 @@ pub enum BodySource {
         deserialize_with = "deserialize_inline"
     )]
     Inline(bytes::Bytes),
-    /// Content from a file (path - will be read on demand, not cached)
+    /// A file that is read when somebody asks for it
     File(PathBuf),
-    /// Cached file content (pre-loaded into memory for performance)
+    /// A file that is in memory already
     #[serde(skip)]
-    FileCached(bytes::Bytes),
+    FileCached(std::sync::Arc<crate::files::StoredFile>),
+    /// Every file in a folder, by the path that is asked for
+    Folder(crate::files::Folder),
     /// Template string with pre-computed hash for cache lookup
     Template {
         source: String,
@@ -2284,6 +2303,7 @@ impl std::fmt::Debug for BodySource {
             BodySource::Inline(b) => f.debug_tuple("Inline").field(b).finish(),
             BodySource::File(p) => f.debug_tuple("File").field(p).finish(),
             BodySource::FileCached(b) => f.debug_tuple("FileCached").field(b).finish(),
+            BodySource::Folder(p) => f.debug_tuple("Folder").field(p).finish(),
             BodySource::Template { source, hash } => f
                 .debug_struct("Template")
                 .field("source", source)
@@ -2376,6 +2396,13 @@ impl BodySource {
         }
     }
 
+    /// Whether this may leave a request that it matches to the next mock: a handler
+    /// that answers nothing, or a folder that has no such file.
+    #[must_use]
+    pub fn may_decline(&self) -> bool {
+        self.is_handler() || matches!(self, BodySource::Folder(_))
+    }
+
     /// Whether this body is produced by a closure rather than by content
     pub fn is_handler(&self) -> bool {
         matches!(
@@ -2392,11 +2419,23 @@ impl BodySource {
     /// variables, both of which contain "header"/"body". A false positive only
     /// costs a little extra work; there is no false-negative path. A native
     /// handler declares its own; everything else gets the full context.
+    /// The bytes that every request gets, if they are the same for all and here.
+    #[must_use]
+    pub fn fixed(&self) -> Option<&bytes::Bytes> {
+        match self {
+            BodySource::Inline(bytes) => Some(bytes),
+            BodySource::FileCached(file) => Some(&file.bytes),
+            _ => None,
+        }
+    }
+
     fn context_needs(&self) -> ContextNeeds {
         match self {
             BodySource::Template { source, .. } => ContextNeeds {
                 headers: source.contains("header"),
-                body: source.contains("body"),
+                body: ["body", "form", "files"]
+                    .iter()
+                    .any(|name| source.contains(name)),
             },
             BodySource::Handler { needs, .. } => *needs,
             _ => ContextNeeds::ALL,

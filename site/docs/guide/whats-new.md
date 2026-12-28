@@ -12,6 +12,8 @@ What the last releases add, by topic. [Upgrading](/upgrading) has everything tha
 
 **Files of every kind.** `ferrimock fake file invoice.docx`, or `orders.xlsx`, `invoice.eml`, `clip.mp4` and 39 other formats, made of your data if you give it some, and of an exact size to test the limit of an upload. Images are drawn as what they stand for, in 38 kinds and seven formats, and PDFs come in 31 kinds, scanned or with a password. [Images, Documents & Files](/concepts/files)
 
+**Files and uploads, properly.** `file:` serves with types, ranges and `ETag`s, and takes a whole folder. `match.files` and `match.form` tell uploads by their fields, types and sizes, without a script. [Files of your own](/concepts/files#files-of-your-own), [Uploads](/concepts/files#uploads)
+
 **Examples you can run.** The [playground](/playground) and many samples in these pages have the engine behind them. Change a mock, send a request, and see the answer, streams and files included.
 
 **Recordings that can be trusted.** What was recorded is answered again byte for byte, in its order, and without its passwords. [Proxy, VCR, HAR & Diff](/concepts/proxy-vcr-har)

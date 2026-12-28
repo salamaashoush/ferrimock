@@ -511,8 +511,13 @@ impl<'a> Routes<'a> {
                     .findings
                     .push(opaque_handler(mock, "response contract"));
             }
-            BodySource::File(_) => output.findings.push(file_body(mock)),
-            BodySource::Inline(bytes) | BodySource::FileCached(bytes) => {
+            BodySource::File(_) | BodySource::Folder(_) => {
+                output.findings.push(file_body(mock));
+            }
+            BodySource::Inline(_) | BodySource::FileCached(_) => {
+                let Some(bytes) = mock.response.body.fixed() else {
+                    return;
+                };
                 let content_type = content_type(mock, bytes);
                 let answer = Answer {
                     status: mock.response.status,
@@ -1067,16 +1072,15 @@ fn check_mcp_output(
             continue;
         }
         let (texts, is_fixed) = match &mock.response.body {
-            BodySource::Inline(bytes) | BodySource::FileCached(bytes) => {
-                (vec![bytes.to_vec()], true)
-            }
+            BodySource::Inline(bytes) => (vec![bytes.to_vec()], true),
+            BodySource::FileCached(file) => (vec![file.bytes.to_vec()], true),
             BodySource::Handler { .. } | BodySource::ForeignHandler(_) => {
                 output
                     .findings
                     .push(opaque_handler(mock, "MCP outputSchema"));
                 continue;
             }
-            BodySource::File(_) => {
+            BodySource::File(_) | BodySource::Folder(_) => {
                 output.findings.push(file_body(mock));
                 continue;
             }

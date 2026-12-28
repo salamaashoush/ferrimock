@@ -116,7 +116,7 @@ fn is_protocol_gated(mock: &MockDefinition) -> bool {
 fn handler_assumption(proof: Proof, mocks: &[&Arc<MockDefinition>]) -> Proof {
     let handlers: Vec<&str> = mocks
         .iter()
-        .filter(|m| m.response.body.is_handler())
+        .filter(|m| m.response.body.may_decline())
         .map(|m| m.id.as_str())
         .collect();
     if handlers.is_empty() {

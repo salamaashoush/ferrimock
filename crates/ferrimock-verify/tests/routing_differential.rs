@@ -117,6 +117,18 @@ fn a_mock_no_real_path_reaches_is_dead() {
 }
 
 #[test]
+fn a_folder_leaves_what_it_does_not_have_to_the_mock_behind_it() {
+    let mut folder = mock("folder", 200, get(vec![UrlPattern::prefix("/app/")]));
+    let root = std::path::PathBuf::from("dist");
+    folder.response.body =
+        ferrimock::types::BodySource::Folder(ferrimock::files::Folder::new(root));
+    let page = mock("page", 100, get(vec![UrlPattern::prefix("/app/")]));
+    let report = check(&[folder, page]);
+    assert_eq!(codes(&report, "page"), ["V003"], "{}", report.render_text());
+    assert!(report.is_ok());
+}
+
+#[test]
 fn globs_mean_what_globset_says() {
     // `/foo/**` does not match `/foo`, and `{,.json}` has no empty alternative.
     for pattern in ["/foo/**", "/foo{,.json}"] {

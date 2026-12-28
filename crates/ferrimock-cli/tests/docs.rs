@@ -145,6 +145,12 @@ fn every_yaml_sample_loads() {
             std::fs::copy(&path, target.join(path.file_name().unwrap())).unwrap();
         }
     }
+    // What the page on files serves.
+    for file in ["media/intro.mp4", "dist/index.html"] {
+        let file = directory.path().join(file);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, "").unwrap();
+    }
     let shown = samples()
         .into_iter()
         .filter(|s| matches!(s.language.as_str(), "yaml" | "yml"))

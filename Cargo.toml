@@ -146,6 +146,7 @@ tokio-tungstenite = { version = "0.29", features = ["rustls-tls-webpki-roots"] }
 hyper = { version = "1.13", features = ["http1", "http2", "client", "server"] }
 hyper-util = { version = "0.1", features = ["client", "client-legacy", "http1", "http2", "tokio", "server", "server-auto", "service"] }
 http-body = "1"
+memchr = "2"
 http-body-util = "0.1"
 # aws-lc-rs everywhere: rustls resolves its crypto provider process-wide, and a
 # second provider in the tree turns that into a runtime panic on first connect.
