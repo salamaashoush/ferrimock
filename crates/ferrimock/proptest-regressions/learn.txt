@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 083132bf325f8226cd745b6d18f2666edc481e0d38644ced2ba3447071d0758e # shrinks to in_code = false, style = Style { key: 1, list: 0, wrapped: false, camel: false, embedded: false, page: 2 }, people = 2, more = 2, recorded = [Open(0)], next = [Close(62), TicketsOf(20), Nothing, TicketsOf(9), Rename(41), Ticket(33), TicketsOf(41), Open(2), Close(8), InState(32), Open(51), Close(0), Close(38), TicketsOf(17), Ticket(4), Rename(58), Open(13), Ticket(1), InState(36), People(53), Remove(26), Ticket(25), Tickets(24), Close(49), Remove(1), Tickets(23), Tickets(52), Tickets(21), InState(20), Person(53)]

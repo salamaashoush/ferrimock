@@ -13,7 +13,7 @@ use std::path::Path;
 use ferrimock::engine::{MockAction, MockMatcher, MockRegistry};
 use ferrimock::recorder::{RecordedInteraction, RecordedRequest, RecordedResponse};
 use ferrimock::spec::learn::{
-    AnsweredBy, LearnOptions, Learned, LearnedOperation, is_untouched, learn,
+    AnsweredBy, Language, LearnOptions, Learned, LearnedOperation, learn,
 };
 use ferrimock::types::MockRequest;
 use http::{HeaderMap, Method};
@@ -94,7 +94,9 @@ impl Traffic {
 }
 
 async fn learned(traffic: &Traffic) -> Learned {
-    learn(&traffic.0, &LearnOptions::default()).await.unwrap()
+    learn(std::slice::from_ref(&traffic.0), &LearnOptions::default())
+        .await
+        .unwrap()
 }
 
 fn write(dir: &Path, learned: &Learned) {
@@ -258,7 +260,7 @@ async fn what_was_recorded_is_answered_by_a_world() {
         .iter()
         .map(|file| file.name.as_str())
         .collect();
-    assert_eq!(names, ["api.yaml", "api.openapi.yaml", "api.records.yaml"]);
+    assert_eq!(names, ["records.ts", "seed.json", "handlers.ts"]);
     let all = shop().0.len();
     assert_eq!(
         learned.report.replayed(),
@@ -538,10 +540,17 @@ async fn two_apis_are_two_and_what_a_page_is_made_of_is_none() {
     let options = LearnOptions {
         domains: vec!["shop.example".to_string()],
         name: Some("store".to_string()),
+        language: Language::Yaml,
     };
-    let one = learn(&traffic.0, &options).await.unwrap();
+    let one = learn(std::slice::from_ref(&traffic.0), &options)
+        .await
+        .unwrap();
     assert_eq!(one.report.apis.len(), 1);
-    assert_eq!(one.files[0].name, "store.yaml");
+    let names = one.files.iter().map(|file| file.name.as_str());
+    assert_eq!(
+        names.collect::<Vec<_>>(),
+        ["store.records.yaml", "store.yaml"]
+    );
 }
 
 #[tokio::test]
@@ -620,12 +629,124 @@ async fn one_is_found_by_its_number_and_by_its_name() {
 }
 
 #[tokio::test]
-async fn a_file_shows_whether_somebody_changed_it() {
+async fn a_state_leads_where_it_was_seen_to() {
+    let bill = |id: i64, status: &str| json!({ "id": id, "sum": id * 10, "status": status });
+    let refused = json!({ "error": "wrong_state" });
+    let mut traffic = Traffic::default();
+    traffic
+        .get(
+            "/bills",
+            json!([
+                bill(1, "open"),
+                bill(2, "open"),
+                bill(3, "paid"),
+                bill(4, "void")
+            ]),
+        )
+        .get("/bills/1", bill(1, "open"))
+        .say("POST", "/bills/1/pay", None, 200, bill(1, "paid"))
+        .say("POST", "/bills/1/pay", None, 409, refused.clone())
+        .say("POST", "/bills/1/refund", None, 200, bill(1, "refunded"))
+        .say("POST", "/bills/2/void", None, 200, bill(2, "void"))
+        .say("POST", "/bills/4/pay", None, 409, refused.clone())
+        .say("POST", "/bills", json!({ "sum": 50 }), 201, bill(5, "open"));
+    for language in [Language::TypeScript, Language::Yaml] {
+        let options = LearnOptions {
+            language,
+            ..LearnOptions::default()
+        };
+        let learned = learn(std::slice::from_ref(&traffic.0), &options)
+            .await
+            .unwrap();
+        let all = traffic.0.len();
+        assert_eq!(
+            learned.report.replayed(),
+            (all, all),
+            "{}",
+            summary(&learned)
+        );
+        assert_eq!(learned.report.remembered(), all, "{}", summary(&learned));
+        let [machine] = learned.report.apis[0].machines.as_slice() else {
+            panic!("{:#?}", learned.report);
+        };
+        assert_eq!(machine.field, "Bill.status");
+        assert_eq!(
+            machine.states,
+            json!({ "open": { "pay": "paid", "void": "void" }, "paid": { "refund": "refunded" }, "void": {}, "refunded": {} })
+        );
+        assert_eq!(machine.refused, ["pay in paid", "pay in void"]);
+        assert!(machine.guessed.contains(&"refund in open".to_string()));
+
+        let (_dir, api) = served(&learned).await;
+        assert_eq!(
+            ask(&api, "POST", "/bills/3/pay", None).await,
+            (409, refused.clone())
+        );
+        let (status, back) = ask(&api, "POST", "/bills/3/refund", None).await;
+        assert_eq!((status, &back["status"]), (200, &"refunded".into()));
+        let (_, made) = ask(&api, "POST", "/bills", Some(json!({ "sum": 1 }))).await;
+        assert_eq!(made["status"], "open", "that is where one starts");
+    }
+}
+
+#[tokio::test]
+async fn what_happened_between_two_recordings_is_nobodys_mistake() {
+    let note = |id: i64, text: &str| json!({ "id": id, "text": text });
+    let mut first = Traffic::default();
+    first
+        .get("/notes", json!([note(1, "one"), note(2, "two")]))
+        .get("/notes/1", note(1, "one"))
+        .get("/status", json!({ "up": 1 }));
+    // By then one is gone, one is there, and one has changed.
+    let mut second = Traffic::default();
+    second
+        .get("/notes", json!([note(2, "zwei"), note(3, "three")]))
+        .say("DELETE", "/notes/3", None, 204, None)
+        .say("GET", "/notes/3", None, 404, json!({ "error": "gone" }))
+        .get("/status", json!({ "up": 2 }));
+    for held in &mut second.0 {
+        held.timestamp += jiff::SignedDuration::from_hours(24);
+    }
+    // In whatever order they are given.
+    let learned = learn(&[second.0, first.0], &LearnOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(learned.report.remembered(), 5, "{}", summary(&learned));
+    assert_eq!(learned.report.replayed(), (6, 6), "{}", summary(&learned));
+
+    let (_dir, api) = served(&learned).await;
+    let (_, all) = ask(&api, "GET", "/notes", None).await;
+    assert_eq!(
+        all,
+        json!([note(1, "one"), note(2, "two"), note(3, "three")])
+    );
+    assert_eq!(ask(&api, "GET", "/status", None).await.1["up"], 2);
+}
+
+#[tokio::test]
+async fn without_a_refusal_there_are_no_rules() {
     let learned = learned(&shop()).await;
-    let text = text_of(&learned, "api.records.yaml");
-    assert!(is_untouched(&text));
-    assert!(!is_untouched(&text.replace("Alan", "Allan")));
-    assert!(!is_untouched("mocks: []\n"));
+    assert!(learned.report.apis[0].machines.is_empty());
+    assert!(text_of(&learned, "handlers.ts").contains(r#"ship: { set: { status: "shipped""#));
+}
+
+#[tokio::test]
+async fn what_is_written_is_what_somebody_would_write() {
+    let learned = learned(&shop()).await;
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/learned");
+    if std::env::var_os("UPDATE_DOCS").is_some() {
+        std::fs::create_dir_all(&folder).unwrap();
+        write(&folder, &learned);
+    }
+    for file in &learned.files {
+        let known = std::fs::read(folder.join(&file.name)).unwrap_or_default();
+        assert!(
+            known == file.content,
+            "{} is otherwise: UPDATE_DOCS=1 writes it anew\n{}",
+            file.name,
+            String::from_utf8_lossy(&file.content)
+        );
+    }
 }
 
 /// What did not go as it should.
@@ -1007,6 +1128,7 @@ proptest! {
     /// What was learned from one client answers another one as the server would.
     #[test]
     fn a_learned_api_goes_on_as_the_server_would(
+        in_code in any::<bool>(),
         style in styles(),
         people in 1_usize..9,
         more in 1_usize..24,
@@ -1025,7 +1147,9 @@ proptest! {
 
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         runtime.block_on(async {
-            let learned = learned(&traffic).await;
+            let language = if in_code { Language::TypeScript } else { Language::Yaml };
+            let options = LearnOptions { language, ..LearnOptions::default() };
+            let learned = learn(std::slice::from_ref(&traffic.0), &options).await.unwrap();
             let (right, all) = learned.report.replayed();
             prop_assert_eq!(right, all, "{}", summary(&learned));
             prop_assert_eq!(learned.report.remembered(), all, "{}", summary(&learned));

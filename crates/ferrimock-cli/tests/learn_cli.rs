@@ -43,36 +43,114 @@ fn what_it_writes_passes_the_check_and_is_answered_as_recorded() {
     }
 }
 
+/// The traffic of a list that has one more each time.
+fn session(at: usize, records: &[Value]) -> Value {
+    let entry = |n: usize, method: &str, path: &str, status: u16, answer: &Value| {
+        serde_json::json!({
+            "startedDateTime": format!("2026-12-0{at}T10:00:{n:02}.000Z"),
+            "request": { "method": method, "url": format!("https://api.example.com{path}") },
+            "response": { "status": status, "content": { "mimeType": "application/json", "text": answer.to_string() } },
+        })
+    };
+    let mut entries = vec![entry(0, "GET", "/notes", 200, &records.into())];
+    for (n, record) in records.iter().enumerate() {
+        entries.push(entry(
+            n + 1,
+            "GET",
+            &format!("/notes/{}", record["id"]),
+            200,
+            record,
+        ));
+    }
+    serde_json::json!({ "log": { "entries": entries } })
+}
+
 #[test]
-fn it_does_not_write_over_changes() {
+fn a_second_time_adds_what_is_new_and_keeps_what_you_changed() {
     let folder = tempfile::tempdir().unwrap();
-    let out = folder.path().to_str().unwrap();
-    let recording = fixture("small_api.har");
-    let learn = |more: &[&str]| {
-        let mut arguments = vec!["learn", recording.to_str().unwrap(), "-o", out];
+    let out = folder.path().join("mocks");
+    let note = |id: u64, text: &str| serde_json::json!({ "id": id, "text": text });
+    let write = |name: &str, recording: &Value| {
+        let path = folder.path().join(name);
+        std::fs::write(&path, recording.to_string()).unwrap();
+        path
+    };
+    let learn = |recording: &Path, more: &[&str]| {
+        let mut arguments = vec![
+            "learn",
+            recording.to_str().unwrap(),
+            "-o",
+            out.to_str().unwrap(),
+        ];
         arguments.extend(more);
         run(&arguments)
     };
-    assert!(learn(&["--dry-run"]).status.success());
-    assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 0);
-    assert!(learn(&[]).status.success());
-    assert!(learn(&[]).status.success(), "nobody changed anything");
+    let read = |name: &str| std::fs::read_to_string(out.join(name)).unwrap();
 
-    let records = folder.path().join("example.records.yaml");
-    let mine = std::fs::read_to_string(&records)
-        .unwrap()
-        .replace("Ada", "Ida");
-    std::fs::write(&records, &mine).unwrap();
-    let done = learn(&[]);
-    assert!(!done.status.success());
-    let said = said(&done);
-    assert!(
-        said.contains("example.records.yaml") && said.contains("--force"),
-        "{said}"
+    let first = write("first.har", &session(1, &[note(1, "one"), note(2, "two")]));
+    assert!(learn(&first, &["--dry-run"]).status.success());
+    assert!(!out.exists());
+    let done = learn(&first, &[]);
+    assert!(done.status.success(), "{}", said(&done));
+    let (seed, handlers) = (read("seed.json"), read("handlers.ts"));
+    let done = learn(&first, &[]);
+    assert!(done.status.success(), "{}", said(&done));
+    assert_eq!(
+        (&seed, &handlers),
+        (&read("seed.json"), &read("handlers.ts"))
     );
-    assert_eq!(std::fs::read_to_string(&records).unwrap(), mine);
-    assert!(learn(&["--force"]).status.success());
-    assert_ne!(std::fs::read_to_string(&records).unwrap(), mine);
+
+    let mine = "  http.get(\"/mine\", () => HttpResponse.json({ mine: true })),\n];";
+    let changed = handlers
+        .replace("import { serve }", "import { http, HttpResponse, serve }")
+        .replace("];", mine);
+    std::fs::write(out.join("handlers.ts"), changed).unwrap();
+    std::fs::write(out.join("seed.json"), seed.replace("two", "zwei")).unwrap();
+    let mut more = session(2, &[note(2, "two"), note(3, "three")]);
+    let tags = serde_json::json!([{ "name": "red" }]);
+    let mut entry = more["log"]["entries"][0].clone();
+    entry["request"]["url"] = "https://api.example.com/config".into();
+    entry["response"]["content"]["text"] = serde_json::json!({ "tags": tags }).to_string().into();
+    more["log"]["entries"].as_array_mut().unwrap().push(entry);
+    let done = learn(&write("second.har", &more), &[]);
+    assert!(done.status.success(), "{}", said(&done));
+
+    let seed: Value = serde_json::from_str(&read("seed.json")).unwrap();
+    let texts: Vec<&Value> = seed["Note"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|note| &note["text"])
+        .collect();
+    assert_eq!(texts, ["one", "zwei", "three"]);
+    let handlers = read("handlers.ts");
+    assert!(
+        handlers.contains("\"/mine\"") && handlers.contains("\"/config\""),
+        "{handlers}"
+    );
+    let done = run(&["check", out.to_str().unwrap()]);
+    assert!(done.status.success(), "{}", said(&done));
+
+    let done = learn(&first, &["--force"]);
+    assert!(done.status.success(), "{}", said(&done));
+    assert!(!read("handlers.ts").contains("/mine"));
+
+    // A file of that name that nobody learned is not ours to change.
+    let other = folder.path().join("other");
+    std::fs::create_dir(&other).unwrap();
+    std::fs::write(other.join("handlers.ts"), "export const handlers = [];\n").unwrap();
+    let done = run(&[
+        "learn",
+        first.to_str().unwrap(),
+        "-o",
+        other.to_str().unwrap(),
+    ]);
+    assert!(!done.status.success());
+    assert!(
+        said(&done).contains("handlers.ts is there and was not learned"),
+        "{}",
+        said(&done)
+    );
 }
 
 #[test]
@@ -177,20 +255,20 @@ mod proxy {
         std::fs::create_dir(&real).unwrap();
         std::fs::write(
             real.join("notes.yaml"),
-            "world: { types: { Note: { id: integer, text: string } }, records: { Note: [{ id: 1, text: one }, { id: 2, text: two }] } }\nmocks: [{ id: notes, match: { url: / }, serve: rest }]\n",
+            "world: { types: { Note: { id: integer, text: string } }, records: { Note: [{ id: 1, text: one }, { id: 2, text: two }] } }\nmocks: [{ id: notes, serve: rest, at: / }]\n",
         )
         .unwrap();
         let server = Running::start(&["serve", real.to_str().unwrap()]);
         let url = server.url();
 
-        let proxy = Running::start(&["proxy", &url, "--learn", learned.to_str().unwrap()]);
+        let proxy = Running::start(&["learn", &url, "-o", learned.to_str().unwrap()]);
         assert_eq!(
             proxy.ask("GET", "/notes", "").1.as_array().unwrap().len(),
             2
         );
         assert_eq!(proxy.ask("GET", "/notes/1", "").0, 200);
         proxy.stop();
-        assert!(learned.join("api.openapi.yaml").is_file());
+        assert!(learned.join("handlers.ts").is_file());
 
         let proxy = Running::start(&["proxy", &url, "--learn", learned.to_str().unwrap()]);
         let (status, made) = proxy.ask("POST", "/notes", r#"{"text":"three"}"#);

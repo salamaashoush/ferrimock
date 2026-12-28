@@ -5,32 +5,45 @@ use std::path::{Path, PathBuf};
 use anyhow::Result;
 use clap::{Args, ValueEnum, ValueHint};
 use ferrimock::services::learn::{LearnRequest, LearnResult, RECORDINGS, learn_from};
-use ferrimock::spec::learn::{AnsweredBy, LearnedOperation, Report};
+use ferrimock::spec::learn::{AnsweredBy, Language, LearnedOperation, Report};
 
 use super::ui;
 
 /// Learn an API from its traffic, and serve it with a memory
 ///
-/// Reads off recordings which entities an API has, how they belong together and
-/// what is done to them, and writes that as an OpenAPI document, the records
-/// that were seen, and a mock file that serves them. What a client creates is
-/// there when it asks for it next. The recording is replayed against the result,
+/// Reads off the traffic which records an API has, how they belong together,
+/// what is done to them and where their states lead, and writes that as the
+/// TypeScript or YAML that you would write for it. What a client creates is
+/// there when it asks for it next. The traffic is replayed against the result,
 /// and what does not answer as it did is served as it was recorded.
 ///
+/// With the URL of a server, it stands in front of that until you stop it, and
+/// learns from what goes through. The traffic is kept beside the files. The next
+/// time adds what is new to them, and leaves what you changed as it is.
+///
 /// Examples:
+///   ferrimock learn http://localhost:8080 -o mocks
 ///   ferrimock learn session.har
 ///   ferrimock learn recordings/ -o mocks --domain api.example.com
 ///   ferrimock proxy http://localhost:8080 --learn mocks
 #[derive(Args, Debug, Clone)]
 #[command(verbatim_doc_comment)]
 pub struct LearnArgs {
-    /// Recordings, or directories with them: sessions and HAR files
-    #[arg(required = true, value_name = "RECORDING", value_hint = ValueHint::AnyPath)]
+    /// The URL of a server, or recordings: sessions, HAR files, or directories with them
+    #[arg(required = true, value_name = "URL|RECORDING", value_hint = ValueHint::AnyPath)]
     pub recordings: Vec<PathBuf>,
 
     /// Directory to write into [default: ./mocks]
     #[arg(short = 'o', long, value_name = "DIR", value_hint = ValueHint::DirPath)]
     pub output: Option<PathBuf>,
+
+    /// What to write the files in
+    #[arg(long = "as", value_enum, value_name = "LANGUAGE", default_value_t = WrittenAs::Ts)]
+    pub written_as: WrittenAs,
+
+    /// Port to listen on in front of a server
+    #[arg(short = 'p', long, value_name = "PORT", default_value_t = 3010)]
+    pub port: u16,
 
     /// Name of the files, instead of one made from the host
     #[arg(long, value_name = "NAME")]
@@ -40,7 +53,7 @@ pub struct LearnArgs {
     #[arg(long = "domain", value_name = "HOST")]
     pub domains: Vec<String>,
 
-    /// Write over files that were changed since they were learned
+    /// Write over what you changed
     #[arg(long)]
     pub force: bool,
 
@@ -63,15 +76,42 @@ pub enum Format {
     Json,
 }
 
+/// `records.ts` and `handlers.ts`, or a mock file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum WrittenAs {
+    Ts,
+    Yaml,
+}
+
+impl From<WrittenAs> for Language {
+    fn from(written: WrittenAs) -> Self {
+        match written {
+            WrittenAs::Ts => Self::TypeScript,
+            WrittenAs::Yaml => Self::Yaml,
+        }
+    }
+}
+
 pub async fn execute(args: LearnArgs) -> Result<()> {
     let output = args
         .output
         .unwrap_or_else(|| PathBuf::from(crate::config::mocks_dir()));
+    let url = args.recordings.first().and_then(|given| given.to_str());
+    if let Some(url) = url.filter(|url| url.starts_with("http://") || url.starts_with("https://")) {
+        anyhow::ensure!(
+            args.recordings.len() == 1 && !args.dry_run,
+            "a server is learned by itself and not with --dry-run: give recordings another time, \
+             and they are added"
+        );
+        let options = super::proxy::in_front_of(url, args.port, output, args.written_as)?;
+        return Box::pin(super::proxy::run(options)).await;
+    }
     let request = LearnRequest {
         recordings: args.recordings,
         output: (!args.dry_run).then_some(output.clone()),
         name: args.name,
         domains: args.domains,
+        language: args.written_as.into(),
         force: args.force,
     };
     let learned = Box::pin(learn_from(&request))
@@ -94,10 +134,11 @@ pub async fn execute(args: LearnArgs) -> Result<()> {
 }
 
 /// Learn from the traffic a proxy recorded in `directory`, this time and before.
-pub(crate) async fn after_recording(directory: &Path) -> Result<()> {
+pub(crate) async fn after_recording(directory: &Path, language: Language) -> Result<()> {
     let request = LearnRequest {
         recordings: vec![directory.join(RECORDINGS)],
         output: Some(directory.to_path_buf()),
+        language,
         ..LearnRequest::default()
     };
     let learned = Box::pin(learn_from(&request))
@@ -150,6 +191,17 @@ fn print(learned: &LearnResult, output: &Path) {
             crate::say!("{}", ui::list_item(&line));
         }
 
+        for machine in &api.machines {
+            crate::say!(
+                "{}",
+                ui::list_item(&format!(
+                    "{}  {}",
+                    ui::emphasis(&machine.field),
+                    machine.states
+                ))
+            );
+        }
+
         let (kept, recorded): (Vec<&LearnedOperation>, Vec<&LearnedOperation>) = api
             .operations
             .iter()
@@ -182,6 +234,15 @@ fn print(learned: &LearnResult, output: &Path) {
             ui::dim(&format!(
                 "  {} for parts of a page left out",
                 ui::count(report.assets, "request")
+            ))
+        );
+    }
+    for kept in &learned.kept {
+        crate::say!(
+            "{}",
+            ui::warning(&format!(
+                "{}:{} stays as you made it, and was learned otherwise: see report.md",
+                kept.file, kept.conflict.line
             ))
         );
     }

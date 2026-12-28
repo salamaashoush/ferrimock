@@ -48,6 +48,15 @@ impl Outcome {
         self.wrong * 10 <= self.right + self.wrong && self.right > 0
     }
 
+    /// How it went in another recording.
+    pub fn add(&mut self, other: Self) {
+        self.right += other.right;
+        self.wrong += other.wrong;
+        self.same += other.same;
+        self.compared += other.compared;
+        self.reason = self.reason.take().or(other.reason);
+    }
+
     fn fail(&mut self, reason: String) {
         self.wrong += 1;
         self.reason.get_or_insert(reason);
@@ -56,8 +65,16 @@ impl Outcome {
 
 /// Whether an answer is one that a world gives. What a server refuses for its
 /// own reasons, or cannot do just now, says nothing about its records.
-pub(super) fn is_answerable(exchange: &Exchange<'_>) -> bool {
-    exchange.succeeded() || exchange.status == 404
+pub(super) fn is_answerable(exchange: &Exchange<'_>, is_refusing: bool) -> bool {
+    exchange.succeeded() || exchange.status == 404 || is_refusing && exchange.status == 409
+}
+
+/// What of the traffic to replay.
+pub(super) struct Replayed<'a> {
+    pub turns: &'a [(usize, Unit)],
+    pub left_out: &'a BTreeSet<Unit>,
+    /// Operations that a machine refuses at times.
+    pub refusing: &'a BTreeSet<usize>,
 }
 
 /// Names a world gives to what it makes, by the ones that were recorded.
@@ -106,13 +123,12 @@ impl Renamed {
     }
 }
 
-/// Replay every exchange of the units that are not in `left_out`.
+/// Replay every exchange of the units that are not left out.
 pub(super) async fn replay(
     matcher: &MockMatcher,
     api: &Api,
     exchanges: &[Exchange<'_>],
-    turns: &[(usize, Unit)],
-    left_out: &BTreeSet<Unit>,
+    replayed: &Replayed<'_>,
 ) -> BTreeMap<Unit, Outcome> {
     let options = FidelityOptions {
         strict_null: false,
@@ -132,28 +148,29 @@ pub(super) async fn replay(
 
     let mut renamed = Renamed::default();
     let mut outcomes: BTreeMap<Unit, Outcome> = BTreeMap::new();
-    for (at, unit) in turns {
+    for (at, unit) in replayed.turns {
         let (Some(exchange), Some(operation)) = (exchanges.get(*at), api.operations.get(unit.0))
         else {
             continue;
         };
-        if left_out.contains(unit) || !is_answerable(exchange) {
+        let is_refusing = replayed.refusing.contains(&unit.0);
+        if replayed.left_out.contains(unit) || !is_answerable(exchange, is_refusing) {
             continue;
         }
         let outcome = outcomes.entry(unit.clone()).or_default();
         let request = asked_again(exchange, &renamed, &keys);
-        let Some(replayed) = fidelity::replay_one(matcher, &request).await else {
+        let Some(answered) = fidelity::replay_one(matcher, &request).await else {
             outcome.fail("nothing answers it".to_string());
             continue;
         };
-        if replayed.status != exchange.status {
+        if answered.status != exchange.status {
             outcome.fail(format!(
                 "answered {} and not {}",
-                replayed.status, exchange.status
+                answered.status, exchange.status
             ));
             continue;
         }
-        let given: Option<JsonValue> = serde_json::from_str(&replayed.body).ok();
+        let given: Option<JsonValue> = serde_json::from_str(&answered.body).ok();
         let Some(recorded) = &exchange.answer else {
             if given.is_none() {
                 outcome.right += 1;

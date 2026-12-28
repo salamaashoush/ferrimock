@@ -2,23 +2,24 @@
 //!
 //! A recording holds answers. What answers a client that does something else is
 //! the API behind them: which things it has, how they belong together, what is
-//! done to them. That is read off the traffic here and written down as an
-//! OpenAPI document and the records that were seen, which the world serves like
-//! any other. A request that creates something is then followed by one that
-//! finds it.
+//! done to them. That is read off the traffic here and written down as types,
+//! the records that were seen, and what is served where: the same as anybody
+//! would write by hand. A request that creates something is then followed by one
+//! that finds it.
 //!
 //! Nothing here is taken on trust. The recording is replayed against what was
 //! learned, and an operation that does not answer as it did is served from the
 //! recording instead. The [`Report`] says which is which, and why.
 
+mod compact;
 mod document;
 mod entities;
 mod replay;
+mod states;
 mod traffic;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::path::Path;
 
 use serde::Serialize;
 use serde_json::{Map as JsonMap, Value as JsonValue};
@@ -26,12 +27,7 @@ use serde_json::{Map as JsonMap, Value as JsonValue};
 use crate::config::parser::{
     CascadeDelete, CascadeWhere, MockCollectionConfig, MockConfig, RecordsConfig, WorldConfig,
 };
-use crate::config::serve::{Behaviour, ValidationMode};
-use crate::config::{
-    FieldOverride, MatchConfig, NumberRange, ResponseConfig, ServeConfig, ShapedOverride,
-};
-use crate::consolidator::MockConsolidator;
-use crate::core::World;
+use crate::config::{Body, FieldOverride, NumberRange, ShapedOverride, typescript};
 use crate::core::world::store::Records;
 use crate::engine::{MockMatcher, MockRegistry};
 use crate::recorder::RecordedInteraction;
@@ -47,6 +43,17 @@ pub struct LearnOptions {
     pub name: Option<String>,
     /// Learn the traffic to these hosts and their subdomains only.
     pub domains: Vec<String>,
+    pub language: Language,
+}
+
+/// What the files are written in.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Language {
+    /// `records.ts` and `handlers.ts`, with the records in `seed.json`.
+    #[default]
+    TypeScript,
+    /// One mock file, with its records in another.
+    Yaml,
 }
 
 /// A file that was learned.
@@ -82,6 +89,21 @@ pub struct LearnedApi {
     pub origin: Option<String>,
     pub entities: Vec<LearnedEntity>,
     pub operations: Vec<LearnedOperation>,
+    pub machines: Vec<LearnedMachine>,
+}
+
+/// Where the state of a record may lead.
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LearnedMachine {
+    /// `Order.status`
+    pub field: String,
+    /// `{ open: { pay: paid }, paid: {} }`
+    pub states: JsonValue,
+    /// `pay` in `shipped`, which was refused in the recording.
+    pub refused: Vec<String>,
+    /// The same for what nobody has tried, and what is refused as well.
+    pub guessed: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -160,14 +182,25 @@ impl Report {
     }
 }
 
-/// Learn the APIs that a recording has the traffic of.
+/// Learn the APIs that recordings have the traffic of.
+///
+/// A server changes between two recordings, and nobody sees how. So each is
+/// replayed against the records that it began with, and what was learned has
+/// those of all of them.
 pub async fn learn(
-    interactions: &[RecordedInteraction],
+    recordings: &[Vec<RecordedInteraction>],
     options: &LearnOptions,
 ) -> crate::Result<Learned> {
-    let mut kept: Vec<&RecordedInteraction> = Vec::new();
-    let mut assets = 0;
-    for interaction in interactions {
+    let first =
+        |recording: &&Vec<RecordedInteraction>| recording.iter().map(|held| held.timestamp).min();
+    let mut ordered: Vec<&Vec<RecordedInteraction>> = recordings.iter().collect();
+    ordered.sort_by_key(first);
+    let sessions = ordered.iter().enumerate();
+    let interactions = sessions.flat_map(|(at, held)| held.iter().map(move |one| (at, one)));
+    let mut kept: Vec<(usize, &RecordedInteraction)> = Vec::new();
+    let (mut assets, mut requests) = (0, 0);
+    for (session, interaction) in interactions {
+        requests += 1;
         let origin = interaction.request.origin.as_deref();
         let host = origin.map(|origin| origin.split_once("://").map_or(origin, |(_, host)| host));
         if !options.domains.is_empty()
@@ -180,29 +213,29 @@ pub async fn learn(
         if is_asset(interaction) {
             assets += 1;
         } else if is_answered && !interaction.request.method.eq_ignore_ascii_case("OPTIONS") {
-            kept.push(interaction);
+            kept.push((session, interaction));
         }
     }
-    kept.sort_by_key(|interaction| interaction.timestamp);
+    kept.sort_by_key(|(session, interaction)| (*session, interaction.timestamp));
     if kept.is_empty() {
         return Err(crate::mp_err!(
-            "there is no traffic to learn from: {} requests, {assets} of them for parts of a page",
-            interactions.len()
+            "there is no traffic to learn from: {requests} requests, {assets} of them for parts of a \
+             page"
         ));
     }
 
-    let mut origins: BTreeMap<Option<&str>, Vec<RecordedInteraction>> = BTreeMap::new();
-    for interaction in &kept {
+    let mut origins: BTreeMap<Option<&str>, Vec<(usize, RecordedInteraction)>> = BTreeMap::new();
+    for (session, interaction) in &kept {
         let origin = interaction.request.origin.as_deref();
         origins
             .entry(origin)
             .or_default()
-            .push((*interaction).clone());
+            .push((*session, (*interaction).clone()));
     }
     let is_one = origins.len() == 1;
     let mut learned = Learned {
         report: Report {
-            requests: interactions.len(),
+            requests,
             assets,
             ..Report::default()
         },
@@ -226,7 +259,9 @@ pub async fn learn(
         }
         // One server is whichever a client calls. With more of them it matters which.
         let origin = origin.filter(|_| !is_one);
-        let api = Box::pin(learn_api(&name, origin, &traffic, &mut entities)).await?;
+        let is_alone = is_one && options.name.is_none();
+        let names = Names::of(&name, is_alone, options.language);
+        let api = Box::pin(learn_api(&names, origin, &traffic, &mut entities)).await?;
         learned.files.extend(api.files);
         learned.report.apis.push(api.api);
     }
@@ -286,25 +321,28 @@ struct OneApi {
 }
 
 async fn learn_api(
-    name: &str,
+    names: &Names,
     origin: Option<&str>,
-    traffic: &[RecordedInteraction],
+    traffic: &[(usize, RecordedInteraction)],
     taken: &mut BTreeSet<String>,
 ) -> crate::Result<OneApi> {
     let exchanges: Vec<Exchange<'_>> = traffic
         .iter()
         .enumerate()
-        .filter_map(|(at, interaction)| Exchange::read(at, interaction))
+        .filter_map(|(at, (session, interaction))| Exchange::read(at, *session, interaction))
         .collect();
     let templates = traffic::templates(&exchanges);
     let mut api = Api::read(&exchanges, &templates);
     // All APIs of a directory share one world.
     for entity in &mut api.entities {
         if taken.contains(&entity.name) {
-            entity.name = format!("{}{}", traffic::type_name(name), entity.name);
+            entity.name = format!("{}{}", traffic::type_name(&names.id), entity.name);
         }
         taken.insert(entity.name.clone());
     }
+    let last = traffic.last().map_or(0, |(session, _)| *session);
+    let sessions: Vec<Api> = (0..=last).map(|at| api.during(at, &exchanges)).collect();
+    api.unite(&sessions);
 
     let paging = Pagination::of(&crate::profile::DefaultProfile);
     let mut turns: Vec<(usize, Unit)> = Vec::new();
@@ -317,26 +355,62 @@ async fn learn_api(
     }
     turns.sort();
 
-    let document = document::write(name, &api, &exchanges);
-    let names = Names::of(name);
-    let world = world_of(&names, &api);
+    let document = document::write(&names.id, &api, &exchanges);
+    let machines = states::read(&api, &sessions, &document, &exchanges);
+    let compact = compact::write(&api, &document, &machines);
+    let world = world_of(&compact, &machines, &api);
+    // Operations that a refusal is an answer of, and not an accident.
+    let refusing: BTreeSet<usize> = machines
+        .iter()
+        .flat_map(|machine| machine.operations.iter().copied())
+        .collect();
 
     // What fails takes with it what was answered right because of it: a record
     // that is not made is not found either. So until nothing more fails.
     let mut left_out: BTreeSet<Unit> = turns
         .iter()
         .filter(|(_, unit)| {
-            api.operations
-                .get(unit.0)
-                .is_none_or(|operation| operation.role == Role::Other)
+            !compact
+                .mounts
+                .iter()
+                .any(|mount| mount.operations.contains(&unit.0))
         })
         .map(|(_, unit)| unit.clone())
         .collect();
     let mut reasons: BTreeMap<Unit, String> = BTreeMap::new();
+    let replayed = async |mocks: Vec<MockConfig>,
+                          files: &[BodyFile],
+                          turns: &[(usize, Unit)],
+                          left_out: &BTreeSet<Unit>|
+           -> crate::Result<BTreeMap<Unit, Outcome>> {
+        let mut outcomes: BTreeMap<Unit, Outcome> = BTreeMap::new();
+        for (session, then) in sessions.iter().enumerate() {
+            let is_of_it = |at: usize| {
+                exchanges
+                    .get(at)
+                    .is_some_and(|held| held.session == session)
+            };
+            let turns = turns.iter().filter(|(at, _)| is_of_it(*at)).cloned();
+            let turns: Vec<(usize, Unit)> = turns.collect();
+            if turns.is_empty() {
+                continue;
+            }
+            let world = (!api.entities.is_empty()).then(|| world_of(&compact, &machines, then));
+            let matcher = load(names, collection(world, mocks.clone()), files).await?;
+            let replayed = replay::Replayed {
+                turns: &turns,
+                left_out,
+                refusing: &refusing,
+            };
+            for (unit, outcome) in replay::replay(&matcher, then, &exchanges, &replayed).await {
+                outcomes.entry(unit).or_default().add(outcome);
+            }
+        }
+        Ok(outcomes)
+    };
     while !api.entities.is_empty() {
-        let served = collection(&names, origin, Some(world.clone()), Vec::new(), &api);
-        let matcher = load(&names, &document, served, &[]).await?;
-        let outcomes = replay::replay(&matcher, &api, &exchanges, &turns, &left_out).await;
+        let mocks = served(names, origin, &compact, &api, &turns, &left_out);
+        let outcomes = replayed(mocks, &[], &turns, &left_out).await?;
         let failed: Vec<(Unit, String)> = outcomes
             .iter()
             .filter(|(_, outcome)| !outcome.holds())
@@ -362,16 +436,32 @@ async fn learn_api(
     let remembers = turns.iter().any(|(_, unit)| !left_out.contains(unit));
     let world = remembers.then_some(world);
 
+    // What is repeated is what was last answered, where recordings differ.
+    let superseded = superseded(traffic, &exchanges, &turns, &left_out);
+    let is_current = |(at, _): &&(usize, Unit)| {
+        let place = exchanges.get(*at).map(|exchange| exchange.at);
+        !place.is_some_and(|place| superseded.contains(&place))
+    };
+    let turns: Vec<(usize, Unit)> = turns.iter().filter(is_current).cloned().collect();
+
     // Once more, with the recorded answers beside it: neither may get in the
     // way of the other. Answers that a pattern gets wrong are kept one by one.
     let mut one_by_one: BTreeSet<Unit> = BTreeSet::new();
     let (all, files, last) = loop {
         let scoped = origin.is_some();
-        let (recorded, files) =
-            recorded_mocks(traffic, &exchanges, &turns, &left_out, &one_by_one, scoped)?;
-        let all = collection(&names, origin, world.clone(), recorded, &api);
-        let matcher = load(&names, &document, all.clone(), &files).await?;
-        let last = replay::replay(&matcher, &api, &exchanges, &turns, &BTreeSet::new()).await;
+        let (recorded, files) = recorded_mocks(
+            traffic,
+            &exchanges,
+            &turns,
+            &left_out,
+            &one_by_one,
+            &superseded,
+            scoped,
+        );
+        let mut mocks = served(names, origin, &compact, &api, &turns, &left_out);
+        mocks.extend(recorded);
+        let last = replayed(mocks.clone(), &files, &turns, &BTreeSet::new()).await?;
+        let all = collection(world.clone(), mocks);
         let known = one_by_one.len();
         let wrong = last.iter().filter(|(_, outcome)| outcome.wrong > 0);
         one_by_one.extend(
@@ -385,23 +475,13 @@ async fn learn_api(
         }
     };
 
-    let report = report(
-        name, origin, &api, &exchanges, &turns, &left_out, &reasons, &last,
+    let mut report = report(
+        &names.id, origin, &api, &exchanges, &turns, &left_out, &reasons, &last, &refusing,
     );
-    let mut written = vec![LearnedFile {
-        name: names.mocks.clone(),
-        content: written_mocks(&names, all)?,
-    }];
     if world.is_some() {
-        written.push(LearnedFile {
-            name: names.document.clone(),
-            content: signed(&crate::yaml::to_string(&document)?),
-        });
-        written.push(LearnedFile {
-            name: names.records.clone(),
-            content: signed(&crate::yaml::to_string(&records_of(&api))?),
-        });
+        report.machines = machines.iter().map(learned_machine).collect();
     }
+    let mut written = names.write(all, origin)?;
     written.extend(
         files
             .into_iter()
@@ -413,21 +493,77 @@ async fn learn_api(
     })
 }
 
+/// What the files of an API are called.
 struct Names {
-    mocks: String,
-    document: String,
-    records: String,
+    language: Language,
+    /// Nothing, where there is only one API.
+    prefix: String,
     id: String,
 }
 
 impl Names {
-    fn of(name: &str) -> Self {
+    fn of(name: &str, is_alone: bool, language: Language) -> Self {
         Self {
-            mocks: format!("{name}.yaml"),
-            document: format!("{name}.openapi.yaml"),
-            records: format!("{name}.records.yaml"),
+            language,
+            prefix: if is_alone && language == Language::TypeScript {
+                String::new()
+            } else {
+                format!("{name}.")
+            },
             id: name.to_string(),
         }
+    }
+
+    fn file(&self, name: &str) -> String {
+        format!("{}{name}", self.prefix)
+    }
+
+    /// The collection as files.
+    fn write(
+        &self,
+        mut all: MockCollectionConfig,
+        origin: Option<&str>,
+    ) -> crate::Result<Vec<LearnedFile>> {
+        let file = |name: String, content: String| LearnedFile {
+            name,
+            content: content.into_bytes(),
+        };
+        if self.language == Language::TypeScript {
+            let script = typescript::write(all, origin, |name| self.file(name));
+            let mut files = Vec::new();
+            for (name, content) in script.files {
+                files.push(file(name, content));
+            }
+            if !script.rest.is_empty() {
+                // What no handler can say is a mock in a file, beside them.
+                let rest = collection(None, script.rest);
+                files.push(file(
+                    self.file("recorded.yaml"),
+                    crate::yaml::to_string(&rest)?,
+                ));
+            }
+            return Ok(files);
+        }
+        let mut files = Vec::new();
+        if let Some(world) = &mut all.world
+            && let Some(RecordsConfig::Inline(records)) = &world.records
+        {
+            let name = self.file("records.yaml");
+            files.push(file(name.clone(), crate::yaml::to_string(records)?));
+            world.records = Some(RecordsConfig::File(name));
+        }
+        files.push(file(self.file("yaml"), crate::yaml::to_string(&all)?));
+        Ok(files)
+    }
+}
+
+fn learned_machine(machine: &states::Machine) -> LearnedMachine {
+    let written = |(state, event): &(String, String)| format!("{event} in {state}");
+    LearnedMachine {
+        field: format!("{}.{}", machine.entity, machine.field),
+        states: machine.written(),
+        refused: machine.refused.iter().map(written).collect(),
+        guessed: machine.guessed().iter().map(written).collect(),
     }
 }
 
@@ -455,7 +591,7 @@ fn records_of(api: &Api) -> Records {
         .collect()
 }
 
-fn world_of(names: &Names, api: &Api) -> WorldConfig {
+fn world_of(compact: &compact::Compact, machines: &[states::Machine], api: &Api) -> WorldConfig {
     let mut counts = BTreeMap::new();
     let mut fields = BTreeMap::new();
     for entity in &api.entities {
@@ -501,7 +637,15 @@ fn world_of(names: &Names, api: &Api) -> WorldConfig {
         }
     }
     WorldConfig {
-        schemas: vec![names.document.clone()],
+        types: compact.types.clone(),
+        relations: compact.relations.clone(),
+        states: (!machines.is_empty()).then(|| {
+            let states = machines.iter().filter_map(|machine| {
+                let field = format!("{}.{}", machine.entity, machine.field);
+                Some((field, serde_json::from_value(machine.written()).ok()?))
+            });
+            states.collect()
+        }),
         records: Some(RecordsConfig::Inline(records_of(api))),
         counts: (!counts.is_empty()).then_some(counts),
         fields: (!fields.is_empty()).then_some(fields),
@@ -510,36 +654,55 @@ fn world_of(names: &Names, api: &Api) -> WorldConfig {
     }
 }
 
-fn collection(
+/// The mocks that serve the world, without the operations that it gets wrong.
+fn served(
     names: &Names,
     origin: Option<&str>,
-    world: Option<WorldConfig>,
-    mut mocks: Vec<MockConfig>,
+    compact: &compact::Compact,
     api: &Api,
-) -> MockCollectionConfig {
-    if world.is_some() && !api.entities.is_empty() {
-        mocks.insert(
-            0,
+    turns: &[(usize, Unit)],
+    left_out: &BTreeSet<Unit>,
+) -> Vec<MockConfig> {
+    let kept: BTreeSet<usize> = turns
+        .iter()
+        .filter(|(_, unit)| !left_out.contains(unit))
+        .map(|(_, unit)| unit.0)
+        .collect();
+    let mut ids: BTreeSet<String> = BTreeSet::new();
+    let serving = compact
+        .mounts
+        .iter()
+        .filter_map(|mount| mount.serving(&kept, api));
+    serving
+        .map(|mut serve| {
+            let name = serve.at.rsplit('/').find(|part| !part.is_empty());
+            let mut id = match name {
+                Some(name) if name.starts_with(':') => serve.what.to_ascii_lowercase(),
+                Some(name) => name.to_string(),
+                None => names.id.clone(),
+            };
+            if !ids.insert(id.clone()) {
+                id = serve
+                    .at
+                    .trim_matches('/')
+                    .replace([':', '/'], "-")
+                    .replace("--", "-");
+                ids.insert(id.clone());
+            }
+            if let Some(origin) = origin {
+                id = format!("{}-{id}", names.id);
+                serve.at = format!("{origin}{}", serve.at);
+            }
             MockConfig {
-                id: names.id.as_str().into(),
-                match_config: Some(MatchConfig {
-                    urls: vec![origin.unwrap_or("/").to_string()],
-                    ..MatchConfig::default()
-                }),
-                serve: Some(ServeConfig::Explicit {
-                    protocol: "rest".to_string(),
-                    schema: Some(names.document.clone()),
-                    // Requests are not refused for what a few examples lack.
-                    behaviour: Behaviour {
-                        validate: ValidationMode::Off,
-                        ..Behaviour::default()
-                    },
-                    mcp: None,
-                }),
+                id: id.into(),
+                serve: Some(Box::new(serve)),
                 ..MockConfig::default()
-            },
-        );
-    }
+            }
+        })
+        .collect()
+}
+
+fn collection(world: Option<WorldConfig>, mocks: Vec<MockConfig>) -> MockCollectionConfig {
     MockCollectionConfig {
         enabled: true,
         mocks,
@@ -551,30 +714,22 @@ fn collection(
 /// A world of its own with what was learned in it.
 async fn load(
     names: &Names,
-    document: &JsonValue,
     mut collection: MockCollectionConfig,
     files: &[BodyFile],
 ) -> crate::Result<MockMatcher> {
     let registry = MockRegistry::isolated();
-    let world: &Arc<World> = registry.world();
-    if let Some(config) = &mut collection.world {
-        // It is not in a file yet.
-        config.schemas.clear();
-        let path = PathBuf::from(&names.document);
-        crate::spec::source::load_schema(&document.to_string(), &path, world, false)?;
-    }
     for mock in &mut collection.mocks {
         mock.delay = None;
-        if let Some(ResponseConfig::Structured { body, file, .. }) = &mut mock.response_config
-            && let Some((_, held)) = files.iter().find(|(name, _)| file.as_ref() == Some(name))
+        if let Some(response) = &mut mock.response_config
+            && let Body::File(file) = &response.body
+            && let Some((_, held)) = files.iter().find(|(name, _)| name == file)
             && let Ok(text) = std::str::from_utf8(held)
         {
-            *body = Some(text.to_string());
-            *file = None;
+            response.body = Body::Text(text.to_string());
         }
     }
     registry
-        .load_collection(collection, Path::new(&names.mocks))
+        .load_collection(collection, Path::new(&names.file("yaml")))
         .await?;
     Ok(MockMatcher::new(registry))
 }
@@ -583,13 +738,14 @@ type BodyFile = (String, Vec<u8>);
 
 /// Mocks for what the world does not answer.
 fn recorded_mocks(
-    traffic: &[RecordedInteraction],
+    traffic: &[(usize, RecordedInteraction)],
     exchanges: &[Exchange<'_>],
     turns: &[(usize, Unit)],
     left_out: &BTreeSet<Unit>,
     one_by_one: &BTreeSet<Unit>,
+    superseded: &BTreeSet<usize>,
     is_scoped: bool,
-) -> crate::Result<(Vec<MockConfig>, Vec<BodyFile>)> {
+) -> (Vec<MockConfig>, Vec<BodyFile>) {
     let served: BTreeSet<usize> = turns
         .iter()
         .filter(|(_, unit)| !left_out.contains(unit))
@@ -602,8 +758,8 @@ fn recorded_mocks(
     let mut free: Vec<RecordedInteraction> = traffic
         .iter()
         .enumerate()
-        .filter(|(at, _)| !read.contains(at))
-        .map(|(_, interaction)| interaction.clone())
+        .filter(|(at, _)| !read.contains(at) && !superseded.contains(at))
+        .map(|(_, (_, interaction))| interaction.clone())
         .collect();
     for (at, unit) in turns {
         let Some(exchange) = exchanges.get(*at).filter(|_| left_out.contains(unit)) else {
@@ -617,22 +773,80 @@ fn recorded_mocks(
     }
     free.sort_by_key(|interaction| interaction.timestamp);
 
-    let (exact, mut files) = crate::recorder::mocks_of(&exact, 1, true, Some(is_scoped));
-    let first = exact.len() + 1;
+    let (mut mocks, mut files) = crate::recorder::mocks_of(&exact, 1, true, Some(is_scoped));
+    let first = mocks.len() + 1;
+    let free = one_of_each(free);
     let (free, more) = crate::recorder::mocks_of(&free, first, true, Some(is_scoped));
+    mocks.extend(free);
     files.extend(more);
     files.sort_unstable();
     files.dedup();
-    let mut mocks = exact;
-    if !free.is_empty() {
-        let merged = MockConsolidator::new().consolidate(MockCollectionConfig {
-            enabled: true,
-            mocks: free,
-            ..MockCollectionConfig::default()
-        })?;
-        mocks.extend(merged.mocks);
+    (mocks, files)
+}
+
+/// Places in the traffic of requests that a later recording has as well, for
+/// what is only repeated.
+fn superseded(
+    traffic: &[(usize, RecordedInteraction)],
+    exchanges: &[Exchange<'_>],
+    turns: &[(usize, Unit)],
+    left_out: &BTreeSet<Unit>,
+) -> BTreeSet<usize> {
+    let served: BTreeSet<usize> = turns
+        .iter()
+        .filter(|(_, unit)| !left_out.contains(unit))
+        .filter_map(|(at, _)| Some(exchanges.get(*at)?.at))
+        .collect();
+    let asked = |held: &RecordedInteraction| {
+        let request = &held.request;
+        let url = (request.uri.clone(), request.query.clone());
+        (request.method.clone(), url, request.body.clone())
+    };
+    let repeated = || {
+        let all = traffic.iter().enumerate();
+        all.filter(|(at, _)| !served.contains(at))
+    };
+    let mut last: BTreeMap<_, usize> = BTreeMap::new();
+    for (_, (session, held)) in repeated() {
+        last.insert(asked(held), *session);
     }
-    Ok((mocks, files))
+    repeated()
+        .filter(|(_, (session, held))| last.get(&asked(held)).is_some_and(|last| last > session))
+        .map(|(at, _)| at)
+        .collect()
+}
+
+/// Without requests that got the answer of one before, whatever they sent.
+///
+/// Where every request to a URL is answered alike, what it sends does not
+/// matter, and a client that sends something new gets that answer as well.
+fn one_of_each(requests: Vec<RecordedInteraction>) -> Vec<RecordedInteraction> {
+    let url_of = |held: &RecordedInteraction| {
+        let request = &held.request;
+        (
+            request.method.clone(),
+            request.uri.clone(),
+            request.query.clone(),
+        )
+    };
+    let answer_of = |held: &RecordedInteraction| (held.response.status, held.response.body.clone());
+    let mut answers: BTreeMap<_, BTreeSet<_>> = BTreeMap::new();
+    for held in &requests {
+        answers
+            .entry(url_of(held))
+            .or_default()
+            .insert(answer_of(held));
+    }
+    let mut seen = BTreeSet::new();
+    let mut kept = Vec::new();
+    for held in requests {
+        let url = url_of(&held);
+        let is_alike = answers.get(&url).is_some_and(|answers| answers.len() == 1);
+        if !is_alike || seen.insert(url) {
+            kept.push(held);
+        }
+    }
+    kept
 }
 
 #[allow(clippy::too_many_arguments, reason = "all that was found out, once")]
@@ -645,6 +859,7 @@ fn report(
     left_out: &BTreeSet<Unit>,
     reasons: &BTreeMap<Unit, String>,
     outcomes: &BTreeMap<Unit, Outcome>,
+    refusing: &BTreeSet<usize>,
 ) -> LearnedApi {
     let mut counted: BTreeMap<&Unit, (usize, usize)> = BTreeMap::new();
     for (at, unit) in turns {
@@ -654,7 +869,7 @@ fn report(
             !left_out.contains(unit)
                 && exchanges
                     .get(*at)
-                    .is_some_and(|held| !replay::is_answerable(held)),
+                    .is_some_and(|held| !replay::is_answerable(held, refusing.contains(&unit.0))),
         );
     }
     let operations = counted
@@ -730,40 +945,6 @@ fn report(
             })
             .collect(),
         operations,
+        machines: Vec::new(),
     }
-}
-
-fn written_mocks(names: &Names, mut all: MockCollectionConfig) -> crate::Result<Vec<u8>> {
-    if let Some(world) = &mut all.world {
-        world.records = Some(RecordsConfig::File(names.records.clone()));
-    }
-    Ok(signed(&crate::yaml::to_string(&all)?))
-}
-
-const SIGNATURE: &str = "# Learned by ferrimock, sha256 ";
-
-/// The text with a line before it that says whether anybody changed it.
-fn signed(text: &str) -> Vec<u8> {
-    format!("{SIGNATURE}{}\n{text}", digest(text)).into_bytes()
-}
-
-fn digest(text: &str) -> String {
-    use sha2::{Digest as _, Sha256};
-    use std::fmt::Write as _;
-
-    let mut written = String::new();
-    for byte in Sha256::digest(text.as_bytes()).iter().take(12) {
-        let _ = write!(written, "{byte:02x}");
-    }
-    written
-}
-
-/// Whether a file is as [`learn`] wrote it. Nobody loses anything if such a
-/// file is written again.
-#[must_use]
-pub fn is_untouched(content: &str) -> bool {
-    content
-        .strip_prefix(SIGNATURE)
-        .and_then(|rest| rest.split_once('\n'))
-        .is_some_and(|(signed, text)| signed.trim() == digest(text))
 }

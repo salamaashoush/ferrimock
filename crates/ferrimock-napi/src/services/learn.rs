@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 
 use ferrimock::services::learn::{LearnRequest, learn_from};
+use ferrimock::spec::learn::Language;
 use napi::bindgen_prelude::*;
 use napi_derive::napi;
 
@@ -14,7 +15,10 @@ pub struct JsLearnInput {
     pub name: Option<String>,
     /// Learn the traffic to these hosts and their subdomains only.
     pub domains: Option<Vec<String>>,
-    /// Write over files that were changed since they were learned.
+    /// `ts` for `records.ts` and `handlers.ts`, or `yaml` for a mock file.
+    #[napi(js_name = "as", ts_type = "'ts' | 'yaml'")]
+    pub written_as: Option<String>,
+    /// Write over what somebody changed.
     pub force: Option<bool>,
 }
 
@@ -30,6 +34,8 @@ pub struct JsLearnResult {
     pub files: Vec<JsLearnedFile>,
     /// Where the files are, when they were written.
     pub written: Vec<String>,
+    /// Places where somebody has changed what was learned otherwise now.
+    pub kept: serde_json::Value,
 }
 
 /// Learn an API from recordings of its traffic.
@@ -40,6 +46,15 @@ pub async fn learn(input: JsLearnInput) -> Result<JsLearnResult> {
         output: input.output.map(PathBuf::from),
         name: input.name,
         domains: input.domains.unwrap_or_default(),
+        language: match input.written_as.as_deref() {
+            None | Some("ts") => Language::TypeScript,
+            Some("yaml") => Language::Yaml,
+            Some(other) => {
+                return Err(Error::from_reason(format!(
+                    "`as` is `ts` or `yaml`, and not `{other}`"
+                )));
+            }
+        },
         force: input.force.unwrap_or(false),
     };
     let learned = Box::pin(learn_from(&request))
@@ -48,6 +63,7 @@ pub async fn learn(input: JsLearnInput) -> Result<JsLearnResult> {
     Ok(JsLearnResult {
         report: serde_json::to_value(&learned.report)
             .map_err(|e| Error::from_reason(e.to_string()))?,
+        kept: serde_json::to_value(&learned.kept).map_err(|e| Error::from_reason(e.to_string()))?,
         files: learned
             .files
             .into_iter()

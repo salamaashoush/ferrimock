@@ -58,7 +58,7 @@ pub(super) enum Role {
 }
 
 /// All requests of one method to one kind of path.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(super) struct Operation {
     pub method: String,
     pub template: Vec<Part>,
@@ -222,6 +222,27 @@ fn records_of<'v>(
         _ => operation.resource(),
     };
     records_in(exchange.answer.as_ref()?, resource, asked, &operation.keys)
+}
+
+/// Which records an operation lists below which parent, by their keys.
+fn belonging(
+    operation: &Operation,
+    key: &str,
+    exchanges: &[Exchange<'_>],
+) -> Vec<(String, String)> {
+    let mut belongs = Vec::new();
+    for exchange in operation.asked.iter().filter_map(|at| exchanges.get(*at)) {
+        let place = exchange.segments.len().checked_sub(2);
+        let Some(parent) = place.and_then(|at| exchange.segments.get(at)) else {
+            continue;
+        };
+        for record in records_of(operation, exchange).map_or_default(|(_, held)| held) {
+            if let Some(key) = record.get(key).and_then(key_text) {
+                belongs.push((key, parent.clone()));
+            }
+        }
+    }
+    belongs
 }
 
 impl Api {
@@ -622,7 +643,137 @@ impl Api {
     }
 
     /// What each record was when the recording began, and what actions do.
+    /// The same API with the records that there were when a recording began.
+    pub fn during(&self, session: usize, exchanges: &[Exchange<'_>]) -> Self {
+        let is_of_it = |at: &usize| {
+            exchanges
+                .get(*at)
+                .is_some_and(|exchange| exchange.session == session)
+        };
+        let mut then = Self {
+            operations: self.operations.clone(),
+            entities: self.entities.clone(),
+        };
+        for operation in &mut then.operations {
+            operation.asked.retain(is_of_it);
+        }
+        for entity in &mut then.entities {
+            entity.order.clear();
+            entity.total = 0;
+        }
+        then.gather(exchanges);
+        then.order_as_listed(exchanges);
+        then.note_owners(exchanges);
+        then.keep_embedded();
+        then.count(exchanges);
+        then
+    }
+
+    /// Have the records of all of these, where the first to know one decides.
+    pub fn unite(&mut self, sessions: &[Self]) {
+        for (at, entity) in self.entities.iter_mut().enumerate() {
+            entity.records.clear();
+            entity.order.clear();
+            entity.total = 0;
+            for then in sessions.iter().filter_map(|then| then.entities.get(at)) {
+                entity.total = entity.total.max(then.total);
+                for key in &then.order {
+                    let Some(record) = then.records.get(key) else {
+                        continue;
+                    };
+                    if !entity.records.contains_key(key) {
+                        entity.order.push(key.clone());
+                    }
+                    let held = entity.records.entry(key.clone()).or_default();
+                    for (name, value) in record {
+                        held.entry(name.clone()).or_insert_with(|| value.clone());
+                    }
+                }
+            }
+        }
+    }
+
+    /// Whose the records are of which only the path says it.
+    fn note_owners(&mut self, exchanges: &[Exchange<'_>]) {
+        let mut noted = Vec::new();
+        for operation in &self.operations {
+            let (Some(owner), Some(child)) = (
+                operation.owner().and_then(|owner| self.by_item(owner)),
+                operation.entity,
+            ) else {
+                continue;
+            };
+            let Some(entity) = self.entities.get(child) else {
+                continue;
+            };
+            let hidden = entity
+                .hidden
+                .iter()
+                .find(|field| entity.links.get(*field) == Some(&Link::Key(owner)));
+            if let Some(field) = hidden.filter(|_| operation.role == Role::List) {
+                let belongs = belonging(operation, &entity.key, exchanges);
+                noted.push((child, field.clone(), belongs));
+            }
+        }
+        for (child, field, belongs) in noted {
+            let Some(entity) = self.entities.get_mut(child) else {
+                continue;
+            };
+            for (key, parent) in belongs {
+                if let Some(record) = entity.records.get_mut(&key) {
+                    record.insert(field.clone(), key_value(&parent));
+                }
+            }
+        }
+    }
+
     fn collect_records(&mut self, exchanges: &[Exchange<'_>]) {
+        let mut done = self.gather(exchanges);
+
+        for operation in &mut self.operations {
+            let Some(entity) = operation.entity.and_then(|at| self.entities.get(at)) else {
+                continue;
+            };
+            operation.merges = operation.method == "PUT"
+                && operation
+                    .asked
+                    .iter()
+                    .filter_map(|at| exchanges.get(*at))
+                    .any(|exchange| {
+                        let sent = exchange.sent.as_ref();
+                        records_of(operation, exchange).is_some_and(|(_, records)| {
+                            records
+                                .iter()
+                                .flat_map(|record| record.iter())
+                                .any(|(name, value)| {
+                                    *name != entity.key
+                                        && !value.is_null()
+                                        && !is_time(value)
+                                        && sent.is_some_and(|sent| sent.get(name).is_none())
+                                })
+                        })
+                    });
+        }
+
+        for (at, operation) in self.operations.iter_mut().enumerate() {
+            if let Role::Action(sets) = &mut operation.role {
+                *sets = always(&done.remove(&at).unwrap_or_default());
+                // It changes nothing that anybody saw, so what it does is not known.
+                if sets.is_empty() {
+                    operation.role = Role::Other;
+                    operation.entity = None;
+                    operation.place = None;
+                }
+            }
+        }
+        self.order_as_listed(exchanges);
+    }
+
+    /// Read the records off the answers. Gives what each action has changed.
+    fn gather<'v>(
+        &mut self,
+        exchanges: &'v [Exchange<'_>],
+    ) -> BTreeMap<usize, Vec<(Object, &'v Object)>> {
         for entity in &mut self.entities {
             entity.records.clear();
         }
@@ -638,12 +789,18 @@ impl Api {
         let mut made: BTreeSet<(usize, String)> = BTreeSet::new();
         let mut now: BTreeMap<(usize, String), Object> = BTreeMap::new();
         let mut done: BTreeMap<usize, Vec<(Object, &Object)>> = BTreeMap::new();
+        let mut session = None;
 
         for (at, turn) in turns {
             let (Some(exchange), Some(operation)) = (exchanges.get(at), self.operations.get(turn))
             else {
                 continue;
             };
+            // Nobody saw what happened between two recordings.
+            if session.replace(exchange.session) != Some(exchange.session) {
+                made.clear();
+                now.clear();
+            }
             let Some(about) = operation.entity.filter(|_| exchange.succeeded()) else {
                 continue;
             };
@@ -699,43 +856,7 @@ impl Api {
             }
         }
 
-        for operation in &mut self.operations {
-            let Some(entity) = operation.entity.and_then(|at| self.entities.get(at)) else {
-                continue;
-            };
-            operation.merges = operation.method == "PUT"
-                && operation
-                    .asked
-                    .iter()
-                    .filter_map(|at| exchanges.get(*at))
-                    .any(|exchange| {
-                        let sent = exchange.sent.as_ref();
-                        records_of(operation, exchange).is_some_and(|(_, records)| {
-                            records
-                                .iter()
-                                .flat_map(|record| record.iter())
-                                .any(|(name, value)| {
-                                    *name != entity.key
-                                        && !value.is_null()
-                                        && !is_time(value)
-                                        && sent.is_some_and(|sent| sent.get(name).is_none())
-                                })
-                        })
-                    });
-        }
-
-        for (at, operation) in self.operations.iter_mut().enumerate() {
-            if let Role::Action(sets) = &mut operation.role {
-                *sets = always(&done.remove(&at).unwrap_or_default());
-                // It changes nothing that anybody saw, so what it does is not known.
-                if sets.is_empty() {
-                    operation.role = Role::Other;
-                    operation.entity = None;
-                    operation.place = None;
-                }
-            }
-        }
-        self.order_as_listed(exchanges);
+        done
     }
 
     /// Records come in the order of the list they are in.
@@ -791,22 +912,7 @@ impl Api {
             let Some(key) = self.entities.get(child).map(|entity| entity.key.clone()) else {
                 continue;
             };
-            let mut belongs: Vec<(String, String)> = Vec::new();
-            for exchange in operation.asked.iter().filter_map(|at| exchanges.get(*at)) {
-                let Some(parent) = exchange
-                    .segments
-                    .len()
-                    .checked_sub(2)
-                    .and_then(|at| exchange.segments.get(at))
-                else {
-                    continue;
-                };
-                for record in records_of(operation, exchange).map_or_default(|(_, held)| held) {
-                    if let Some(key) = record.get(&key).and_then(key_text) {
-                        belongs.push((key, parent.clone()));
-                    }
-                }
-            }
+            let belongs = belonging(operation, &key, exchanges);
             let Some((owner_key, owner_name)) = self
                 .entities
                 .get(owner)
@@ -1059,10 +1165,11 @@ impl Api {
                 .filter(|at| exchanges.get(**at).is_some_and(Exchange::succeeded));
             changed.extend(done.map(|at| (about, *at)));
         }
+        let session = |at: usize| exchanges.get(at).map(|exchange| exchange.session);
         let before = |changed: &[(usize, usize)], about: usize, at: usize| {
             changed
                 .iter()
-                .filter(|(of, when)| *of == about && *when < at)
+                .filter(|(of, when)| *of == about && *when < at && session(*when) == session(at))
                 .count()
         };
         for operation in &self.operations {

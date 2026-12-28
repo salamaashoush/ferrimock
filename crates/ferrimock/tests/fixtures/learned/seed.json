@@ -1,0 +1,12 @@
+{
+  "Customer": [
+    {"id":7,"name":"Ada","email":"c7@example.com","role":"admin"},
+    {"id":8,"name":"Alan","email":"c8@example.com"}
+  ],
+  "Order": [
+    {"id":1041,"status":"paid","total":12.5,"customer":7,"created_at":"2026-11-07T10:00:00Z","shipped_at":null},
+    {"id":1042,"status":"open","total":99.0,"customer":8,"created_at":"2026-11-08T10:00:00Z","shipped_at":null},
+    {"id":1043,"status":"open","total":7.25,"customer":7,"created_at":"2026-11-09T10:00:00Z","shipped_at":null},
+    {"id":1044,"status":"paid","total":31.0}
+  ]
+}

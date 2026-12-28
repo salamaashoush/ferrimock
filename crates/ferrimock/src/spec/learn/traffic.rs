@@ -12,8 +12,10 @@ pub(super) type Object = JsonMap<String, JsonValue>;
 /// One request and its answer, as far as they are JSON.
 #[derive(Debug)]
 pub(super) struct Exchange<'a> {
-    /// Its place in the recording.
+    /// Its place in the traffic.
     pub at: usize,
+    /// Which recording it is of. Each has the server as it was then.
+    pub session: usize,
     pub source: &'a RecordedInteraction,
     pub method: String,
     pub segments: Vec<String>,
@@ -27,7 +29,7 @@ pub(super) struct Exchange<'a> {
 impl<'a> Exchange<'a> {
     /// `None` for what is no request for JSON over HTTP: a page, a picture, a
     /// stream, GraphQL and JSON-RPC, which ask one URL for everything.
-    pub fn read(at: usize, source: &'a RecordedInteraction) -> Option<Self> {
+    pub fn read(at: usize, session: usize, source: &'a RecordedInteraction) -> Option<Self> {
         let method = source.request.method.to_ascii_uppercase();
         if !matches!(method.as_str(), "GET" | "POST" | "PUT" | "PATCH" | "DELETE")
             || source.sse_events.is_some()
@@ -65,6 +67,7 @@ impl<'a> Exchange<'a> {
         }
         Some(Self {
             at,
+            session,
             source,
             method,
             segments: source
@@ -373,28 +376,8 @@ pub(super) fn flatten(name: &str) -> String {
 }
 
 /// `categories` are of `category`.
+pub(super) use crate::spec::infer::openapi::entities::type_name;
+
 pub(super) fn singular_of(name: &str) -> String {
     crate::spec::infer::openapi::entities::singular_of(name)
-}
-
-/// `order-lines` holds one `OrderLine` for each.
-pub(super) fn type_name(resource: &str) -> String {
-    let singular = singular_of(resource);
-    let mut name = String::new();
-    let mut starts = true;
-    for c in singular.chars() {
-        if !c.is_ascii_alphanumeric() {
-            starts = true;
-        } else if starts {
-            name.push(c.to_ascii_uppercase());
-            starts = false;
-        } else {
-            name.push(c);
-        }
-    }
-    if name.starts_with(|c: char| c.is_ascii_alphabetic()) {
-        name
-    } else {
-        format!("Item{name}")
-    }
 }

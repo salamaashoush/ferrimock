@@ -596,6 +596,17 @@ fn schema_of_answer(
     around
 }
 
+/// The records of an entity that an exchange shows.
+pub(super) fn shown_in<'v>(exchange: &'v Exchange<'_>, operation: &Operation) -> Vec<&'v Object> {
+    let field = operation.place.as_ref();
+    match field {
+        Some(place) if exchange.succeeded() => {
+            held_in(exchange.answer.as_ref(), place.field.as_deref())
+        }
+        _ => Vec::new(),
+    }
+}
+
 fn held_in<'v>(answer: Option<&'v JsonValue>, field: Option<&str>) -> Vec<&'v Object> {
     let held = match (answer, field) {
         (Some(answer), Some(field)) => answer.get(field),
