@@ -17,5 +17,7 @@ pub fn run(future: impl Future<Output = ()>) {
 
 /// For what may rightly take forever, such as an endless delay.
 pub async fn briefly<T>(future: impl Future<Output = T>) -> Option<T> {
-    tokio::time::timeout(Duration::from_secs(3600), future).await.ok()
+    tokio::time::timeout(Duration::from_secs(3600), future)
+        .await
+        .ok()
 }

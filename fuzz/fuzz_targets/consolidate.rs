@@ -7,7 +7,7 @@
 #![no_main]
 
 use arbitrary::Arbitrary;
-use ferrimock::config::{MatchConfig, MockCollectionConfig, MockConfig, ReturnConfig};
+use ferrimock::config::{Body, MatchConfig, MockCollectionConfig, MockConfig, ResponseConfig};
 use ferrimock::consolidator::MockConsolidator;
 use libfuzzer_sys::fuzz_target;
 use rustc_hash::FxHashMap;
@@ -108,22 +108,16 @@ impl FuzzCollection {
                 id: format!("fuzz-{index}").as_str().into(),
                 priority: u32::from(mock.priority),
                 enabled: mock.enabled,
-                once: mock.once,
+                times: mock.once.then_some(1),
                 match_config: Some(MatchConfig {
                     methods: vec![mock.method.as_str().to_string()],
                     urls: vec![mock.url],
                     ..Default::default()
                 }),
-                response_config: Some(ReturnConfig::Structured {
+                response_config: Some(ResponseConfig {
                     status: Some(mock.status),
                     headers: FxHashMap::default(),
-                    body: Some(mock.body.to_json(0).to_string()),
-                    template: None,
-                    file: None,
-                    template_file: None,
-                    json: Box::new(JsonValue::Null),
-                    ai: None,
-                    mcp: None,
+                    body: Body::Json(mock.body.to_json(0)),
                 }),
                 ..MockConfig::default()
             })

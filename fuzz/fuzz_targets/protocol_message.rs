@@ -34,12 +34,26 @@ fuzz_target!(|body: &[u8]| {
         let registry = MockRegistry::isolated();
         registry.load_yaml_str(MOCKS).await.expect("the mocks load");
         let matcher = MockMatcher::new(registry);
-        for kind in ["application/json", "multipart/form-data; boundary=x", "application/x-www-form-urlencoded"] {
+        for kind in [
+            "application/json",
+            "multipart/form-data; boundary=x",
+            "application/x-www-form-urlencoded",
+        ] {
             let mut headers = HeaderMap::new();
             headers.insert("content-type", HeaderValue::from_static(kind));
-            headers.insert("accept", HeaderValue::from_static("application/json, text/event-stream"));
+            headers.insert(
+                "accept",
+                HeaderValue::from_static("application/json, text/event-stream"),
+            );
             for path in ["/mcp", "/graphql", "/v1/chat/completions", "/body"] {
-                ferrimock_fuzz::briefly(matcher.try_match_request(&MockRequest::new(&Method::POST, path, None, &headers, Some(body)))).await;
+                ferrimock_fuzz::briefly(matcher.try_match_request(&MockRequest::new(
+                    &Method::POST,
+                    path,
+                    None,
+                    &headers,
+                    Some(body),
+                )))
+                .await;
             }
         }
     });

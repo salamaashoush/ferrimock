@@ -204,7 +204,7 @@ fn a_collections_directory_is_found() {
     std::fs::create_dir_all(&nested).unwrap();
     std::fs::write(
         nested.join("a.yaml"),
-        "mocks:\n  - { id: deep, match: 'GET /a', response: { body: x } }\n",
+        "mocks:\n  - { id: deep, match: 'GET /a', response: { text: x } }\n",
     )
     .unwrap();
     assert!(text(&ferrimock(&["list"], directory.path())).contains("deep"));
@@ -234,6 +234,21 @@ impl Running {
 
     fn output(&self) -> String {
         std::fs::read_to_string(&self.log).unwrap()
+    }
+
+    /// The port that it found free, which it says when it listens.
+    async fn port(&mut self) -> u16 {
+        let address = regex::Regex::new(r"http://127\.0\.0\.1:(\d+)").unwrap();
+        for _ in 0..100 {
+            if let Some(found) = address.captures(&self.output()) {
+                return found[1].parse().unwrap();
+            }
+            if let Some(status) = self.child.try_wait().unwrap() {
+                panic!("the server ended with {status}: {}", self.output());
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        panic!("it never said where it listens: {}", self.output());
     }
 
     /// Waits until the server answers `path` with `wanted` in the body.
@@ -276,20 +291,12 @@ impl Drop for Running {
     }
 }
 
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
-
 fn write_mock(directory: &Path, body: &str) {
     std::fs::create_dir_all(directory.join("mocks")).unwrap();
     std::fs::write(
         directory.join("mocks/a.yaml"),
         format!(
-            "mocks:\n  - id: greeting\n    match: 'GET /a/:x'\n    response:\n      body: {body}\n"
+            "mocks:\n  - id: greeting\n    match: 'GET /a/:x'\n    response:\n      text: {body}\n"
         ),
     )
     .unwrap();
@@ -301,32 +308,27 @@ async fn servers_log_reload_and_stop_cleanly() {
     let directory = tempfile::tempdir().unwrap();
     let here = directory.path();
     write_mock(here, "first");
-    let (port, proxy_port, recorder_port) = (free_port(), free_port(), free_port());
     // The port of the configuration file counts when no flag names one.
-    std::fs::write(here.join("ferrimock.toml"), format!("port = {port}\n")).unwrap();
+    std::fs::write(here.join("ferrimock.toml"), "port = 0\n").unwrap();
 
     let mut server = Running::start(&["serve", "--watch", "--log"], here, "serve.log");
+    let port = server.port().await;
+    assert_ne!(port, 3006, "the default");
     server.until(port, "/a/1", "first").await;
     let upstream = format!("http://127.0.0.1:{port}");
     let mut proxy = Running::start(
-        &[
-            "proxy",
-            &upstream,
-            "--port",
-            &proxy_port.to_string(),
-            "--watch",
-            "--log",
-        ],
+        &["proxy", &upstream, "--port", "0", "--watch", "--log"],
         here,
         "proxy.log",
     );
+    let proxy_port = proxy.port().await;
     proxy.until(proxy_port, "/a/1", "first").await;
     let mut recorder = Running::start(
         &[
             "proxy",
             &upstream,
             "--port",
-            &recorder_port.to_string(),
+            "0",
             "--no-mocks",
             "--record",
             "rec",
@@ -336,6 +338,7 @@ async fn servers_log_reload_and_stop_cleanly() {
         here,
         "recorder.log",
     );
+    let recorder_port = recorder.port().await;
     recorder.until(recorder_port, "/a/2", "first").await;
 
     write_mock(here, "second");
@@ -383,7 +386,7 @@ fn mocks_are_shown_the_way_they_are_written() {
     let shown = ferrimock(&["show", "greeting"], directory.path());
     assert!(
         String::from_utf8_lossy(&shown.stdout)
-            .ends_with("- id: greeting\n  match: 'GET /a/:x'\n  response:\n    body: x   # kept\n"),
+            .ends_with("- id: greeting\n  match: 'GET /a/:x'\n  response:\n    text: x   # kept\n"),
         "{}",
         text(&shown)
     );
@@ -407,7 +410,7 @@ fn format_reads_stdin_and_fails_on_what_it_cannot_read() {
         .unwrap();
     std::io::Write::write_all(
         &mut child.stdin.take().unwrap(),
-        b"mocks:\n    - {id: a, match: 'GET /a', response: {body: x}}\n",
+        b"mocks:\n    - {id: a, match: 'GET /a', response: {text: x}}\n",
     )
     .unwrap();
     let output = child.wait_with_output().unwrap();
@@ -431,12 +434,8 @@ async fn an_openapi_document_is_served_as_it_is() {
     let checked = ferrimock(&["check", "shop.yaml"], here);
     assert!(checked.status.success(), "{}", text(&checked));
 
-    let port = free_port();
-    let mut server = Running::start(
-        &["serve", "shop.yaml", "--port", &port.to_string()],
-        here,
-        "s.log",
-    );
+    let mut server = Running::start(&["serve", "shop.yaml", "--port", "0"], here, "s.log");
+    let port = server.port().await;
     server.until(port, "/__mock/coverage", "api#").await;
     let refused = reqwest::Client::new()
         .post(format!("http://127.0.0.1:{port}/orders"))
@@ -493,7 +492,7 @@ fn a_finding_is_annotated_at_its_line() {
     let directory = tempfile::tempdir().unwrap();
     std::fs::write(
         directory.path().join("a.yaml"),
-        "mocks:\n  - id: first\n    match: GET /a\n    delai: 2s\n    response: { body: x }\n  - id: second\n    match: GET /a\n    response: { body: y }\n",
+        "mocks:\n  - id: first\n    match: GET /a\n    delai: 2s\n    response: { text: x }\n  - id: second\n    match: GET /a\n    response: { text: y }\n",
     )
     .unwrap();
     let output = ferrimock(&["check", "a.yaml", "-f", "github"], directory.path());
@@ -537,7 +536,7 @@ fn a_misspelled_key_fails_the_check() {
     let directory = tempfile::tempdir().unwrap();
     std::fs::write(
         directory.path().join("a.yaml"),
-        "mocks:\n  - id: other\n    match: GET /b\n    response: { body: delai }\n  - id: slow\n    match: GET /a\n    delai: 2s\n    response: { body: x }\n",
+        "mocks:\n  - id: other\n    match: GET /b\n    response: { text: delai }\n  - id: slow\n    match: GET /a\n    delai: 2s\n    response: { text: x }\n",
     )
     .unwrap();
     let output = ferrimock(&["check", "a.yaml"], directory.path());
@@ -547,4 +546,67 @@ fn a_misspelled_key_fails_the_check() {
         said.contains("a.yaml:7") && said.contains("Did you mean `delay`?"),
         "{said}"
     );
+}
+
+/// Every answer to the questions of `ferrimock new` is in what it writes.
+#[test]
+fn a_mock_made_step_by_step_has_all_that_was_said() {
+    use std::io::Write as _;
+
+    let directory = tempfile::tempdir().unwrap();
+    let answers = [
+        "http",        // kind
+        "/api/orders", // URL
+        "POST",        // methods
+        "y",           // headers
+        "authorization",
+        "~^Bearer ",
+        "",
+        "y", // query
+        "dry_run",
+        "!",
+        "",
+        "y", // body
+        "$.total",
+        "12",
+        "201", // status
+        "",    // content type
+        "2",   // a static body
+        "{\"made\": true}",
+        "",
+        "y", // delay
+        "150",
+        "make-order", // id
+        "",           // priority
+        "",           // collection
+        "a.yaml",     // file
+        "",
+        "",
+        "",
+    ];
+    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_ferrimock"))
+        .arg("new")
+        .current_dir(directory.path())
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(answers.join("\n").as_bytes()).unwrap();
+    drop(stdin);
+    let output = child.wait_with_output().unwrap();
+    let said = text(&output);
+    let written = std::fs::read_to_string(directory.path().join("a.yaml")).expect(&said);
+    for part in [
+        "authorization: ~^Bearer",
+        "dry_run:",
+        "$.total",
+        "delay: 150ms",
+        "status: 201",
+        "made: true",
+    ] {
+        assert!(written.contains(part), "no `{part}` in\n{written}");
+    }
+    let output = ferrimock(&["check", "a.yaml"], directory.path());
+    assert!(output.status.success(), "{}", text(&output));
 }
