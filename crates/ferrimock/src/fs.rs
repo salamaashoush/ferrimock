@@ -27,7 +27,7 @@ pub struct Known {
     pub stamp: u128,
 }
 
-#[cfg(not(target_family = "wasm"))]
+#[cfg(all(not(target_family = "wasm"), feature = "engine"))]
 mod disk {
     use std::io::Result;
     use std::ops::Range;
@@ -113,7 +113,7 @@ mod disk {
     }
 }
 
-#[cfg(not(target_family = "wasm"))]
+#[cfg(all(not(target_family = "wasm"), feature = "engine"))]
 pub use disk::{find, find_now, is_folder, read_range, stat, stream};
 
 #[cfg(target_family = "wasm")]

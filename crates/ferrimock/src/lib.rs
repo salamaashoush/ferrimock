@@ -65,8 +65,13 @@ pub mod files;
 pub mod fs;
 #[cfg(feature = "uploads")]
 pub mod storage;
+#[cfg(feature = "engine")]
 mod task;
+#[cfg(feature = "engine")]
 pub mod uploads;
+
+#[cfg(feature = "type-detector")]
+mod written;
 
 /// Reading and writing YAML
 pub mod yaml;

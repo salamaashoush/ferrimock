@@ -43,7 +43,7 @@ fake-data = [
 
 # Procedural PNG/JPEG image and multi-page PDF generators (+ embedded NotoSans font).
 fake-media = [
-  "fake-data",
+  "engine",
   "dep:swash",
   "dep:image",
   "dep:qrcode",
@@ -54,7 +54,7 @@ fake-media = [
 type-detector = []
 
 # Template code generation from detected types
-codegen = ["type-detector"]
+codegen = ["fake-data"]
 
 # GraphQL schema introspection and mock generation
 graphql = ["engine"]

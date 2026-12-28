@@ -366,7 +366,7 @@ pub struct DeclarativeProfile {
 impl DeclarativeProfile {
     /// Read one that code has written, whose names are in `camelCase`.
     pub fn from_code(written: serde_json::Value) -> crate::Result<Self> {
-        let profile: Self = crate::config::from_code(written, &["placeholderRules"])?;
+        let profile: Self = crate::written::from_code(written, &["placeholderRules"])?;
         profile.validate()?;
         Ok(profile)
     }
@@ -378,7 +378,7 @@ impl DeclarativeProfile {
             return Ok(Self::default());
         }
 
-        let profile: Self = crate::config::read_whole("a consolidation profile", trimmed)?;
+        let profile: Self = crate::written::read_whole("a consolidation profile", trimmed)?;
         profile.validate()?;
         Ok(profile)
     }

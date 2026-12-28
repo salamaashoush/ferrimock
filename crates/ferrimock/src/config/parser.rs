@@ -7,6 +7,7 @@ use super::response::{Body, ResponseConfig, ResponsePatchesConfig, parse_patches
 use super::serve::{Actions, Behaviour, Does, OperationOptions, RouteOptions, ServeConfig};
 use crate::Result;
 use crate::types::MockDefinition;
+use crate::written::{whole_of, written_at};
 use lean_string::LeanString;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -1074,42 +1075,6 @@ fn is_har(content: &str) -> bool {
 /// whatever writes the file again would lose it.
 fn whole<T>(read: T, unknown: &[String]) -> crate::Result<T> {
     whole_of("a mock file", read, unknown)
-}
-
-fn whole_of<T>(what: &str, read: T, unknown: &[String]) -> crate::Result<T> {
-    if unknown.is_empty() {
-        return Ok(read);
-    }
-    let unknown = unknown.iter().map(|path| format!("`{path}`"));
-    let unknown = unknown.collect::<Vec<_>>().join(", ");
-    Err(crate::mp_err!("{what} has no {unknown}"))
-}
-
-/// Read YAML or JSON that is `what`, such as `a profile`. A key that there is
-/// not is an error.
-pub(crate) fn read_whole<T: serde::de::DeserializeOwned>(
-    what: &str,
-    text: &str,
-) -> crate::Result<T> {
-    let mut unknown = Vec::new();
-    let read = crate::yaml::from_str_telling(text, |path| unknown.push(written_at(&path)))?;
-    whole_of(what, read, &unknown)
-}
-
-/// Where a key is, as `mocks[0].response.body`.
-pub(super) fn written_at(path: &serde_ignored::Path<'_>) -> String {
-    use serde_ignored::Path;
-    match path {
-        Path::Root => String::new(),
-        Path::Seq { parent, index } => format!("{}[{index}]", written_at(parent)),
-        Path::Map { parent, key } => match written_at(parent) {
-            parent if parent.is_empty() => key.clone(),
-            parent => format!("{parent}.{key}"),
-        },
-        Path::Some { parent }
-        | Path::NewtypeStruct { parent }
-        | Path::NewtypeVariant { parent } => written_at(parent),
-    }
 }
 
 /// A `key:` as a Tera expression.
