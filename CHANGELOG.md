@@ -15,6 +15,8 @@ All notable changes to this project will be documented in this file.
 - The browser build, and Node generators by their names ([7c54c6c](https://github.com/salamaashoush/ferrimock/commit/7c54c6cacb0a2cee390fafdb07bea468ad57909b))
 - *(consolidator)* Answers under json are compared like text ([ba4759f](https://github.com/salamaashoush/ferrimock/commit/ba4759fb1ee296596cb81968595c65473a8b0eb9))
 - *(graphql)* A name after ~ is a regular expression ([9091381](https://github.com/salamaashoush/ferrimock/commit/9091381f41742aa780ef93142c2c6ed5023cbb3f))
+- *(fake)* Time zones have their present names ([f94b6eb](https://github.com/salamaashoush/ferrimock/commit/f94b6eb93a5ff104f9b26b89c63b65dc540cf686))
+- Every feature builds without the others ([20c8ef0](https://github.com/salamaashoush/ferrimock/commit/20c8ef09ef495c555a0f598d896a3b760744ab0d))
 
 ### Build
 
