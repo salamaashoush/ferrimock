@@ -196,12 +196,21 @@ pub fn from_har_entry(index: usize, entry: &v1_2::Entries) -> RecordedInteractio
         .map(|header| (header.name.clone(), header.value.clone()))
         .collect();
 
-    let response_headers = entry
+    let mut response_headers: Vec<(String, String)> = entry
         .response
         .headers
         .iter()
         .map(|header| (header.name.clone(), header.value.clone()))
         .collect();
+    // Some tools write the type of a body only beside the body.
+    if let Some(kind) = &entry.response.content.mime_type
+        && !kind.is_empty()
+        && !response_headers
+            .iter()
+            .any(|(name, _)| name.eq_ignore_ascii_case("content-type"))
+    {
+        response_headers.push(("content-type".to_string(), kind.clone()));
+    }
 
     let timestamp = entry
         .started_date_time

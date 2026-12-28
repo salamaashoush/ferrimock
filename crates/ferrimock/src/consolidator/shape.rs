@@ -143,7 +143,7 @@ fn parse_mock_body(mock: &MockConfig) -> (Option<u16>, ParsedBody) {
         .response_config
         .as_ref()
         .and_then(crate::config::ResponseConfig::status);
-    let body = mock.response_config.as_ref().and_then(|rc| rc.body());
+    let body = mock.response_config.as_ref().and_then(|rc| rc.text());
     let parsed = match body {
         None => ParsedBody::Missing,
         Some(raw) => match serde_json::from_str::<JsonValue>(raw) {
@@ -353,8 +353,8 @@ pub fn responses_compatible(left: &MockConfig, right: &MockConfig) -> bool {
         return false;
     }
 
-    let left_body = left.response_config.as_ref().and_then(|rc| rc.body());
-    let right_body = right.response_config.as_ref().and_then(|rc| rc.body());
+    let left_body = left.response_config.as_ref().and_then(|rc| rc.text());
+    let right_body = right.response_config.as_ref().and_then(|rc| rc.text());
 
     match (left_body, right_body) {
         (None, None) => true,
@@ -442,48 +442,23 @@ fn values_compatible(left: &JsonValue, right: &JsonValue, depth: usize, listed: 
 )]
 mod tests {
     use super::*;
-    use crate::config::{MatchConfig, ReturnConfig};
+    use crate::config::{MatchConfig, ResponseConfig};
     use rustc_hash::FxHashMap;
 
     fn mock(id: &str, url: &str, status: u16, body: &str) -> MockConfig {
         MockConfig {
-            recorded_body: None,
             id: id.into(),
-            description: None,
-            priority: 100,
-            enabled: true,
-            once: false,
-            times: None,
-            chaos: None,
-            scope: None,
-            vars: None,
             match_config: Some(MatchConfig {
                 methods: vec!["GET".to_string()],
                 urls: vec![url.to_string()],
                 ..Default::default()
             }),
-            request: None,
-            response_config: Some(ReturnConfig::Structured {
+            response_config: Some(ResponseConfig {
                 status: Some(status),
                 headers: FxHashMap::default(),
-                body: Some(body.to_string()),
-                template: None,
-                file: None,
-                template_file: None,
-                json: Box::new(serde_json::Value::Null),
-                mcp: None,
-                ai: None,
+                body: crate::config::Body::Text(body.to_string()),
             }),
-            patch: None,
-            delay: None,
-            network_error: None,
-            sse: None,
-            ws: None,
-            serve: None,
-            when: None,
-            states: None,
-            fire: None,
-            on_conflict: None,
+            ..MockConfig::default()
         }
     }
 

@@ -21,7 +21,7 @@
 // answer with a literal look needlessly bound as a result.
 #![allow(clippy::unnecessary_literal_bound)]
 
-use ferrimock::config::{MockCollectionConfig, MockConfig};
+use ferrimock::config::{Body, MockCollectionConfig, MockConfig};
 use ferrimock::consolidator::pattern::PatternDetector;
 use ferrimock::consolidator::{
     ConsolidatorOptions, FidelityOptions, MergeCandidate, MergeScorer, MockConsolidator, shape,
@@ -190,8 +190,18 @@ pub fn candidate_groups(
     let http: Vec<MockConfig> = collection
         .mocks
         .iter()
-        .filter(|mock| mock.sse.is_none() && mock.ws.is_none())
+        .filter(|mock| {
+            let body = mock.response_config.as_ref().map(|response| &response.body);
+            !matches!(body, Some(Body::Sse(_) | Body::Ws(_)))
+        })
         .cloned()
+        .map(|mut mock| {
+            // Answers are compared by their text.
+            if let Some(response) = &mut mock.response_config {
+                response.json_to_text();
+            }
+            mock
+        })
         .collect();
 
     let mut candidates = Vec::new();
@@ -303,16 +313,8 @@ fn request_line(mock: &MockConfig) -> String {
         return mock.id.to_string();
     };
 
-    let method = match_config
-        .method
-        .as_deref()
-        .or_else(|| match_config.methods.first().map(String::as_str))
-        .unwrap_or("*");
-    let url = match_config
-        .url
-        .as_deref()
-        .or_else(|| match_config.urls.first().map(String::as_str))
-        .unwrap_or("");
+    let method = match_config.methods.first().map_or("*", String::as_str);
+    let url = match_config.urls.first().map_or("", String::as_str);
 
     // The converter pins unmerged recordings with an `exact:` matcher, which
     // says how the mock matches rather than what was requested.
@@ -670,26 +672,19 @@ mod tests {
     use ferrimock::config::{MatchConfig, ResponseConfig};
     use ferrimock::profile::DefaultProfile;
     use rustc_hash::FxHashMap;
-    use serde_json::Value as JsonValue;
 
     fn mock(id: &str, url: &str, status: u16, body: &str) -> MockConfig {
         MockConfig {
             id: id.into(),
             match_config: Some(MatchConfig {
-                method: Some("GET".to_string()),
-                url: Some(url.to_string()),
+                methods: vec!["GET".to_string()],
+                urls: vec![url.to_string()],
                 ..MatchConfig::default()
             }),
-            response_config: Some(ResponseConfig::Structured {
+            response_config: Some(ResponseConfig {
                 status: Some(status),
                 headers: FxHashMap::default(),
-                body: Some(body.to_string()),
-                template: None,
-                file: None,
-                template_file: None,
-                json: Box::new(JsonValue::Null),
-                mcp: None,
-                ai: None,
+                body: Body::Text(body.to_string()),
             }),
             ..MockConfig::default()
         }

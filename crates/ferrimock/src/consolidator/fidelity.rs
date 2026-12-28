@@ -587,7 +587,7 @@ fn resolve_origins(
             let all = turns.entry(key.clone()).or_default();
             // Behind one that stays nobody has a turn.
             if all.last().is_none_or(|(_, retires)| *retires) {
-                all.push((mock.id.clone(), mock.once));
+                all.push((mock.id.clone(), mock.times == Some(1)));
             }
             key_of.insert(mock.id.clone(), key);
         }
@@ -808,23 +808,12 @@ async fn build_matcher(
 /// identically, so the attribution logic could not tell a consolidator bug
 /// from a mock behaving exactly as its mount asked it to.
 fn strip_behaviour(collection: &mut MockCollectionConfig) {
-    use crate::config::ServeConfig;
-
-    for mock in &mut collection.mocks {
-        if let Some(ServeConfig::Explicit {
-            protocol,
-            schema,
-            mcp,
-            ..
-        }) = &mock.serve
-        {
-            mock.serve = Some(ServeConfig::Explicit {
-                protocol: protocol.clone(),
-                schema: schema.clone(),
-                behaviour: crate::config::serve::Behaviour::none(),
-                mcp: mcp.clone(),
-            });
-        }
+    for serve in collection
+        .mocks
+        .iter_mut()
+        .filter_map(|mock| mock.serve.as_mut())
+    {
+        serve.behaviour = crate::config::Behaviour::none();
     }
 }
 

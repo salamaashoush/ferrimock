@@ -210,12 +210,13 @@ impl<'a> MergeCandidate<'a> {
             .group
             .iter()
             .map(|mock| {
-                mock.response_config
-                    .as_ref()
-                    .and_then(crate::config::ResponseConfig::headers)
-                    .map_or_default(|headers| {
-                        headers.keys().map(|key| key.to_lowercase()).collect()
-                    })
+                mock.response_config.as_ref().map_or_default(|response| {
+                    response
+                        .headers
+                        .keys()
+                        .map(|key| key.to_lowercase())
+                        .collect()
+                })
             })
             .collect();
         mean_pairwise_jaccard(&headers)
@@ -395,10 +396,7 @@ impl MergeScorer for SizeThreshold {
 /// The URL a recording matched on.
 fn url_of(mock: &MockConfig) -> Option<&str> {
     let match_config = mock.match_config.as_ref()?;
-    match_config
-        .url
-        .as_deref()
-        .or_else(|| match_config.urls.first().map(String::as_str))
+    match_config.urls.first().map(String::as_str)
 }
 
 /// The path part of a URL, without scheme, host or query.
@@ -417,12 +415,10 @@ fn path_of(url: &str) -> &str {
 /// A recording's response body, parsed as JSON.
 fn response_json(mock: &MockConfig) -> Option<JsonValue> {
     let response = mock.response_config.as_ref()?;
-    // `json` is absent as `Null` rather than as `None`, and a recording made
-    // from a HAR always carries its payload in `body`.
-    if let Some(json) = response.json().filter(|json| !json.is_null()) {
+    if let Some(json) = response.json() {
         return Some(json.clone());
     }
-    serde_json::from_str(response.body()?).ok()
+    serde_json::from_str(response.text()?).ok()
 }
 
 /// The field names of a JSON object, or nothing for any other kind of value.
@@ -517,20 +513,14 @@ mod tests {
         MockConfig {
             id: id.into(),
             match_config: Some(MatchConfig {
-                method: Some("GET".to_string()),
-                url: Some(url.to_string()),
+                methods: vec!["GET".to_string()],
+                urls: vec![url.to_string()],
                 ..MatchConfig::default()
             }),
-            response_config: Some(ResponseConfig::Structured {
+            response_config: Some(ResponseConfig {
                 status: Some(status),
                 headers: FxHashMap::default(),
-                body: Some(body.to_string()),
-                template: None,
-                file: None,
-                template_file: None,
-                json: Box::new(JsonValue::Null),
-                mcp: None,
-                ai: None,
+                body: crate::config::Body::Text(body.to_string()),
             }),
             ..MockConfig::default()
         }

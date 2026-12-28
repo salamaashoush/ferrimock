@@ -1,5 +1,5 @@
 use super::*;
-use crate::config::{MatchConfig, MockCollectionConfig, MockConfig, ReturnConfig};
+use crate::config::{MatchConfig, MockCollectionConfig, MockConfig, ResponseConfig};
 use crate::consolidator::MockConsolidator;
 use std::time::Duration;
 
@@ -53,43 +53,18 @@ fn recorded_collection(interactions: &[RecordedInteraction]) -> MockCollectionCo
                 None => it.request.uri.clone(),
             };
             MockConfig {
-                recorded_body: None,
                 id: format!("rec-{}", index + 1).as_str().into(),
-                description: None,
-                priority: 100,
-                enabled: true,
-                once: false,
-                times: None,
-                chaos: None,
-                scope: None,
-                vars: None,
                 match_config: Some(MatchConfig {
                     methods: vec![it.request.method.clone()],
                     urls: vec![url],
                     ..Default::default()
                 }),
-                request: None,
-                response_config: Some(ReturnConfig::Structured {
+                response_config: Some(ResponseConfig {
                     status: Some(it.response.status),
                     headers: it.response.headers.iter().cloned().collect(),
-                    body: Some(it.response.body.clone()),
-                    template: None,
-                    file: None,
-                    template_file: None,
-                    json: Box::new(serde_json::Value::Null),
-                    mcp: None,
-                    ai: None,
+                    body: crate::config::Body::Text(it.response.body.clone()),
                 }),
-                patch: None,
-                delay: None,
-                network_error: None,
-                sse: None,
-                ws: None,
-                serve: None,
-                when: None,
-                states: None,
-                fire: None,
-                on_conflict: None,
+                ..MockConfig::default()
             }
         })
         .collect();
@@ -345,16 +320,10 @@ async fn a_dropped_field_is_a_shape_divergence_not_a_status_one() {
 
     let mut lossy = original.mocks[0].clone();
     lossy.id = "lossy".into();
-    lossy.response_config = Some(ReturnConfig::Structured {
+    lossy.response_config = Some(ResponseConfig {
         status: Some(200),
         headers: rustc_hash::FxHashMap::default(),
-        body: Some(r#"{"id":1}"#.to_string()),
-        template: None,
-        file: None,
-        template_file: None,
-        json: Box::new(serde_json::Value::Null),
-        mcp: None,
-        ai: None,
+        body: crate::config::Body::Text(r#"{"id":1}"#.to_string()),
     });
     let consolidated = MockCollectionConfig {
         mocks: vec![lossy],
@@ -394,16 +363,10 @@ async fn a_changed_status_is_a_status_divergence() {
 
     let mut wrong_status = original.mocks[0].clone();
     wrong_status.id = "wrong-status".into();
-    wrong_status.response_config = Some(ReturnConfig::Structured {
+    wrong_status.response_config = Some(ResponseConfig {
         status: Some(201),
         headers: rustc_hash::FxHashMap::default(),
-        body: Some(r#"{"id":1}"#.to_string()),
-        template: None,
-        file: None,
-        template_file: None,
-        json: Box::new(serde_json::Value::Null),
-        mcp: None,
-        ai: None,
+        body: crate::config::Body::Text(r#"{"id":1}"#.to_string()),
     });
     let consolidated = MockCollectionConfig {
         mocks: vec![wrong_status],
@@ -445,16 +408,10 @@ async fn a_value_the_group_never_varied_must_not_start_varying() {
     if let Some(match_config) = drifted.match_config.as_mut() {
         match_config.urls = vec!["/api/users/:id".to_string()];
     }
-    drifted.response_config = Some(ReturnConfig::Structured {
+    drifted.response_config = Some(ResponseConfig {
         status: Some(200),
         headers: rustc_hash::FxHashMap::default(),
-        body: Some(r#"{"id":1,"role":"guest"}"#.to_string()),
-        template: None,
-        file: None,
-        template_file: None,
-        json: Box::new(serde_json::Value::Null),
-        mcp: None,
-        ai: None,
+        body: crate::config::Body::Text(r#"{"id":1,"role":"guest"}"#.to_string()),
     });
     let consolidated = MockCollectionConfig {
         mocks: vec![drifted],
@@ -517,18 +474,10 @@ async fn a_value_every_list_element_agreed_on_must_not_be_invented() {
     if let Some(match_config) = inventive.match_config.as_mut() {
         match_config.urls = vec!["/api/folders/:id".to_string()];
     }
-    inventive.response_config = Some(ReturnConfig::Structured {
+    inventive.response_config = Some(ResponseConfig {
         status: Some(200),
         headers: rustc_hash::FxHashMap::default(),
-        // The list kept its shape and the endpoint still answers, but it now
-        // claims to hold a folder.
-        body: Some(r#"{"entries":[{"type":"folder","id":9}]}"#.to_string()),
-        template: None,
-        file: None,
-        template_file: None,
-        json: Box::new(serde_json::Value::Null),
-        mcp: None,
-        ai: None,
+        body: crate::config::Body::Text(r#"{"entries":[{"type":"folder","id":9}]}"#.to_string()),
     });
     let consolidated = MockCollectionConfig {
         mocks: vec![inventive],
@@ -586,16 +535,10 @@ async fn an_element_field_the_group_varied_is_free_to_vary_on_replay() {
     if let Some(match_config) = merged.match_config.as_mut() {
         match_config.urls = vec!["/api/folders/:id".to_string()];
     }
-    merged.response_config = Some(ReturnConfig::Structured {
+    merged.response_config = Some(ResponseConfig {
         status: Some(200),
         headers: rustc_hash::FxHashMap::default(),
-        body: Some(r#"{"entries":[{"type":"folder","id":7}]}"#.to_string()),
-        template: None,
-        file: None,
-        template_file: None,
-        json: Box::new(serde_json::Value::Null),
-        mcp: None,
-        ai: None,
+        body: crate::config::Body::Text(r#"{"entries":[{"type":"folder","id":7}]}"#.to_string()),
     });
     let consolidated = MockCollectionConfig {
         mocks: vec![merged],
@@ -641,16 +584,10 @@ async fn an_element_field_only_some_entries_carried_is_optional_not_constant() {
     if let Some(match_config) = merged.match_config.as_mut() {
         match_config.urls = vec!["/api/folders/:id".to_string()];
     }
-    merged.response_config = Some(ReturnConfig::Structured {
+    merged.response_config = Some(ResponseConfig {
         status: Some(200),
         headers: rustc_hash::FxHashMap::default(),
-        body: Some(r#"{"entries":[{"type":"file"}]}"#.to_string()),
-        template: None,
-        file: None,
-        template_file: None,
-        json: Box::new(serde_json::Value::Null),
-        mcp: None,
-        ai: None,
+        body: crate::config::Body::Text(r#"{"entries":[{"type":"file"}]}"#.to_string()),
     });
     let consolidated = MockCollectionConfig {
         mocks: vec![merged],

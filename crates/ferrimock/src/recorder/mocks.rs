@@ -7,7 +7,7 @@
 use super::mock_recorder::MockRecorder;
 use super::types::RecordedInteraction;
 use crate::Result;
-use crate::config::{MatchConfig, MockConfig, ReturnConfig};
+use crate::config::{Body, MatchConfig, MockConfig, ResponseConfig};
 use rustc_hash::{FxHashMap, FxHashSet};
 use sha2::{Digest, Sha256};
 use std::path::Path;
@@ -112,25 +112,38 @@ fn mock_of(
     let spoken = mcp.as_ref().and_then(|asked| {
         MockRecorder::extract_mcp_response_config(asked, &response.body, events, strip_delay)
     });
-    let (response_config, sse) = if let Some(answer) = spoken {
-        let headers = MockRecorder::mcp_extra_headers(&response.headers);
-        let answer = structured(None, headers, None, None, Some(Box::new(answer)));
-        (Some(answer), None)
+    let response = if let Some(answer) = spoken {
+        ResponseConfig {
+            status: None,
+            headers: MockRecorder::mcp_extra_headers(&response.headers),
+            body: Body::Mcp(Box::new(answer)),
+        }
     } else if let Some(events) = events {
-        let headers = MockRecorder::sse_extra_headers(&response.headers);
-        let answer = (!headers.is_empty()).then(|| structured(None, headers, None, None, None));
-        (
-            answer,
-            Some(MockRecorder::build_sse_config(events, strip_delay)),
-        )
+        ResponseConfig {
+            status: None,
+            headers: MockRecorder::sse_extra_headers(&response.headers),
+            body: Body::Sse(Box::new(MockRecorder::build_sse_config(
+                events,
+                strip_delay,
+            ))),
+        }
     } else {
         let mut headers = answer_headers(&response.headers);
         if mcp.is_some() {
             headers.retain(|name, _| !name.eq_ignore_ascii_case("mcp-session-id"));
         }
-        let (text, file) = body_of(interaction, files);
-        let answer = structured(Some(response.status), headers, text, file, None);
-        (Some(answer), None)
+        let body = match body_of(interaction, files) {
+            (_, Some(file)) => Body::File(file),
+            (Some(text), None) => Body::Text(text),
+            (None, None) => Body::Unsaid,
+        };
+        let mut answer = ResponseConfig {
+            status: Some(response.status),
+            headers,
+            body,
+        };
+        answer.text_to_json();
+        answer
     };
 
     let line = loader.request_line(&request.url());
@@ -147,33 +160,12 @@ fn mock_of(
             ai,
             ..MatchConfig::default()
         }),
-        response_config,
+        response_config: Some(response),
         delay,
-        sse,
         recorded_body: body
             .and_then(|body| serde_json::from_str(body).ok())
             .map(Arc::new),
         ..MockConfig::default()
-    }
-}
-
-fn structured(
-    status: Option<u16>,
-    headers: FxHashMap<String, String>,
-    body: Option<String>,
-    file: Option<String>,
-    mcp: Option<Box<crate::config::mcp::McpResponseConfig>>,
-) -> ReturnConfig {
-    ReturnConfig::Structured {
-        status,
-        headers,
-        body,
-        template: None,
-        file,
-        template_file: None,
-        json: Box::new(serde_json::Value::Null),
-        mcp,
-        ai: None,
     }
 }
 

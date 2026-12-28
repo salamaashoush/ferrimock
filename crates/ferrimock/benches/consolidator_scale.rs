@@ -8,7 +8,7 @@
 //! synthetic HAR/recording entries distributed across 20 REST endpoints.
 
 use criterion::{BatchSize, BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
-use ferrimock::config::{MatchConfig, MockCollectionConfig, MockConfig, ReturnConfig};
+use ferrimock::config::{MatchConfig, MockCollectionConfig, MockConfig, ResponseConfig};
 use ferrimock::consolidator::MockConsolidator;
 use rustc_hash::FxHashMap;
 use std::hint::black_box;
@@ -54,7 +54,6 @@ fn build_synthetic_collection(entry_count: usize) -> MockCollectionConfig {
             description: None,
             priority: 100,
             enabled: true,
-            once: false,
             scope: None,
             vars: None,
             match_config: Some(MatchConfig {
@@ -63,27 +62,14 @@ fn build_synthetic_collection(entry_count: usize) -> MockCollectionConfig {
                 ..Default::default()
             }),
             request: None,
-            response_config: Some(ReturnConfig::Structured {
+            response_config: Some(ResponseConfig {
                 status: Some(status),
                 headers,
-                body: Some(body),
-                template: None,
-                file: None,
-                template_file: None,
-                json: Box::new(serde_json::Value::Null),
-                mcp: None,
-                ai: None,
+                body: ferrimock::config::Body::Text(body),
             }),
             patch: None,
             delay: None,
-            network_error: None,
-            sse: None,
-            ws: None,
             serve: None,
-            when: None,
-            states: None,
-            fire: None,
-            on_conflict: None,
             ..Default::default()
         });
     }

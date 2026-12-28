@@ -7,7 +7,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use ferrimock::config::{MatchConfig, MockCollectionConfig, MockConfig, ReturnConfig};
+use ferrimock::config::{MatchConfig, MockCollectionConfig, MockConfig, ResponseConfig};
 use ferrimock::consolidator::{
     ConsolidatorOptions, FidelityOptions, FidelityReport, MockConsolidator,
 };
@@ -104,43 +104,18 @@ fn recorded_collection(interactions: &[RecordedInteraction]) -> MockCollectionCo
                 None => it.request.uri.clone(),
             };
             MockConfig {
-                recorded_body: None,
                 id: format!("rec-{}", index + 1).as_str().into(),
-                description: None,
-                priority: 100,
-                enabled: true,
-                once: false,
-                times: None,
-                chaos: None,
-                scope: None,
-                vars: None,
                 match_config: Some(MatchConfig {
                     methods: vec![it.request.method.clone()],
                     urls: vec![url],
                     ..Default::default()
                 }),
-                request: None,
-                response_config: Some(ReturnConfig::Structured {
+                response_config: Some(ResponseConfig {
                     status: Some(it.response.status),
                     headers: it.response.headers.iter().cloned().collect(),
-                    body: Some(it.response.body.clone()),
-                    template: None,
-                    file: None,
-                    template_file: None,
-                    json: Box::new(serde_json::Value::Null),
-                    mcp: None,
-                    ai: None,
+                    body: ferrimock::config::Body::Text(it.response.body.clone()),
                 }),
-                patch: None,
-                delay: None,
-                network_error: None,
-                sse: None,
-                ws: None,
-                serve: None,
-                when: None,
-                states: None,
-                fire: None,
-                on_conflict: None,
+                ..MockConfig::default()
             }
         })
         .collect();

@@ -20,54 +20,21 @@ use rustc_hash::FxHashMap;
 
 /// Helper to create a test mock with given URL
 fn create_mock(id: &str, method: &str, url: &str, status: u16, body: &str) -> MockConfig {
-    use ferrimock::config::{MatchConfig, ReturnConfig};
+    use ferrimock::config::{MatchConfig, ResponseConfig};
 
     MockConfig {
-        recorded_body: None,
         id: id.into(),
-        description: None,
-        priority: 100,
-        enabled: true,
-        once: false,
-        times: None,
-        chaos: None,
-        scope: None,
         match_config: Some(MatchConfig {
-            host: None,
-            method: None,
             methods: vec![method.to_string()],
-            url: Some(format!("exact:{url}")),
-            urls: vec![],
-            headers: FxHashMap::default(),
-            query: FxHashMap::default(),
-            graphql: None,
-            mcp: None,
-            ai: None,
-            body: FxHashMap::default(),
+            urls: vec![format!("exact:{url}")],
+            ..MatchConfig::default()
         }),
-        request: None,
-        vars: None,
-        response_config: Some(ReturnConfig::Structured {
+        response_config: Some(ResponseConfig {
             status: Some(status),
             headers: FxHashMap::default(),
-            body: Some(body.to_string()),
-            template: None,
-            file: None,
-            template_file: None,
-            json: Box::new(serde_json::Value::Null),
-            mcp: None,
-            ai: None,
+            body: ferrimock::config::Body::Text(body.to_string()),
         }),
-        patch: None,
-        delay: None,
-        network_error: None,
-        sse: None,
-        ws: None,
-        serve: None,
-        when: None,
-        states: None,
-        fire: None,
-        on_conflict: None,
+        ..MockConfig::default()
     }
 }
 
@@ -139,22 +106,11 @@ async fn test_pagination_pattern_detection() {
         "Should detect pagination pattern"
     );
 
-    // Check that URL pattern uses prefix or template
     let consolidated_mock = &result.mocks[0];
-    let match_config = consolidated_mock.match_config.as_ref().unwrap();
     let response_config = consolidated_mock.response_config.as_ref().unwrap();
-
-    let has_prefix_pattern = match_config
-        .url
-        .as_ref()
-        .is_some_and(|u| u.contains("prefix:"))
-        || match_config.urls.iter().any(|u| u.contains("prefix:"));
-
-    let is_template = response_config.template().is_some();
-
     assert!(
-        has_prefix_pattern || is_template,
-        "Should use prefix pattern or template for pagination"
+        response_config.template().is_some(),
+        "{consolidated_mock:?}"
     );
 
     println!("✅ Pagination pattern detected and consolidated");
@@ -225,22 +181,11 @@ async fn test_id_based_pattern_detection() {
         "Should detect ID pattern"
     );
 
-    // Check that URL pattern uses regex or template
     let consolidated_mock = &result.mocks[0];
-    let match_config = consolidated_mock.match_config.as_ref().unwrap();
     let response_config = consolidated_mock.response_config.as_ref().unwrap();
-
-    let has_regex_pattern = match_config
-        .url
-        .as_ref()
-        .is_some_and(|u| u.contains("regex:"))
-        || match_config.urls.iter().any(|u| u.contains("regex:"));
-
-    let is_template = response_config.template().is_some();
-
     assert!(
-        has_regex_pattern || is_template,
-        "Should use regex pattern or template for ID-based paths"
+        response_config.template().is_some(),
+        "{consolidated_mock:?}"
     );
 
     println!("✅ ID-based pattern detected and consolidated");

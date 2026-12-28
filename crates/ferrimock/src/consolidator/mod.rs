@@ -34,7 +34,7 @@ mod tests;
 
 use crate::Result;
 use crate::codegen::TemplateGenerator;
-use crate::config::{GraphQLMatchConfig, MockCollectionConfig, MockConfig, ReturnConfig};
+use crate::config::{Body, GraphQLMatchConfig, MockCollectionConfig, MockConfig, ResponseConfig};
 use crate::error::Context;
 use crate::recorder::RecordedInteraction;
 use analysis::{ResponseAnalysis, ResponseAnalyzer};
@@ -131,11 +131,7 @@ impl AskedWith {
             let Some(known) = mock.match_config.as_mut() else {
                 continue;
             };
-            let has_query = known
-                .urls
-                .iter()
-                .chain(&known.url)
-                .any(|url| url.contains('?'));
+            let has_query = known.urls.iter().any(|url| url.contains('?'));
             if asked.is_empty() || has_query {
                 continue;
             }
@@ -338,6 +334,12 @@ impl MockConsolidator {
         // Apply profile redaction hooks before analysis or template emission so
         // credentials and sensitive fields never leak into consolidated mocks.
         redact_mocks(self.options.profile.as_ref(), &mut collection.mocks);
+        // Answers are compared by their text.
+        for mock in &mut collection.mocks {
+            if let Some(response) = &mut mock.response_config {
+                response.json_to_text();
+            }
+        }
 
         tracing::debug!(
             mocks = self.stats.original_count,
@@ -350,9 +352,12 @@ impl MockConsolidator {
 
         // Streaming mocks (ws/sse) have no consolidatable response shape;
         // pass them through untouched.
-        let (streaming_mocks, http_mocks): (Vec<_>, Vec<_>) = non_mcp_mocks
-            .into_iter()
-            .partition(|m| m.sse.is_some() || m.ws.is_some());
+        let (streaming_mocks, http_mocks): (Vec<_>, Vec<_>) =
+            non_mcp_mocks.into_iter().partition(|m| {
+                m.response_config
+                    .as_ref()
+                    .is_some_and(|r| matches!(r.body, Body::Sse(_) | Body::Ws(_)))
+            });
 
         let groups = self.pattern_detector.group_similar_mocks_owned(http_mocks);
         let groups = if self.options.enable_consolidation {
@@ -391,6 +396,11 @@ impl MockConsolidator {
             self.provenance.record_identity(mock.id.clone());
         }
         consolidated_mocks.extend(streaming_mocks);
+        for mock in &mut consolidated_mocks {
+            if let Some(response) = &mut mock.response_config {
+                response.text_to_json();
+            }
+        }
         Self::rank_by_specificity(&mut consolidated_mocks);
 
         self.stats.consolidated_count = consolidated_mocks.len();
@@ -505,7 +515,7 @@ impl MockConsolidator {
             if let Some(mut survivor) = group.into_iter().next() {
                 // The survivor now answers for all of them, so it must not retire
                 // after the first.
-                survivor.once = false;
+                survivor.times = None;
                 outcome.mocks = vec![survivor];
             }
             return Ok(outcome);
@@ -559,7 +569,7 @@ impl MockConsolidator {
         /// One that never settles is not kept turn by turn.
         const MOST_TURNS: usize = 32;
 
-        if !group.iter().any(|mock| mock.once) {
+        if !group.iter().any(|mock| mock.times == Some(1)) {
             return (Vec::new(), group);
         }
         let mut order: Vec<String> = Vec::new();
@@ -620,8 +630,7 @@ impl MockConsolidator {
             };
             // More than one are what was recorded, each of which knows when to retire.
             if let [answer] = answers.as_mut_slice() {
-                answer.once = at < last && asked == 1;
-                answer.times = (at < last && asked > 1).then_some(asked);
+                answer.times = (at < last).then_some(asked);
             }
             chain.extend(answers);
         }
@@ -733,7 +742,7 @@ impl MockConsolidator {
                 && PatternDetector::are_duplicates(&[first.clone(), mock.clone()])
             {
                 origins.push(mock.id);
-                first.once = false;
+                first.times = None;
                 outcome.duplicates_removed += 1;
                 continue;
             }
@@ -832,7 +841,7 @@ impl MockConsolidator {
             let Some(known) = mock.match_config.as_ref() else {
                 return Vec::new();
             };
-            let urls = known.urls.iter().chain(known.url.as_ref());
+            let urls = known.urls.iter();
             urls.map(|url| {
                 let url = url.strip_prefix("exact:").unwrap_or(url);
                 let path = url.split_once('?').map_or(url, |(path, _)| path);
@@ -846,7 +855,7 @@ impl MockConsolidator {
         fn methods(mock: &MockConfig) -> Vec<String> {
             let known = mock.match_config.as_ref();
             known.map_or_default(|known| {
-                let all = known.methods.iter().chain(known.method.as_ref());
+                let all = known.methods.iter();
                 all.map(|method| method.to_ascii_uppercase()).collect()
             })
         }
@@ -930,15 +939,11 @@ impl MockConsolidator {
         };
 
         let mut methods = match_config.methods.clone();
-        if let Some(method) = match_config.method.as_ref() {
-            methods.push(method.clone());
-        }
         methods.sort_unstable();
 
         let mut urls: Vec<String> = match_config
             .urls
             .iter()
-            .chain(match_config.url.as_ref())
             // `exact:/app-api/graphql` and `/app-api/graphql` are the same URL
             // asked for two ways, and they compete for the same requests. Left
             // unnormalised they hash apart, and a templated mock standing for
@@ -1054,7 +1059,7 @@ impl MockConsolidator {
         let differs = |mock: &MockConfig| {
             let answer = |mock: &MockConfig| {
                 let answer = mock.response_config.as_ref();
-                answer.map(|answer| (answer.body().cloned(), answer.file_ref().cloned()))
+                answer.map(|answer| (answer.text().cloned(), answer.file().cloned()))
             };
             answer(mock) != answer(&group[0])
         };
@@ -1077,11 +1082,10 @@ impl MockConsolidator {
             // A mock standing in for a whole group cannot keep the first
             // member's one-shot flag: it would answer the first request and
             // leave every other member of its own group unmatched.
-            consolidated.once = false;
+            consolidated.times = None;
             outcome.record_group_lineage(&consolidated.id, &group);
             if let Some(ref mut match_config) = consolidated.match_config {
                 match_config.urls = vec![url_pattern];
-                match_config.url = None;
             }
             Self::relax_match_to_group(&mut consolidated, &group);
             if self.options.generalize {
@@ -1161,11 +1165,6 @@ impl MockConsolidator {
             if let Some((path, _)) = url.split_once('?') {
                 *url = path.to_string();
             }
-        }
-        if let Some(url) = match_config.url.as_mut()
-            && let Some((path, _)) = url.split_once('?')
-        {
-            *url = path.to_string();
         }
     }
 
@@ -1294,11 +1293,10 @@ impl MockConsolidator {
         template_mock.id = format!("{}-smart-template", group[0].id).into();
         // See the identical-response branch: a group's stand-in must outlive the
         // first request it answers.
-        template_mock.once = false;
+        template_mock.times = None;
         outcome.record_group_lineage(&template_mock.id, &group);
         if let Some(ref mut match_config) = template_mock.match_config {
             match_config.urls = vec![pattern.to_string()];
-            match_config.url = None;
         }
         Self::relax_match_to_group(&mut template_mock, &group);
         if self.options.generalize {
@@ -1309,16 +1307,10 @@ impl MockConsolidator {
         let common_status = Self::extract_common_status(&group);
         let common_headers = Self::extract_common_headers(&group);
 
-        template_mock.response_config = Some(ReturnConfig::Structured {
+        template_mock.response_config = Some(ResponseConfig {
             status: common_status,
             headers: common_headers,
-            body: None,
-            template: Some(template_body),
-            file: None,
-            template_file: None,
-            json: Box::new(serde_json::Value::Null),
-            mcp: None,
-            ai: None,
+            body: Body::Template(template_body),
         });
 
         tracing::debug!(
@@ -1400,9 +1392,7 @@ impl MockConsolidator {
         let first_headers = group[0]
             .response_config
             .as_ref()
-            .and_then(|r| r.headers())
-            .cloned()
-            .unwrap_or_default();
+            .map_or_default(|r| r.headers.clone());
 
         // Find headers that are common across all mocks (same key and value)
         let mut common_headers = FxHashMap::default();
@@ -1411,7 +1401,7 @@ impl MockConsolidator {
             let is_common = group.iter().all(|mock| {
                 mock.response_config
                     .as_ref()
-                    .and_then(|r| r.headers())
+                    .map(|r| &r.headers)
                     .and_then(|h| h.get(key))
                     .is_some_and(|v| v == value)
             });
@@ -1461,7 +1451,7 @@ impl MockConsolidator {
             }
             let ep = Self::mcp_endpoint_identity(&mock);
             let is_ephemeral_http = mock.match_config.as_ref().is_some_and(|m| {
-                let all_methods = m.methods.iter().chain(m.method.iter());
+                let all_methods = m.methods.iter();
                 let mut saw_any = false;
                 let mut all_get_or_delete = true;
                 for meth in all_methods {
@@ -1501,7 +1491,7 @@ impl MockConsolidator {
     ///
     /// - Drop ephemeral `ping`, `notifications/*`, `logging/setLevel`, `GET`, and `DELETE` calls.
     /// - Collapse `initialize` + `tools/list` + `resources/list` + `resources/templates/list` +
-    ///   `prompts/list` + parameterized capability calls into `serve: { protocol: mcp, mcp: { ... } }`.
+    ///   `prompts/list` + parameterized capability calls into `serve: mcp`.
     /// - Generalize varying `tools/call` & `prompts/get` arguments into `{{ args.<key> }}` templates.
     /// - Infer RFC 6570 URI templates (`logs://service/{name}`) from `resources/read` calls.
     fn consolidate_mcp_mocks(&self, mcp_mocks: Vec<MockConfig>) -> GroupOutcome {
@@ -1538,12 +1528,12 @@ impl MockConsolidator {
         outcome: &mut GroupOutcome,
     ) {
         use crate::config::MatchConfig;
+        use crate::config::ServeConfig;
         use crate::config::mcp::{
             McpMatchConfig, McpMatchStructured, McpPromptArgConfig, McpPromptConfig,
             McpResourceConfig, McpResourceTemplateConfig, McpResponseConfig, McpServeOptions,
             McpSessionsConfig, McpToolAnnotationsConfig, McpToolConfig, McpToolExecutionConfig,
         };
-        use crate::config::parser::ServeConfig;
         use crate::config::serve::{Behaviour, SERVED_PRIORITY};
 
         let (host, endpoint_path) = ep_key;
@@ -1631,13 +1621,9 @@ impl MockConsolidator {
                                 let execution = item.get("execution").and_then(|v| {
                                     serde_json::from_value::<McpToolExecutionConfig>(v.clone()).ok()
                                 });
-                                let input_schema = item
-                                    .get("inputSchema")
-                                    .or_else(|| item.get("input_schema"))
-                                    .cloned()
-                                    .unwrap_or_else(|| {
-                                        serde_json::json!({ "type": "object", "properties": {} })
-                                    });
+                                let input_schema = item.get("inputSchema").cloned().unwrap_or_else(
+                                    || serde_json::json!({ "type": "object", "properties": {} }),
+                                );
                                 tool_catalog.insert(
                                     name.to_string(),
                                     McpToolConfig {
@@ -1651,17 +1637,14 @@ impl MockConsolidator {
                                             .and_then(JsonValue::as_str)
                                             .map(str::to_string),
                                         input_schema,
-                                        output_schema: item
-                                            .get("outputSchema")
-                                            .or_else(|| item.get("output_schema"))
-                                            .cloned(),
+                                        output_schema: item.get("outputSchema").cloned(),
                                         annotations,
                                         execution,
-                                        result: None,
+                                        text: None,
                                         content: None,
                                         structured_content: None,
                                         is_error: false,
-                                        progress_steps: Vec::new(),
+                                        progress: Vec::new(),
                                         logs: Vec::new(),
                                         elicitation: None,
                                         sampling: None,
@@ -1695,7 +1678,6 @@ impl MockConsolidator {
                                             .map(str::to_string),
                                         mime_type: item
                                             .get("mimeType")
-                                            .or_else(|| item.get("mime_type"))
                                             .and_then(JsonValue::as_str)
                                             .map(str::to_string),
                                         text: None,
@@ -1712,10 +1694,8 @@ impl MockConsolidator {
                                 res.get("resourceTemplates").and_then(JsonValue::as_array)
                         {
                             for item in arr {
-                                let Some(uri_tmpl) = item
-                                    .get("uriTemplate")
-                                    .or_else(|| item.get("uri_template"))
-                                    .and_then(JsonValue::as_str)
+                                let Some(uri_tmpl) =
+                                    item.get("uriTemplate").and_then(JsonValue::as_str)
                                 else {
                                     continue;
                                 };
@@ -1735,7 +1715,6 @@ impl MockConsolidator {
                                         .map(str::to_string),
                                     mime_type: item
                                         .get("mimeType")
-                                        .or_else(|| item.get("mime_type"))
                                         .and_then(JsonValue::as_str)
                                         .map(str::to_string),
                                 });
@@ -1849,20 +1828,20 @@ impl MockConsolidator {
                     output_schema: None,
                     annotations: None,
                     execution: None,
-                    result: None,
+                    text: None,
                     content: None,
                     structured_content: None,
                     is_error: false,
-                    progress_steps: Vec::new(),
+                    progress: Vec::new(),
                     logs: Vec::new(),
                     elicitation: None,
                     sampling: None,
                 });
-            entry.result = synthesized.text;
+            entry.text = synthesized.text;
             entry.content = synthesized.content;
             entry.structured_content = synthesized.structured_content;
             entry.is_error = synthesized.is_error;
-            entry.progress_steps = synthesized.progress;
+            entry.progress = synthesized.progress;
             entry.logs = synthesized.logs;
         }
 
@@ -1962,7 +1941,7 @@ impl MockConsolidator {
                     priority: SERVED_PRIORITY.saturating_add(10),
                     enabled: true,
                     match_config: Some(MatchConfig {
-                        url: Some(endpoint_path.clone()),
+                        urls: vec![endpoint_path.clone()],
                         host: host.clone(),
                         mcp: Some(McpMatchConfig::Structured(Box::new(McpMatchStructured {
                             resource: Some(uri_template),
@@ -1970,20 +1949,14 @@ impl MockConsolidator {
                         }))),
                         ..MatchConfig::default()
                     }),
-                    response_config: Some(ReturnConfig::Structured {
+                    response_config: Some(ResponseConfig {
                         status: None,
                         headers: FxHashMap::default(),
-                        body: None,
-                        template: None,
-                        file: None,
-                        template_file: None,
-                        json: Box::new(JsonValue::Null),
-                        mcp: Some(Box::new(McpResponseConfig {
+                        body: Body::Mcp(Box::new(McpResponseConfig {
                             resource_text: templated_text,
                             mime_type: common_mime,
                             ..McpResponseConfig::default()
                         })),
-                        ai: None,
                     }),
                     ..MockConfig::default()
                 });
@@ -2107,7 +2080,7 @@ impl MockConsolidator {
             }
         }
 
-        // 4. Emit synthesized `serve: { protocol: mcp, mcp: { ... } }` mock.
+        // 4. Emit synthesized `serve: mcp` mock.
         let serve_id = if ep_idx == 0 {
             format!("{}-mcp", serve_opts.server_name)
         } else {
@@ -2123,17 +2096,17 @@ impl MockConsolidator {
             id: serve_id.into(),
             priority: SERVED_PRIORITY,
             enabled: true,
-            match_config: Some(MatchConfig {
-                url: Some(endpoint_path),
-                host,
+            match_config: host.map(|host| MatchConfig {
+                host: Some(host),
                 ..MatchConfig::default()
             }),
-            serve: Some(ServeConfig::Explicit {
-                protocol: "mcp".to_string(),
-                schema: None,
+            serve: Some(Box::new(ServeConfig {
+                what: "mcp".to_string(),
+                at: endpoint_path,
                 behaviour: Behaviour::none(),
                 mcp: Some(Box::new(serve_opts)),
-            }),
+                ..ServeConfig::default()
+            })),
             ..MockConfig::default()
         };
 
@@ -2282,15 +2255,10 @@ impl MockConsolidator {
 
     fn extract_mcp_rpc_result(mock: &MockConfig) -> Option<JsonValue> {
         let rc = mock.response_config.as_ref()?;
-        if let ReturnConfig::Structured {
-            mcp: Some(mcp_resp),
-            ..
-        } = rc
-            && let Some(ref raw) = mcp_resp.raw_result
-        {
+        if let Some(raw) = rc.mcp().and_then(|mcp| mcp.raw_result.as_ref()) {
             return Some(raw.clone());
         }
-        let body = rc.body()?;
+        let body = rc.text()?;
         let parsed: JsonValue = serde_json::from_str(body).ok()?;
         parsed.get("result").cloned()
     }
@@ -2301,12 +2269,8 @@ impl MockConsolidator {
     ) -> crate::config::mcp::McpResponseConfig {
         use crate::config::mcp::McpResponseConfig;
 
-        if let Some(ReturnConfig::Structured {
-            mcp: Some(mcp_resp),
-            ..
-        }) = mock.response_config.as_ref()
-        {
-            return (**mcp_resp).clone();
+        if let Some(answer) = mock.response_config.as_ref().and_then(ResponseConfig::mcp) {
+            return answer.clone();
         }
 
         // Fallback when response was stored as raw JSON-RPC response body
@@ -2383,37 +2347,18 @@ fn redact_mocks(profile: &dyn ConsolidationProfile, mocks: &mut [MockConfig]) {
         let Some(ref mut response) = mock.response_config else {
             continue;
         };
-        match response {
-            ReturnConfig::Structured { body, json, .. } => {
-                if !json.is_null() {
-                    let _ = redact_json_value(profile, json, "");
-                }
-                if let Some(body_str) = body.as_mut()
-                    && let Ok(mut parsed) = serde_json::from_str::<JsonValue>(body_str)
+        match &mut response.body {
+            Body::Json(value) => {
+                redact_json_value(profile, value, "");
+            }
+            Body::Text(text) => {
+                if let Ok(mut parsed) = serde_json::from_str::<JsonValue>(text)
                     && redact_json_value(profile, &mut parsed, "")
-                    && let Ok(serialized) = serde_json::to_string(&parsed)
                 {
-                    *body_str = serialized;
+                    *text = parsed.to_string();
                 }
             }
-            ReturnConfig::Template(body_str) => {
-                if let Ok(mut parsed) = serde_json::from_str::<JsonValue>(body_str)
-                    && redact_json_value(profile, &mut parsed, "")
-                    && let Ok(serialized) = serde_json::to_string(&parsed)
-                {
-                    *body_str = serialized;
-                }
-            }
-            ReturnConfig::StatusShortcuts(map) => {
-                for body_str in map.values_mut() {
-                    if let Ok(mut parsed) = serde_json::from_str::<JsonValue>(body_str)
-                        && redact_json_value(profile, &mut parsed, "")
-                        && let Ok(serialized) = serde_json::to_string(&parsed)
-                    {
-                        *body_str = serialized;
-                    }
-                }
-            }
+            _ => {}
         }
     }
 }

@@ -92,7 +92,7 @@ pub(crate) fn request_url(mock: &MockConfig) -> String {
     let raw = mock
         .match_config
         .as_ref()
-        .and_then(|match_config| match_config.urls.first().or(match_config.url.as_ref()))
+        .and_then(|match_config| match_config.urls.first())
         .map_or("", String::as_str);
     let without_marker = raw.strip_prefix("exact:").unwrap_or(raw);
     let without_scheme = without_marker
@@ -271,7 +271,7 @@ impl PatternDetector {
             let Some(body) = mock
                 .response_config
                 .as_ref()
-                .and_then(|answer| answer.body())
+                .and_then(|answer| answer.text())
             else {
                 return Vec::new();
             };
@@ -363,7 +363,6 @@ impl PatternDetector {
         let url_pattern = match_config
             .urls
             .first()
-            .or(match_config.url.as_ref())
             .map_or("", std::string::String::as_str);
 
         let url = url_pattern.strip_prefix("exact:").unwrap_or(url_pattern);
@@ -394,7 +393,6 @@ impl PatternDetector {
             let method = match_config
                 .methods
                 .first()
-                .or(match_config.method.as_ref())
                 .map_or("GET", std::string::String::as_str);
 
             // A profile can keep resources apart that normalize alike -- two
@@ -423,7 +421,6 @@ impl PatternDetector {
                 match_config
                     .methods
                     .first()
-                    .or(match_config.method.as_ref())
                     .map_or("GET", std::string::String::as_str),
                 url,
                 graphql_key,
@@ -654,7 +651,7 @@ impl PatternDetector {
             let first_url = group[0]
                 .match_config
                 .as_ref()
-                .and_then(|mc| mc.urls.first().or(mc.url.as_ref()))
+                .and_then(|mc| mc.urls.first())
                 .map_or("", std::string::String::as_str);
             // Return clean URL without any prefix - will be exact match
             return first_url
@@ -770,14 +767,14 @@ impl PatternDetector {
         let first_url = group[0]
             .match_config
             .as_ref()
-            .and_then(|mc| mc.urls.first().or(mc.url.as_ref()))
+            .and_then(|mc| mc.urls.first())
             .map_or("", std::string::String::as_str);
 
         group.iter().skip(1).all(|mock| {
             let mock_url = mock
                 .match_config
                 .as_ref()
-                .and_then(|mc| mc.urls.first().or(mc.url.as_ref()))
+                .and_then(|mc| mc.urls.first())
                 .map_or("", std::string::String::as_str);
             mock_url == first_url
         })
@@ -790,15 +787,7 @@ impl PatternDetector {
 
         for mock in group {
             if let Some(ref match_config) = mock.match_config {
-                let url_patterns = if !match_config.urls.is_empty() {
-                    &match_config.urls
-                } else if let Some(ref url) = match_config.url {
-                    &vec![url.clone()]
-                } else {
-                    continue;
-                };
-
-                for url_pattern in url_patterns {
+                for url_pattern in &match_config.urls {
                     let url = url_pattern.strip_prefix("exact:").unwrap_or(url_pattern);
 
                     // Parse flexibly: absolute URL first, then relative
@@ -851,7 +840,7 @@ impl PatternDetector {
         let url = mock
             .match_config
             .as_ref()
-            .and_then(|mc| mc.urls.first().or(mc.url.as_ref()))
+            .and_then(|mc| mc.urls.first())
             .map_or("", std::string::String::as_str);
         let cleaned = url.strip_prefix("exact:").unwrap_or(url);
 
@@ -910,22 +899,10 @@ impl DuplicateKey {
     fn of(mock: &MockConfig) -> Self {
         let match_config = mock.match_config.as_ref();
 
-        let mut methods = match_config.map_or_else(Vec::new, |m| {
-            if m.methods.is_empty() {
-                m.method.clone().into_iter().collect()
-            } else {
-                m.methods.clone()
-            }
-        });
+        let mut methods = match_config.map_or_else(Vec::new, |m| m.methods.clone());
         methods.sort_unstable();
 
-        let mut urls = match_config.map_or_else(Vec::new, |m| {
-            if m.urls.is_empty() {
-                m.url.clone().into_iter().collect()
-            } else {
-                m.urls.clone()
-            }
-        });
+        let mut urls = match_config.map_or_else(Vec::new, |m| m.urls.clone());
         urls.sort_unstable();
 
         let mut headers: Vec<(String, String)> = match_config.map_or_else(Vec::new, |m| {
@@ -963,7 +940,7 @@ impl DuplicateKey {
 
         let response = mock.response_config.as_ref();
         let mut response_headers: Vec<(String, String)> = response
-            .and_then(crate::config::ResponseConfig::headers)
+            .map(|response| &response.headers)
             .map_or_default(|headers| {
                 headers
                     .iter()
@@ -980,7 +957,7 @@ impl DuplicateKey {
             body_match,
             graphql,
             status: response.and_then(crate::config::ResponseConfig::status),
-            response_body: response.and_then(|r| r.body().cloned()),
+            response_body: response.and_then(|r| r.text().cloned()),
             response_headers,
         }
     }
@@ -1001,68 +978,28 @@ mod tests {
     // Helper function to create a test MockConfig with GraphQL config
     fn create_graphql_mock(id: &str, graphql: GraphQLMatchConfig) -> MockConfig {
         MockConfig {
-            recorded_body: None,
             id: id.into(),
-            description: None,
-            priority: 100,
-            enabled: true,
-            once: false,
-            times: None,
-            chaos: None,
-            scope: None,
-            vars: None,
             match_config: Some(MatchConfig {
                 methods: vec!["POST".to_string()],
                 urls: vec!["/graphql".to_string()],
                 graphql: Some(graphql),
                 ..Default::default()
             }),
-            request: None,
-            response_config: None,
-            patch: None,
-            delay: None,
-            network_error: None,
-            sse: None,
-            ws: None,
-            serve: None,
-            when: None,
-            states: None,
-            fire: None,
-            on_conflict: None,
+            ..MockConfig::default()
         }
     }
 
     // Helper function to create a test MockConfig for REST endpoints
     fn create_rest_mock(id: &str, method: &str, url: &str) -> MockConfig {
         MockConfig {
-            recorded_body: None,
             id: id.into(),
-            description: None,
-            priority: 100,
-            enabled: true,
-            once: false,
-            times: None,
-            chaos: None,
-            scope: None,
-            vars: None,
             match_config: Some(MatchConfig {
                 methods: vec![method.to_string()],
                 urls: vec![url.to_string()],
                 graphql: None,
                 ..Default::default()
             }),
-            request: None,
-            response_config: None,
-            patch: None,
-            delay: None,
-            network_error: None,
-            sse: None,
-            ws: None,
-            serve: None,
-            when: None,
-            states: None,
-            fire: None,
-            on_conflict: None,
+            ..MockConfig::default()
         }
     }
 
@@ -1314,16 +1251,10 @@ mod tests {
 
     fn answered(id: &str, method: &str, url: &str, status: u16, body: &str) -> MockConfig {
         let mut mock = create_rest_mock(id, method, url);
-        mock.response_config = Some(crate::config::ReturnConfig::Structured {
+        mock.response_config = Some(crate::config::ResponseConfig {
             status: Some(status),
             headers: FxHashMap::default(),
-            body: Some(body.to_string()),
-            template: None,
-            file: None,
-            template_file: None,
-            json: Box::new(serde_json::Value::Null),
-            mcp: None,
-            ai: None,
+            body: crate::config::Body::Text(body.to_string()),
         });
         mock
     }
@@ -1343,10 +1274,10 @@ mod tests {
             answered("a", "GET", "/x", 200, r#"{"id":1}"#),
             answered("b", "GET", "/x", 200, r#"{"id":1}"#),
         ];
-        if let Some(crate::config::ReturnConfig::Structured { headers, .. }) =
-            group[1].response_config.as_mut()
-        {
-            headers.insert("x-cache".to_string(), "HIT".to_string());
+        if let Some(response) = group[1].response_config.as_mut() {
+            response
+                .headers
+                .insert("x-cache".to_string(), "HIT".to_string());
         }
         assert!(
             !PatternDetector::are_duplicates(&group),

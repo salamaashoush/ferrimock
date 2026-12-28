@@ -279,7 +279,7 @@ describe("Issue #2 parity: HarLoadOptions, ConsolidateProfile, Unified Fake Serv
       expect(await res.json()).toEqual({ compressed: true });
     });
 
-    it("loadMocks(dir, options) applies domainFilter, urlMatchingMode, and preserveLatency", async () => {
+    it("loadMocks(dir, options) applies domains, urlMatching, and preserveLatency", async () => {
       const dir = makeTempDir("ferrimock-har-dir-");
       writeFileSync(
         join(dir, "multi-origin.har"),
@@ -305,8 +305,8 @@ describe("Issue #2 parity: HarLoadOptions, ConsolidateProfile, Unified Fake Serv
       const interceptor = new FerrimockInterceptor();
       const loaded = await interceptor.loadMocks(dir, {
         preserveLatency: false,
-        urlMatchingMode: "hostScoped",
-        domainFilter: ["example.test"],
+        urlMatching: "hostScoped",
+        domains: ["example.test"],
       });
       expect(loaded).toBe(2);
 
@@ -345,38 +345,38 @@ describe("Issue #2 parity: HarLoadOptions, ConsolidateProfile, Unified Fake Serv
           mocks: [
             {
               id: "m1",
-              match: { methods: ["GET"], urls: ["exact:/2.0/files/10001"] },
+              match: { method: "GET", url: "exact:/2.0/files/10001" },
               response: {
                 status: 200,
-                body: JSON.stringify({
+                json: {
                   doc_ref: "alpha",
                   api_secret: "sk_live_111",
                   title: "First",
-                }),
+                },
               },
             },
             {
               id: "m2",
-              match: { methods: ["GET"], urls: ["exact:/2.0/files/10002"] },
+              match: { method: "GET", url: "exact:/2.0/files/10002" },
               response: {
                 status: 200,
-                body: JSON.stringify({
+                json: {
                   doc_ref: "beta",
                   api_secret: "sk_live_222",
                   title: "Second",
-                }),
+                },
               },
             },
             {
               id: "m3",
-              match: { methods: ["GET"], urls: ["exact:/2.0/files/10003"] },
+              match: { method: "GET", url: "exact:/2.0/files/10003" },
               response: {
                 status: 200,
-                body: JSON.stringify({
+                json: {
                   doc_ref: "gamma",
                   api_secret: "sk_live_333",
                   title: "Third",
-                }),
+                },
               },
             },
           ],
@@ -427,13 +427,13 @@ describe("Issue #2 parity: HarLoadOptions, ConsolidateProfile, Unified Fake Serv
           enabled: true,
           mocks: [1, 2, 3].map((n) => ({
             id: `u${n}`,
-            match: { methods: ["GET"], urls: [`exact:/2.0/users/5000${n}`] },
+            match: { method: "GET", url: `exact:/2.0/users/5000${n}` },
             response: {
               status: 200,
-              body: JSON.stringify({
+              json: {
                 token: `secret_tok_${n}`,
                 name: `User ${n}`,
-              }),
+              },
             },
           })),
         })
@@ -468,7 +468,7 @@ describe("Issue #2 parity: HarLoadOptions, ConsolidateProfile, Unified Fake Serv
     it("services.fakeImage renders all new kinds (avatar, qr, chart) and supports type/format/count", () => {
       // Backward-compatible `type` alias + avatar kind
       const avatar = services.fakeImage({
-        type: "avatar",
+        kind: "avatar",
         width: 96,
         height: 96,
         initials: "FM",
@@ -481,7 +481,7 @@ describe("Issue #2 parity: HarLoadOptions, ConsolidateProfile, Unified Fake Serv
 
       // QR kind
       const qr = services.fakeImage({
-        imageType: "qr",
+        kind: "qr",
         width: 128,
         height: 128,
         cells: 21,
@@ -493,8 +493,8 @@ describe("Issue #2 parity: HarLoadOptions, ConsolidateProfile, Unified Fake Serv
 
       // Chart kind + JPEG format + batch count
       const charts = services.fakeImage({
-        imageType: "chart",
-        kind: "bar",
+        kind: "chart",
+        style: "bar",
         points: 6,
         width: 160,
         height: 100,
@@ -559,7 +559,7 @@ describe("Issue #2 parity: HarLoadOptions, ConsolidateProfile, Unified Fake Serv
 
     it("an image has a style, a format and data", () => {
       const chart = services.fakeImage({
-        type: "chart",
+        kind: "chart",
         style: "donut",
         format: "svg",
         data: { Lisbon: 30, Porto: 10 },

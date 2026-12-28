@@ -602,11 +602,9 @@ fn request_identity(mock: &MockConfig) -> String {
     });
 
     format!(
-        "{:?} {:?} {:?} {:?} {} {} {}",
+        "{:?} {:?} {} {} {}",
         match_config.methods,
-        match_config.method,
         match_config.urls,
-        match_config.url,
         query.join("&"),
         body.join("&"),
         graphql
@@ -954,7 +952,7 @@ impl ResponseAnalyzer {
             .filter_map(|mock| {
                 mock.response_config
                     .as_ref()
-                    .and_then(|rc| rc.body())
+                    .and_then(|rc| rc.text())
                     .and_then(|body| serde_json::from_str(body).ok())
             })
             .collect();
@@ -2025,7 +2023,7 @@ fn choose_uri_param_name(values: &[&str], prev_literal: Option<&str>) -> String 
 )]
 mod tests {
     use super::*;
-    use crate::config::{MatchConfig, ReturnConfig};
+    use crate::config::{MatchConfig, ResponseConfig};
     use rustc_hash::FxHashMap;
 
     fn mock_answering(id: &str, url: &str, body: &str) -> MockConfig {
@@ -2036,16 +2034,10 @@ mod tests {
                 urls: vec![url.to_string()],
                 ..Default::default()
             }),
-            response_config: Some(ReturnConfig::Structured {
+            response_config: Some(ResponseConfig {
                 status: Some(200),
                 headers: FxHashMap::default(),
-                body: Some(body.to_string()),
-                template: None,
-                file: None,
-                template_file: None,
-                json: Box::new(serde_json::Value::Null),
-                mcp: None,
-                ai: None,
+                body: crate::config::Body::Text(body.to_string()),
             }),
             ..MockConfig::default()
         }
@@ -2131,88 +2123,38 @@ mod tests {
 
         let mocks = vec![
             MockConfig {
-                recorded_body: None,
                 id: "test-1".into(),
-                description: None,
-                priority: 100,
-                enabled: true,
-                once: false,
-                times: None,
-                chaos: None,
-                scope: None,
-                vars: None,
                 match_config: Some(MatchConfig {
                     methods: vec!["GET".to_string()],
                     urls: vec!["exact:/api/items?offset=0&limit=10".to_string()],
                     ..Default::default()
                 }),
-                request: None,
-                response_config: Some(ReturnConfig::Structured {
+                response_config: Some(ResponseConfig {
                     status: Some(200),
                     headers: FxHashMap::default(),
-                    body: Some(
+                    body: crate::config::Body::Text(
                         r#"{"total_count": 100, "offset": 0, "limit": 10, "items": []}"#
                             .to_string(),
                     ),
-                    template: None,
-                    file: None,
-                    template_file: None,
-                    json: Box::new(serde_json::Value::Null),
-                    mcp: None,
-                    ai: None,
                 }),
-                patch: None,
-                delay: None,
-                network_error: None,
-                sse: None,
-                ws: None,
-                serve: None,
-                when: None,
-                states: None,
-                fire: None,
-                on_conflict: None,
+                ..MockConfig::default()
             },
             MockConfig {
-                recorded_body: None,
                 id: "test-2".into(),
-                description: None,
-                priority: 100,
-                enabled: true,
-                once: false,
-                times: None,
-                chaos: None,
-                scope: None,
-                vars: None,
                 match_config: Some(MatchConfig {
                     methods: vec!["GET".to_string()],
                     urls: vec!["exact:/api/items?offset=10&limit=10".to_string()],
                     ..Default::default()
                 }),
-                request: None,
-                response_config: Some(ReturnConfig::Structured {
+                response_config: Some(ResponseConfig {
                     status: Some(200),
                     headers: FxHashMap::default(),
-                    body: Some(
+                    body: crate::config::Body::Text(
                         r#"{"total_count": 100, "offset": 10, "limit": 10, "items": []}"#
                             .to_string(),
                     ),
-                    template: None,
-                    file: None,
-                    template_file: None,
-                    json: Box::new(serde_json::Value::Null),
-                    mcp: None,
-                    ai: None,
                 }),
-                patch: None,
-                delay: None,
-                network_error: None,
-                sse: None,
-                ws: None,
-                serve: None,
-                when: None,
-                states: None,
-                fire: None,
-                on_conflict: None,
+                ..MockConfig::default()
             },
         ];
 
@@ -2221,7 +2163,7 @@ mod tests {
             .filter_map(|m| {
                 m.response_config
                     .as_ref()
-                    .and_then(|rc| rc.body())
+                    .and_then(|rc| rc.text())
                     .and_then(|b| serde_json::from_str(b).ok())
             })
             .collect();
@@ -2363,16 +2305,7 @@ mod tests {
 
         let mocks = vec![
             MockConfig {
-                recorded_body: None,
                 id: "test-1".into(),
-                description: None,
-                priority: 100,
-                enabled: true,
-                once: false,
-                times: None,
-                chaos: None,
-                scope: None,
-                vars: None,
                 match_config: Some(MatchConfig {
                     methods: vec!["GET".to_string()],
                     urls: vec![
@@ -2380,11 +2313,10 @@ mod tests {
                     ],
                     ..Default::default()
                 }),
-                request: None,
-                response_config: Some(ReturnConfig::Structured {
+                response_config: Some(ResponseConfig {
                     status: Some(200),
                     headers: FxHashMap::default(),
-                    body: Some(
+                    body: crate::config::Body::Text(
                         r#"{
               "count": 100,
               "next": "https://api.example.com/search?q=test&status=active&page=2&limit=10",
@@ -2393,35 +2325,12 @@ mod tests {
             }"#
                         .to_string(),
                     ),
-                    template: None,
-                    file: None,
-                    template_file: None,
-                    json: Box::new(serde_json::Value::Null),
-                    mcp: None,
-                    ai: None,
                 }),
-                patch: None,
-                delay: None,
-                network_error: None,
-                sse: None,
-                ws: None,
-                serve: None,
-                when: None,
-                states: None,
-                fire: None,
-                on_conflict: None,
+                ..MockConfig::default()
             },
             MockConfig {
-                recorded_body: None,
                 id: "test-2".into(),
-                description: None,
                 priority: 99,
-                enabled: true,
-                once: false,
-                times: None,
-                chaos: None,
-                scope: None,
-                vars: None,
                 match_config: Some(MatchConfig {
                     methods: vec!["GET".to_string()],
                     urls: vec![
@@ -2429,11 +2338,10 @@ mod tests {
                     ],
                     ..Default::default()
                 }),
-                request: None,
-                response_config: Some(ReturnConfig::Structured {
+                response_config: Some(ResponseConfig {
                     status: Some(200),
                     headers: FxHashMap::default(),
-                    body: Some(
+                    body: crate::config::Body::Text(
                         r#"{
               "count": 100,
               "next": "https://api.example.com/search?q=test&status=active&page=3&limit=10",
@@ -2442,23 +2350,8 @@ mod tests {
             }"#
                         .to_string(),
                     ),
-                    template: None,
-                    file: None,
-                    template_file: None,
-                    json: Box::new(serde_json::Value::Null),
-                    mcp: None,
-                    ai: None,
                 }),
-                patch: None,
-                delay: None,
-                network_error: None,
-                sse: None,
-                ws: None,
-                serve: None,
-                when: None,
-                states: None,
-                fire: None,
-                on_conflict: None,
+                ..MockConfig::default()
             },
         ];
 
@@ -2467,7 +2360,7 @@ mod tests {
             .filter_map(|m| {
                 m.response_config
                     .as_ref()
-                    .and_then(|rc| rc.body())
+                    .and_then(|rc| rc.text())
                     .and_then(|b| serde_json::from_str(b).ok())
             })
             .collect();
@@ -2486,26 +2379,16 @@ mod tests {
         let analyzer = ResponseAnalyzer::new(true);
 
         let mocks = vec![MockConfig {
-            recorded_body: None,
             id: "test-1".into(),
-            description: None,
-            priority: 100,
-            enabled: true,
-            once: false,
-            times: None,
-            chaos: None,
-            scope: None,
-            vars: None,
             match_config: Some(MatchConfig {
                 methods: vec!["GET".to_string()],
                 urls: vec!["exact:/api/docs?page=1&limit=10".to_string()],
                 ..Default::default()
             }),
-            request: None,
-            response_config: Some(ReturnConfig::Structured {
+            response_config: Some(ResponseConfig {
                 status: Some(200),
                 headers: FxHashMap::default(),
-                body: Some(
+                body: crate::config::Body::Text(
                     r#"{
             "count": 80,
             "next": "https://api.example.com/docs?page=2&limit=10",
@@ -2514,23 +2397,8 @@ mod tests {
           }"#
                     .to_string(),
                 ),
-                template: None,
-                file: None,
-                template_file: None,
-                json: Box::new(serde_json::Value::Null),
-                mcp: None,
-                ai: None,
             }),
-            patch: None,
-            delay: None,
-            network_error: None,
-            sse: None,
-            ws: None,
-            serve: None,
-            when: None,
-            states: None,
-            fire: None,
-            on_conflict: None,
+            ..MockConfig::default()
         }];
 
         let responses: Vec<serde_json::Value> = mocks
@@ -2538,7 +2406,7 @@ mod tests {
             .filter_map(|m| {
                 m.response_config
                     .as_ref()
-                    .and_then(|rc| rc.body())
+                    .and_then(|rc| rc.text())
                     .and_then(|b| serde_json::from_str(b).ok())
             })
             .collect();
@@ -2560,16 +2428,7 @@ mod tests {
 
         let mocks = vec![
             MockConfig {
-                recorded_body: None,
                 id: "get-user-1".into(),
-                description: None,
-                priority: 100,
-                enabled: true,
-                once: false,
-                times: None,
-                chaos: None,
-                scope: None,
-                vars: None,
                 match_config: Some(MatchConfig {
                     methods: vec!["POST".to_string()],
                     urls: vec!["/graphql".to_string()],
@@ -2587,30 +2446,10 @@ mod tests {
                     }),
                     ..Default::default()
                 }),
-                request: None,
-                response_config: None,
-                patch: None,
-                delay: None,
-                network_error: None,
-                sse: None,
-                ws: None,
-                serve: None,
-                when: None,
-                states: None,
-                fire: None,
-                on_conflict: None,
+                ..MockConfig::default()
             },
             MockConfig {
-                recorded_body: None,
                 id: "get-user-2".into(),
-                description: None,
-                priority: 100,
-                enabled: true,
-                once: false,
-                times: None,
-                chaos: None,
-                scope: None,
-                vars: None,
                 match_config: Some(MatchConfig {
                     methods: vec!["POST".to_string()],
                     urls: vec!["/graphql".to_string()],
@@ -2628,18 +2467,7 @@ mod tests {
                     }),
                     ..Default::default()
                 }),
-                request: None,
-                response_config: None,
-                patch: None,
-                delay: None,
-                network_error: None,
-                sse: None,
-                ws: None,
-                serve: None,
-                when: None,
-                states: None,
-                fire: None,
-                on_conflict: None,
+                ..MockConfig::default()
             },
         ];
 
@@ -2658,16 +2486,7 @@ mod tests {
 
         let mocks = vec![
             MockConfig {
-                recorded_body: None,
                 id: "get-user-1".into(),
-                description: None,
-                priority: 100,
-                enabled: true,
-                once: false,
-                times: None,
-                chaos: None,
-                scope: None,
-                vars: None,
                 match_config: Some(MatchConfig {
                     methods: vec!["POST".to_string()],
                     urls: vec!["/graphql".to_string()],
@@ -2685,30 +2504,10 @@ mod tests {
                     }),
                     ..Default::default()
                 }),
-                request: None,
-                response_config: None,
-                patch: None,
-                delay: None,
-                network_error: None,
-                sse: None,
-                ws: None,
-                serve: None,
-                when: None,
-                states: None,
-                fire: None,
-                on_conflict: None,
+                ..MockConfig::default()
             },
             MockConfig {
-                recorded_body: None,
                 id: "get-user-2".into(),
-                description: None,
-                priority: 100,
-                enabled: true,
-                once: false,
-                times: None,
-                chaos: None,
-                scope: None,
-                vars: None,
                 match_config: Some(MatchConfig {
                     methods: vec!["POST".to_string()],
                     urls: vec!["/graphql".to_string()],
@@ -2726,18 +2525,7 @@ mod tests {
                     }),
                     ..Default::default()
                 }),
-                request: None,
-                response_config: None,
-                patch: None,
-                delay: None,
-                network_error: None,
-                sse: None,
-                ws: None,
-                serve: None,
-                when: None,
-                states: None,
-                fire: None,
-                on_conflict: None,
+                ..MockConfig::default()
             },
         ];
 
@@ -2759,16 +2547,7 @@ mod tests {
 
         let mocks = vec![
             MockConfig {
-                recorded_body: None,
                 id: "get-user-1".into(),
-                description: None,
-                priority: 100,
-                enabled: true,
-                once: false,
-                times: None,
-                chaos: None,
-                scope: None,
-                vars: None,
                 match_config: Some(MatchConfig {
                     methods: vec!["POST".to_string()],
                     urls: vec!["/graphql".to_string()],
@@ -2787,30 +2566,10 @@ mod tests {
                     }),
                     ..Default::default()
                 }),
-                request: None,
-                response_config: None,
-                patch: None,
-                delay: None,
-                network_error: None,
-                sse: None,
-                ws: None,
-                serve: None,
-                when: None,
-                states: None,
-                fire: None,
-                on_conflict: None,
+                ..MockConfig::default()
             },
             MockConfig {
-                recorded_body: None,
                 id: "get-user-2".into(),
-                description: None,
-                priority: 100,
-                enabled: true,
-                once: false,
-                times: None,
-                chaos: None,
-                scope: None,
-                vars: None,
                 match_config: Some(MatchConfig {
                     methods: vec!["POST".to_string()],
                     urls: vec!["/graphql".to_string()],
@@ -2829,18 +2588,7 @@ mod tests {
                     }),
                     ..Default::default()
                 }),
-                request: None,
-                response_config: None,
-                patch: None,
-                delay: None,
-                network_error: None,
-                sse: None,
-                ws: None,
-                serve: None,
-                when: None,
-                states: None,
-                fire: None,
-                on_conflict: None,
+                ..MockConfig::default()
             },
         ];
 
@@ -2862,34 +2610,14 @@ mod tests {
         use crate::config::matcher::{GraphQLMatchConfig, MatchConfig};
 
         let mocks = vec![MockConfig {
-            recorded_body: None,
             id: "get-schema".into(),
-            description: None,
-            priority: 100,
-            enabled: true,
-            once: false,
-            times: None,
-            chaos: None,
-            scope: None,
-            vars: None,
             match_config: Some(MatchConfig {
                 methods: vec!["POST".to_string()],
                 urls: vec!["/graphql".to_string()],
                 graphql: Some(GraphQLMatchConfig::Simple("query".to_string())),
                 ..Default::default()
             }),
-            request: None,
-            response_config: None,
-            patch: None,
-            delay: None,
-            network_error: None,
-            sse: None,
-            ws: None,
-            serve: None,
-            when: None,
-            states: None,
-            fire: None,
-            on_conflict: None,
+            ..MockConfig::default()
         }];
 
         let analysis = ResponseAnalyzer::analyze_graphql_variables(&mocks);
@@ -2905,34 +2633,14 @@ mod tests {
         use crate::config::MatchConfig;
 
         let mocks = vec![MockConfig {
-            recorded_body: None,
             id: "rest-endpoint".into(),
-            description: None,
-            priority: 100,
-            enabled: true,
-            once: false,
-            times: None,
-            chaos: None,
-            scope: None,
-            vars: None,
             match_config: Some(MatchConfig {
                 methods: vec!["GET".to_string()],
                 urls: vec!["/api/users".to_string()],
                 graphql: None,
                 ..Default::default()
             }),
-            request: None,
-            response_config: None,
-            patch: None,
-            delay: None,
-            network_error: None,
-            sse: None,
-            ws: None,
-            serve: None,
-            when: None,
-            states: None,
-            fire: None,
-            on_conflict: None,
+            ..MockConfig::default()
         }];
 
         let analysis = ResponseAnalyzer::analyze_graphql_variables(&mocks);

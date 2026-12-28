@@ -6,7 +6,7 @@
 #![allow(clippy::unnecessary_literal_bound)]
 
 use super::{ConsolidatorOptions, MockConsolidator};
-use crate::config::{MatchConfig, MockCollectionConfig, MockConfig, ReturnConfig};
+use crate::config::{MatchConfig, MockCollectionConfig, MockConfig, ResponseConfig};
 use crate::template::{render_template, validate_template};
 use crate::types::RequestContext;
 use rustc_hash::FxHashMap;
@@ -15,43 +15,18 @@ use std::sync::Arc;
 // Helper to create a test mock
 fn create_test_mock(id: &str, method: &str, url: &str, response_body: &str) -> MockConfig {
     MockConfig {
-        recorded_body: None,
         id: id.into(),
-        description: None,
-        priority: 100,
-        enabled: true,
-        once: false,
-        times: None,
-        chaos: None,
-        scope: None,
-        vars: None,
         match_config: Some(MatchConfig {
-            method: Some(method.to_string()),
-            url: Some(url.to_string()),
+            methods: vec![method.to_string()],
+            urls: vec![url.to_string()],
             ..Default::default()
         }),
-        request: None,
-        response_config: Some(ReturnConfig::Structured {
+        response_config: Some(ResponseConfig {
             status: Some(200),
             headers: FxHashMap::default(),
-            body: Some(response_body.to_string()),
-            template: None,
-            file: None,
-            template_file: None,
-            json: Box::new(serde_json::Value::Null),
-            mcp: None,
-            ai: None,
+            body: crate::config::Body::Text(response_body.to_string()),
         }),
-        patch: None,
-        delay: None,
-        network_error: None,
-        sse: None,
-        ws: None,
-        serve: None,
-        when: None,
-        states: None,
-        fire: None,
-        on_conflict: None,
+        ..MockConfig::default()
     }
 }
 
@@ -113,19 +88,8 @@ async fn test_consolidation_creates_valid_mocks() {
 
         let match_config = mock.match_config.as_ref().unwrap();
 
-        // Should use new format: urls field instead of url
-        // Or use url field without deprecated prefixes in simple cases
-        if !match_config.urls.is_empty() {
-            for url_pattern in &match_config.urls {
-                // Check that URL patterns are valid and use correct prefix format
-                assert!(
-                    url_pattern.starts_with("prefix:")
-                        || url_pattern.starts_with("regex:")
-                        || url_pattern.starts_with("exact:")
-                        || !url_pattern.contains(':'),
-                    "URL pattern '{url_pattern}' should use proper prefix format or be plain URL"
-                );
-            }
+        for url in &match_config.urls {
+            assert!(crate::config::parse_url(url).is_ok(), "{url}");
         }
 
         // Verify template if present
@@ -198,36 +162,25 @@ async fn test_consolidation_uses_modern_url_format() {
 
     // Check that consolidated mocks use proper URL format
     for mock in &consolidated.mocks {
-        if let Some(match_config) = &mock.match_config {
-            // Should prefer urls (plural) field
-            if !match_config.urls.is_empty() {
+        if let Some(match_config) = &mock.match_config
+            && !match_config.urls.is_empty()
+        {
+            // Check URL patterns are clean without prefixes
+            for url_pattern in &match_config.urls {
+                // The clean forms only
                 assert!(
-                    match_config.url.is_none(),
-                    "Mock {} should use 'urls' field instead of deprecated 'url' field when there are multiple patterns",
-                    mock.id
+                    !url_pattern.starts_with("exact:"),
+                    "URL pattern '{url_pattern}' should not have 'exact:' prefix - use clean URLs"
+                );
+                assert!(
+                    !url_pattern.starts_with('~'),
+                    "URL pattern '{url_pattern}' should not be a regular expression but /users/{{id}}"
                 );
 
-                // Check URL patterns are clean without prefixes
-                for url_pattern in &match_config.urls {
-                    // Should NOT have prefixes like "exact:", "prefix:", "regex:"
-                    assert!(
-                        !url_pattern.starts_with("exact:"),
-                        "URL pattern '{url_pattern}' should not have 'exact:' prefix - use clean URLs"
-                    );
-                    assert!(
-                        !url_pattern.starts_with("prefix:"),
-                        "URL pattern '{url_pattern}' should not have 'prefix:' prefix - use clean URLs"
-                    );
-                    assert!(
-                        !url_pattern.starts_with("regex:"),
-                        "URL pattern '{url_pattern}' should not have 'regex:' prefix - use Express-style like /users/{{id}}"
-                    );
-
-                    // Should use clean formats:
-                    // - /api/users (simple path - auto-detects exact match)
-                    // - /api/users/{id} (Express-style - auto-detects pattern)
-                    // - /api/* (glob - auto-detects)
-                }
+                // Should use clean formats:
+                // - /api/users (simple path - auto-detects exact match)
+                // - /api/users/{id} (Express-style - auto-detects pattern)
+                // - /api/* (glob - auto-detects)
             }
         }
     }
@@ -454,10 +407,10 @@ async fn test_express_style_pattern_generation() {
     if let Some(mock) = pattern_mock {
         let url_pattern = mock.match_config.as_ref().unwrap().urls.first().unwrap();
 
-        // Should be clean Express-style pattern without "regex:" prefix
+        // Should be clean Express-style pattern and no regular expression
         assert!(
-            !url_pattern.starts_with("regex:"),
-            "Should not have 'regex:' prefix, got: {url_pattern}"
+            !url_pattern.starts_with('~'),
+            "Should not be a regular expression, got: {url_pattern}"
         );
 
         // Should use {id} syntax for clean, readable patterns
@@ -531,8 +484,8 @@ async fn test_uuid_pattern_generation() {
 
         // Should be clean Express-style pattern
         assert!(
-            !url_pattern.starts_with("regex:"),
-            "Should not have 'regex:' prefix: {url_pattern}"
+            !url_pattern.starts_with('~'),
+            "Should not be a regular expression: {url_pattern}"
         );
 
         // Should use {uuid} or {id} syntax
@@ -594,7 +547,7 @@ async fn test_consolidation_with_disabled_templates() {
     // None should have templates
     for mock in &consolidated.mocks {
         if let Some(response_config) = &mock.response_config
-            && let Some(body) = response_config.body()
+            && let Some(body) = response_config.text()
         {
             assert!(
                 !body.contains("{{") && !body.contains("{%"),
@@ -1005,7 +958,7 @@ async fn test_non_json_responses_not_templated() {
     // Non-JSON responses should not be templated
     for mock in &consolidated.mocks {
         if let Some(response_config) = &mock.response_config
-            && let Some(body) = response_config.body()
+            && let Some(body) = response_config.text()
             && body.contains("<html>")
         {
             assert!(
@@ -1194,83 +1147,36 @@ async fn test_fuzzy_pagination_field_detection() {
     // Create responses with non-standard pagination field names
     let mocks = vec![
         MockConfig {
-            recorded_body: None,
             id: "test-1".into(),
-            description: None,
-            priority: 100,
-            enabled: true,
-            once: false,
-            times: None,
-            chaos: None,
-            scope: None,
-            vars: None,
             match_config: Some(MatchConfig {
                 methods: vec!["GET".to_string()],
-                url: Some("/api/items?page=1".to_string()),
+                urls: vec!["/api/items?page=1".to_string()],
                 ..Default::default()
             }),
-            request: None,
-            response_config: Some(ReturnConfig::Structured {
+            response_config: Some(ResponseConfig {
                 status: Some(200),
                 headers: FxHashMap::default(),
-                // Non-standard field names: totalRecords, itemsPerPage
-                body: Some(r#"{"totalRecords": 100, "itemsPerPage": 20, "items": []}"#.to_string()),
-                template: None,
-                file: None,
-                template_file: None,
-                json: Box::new(serde_json::Value::Null),
-                mcp: None,
-                ai: None,
+                body: crate::config::Body::Text(
+                    r#"{"totalRecords": 100, "itemsPerPage": 20, "items": []}"#.to_string(),
+                ),
             }),
-            patch: None,
-            delay: None,
-            network_error: None,
-            sse: None,
-            ws: None,
-            serve: None,
-            when: None,
-            states: None,
-            fire: None,
-            on_conflict: None,
+            ..MockConfig::default()
         },
         MockConfig {
-            recorded_body: None,
             id: "test-2".into(),
-            description: None,
-            priority: 100,
-            enabled: true,
-            once: false,
-            times: None,
-            chaos: None,
-            scope: None,
-            vars: None,
             match_config: Some(MatchConfig {
                 methods: vec!["GET".to_string()],
-                url: Some("/api/items?page=2".to_string()),
+                urls: vec!["/api/items?page=2".to_string()],
                 ..Default::default()
             }),
-            request: None,
-            response_config: Some(ReturnConfig::Structured {
+            response_config: Some(ResponseConfig {
                 status: Some(200),
                 headers: FxHashMap::default(),
-                body: Some(r#"{"totalRecords": 100, "itemsPerPage": 20, "items": []}"#.to_string()),
-                template: None,
-                file: None,
-                template_file: None,
-                json: Box::new(serde_json::Value::Null),
-                mcp: None,
-                ai: None,
+                body: crate::config::Body::Text(
+                    r#"{"totalRecords": 100, "itemsPerPage": 20, "items": []}"#.to_string(),
+                ),
             }),
-            patch: None,
-            delay: None,
-            network_error: None,
-            sse: None,
-            ws: None,
-            serve: None,
-            when: None,
-            states: None,
-            fire: None,
-            on_conflict: None,
+            ..MockConfig::default()
         },
     ];
 
@@ -1279,7 +1185,7 @@ async fn test_fuzzy_pagination_field_detection() {
         .filter_map(|m| {
             m.response_config
                 .as_ref()
-                .and_then(|rc| rc.body())
+                .and_then(|rc| rc.text())
                 .and_then(|b| serde_json::from_str(b).ok())
         })
         .collect();
@@ -1700,8 +1606,8 @@ mod graphql_identity {
         MockConfig {
             id: id.into(),
             match_config: Some(MatchConfig {
-                method: Some("POST".to_string()),
-                url: Some("/app-api/graphql".to_string()),
+                methods: vec!["POST".to_string()],
+                urls: vec!["/app-api/graphql".to_string()],
                 graphql: Some(GraphQLMatchConfig::Structured {
                     operation: Some("GetFolderMinimal".to_string()),
                     query: None,
@@ -1712,16 +1618,10 @@ mod graphql_identity {
                 }),
                 ..MatchConfig::default()
             }),
-            response_config: Some(ReturnConfig::Structured {
+            response_config: Some(ResponseConfig {
                 status: Some(200),
                 headers: rustc_hash::FxHashMap::default(),
-                body: Some(body.to_string()),
-                template: None,
-                file: None,
-                template_file: None,
-                json: Box::new(serde_json::Value::Null),
-                mcp: None,
-                ai: None,
+                body: crate::config::Body::Text(body.to_string()),
             }),
             ..MockConfig::default()
         }
@@ -1808,20 +1708,14 @@ mod request_echo {
         MockConfig {
             id: url.into(),
             match_config: Some(MatchConfig {
-                method: Some("GET".to_string()),
-                url: Some(format!("exact:{url}")),
+                methods: vec!["GET".to_string()],
+                urls: vec![format!("exact:{url}")],
                 ..MatchConfig::default()
             }),
-            response_config: Some(ReturnConfig::Structured {
+            response_config: Some(ResponseConfig {
                 status: Some(200),
                 headers: rustc_hash::FxHashMap::default(),
-                body: Some(body.to_string()),
-                template: None,
-                file: None,
-                template_file: None,
-                json: Box::new(serde_json::Value::Null),
-                mcp: None,
-                ai: None,
+                body: crate::config::Body::Text(body.to_string()),
             }),
             ..MockConfig::default()
         }
@@ -2234,7 +2128,7 @@ mod generalizing {
             .mocks
             .first()
             .and_then(|mock| mock.match_config.as_ref())
-            .and_then(|match_config| match_config.urls.first().or(match_config.url.as_ref()))
+            .and_then(|match_config| match_config.urls.first())
             .cloned()
             .unwrap_or_default()
     }
@@ -2378,7 +2272,7 @@ mod generalizing {
             .mocks
             .first()
             .and_then(|mock| mock.response_config.as_ref())
-            .and_then(|response| response.template().or_else(|| response.body()))
+            .and_then(|response| response.template().or_else(|| response.text()))
             .map_or_default(ToString::to_string);
 
         for kept in [
@@ -2392,4 +2286,45 @@ mod generalizing {
             );
         }
     }
+}
+
+/// `json` and `text` that is JSON are the same answer to whoever asks.
+#[tokio::test]
+async fn answers_under_json_are_merged_as_those_under_text_are() {
+    let merged = |key: &str| {
+        let mocks: Vec<_> = (1..=4)
+            .map(|id| {
+                let body = serde_json::json!({ "id": id, "name": format!("n{id}") });
+                let body = if key == "json" {
+                    body
+                } else {
+                    body.to_string().into()
+                };
+                let mut response = serde_json::json!({ (key): body });
+                if key == "text" {
+                    response["headers"] = serde_json::json!({ "content-type": "application/json" });
+                }
+                serde_json::json!({
+                    "id": format!("m{id}"),
+                    "match": format!("GET exact:/users/{id}"),
+                    "response": response,
+                })
+            })
+            .collect();
+        let whole = serde_json::json!({ "mocks": mocks });
+        let collection: MockCollectionConfig = serde_json::from_value(whole).unwrap();
+        let mut consolidator = MockConsolidator::new();
+        serde_json::to_value(consolidator.consolidate(collection).unwrap()).unwrap()
+    };
+    let from_json = merged("json");
+    assert_eq!(from_json, merged("text"));
+    assert_eq!(
+        from_json["mocks"].as_array().unwrap().len(),
+        1,
+        "{from_json}"
+    );
+    assert!(
+        from_json["mocks"][0]["response"]["template"].is_string(),
+        "{from_json}"
+    );
 }

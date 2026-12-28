@@ -613,7 +613,7 @@ impl MockRecorder {
         sse_events: Option<&[RecordedSseEvent]>,
         strip_delay: bool,
     ) -> Option<crate::config::mcp::McpResponseConfig> {
-        use crate::config::ai::DurationSpec;
+        use crate::config::DurationSpec;
         use crate::config::mcp::{
             McpLogConfig, McpMatchConfig, McpProgressStepConfig, McpResponseConfig,
             McpRpcErrorConfig,
@@ -872,7 +872,7 @@ impl MockRecorder {
                     retry: ev.retry,
                     delay,
                     data: Some(serde_json::Value::String(ev.data.clone())),
-                    data_template: None,
+                    template: None,
                 })
             })
             .collect();

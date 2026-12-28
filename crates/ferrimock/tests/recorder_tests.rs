@@ -679,7 +679,10 @@ async fn test_yaml_serialization_format() {
     // Verify return config
     let response_config = mock.response_config.as_ref().unwrap();
     assert_eq!(response_config.status(), Some(200), "Status should be 200");
-    assert!(response_config.body().is_some(), "Should have body");
+    assert!(
+        matches!(&response_config.body, ferrimock::config::Body::Json(value) if value.get("users").is_some()),
+        "Should have body"
+    );
 }
 
 #[tokio::test]
