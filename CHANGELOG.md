@@ -2,6 +2,20 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.15.1] - 2026-12-28
+
+### Bug Fixes
+
+- *(recorder)* Recordings in one directory keep all their mocks ([0323c64](https://github.com/salamaashoush/ferrimock/commit/0323c64035340475fd03ae6475005c8a0d8cee31))
+- *(registry)* A file does not replace the mocks of another ([2758601](https://github.com/salamaashoush/ferrimock/commit/275860180465f1c01244f1d1c2ea7e010df52f67))
+- *(cli)* Import keeps the bodies of earlier imports, and reads archives ([90068bf](https://github.com/salamaashoush/ferrimock/commit/90068bf234fb2bad48037c23548911cf6e0364a4))
+
+### Documentation
+
+- *(site)* A landing page that shows what ferrimock does ([30fdf41](https://github.com/salamaashoush/ferrimock/commit/30fdf412540dce37de5f0a1f4989cd5cfb554ae5))
+- *(site)* The landing page is about the whole product ([b03fbc5](https://github.com/salamaashoush/ferrimock/commit/b03fbc50e61ab32720346afb1c78dfd4afaadc60))
+- *(site)* The requests in the hero are about one order ([e639be4](https://github.com/salamaashoush/ferrimock/commit/e639be4a841fa1df24ad5401a1a455ef0a6bf6e5))
+
 ## [0.15.0] - 2026-12-28
 
 ### Bug Fixes

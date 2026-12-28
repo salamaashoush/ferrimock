@@ -23,8 +23,8 @@ name = "ferrimock_cli"
 path = "src/lib.rs"
 
 [dependencies]
-ferrimock = { version = "0.15.0", path = "../ferrimock", default-features = false, features = ["consolidator", "fake-media", "graphql", "schema", "spec", "server", "scripting", "proxy", "uploads"] }
-ferrimock-verify = { version = "0.15.0", path = "../ferrimock-verify" }
+ferrimock = { version = "0.15.1", path = "../ferrimock", default-features = false, features = ["consolidator", "fake-media", "graphql", "schema", "spec", "server", "scripting", "proxy", "uploads"] }
+ferrimock-verify = { version = "0.15.1", path = "../ferrimock-verify" }
 
 # CLI utilities
 anyhow = { workspace = true }
