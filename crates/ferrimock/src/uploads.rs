@@ -291,6 +291,78 @@ impl FormMatcher {
         Ok(self)
     }
 
+    /// What two mocks ask for together. `None` where they want one field to be
+    /// different things, which no form that is made by a page has.
+    #[must_use]
+    pub fn and(&self, other: &Self) -> Option<Self> {
+        let mut both = self.clone();
+        for (field, wanted) in &other.fields {
+            let held = both.fields.iter().find(|(name, _)| name == field);
+            if let Some((_, Wanted::Exact(held))) = held
+                && !wanted.fits(held)
+            {
+                return None;
+            }
+            both.fields.push((field.clone(), wanted.clone()));
+        }
+        both.files.extend(other.files.iter().cloned());
+        Some(both)
+    }
+
+    /// A form that has all of it, with its `content-type`. `text_for` finds what
+    /// a regular expression matches.
+    ///
+    /// `None` where there is none, or only one of more than 16 MB.
+    #[must_use]
+    pub fn example(
+        &self,
+        text_for: impl Fn(&regex::Regex) -> Option<String>,
+    ) -> Option<(&'static str, String)> {
+        use std::fmt::Write as _;
+
+        const BOUNDARY: &str = "ferrimock";
+        const MOST: usize = 16_000_000;
+        let some = |wanted: &Wanted, any: &str| match wanted {
+            Wanted::Any => Some(any.to_string()),
+            Wanted::Exact(text) => Some(text.clone()),
+            Wanted::Regex(regex) => text_for(regex),
+        };
+        // What says exactly what a field is says it for the others too.
+        let mut fields: Vec<(&str, String)> = Vec::new();
+        for (field, wanted) in &self.fields {
+            if !matches!(wanted, Wanted::Exact(_)) && fields.iter().any(|(name, _)| name == field) {
+                continue;
+            }
+            fields.push((field, some(wanted, "a")?));
+        }
+        let mut body = String::new();
+        for (field, value) in fields {
+            let _ = write!(
+                body,
+                "--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"{field}\"\r\n\r\n{value}\r\n"
+            );
+        }
+        for file in &self.files {
+            let size = file.least.max(usize::from(file.most > 0));
+            if size > MOST || size > file.most {
+                return None;
+            }
+            let field = some(&file.field, "file")?;
+            let name = some(&file.name, "a")?;
+            let media = file.media.as_deref().unwrap_or("text/plain");
+            let media = media.replace("/*", "/x");
+            let _ = write!(
+                body,
+                "--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"{field}\"; \
+                 filename=\"{name}\"\r\nContent-Type: {media}\r\n\r\n{}\r\n",
+                "a".repeat(size)
+            );
+        }
+        let _ = write!(body, "--{BOUNDARY}--\r\n");
+        self.matches(body.as_bytes())
+            .then_some(("multipart/form-data; boundary=ferrimock", body))
+    }
+
     #[must_use]
     pub fn matches(&self, body: &[u8]) -> bool {
         let is_encoded = !body.starts_with(b"--");

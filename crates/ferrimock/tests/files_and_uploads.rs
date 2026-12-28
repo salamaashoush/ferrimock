@@ -125,15 +125,15 @@ const FORMS: &str = r#"
 mocks:
   - id: too-large
     priority: 120
-    match: { POST: /avatar, files: { avatar: { min_size: 1kB } } }
+    match: { method: POST, url: /avatar, files: { avatar: { min_size: 1kB } } }
     response: { status: 413, json: { error: too large } }
   - id: avatar
-    match: { POST: /avatar, files: { avatar: { type: "image/*" } } }
+    match: { method: POST, url: /avatar, files: { avatar: { type: "image/*" } } }
     response:
       status: 201
       template: '{{ files[0].name }} {{ files[0].size }} {{ form.note | default(value="-") }}'
   - { id: wrong, priority: 50, match: POST /avatar, response: { status: 415, json: {} } }
-  - { id: login, match: { POST: /login, form: { user: ada } }, response: { template: "hi {{ form.user }}" } }
+  - { id: login, match: { method: POST, url: /login, form: { user: ada } }, response: { template: "hi {{ form.user }}" } }
 "#;
 
 fn form(media: &str, content: &[u8]) -> Request<Body> {
@@ -164,4 +164,102 @@ async fn an_upload_is_told_by_its_files() {
     let (_, _, body) = site.send(login("user=ada&pass=x")).await;
     assert_eq!(body, b"hi ada");
     assert_eq!(site.send(login("user=eve")).await.0, 404);
+}
+
+#[tokio::test]
+async fn a_template_gives_out_a_url_to_send_a_file_to() {
+    let site = Site::new(
+        r#"
+mocks:
+  - id: files
+    serve: uploads
+    at: /files
+    uploads: { signed: true }
+  - id: begin
+    match: POST /photos
+    response:
+      template: '{ "put": "{{ presign(url="/files/" ~ body_json.name) }}" }'
+  - id: form
+    match: GET /form
+    response: { template: "{{ presign_form(url='/files', max_size='1MB') | json_encode }}" }
+"#,
+    )
+    .await;
+    let begin = Request::post("/photos")
+        .header("host", "localhost:3000")
+        .header("content-type", "application/json")
+        .body(Body::from(r#"{"name":"me.png"}"#))
+        .unwrap();
+    let (_, _, body) = site.send(begin).await;
+    let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let url = body["put"].as_str().unwrap();
+    let path = url.strip_prefix("http://localhost:3000").unwrap();
+    let put = |host: &str| {
+        let request = Request::put(path).header("host", host);
+        request.body(Body::from("bytes")).unwrap()
+    };
+    assert_eq!(site.send(put("localhost:3000")).await.0, StatusCode::OK);
+    assert_eq!(site.send(put("elsewhere")).await.0, StatusCode::FORBIDDEN);
+
+    let (_, _, form) = site.get("/form", &[("host", "localhost")]).await;
+    let form: serde_json::Value = serde_json::from_slice(&form).unwrap();
+    assert_eq!(form["url"], "http://localhost/files");
+    assert!(form["fields"]["policy"].is_string());
+}
+
+#[tokio::test]
+async fn a_page_of_another_origin_may_read_what_it_needs() {
+    use tower::ServiceExt as _;
+
+    let site = Site::new("mocks: [{ id: files, serve: uploads, at: /files }]").await;
+    let registry = std::sync::Arc::new(site.matcher.registry().clone());
+    let app = ferrimock::services::serve::router(registry, site.matcher.clone(), true, false);
+    let ahead = Request::options("/files")
+        .header("origin", "http://app.example.com")
+        .header("access-control-request-method", "PATCH")
+        .header(
+            "access-control-request-headers",
+            "authorization, tus-resumable",
+        );
+    let said = app
+        .clone()
+        .oneshot(ahead.body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let allowed = |name: &str| said.headers()[name].to_str().unwrap().to_string();
+    assert_eq!(
+        allowed("access-control-allow-origin"),
+        "http://app.example.com"
+    );
+    assert_eq!(
+        allowed("access-control-allow-headers"),
+        "authorization, tus-resumable"
+    );
+
+    // Without that header it is a question of a client's.
+    let options = Request::options("/files").header("origin", "http://app.example.com");
+    let said = app
+        .oneshot(options.body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(said.headers()["tus-version"], "1.0.0");
+    let exposed = said.headers()["access-control-expose-headers"]
+        .to_str()
+        .unwrap();
+    assert!(exposed.contains("upload-limit"), "{exposed}");
+}
+
+#[tokio::test]
+async fn uri_is_the_path_and_the_query_however_a_template_is_rendered() {
+    let site = Site::new(
+        r#"
+mocks:
+  - { id: fast, match: GET /fast, response: { template: "{{ uri }} {{ path }}" } }
+  - { id: slow, match: GET /slow, response: { template: "{% if true %}{{ uri }} {{ path }}{% endif %}" } }
+"#,
+    )
+    .await;
+    assert_eq!(site.get("/fast?a=1", &[]).await.2, b"/fast?a=1 /fast");
+    assert_eq!(site.get("/slow?a=1", &[]).await.2, b"/slow?a=1 /slow");
+    assert_eq!(site.get("/slow", &[]).await.2, b"/slow /slow");
 }
