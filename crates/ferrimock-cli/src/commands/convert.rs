@@ -94,18 +94,15 @@ pub async fn convert_har(opts: ConvertHarOptions) -> anyhow::Result<()> {
 
     // Load and convert HAR file
     let spinner = ui::spinner("Loading HAR file...");
-    let har = {
-        let content = tokio::fs::read_to_string(&opts.input).await?;
-        // Not `serde_json::from_str::<har::Har>`: the strict spec type rejects
-        // recordings real tools emit, and `parse_har` carries the fallback that
-        // reads them (and reports what actually failed when it cannot).
-        ferrimock::config::parse_har(&content)
-            .with_context(|| format!("Failed to parse HAR file: {}", opts.input))?
-    };
+    if let Some(folder) = std::path::Path::new(&opts.output).parent() {
+        tokio::fs::create_dir_all(folder)
+            .await
+            .with_context(|| format!("Failed to create {}", folder.display()))?;
+    }
     let mocks = loader
-        .convert_har_to_mocks(har)
+        .load_from_file(&opts.input)
         .await
-        .context("Failed to convert HAR to mocks")?;
+        .with_context(|| format!("Failed to import {}", opts.input))?;
     spinner.finish_and_clear();
 
     // Interactive mode: show each mock and allow editing

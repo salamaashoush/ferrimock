@@ -9,6 +9,7 @@
 )]
 
 use std::collections::BTreeMap;
+use std::io::Write as _;
 use std::path::Path;
 use std::process::{Command as Process, Output, Stdio};
 
@@ -609,4 +610,62 @@ fn a_mock_made_step_by_step_has_all_that_was_said() {
     }
     let output = ferrimock(&["check", "a.yaml"], directory.path());
     assert!(output.status.success(), "{}", text(&output));
+}
+
+/// Every recording has a first entry, and each keeps the file of its body.
+#[test]
+fn recordings_imported_into_one_folder_keep_their_bodies() {
+    let folder = tempfile::tempdir().unwrap();
+    let recording = |body: &str| {
+        serde_json::json!({ "log": {
+            "version": "1.2",
+            "creator": { "name": "test", "version": "1" },
+            "entries": [{
+                "startedDateTime": "2026-01-01T00:00:00.000Z",
+                "time": 1,
+                "request": {
+                    "method": "GET", "url": "https://api.example.com/report",
+                    "httpVersion": "HTTP/1.1", "headers": [], "queryString": [], "cookies": [],
+                    "headersSize": -1, "bodySize": 0
+                },
+                "response": {
+                    "status": 200, "statusText": "OK", "httpVersion": "HTTP/1.1",
+                    "headers": [], "cookies": [],
+                    "content": { "size": body.len(), "mimeType": "text/plain", "text": body },
+                    "redirectURL": "", "headersSize": -1, "bodySize": body.len()
+                },
+                "cache": {},
+                "timings": { "send": 0, "wait": 1, "receive": 0 }
+            }]
+        } })
+        .to_string()
+    };
+    for (name, letter) in [("a", "a"), ("b", "b"), ("a", "a")] {
+        let body = letter.repeat(4000);
+        std::fs::write(folder.path().join("in.har"), recording(&body)).unwrap();
+        let into = format!("new/mocks/{name}.yaml");
+        let done = ferrimock(
+            &["import", "in.har", "-o", &into, "--extract-bodies", "1"],
+            folder.path(),
+        );
+        assert!(done.status.success(), "{}", text(&done));
+    }
+    for letter in ["a", "b"] {
+        let mocks = folder.path().join("new/mocks");
+        let written = std::fs::read_to_string(mocks.join(format!("{letter}.yaml"))).unwrap();
+        let file = written
+            .lines()
+            .find_map(|line| line.trim().strip_prefix("file: "))
+            .unwrap();
+        let body = std::fs::read_to_string(mocks.join(file)).unwrap();
+        assert_eq!(body, letter.repeat(4000));
+    }
+
+    // Packed, as browsers and Playwright write them.
+    let file = std::fs::File::create(folder.path().join("in.har.gz")).unwrap();
+    let mut packed = flate2::write::GzEncoder::new(file, flate2::Compression::fast());
+    packed.write_all(recording("packed").as_bytes()).unwrap();
+    packed.finish().unwrap();
+    let done = ferrimock(&["import", "in.har.gz", "-o", "packed.yaml"], folder.path());
+    assert!(done.status.success(), "{}", text(&done));
 }

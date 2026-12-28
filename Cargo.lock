@@ -3838,6 +3838,7 @@ dependencies = [
  "dirs 7.0.0",
  "ferrimock",
  "ferrimock-verify",
+ "flate2",
  "indicatif",
  "jiff 1.1.1",
  "lean_string",

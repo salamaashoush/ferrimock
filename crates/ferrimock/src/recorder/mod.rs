@@ -61,6 +61,7 @@ mod types;
 // Re-export the main recorder and public types
 pub use filters::RecordingFilterOptions;
 pub use formats::RecordingFormat;
+pub(crate) use mocks::body_file;
 #[cfg(all(feature = "spec", feature = "consolidator"))]
 pub(crate) use mocks::mocks_of;
 pub use session::load_interactions;

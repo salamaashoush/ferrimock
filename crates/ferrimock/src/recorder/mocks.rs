@@ -228,12 +228,18 @@ fn body_of(
         return (Some(response.body.clone()), None);
     }
     let bytes = response.bytes();
+    let name = body_file(&bytes);
+    files.push((name.clone(), bytes));
+    (None, Some(name))
+}
+
+/// Where a body goes that is named by what is in it.
+pub fn body_file(bytes: &[u8]) -> String {
     let mut name = String::from("bodies/");
-    for byte in Sha256::digest(&bytes).iter().take(8) {
+    for byte in Sha256::digest(bytes).iter().take(8) {
         use std::fmt::Write as _;
         let _ = write!(name, "{byte:02x}");
     }
     name.push_str(".body");
-    files.push((name.clone(), bytes));
-    (None, Some(name))
+    name
 }
