@@ -2,6 +2,45 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.15.0] - 2026-12-28
+
+### Bug Fixes
+
+- *(server)* Localhost answers over IPv6 too ([7c1b032](https://github.com/salamaashoush/ferrimock/commit/7c1b032a0ab853d1796269bf16978fbb804b241e))
+- *(examples)* The shipped mocks answer as they say ([18add2d](https://github.com/salamaashoush/ferrimock/commit/18add2dd6a2889af819655ca04917619c76364b9))
+- *(fake)* Generators give what they are named for ([5a75dfc](https://github.com/salamaashoush/ferrimock/commit/5a75dfc1a53de043ca38b92cdc662b8790b479b6))
+- *(consolidator)* Keep what the recording shows ([4525c5d](https://github.com/salamaashoush/ferrimock/commit/4525c5d925c69efdb2e2c639708b3c250e614d7b))
+- *(consolidator)* A few values that recur stay those, and null comes back ([f682a13](https://github.com/salamaashoush/ferrimock/commit/f682a13102a66cd4e86b0bbbecaa9f2900617925))
+- *(proxy)* Servers that speak HTTP/2 answer, and are recorded whole ([b41c678](https://github.com/salamaashoush/ferrimock/commit/b41c6785c100c416fda1d2857ad1c41ad7208fa3))
+- The browser build, and Node generators by their names ([7c54c6c](https://github.com/salamaashoush/ferrimock/commit/7c54c6cacb0a2cee390fafdb07bea468ad57909b))
+
+### Build
+
+- Run scripts on ferrijs 0.15 ([3c213cf](https://github.com/salamaashoush/ferrimock/commit/3c213cfde52ef3661ae0bf46c8938c8954a9a422))
+
+### Documentation
+
+- A playground, and samples that run in the page ([358bc14](https://github.com/salamaashoush/ferrimock/commit/358bc149ebec2cf317f5c9b52a7d8d8cb34048c0))
+- The playground is a workbench ([ff48718](https://github.com/salamaashoush/ferrimock/commit/ff4871856f2ae1b534cbc86201829bf782d4197a))
+
+### Features
+
+- *(scripting)* Handlers of a script are values, as in MSW ([fba79fe](https://github.com/salamaashoush/ferrimock/commit/fba79febf19b8b01002dbbb899adc28b6757e639))
+- *(scripting)* An embedder can match URLs and sockets as MSW does ([ba05105](https://github.com/salamaashoush/ferrimock/commit/ba051050015b8ffe64940ddfff1946685189407a))
+- *(fake)* Records that agree, locales, and one table for all ([8f52de0](https://github.com/salamaashoush/ferrimock/commit/8f52de08c00e9b0831ba651b44ca23285b60c4cb))
+- *(recorder)* What is recorded is answered again, byte for byte ([02b9790](https://github.com/salamaashoush/ferrimock/commit/02b97907ff028adba8c83fee05e1748e7e46d987))
+- *(world)* Records you give it, pages that end, errors as documented ([c9774a3](https://github.com/salamaashoush/ferrimock/commit/c9774a33cad2c02e4bde57fe5e7c2656efcdf10b))
+- *(learn)* From the traffic of an API to one that remembers ([fe39abf](https://github.com/salamaashoush/ferrimock/commit/fe39abfe7b185de7f881aa49e600a9a92bc81826))
+- *(cli)* Learn, and proxy --learn ([918c591](https://github.com/salamaashoush/ferrimock/commit/918c5914c9b5d234b9fd91418aff6f727c2996e2))
+- *(learn)* What real APIs do, the Node service and the docs ([0542a16](https://github.com/salamaashoush/ferrimock/commit/0542a165e526076f80f23cc315a9e02311b25ff6))
+- *(fake)* Pictures and documents that look like what they stand for ([7159b5b](https://github.com/salamaashoush/ferrimock/commit/7159b5b3c5132b33fc06f43fb65314e223eab6fb))
+- *(fake)* Files of 43 formats, by their name ([ac610f7](https://github.com/salamaashoush/ferrimock/commit/ac610f70bc0e66023de290f4a1bdb1fe9bf371c7))
+- *(files)* Files, folders, uploads and streams, the same on every host ([2ebaad7](https://github.com/salamaashoush/ferrimock/commit/2ebaad72f3ec6736cedb9c605bfcf960b5f603cb))
+
+### Performance
+
+- *(engine)* Routes go by segments, and a miss explains few mocks ([09d7779](https://github.com/salamaashoush/ferrimock/commit/09d777954e38d7338a2adc3f6068260a125e0e5a))
+
 ## [0.14.0] - 2026-12-27
 
 ### Bug Fixes
