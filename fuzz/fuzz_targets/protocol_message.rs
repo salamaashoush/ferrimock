@@ -20,7 +20,7 @@ mocks:
     response: { template: "{{ graphql | json_encode }}" }
   - id: chat
     match: { url: /v1/chat/completions, ai: { model: "gpt-*" } }
-    response: { ai: { text: "hello there", stream: true } }
+    response: { ai: { content: "hello there", stream: true } }
   - id: body
     match: { url: /body, body: { "$.a.b": 1 } }
     response: { template: "{{ body_json | json_encode }}" }
