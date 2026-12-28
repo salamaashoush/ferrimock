@@ -92,10 +92,7 @@ pub fn from_code<T: serde::de::DeserializeOwned>(
 
 /// Read YAML or JSON that is `what`, such as `a profile`. A key that there is
 /// not is an error.
-pub fn read_whole<T: serde::de::DeserializeOwned>(
-    what: &str,
-    text: &str,
-) -> crate::Result<T> {
+pub fn read_whole<T: serde::de::DeserializeOwned>(what: &str, text: &str) -> crate::Result<T> {
     let mut unknown = Vec::new();
     let read = crate::yaml::from_str_telling(text, |path| unknown.push(written_at(&path)))?;
     whole_of(what, read, &unknown)
