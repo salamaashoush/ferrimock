@@ -270,7 +270,7 @@ fn link_add_event_listener<'js>(
         let spec = slots.ws_link_path(link_id).map(|path| ScriptMockSpec {
             kind: ScriptMockKind::Ws { path },
             slot: link_id,
-            once: false,
+            times: None,
             is_generator: false,
         });
         if is_first && let Some(spec) = &spec {

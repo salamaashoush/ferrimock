@@ -63,6 +63,8 @@ pub mod files;
 /// Reading files, or URLs in a browser
 #[cfg(feature = "type-detector")]
 pub mod fs;
+#[cfg(feature = "uploads")]
+pub mod storage;
 mod task;
 pub mod uploads;
 

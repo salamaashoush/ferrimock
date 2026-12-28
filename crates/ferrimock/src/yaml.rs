@@ -42,6 +42,20 @@ pub fn from_str<T: DeserializeOwned>(text: &str) -> Result<T, Error> {
         .map_err(|e| Error(e.without_snippet().to_string()))
 }
 
+/// Read YAML, and tell `unknown` of each key that `T` has no use for.
+///
+/// # Errors
+/// When the text is not YAML, or not what `T` expects.
+pub fn from_str_telling<T: DeserializeOwned>(
+    text: &str,
+    mut unknown: impl FnMut(serde_ignored::Path<'_>),
+) -> Result<T, Error> {
+    serde_saphyr::with_deserializer_from_str_with_options(text, read_options(), |reader| {
+        serde_ignored::deserialize(reader, &mut unknown)
+    })
+    .map_err(|e| Error(e.without_snippet().to_string()))
+}
+
 /// Write YAML.
 ///
 /// # Errors

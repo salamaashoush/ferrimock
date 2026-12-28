@@ -324,16 +324,13 @@ pub fn default_profile() -> Arc<dyn ConsolidationProfile> {
 
 /// Rule classifying a path segment following `after_segment` into a named placeholder.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct PlaceholderRule {
     /// Preceding path segment (e.g. `"files"` matches `/files/<segment>`).
-    #[serde(alias = "after_segment")]
     pub after_segment: String,
     /// Placeholder name without braces (e.g. `"file_id"` produces `{file_id}`).
-    #[serde(alias = "placeholder_name")]
     pub placeholder_name: String,
     /// Optional regex that the segment must match to be classified by this rule.
-    #[serde(default, alias = "id_pattern", skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id_pattern: Option<String>,
 }
 
@@ -343,36 +340,37 @@ pub struct PlaceholderRule {
 /// download host detection, pagination field naming, and sensitive field redaction
 /// without requiring a compiled Rust plugin.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(default, rename_all = "camelCase")]
+#[serde(default)]
 pub struct DeclarativeProfile {
     /// Optional profile name reported in diagnostics (defaults to `"declarative"`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     /// Path segments to keep literal (never treated as IDs), e.g. `["2.0", "v2"]`.
-    #[serde(alias = "literal_segments")]
     pub literal_segments: Vec<String>,
     /// Segment-context rules naming placeholders that follow a specific segment.
-    #[serde(alias = "placeholder_rules")]
     pub placeholder_rules: Vec<PlaceholderRule>,
     /// Field name or dot-separated path -> semantic type override
     /// (e.g. `"file_id": "numeric_string_id"`, `"user.email": "email"`).
-    #[serde(alias = "field_type_overrides")]
     pub field_type_overrides: FxHashMap<String, String>,
     /// Hostnames whose URLs serve file downloads (matches exact host or subdomains).
-    #[serde(alias = "download_hosts")]
     pub download_hosts: Vec<String>,
     /// Additional pagination field names (bare names or `role:name` such as `next:continuation`).
-    #[serde(alias = "pagination_fields")]
     pub pagination_fields: Vec<String>,
     /// Field names or dot-separated paths whose values are redacted during consolidation.
-    #[serde(alias = "redact_fields")]
     pub redact_fields: Vec<String>,
     /// Replacement value emitted for redacted fields (defaults to `"[REDACTED]"`).
-    #[serde(alias = "redact_replacement", skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub redact_replacement: Option<String>,
 }
 
 impl DeclarativeProfile {
+    /// Read one that code has written, whose names are in `camelCase`.
+    pub fn from_code(written: serde_json::Value) -> crate::Result<Self> {
+        let profile: Self = crate::config::from_code(written, &["placeholderRules"])?;
+        profile.validate()?;
+        Ok(profile)
+    }
+
     /// Parse a declarative profile from either JSON or YAML, auto-detecting the format.
     pub fn from_str_auto(content: &str) -> crate::Result<Self> {
         let trimmed = content.trim();
@@ -380,24 +378,7 @@ impl DeclarativeProfile {
             return Ok(Self::default());
         }
 
-        let profile: Self = if trimmed.starts_with('{') {
-            serde_json::from_str(trimmed).or_else(|json_err| {
-                crate::yaml::from_str(trimmed).map_err(|yaml_err| {
-                    crate::mp_err!(
-                        "Failed to parse declarative profile as JSON ({json_err}) or YAML ({yaml_err})"
-                    )
-                })
-            })?
-        } else {
-            crate::yaml::from_str(trimmed).or_else(|yaml_err| {
-                serde_json::from_str(trimmed).map_err(|json_err| {
-                    crate::mp_err!(
-                        "Failed to parse declarative profile as YAML ({yaml_err}) or JSON ({json_err})"
-                    )
-                })
-            })?
-        };
-
+        let profile: Self = crate::config::read_whole("a consolidation profile", trimmed)?;
         profile.validate()?;
         Ok(profile)
     }

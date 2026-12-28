@@ -4,7 +4,7 @@
     clippy::panic,
     clippy::indexing_slicing
 )]
-//! Declarative `network_error: true`.
+//! `response: { error: network }`.
 
 use ferrimock::config::MockCollectionConfig;
 use ferrimock::engine::types::ResponseGeneratorExt;
@@ -40,14 +40,12 @@ async fn dynamic_headers(yaml: &str) -> rustc_hash::FxHashMap<String, String> {
 #[tokio::test]
 async fn network_error_emits_the_abort_marker() {
     let headers = dynamic_headers(
-        r#"
+        r"
 mocks:
   - id: boom
-    match:
-      methods: ["GET"]
-      url: "/boom"
-    network_error: true
-"#,
+    match: GET /boom
+    response: { error: network }
+",
     )
     .await;
 
@@ -63,11 +61,9 @@ async fn network_error_composes_with_delay() {
         r#"
 mocks:
   - id: slow-boom
-    match:
-      methods: ["GET"]
-      url: "/slow-boom"
+    match: GET /slow-boom
     delay: "200ms"
-    network_error: true
+    response: { error: network }
 "#,
     )
     .unwrap();
@@ -84,36 +80,5 @@ mocks:
     assert_eq!(
         mock.response.delay,
         Some(std::time::Duration::from_millis(200))
-    );
-}
-
-#[tokio::test]
-async fn network_error_rejects_a_response_body() {
-    let config = MockCollectionConfig::from_yaml(
-        r#"
-mocks:
-  - id: contradictory
-    match:
-      methods: ["GET"]
-      url: "/boom"
-    network_error: true
-    response:
-      json: { ok: true }
-"#,
-    )
-    .unwrap();
-
-    let err = config
-        .mocks
-        .into_iter()
-        .next()
-        .unwrap()
-        .into_mock_definition()
-        .await
-        .unwrap_err();
-
-    assert!(
-        err.to_string().contains("network_error"),
-        "error should name the offending field: {err}"
     );
 }

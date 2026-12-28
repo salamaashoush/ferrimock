@@ -1,6 +1,6 @@
 //! MCP Streamable HTTP adapter (`POST`, `GET` SSE + `Last-Event-ID`, `DELETE`),
 //! shared [`McpInvocationDriver`] for composable `match.mcp` mocks, and
-//! [`expand_inline_mcp`] for `serve: { protocol: mcp, mcp: { ... } }`.
+//! [`expand_inline_mcp`] for `serve: mcp`.
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -15,7 +15,7 @@ use tokio::sync::{broadcast, mpsc, oneshot};
 
 use crate::ai::cadence::{render_json_templates, render_template_str, sleep_if_nonzero};
 use crate::ai::{build_json_response, header_get_ci};
-use crate::config::ai::DurationSpec;
+use crate::config::DurationSpec;
 use crate::config::mcp::{
     McpElicitationConfig, McpResponseConfig, McpSamplingConfig, McpServeOptions,
 };
@@ -45,7 +45,7 @@ use crate::types::{
     UrlPattern,
 };
 
-/// Internal marker header emitted by lowered `when:`/`states:`/`fire:` templates
+/// Internal marker header emitted by lowered `machine` templates
 /// when a state's response specifies `mcp: { ... }`.
 pub const MCP_RESPONSE_MARKER_HEADER: &str = "x-ferrimock-mcp-response";
 
@@ -953,7 +953,7 @@ pub enum McpDriverMode {
     /// Declarative `response.mcp` configuration.
     Declarative(Arc<McpResponseConfig>),
     /// Plain `ResponseGenerator` (e.g. `response.json`, `response.template`, or
-    /// lowered `when:`/`states:`/`fire:` state machine).
+    /// lowered state machine).
     InnerGenerator(Arc<ResponseGenerator>),
 }
 
@@ -994,7 +994,7 @@ impl McpInvocationDriver {
     }
 
     /// Create a driver wrapping a standard [`ResponseGenerator`] (e.g. plain JSON,
-    /// Tera template, or `when:`/`states:`/`fire:` state machine).
+    /// Tera template, or a state machine).
     #[must_use]
     pub fn inner_generator(
         sessions: Arc<McpSessionStore>,
@@ -1671,10 +1671,10 @@ pub fn catalog_contribution_from_mock(
 }
 
 // ---------------------------------------------------------------------------
-// 4. `serve: { protocol: mcp, mcp: { ... } }` expansion
+// 4. `serve: mcp` expansion
 // ---------------------------------------------------------------------------
 
-/// Expand an inline `serve: { protocol: mcp, mcp: { ... } }` mount into mocks.
+/// Expand an inline `serve: mcp` mount into mocks.
 ///
 /// Emits per-capability mocks (`<id>#tool:<name>`, `<id>#resource:<name>`,
 /// `<id>#prompt:<name>`), optional `<id>#oauth-protected-resource`, and

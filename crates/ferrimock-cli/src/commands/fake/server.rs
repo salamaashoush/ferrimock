@@ -73,7 +73,7 @@ pub async fn serve_fake_data(
 
     // Image handler
     async fn fake_image_handler(
-        Path(image_type): Path<String>,
+        Path(kind): Path<String>,
         Query(params): Query<HashMap<String, String>>,
     ) -> Response {
         let mut args: HashMap<String, serde_json::Value> = params
@@ -87,7 +87,7 @@ pub async fn serve_fake_data(
             args.insert("bg_color".into(), background);
         }
         // A kind that is added to the service is served here without a further edit.
-        let image = ferrimock::services::fake_image::request_from(Some(&image_type), &args)
+        let image = ferrimock::services::fake_image::request_from(Some(&kind), &args)
             .and_then(|request| ferrimock::services::fake_image::generate_one(&request));
         match image {
             Ok(image) => ([(header::CONTENT_TYPE, image.mime_type)], image.bytes).into_response(),
@@ -244,20 +244,16 @@ pub async fn serve_fake_data(
     let mut app = Router::new()
         .route("/", get(index_handler))
         .route("/fake/{generator}", get(fake_data_handler))
-        .route("/fake/image/{image_type}", get(fake_image_handler))
+        .route("/fake/image/{kind}", get(fake_image_handler))
         .route("/fake/pdf", get(fake_pdf_handler))
         .route("/fake/file/{name}", get(fake_file_handler))
         .route("/render", post(render_handler));
 
     // Add CORS if enabled
     if cors {
-        use tower_http::cors::{Any, CorsLayer};
-        app = app.layer(
-            CorsLayer::new()
-                .allow_origin(Any)
-                .allow_methods(Any)
-                .allow_headers(Any),
-        );
+        app = app.layer(axum::middleware::from_fn(
+            ferrimock::services::serve::across_origins,
+        ));
     }
 
     // Add logging if verbose

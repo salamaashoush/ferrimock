@@ -141,7 +141,6 @@ pub fn build_oauth_mock_definition(
         id: LeanString::from(format!("{}#oauth-protected-resource", template.id)),
         priority: template.priority,
         enabled: template.enabled,
-        once: false,
         times: None,
         chaos: None,
         scope: template.scope.clone(),

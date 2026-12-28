@@ -182,26 +182,26 @@ mod tests {
             "mocks": [
                 {
                     "id": "m1",
-                    "match": { "methods": ["GET"], "urls": ["exact:/2.0/files/10001"] },
+                    "match": "GET exact:/2.0/files/10001",
                     "response": {
                         "status": 200,
-                        "body": r#"{"doc_ref":"alpha","api_secret":"sk_live_111","title":"First"}"#
+                        "text": r#"{"doc_ref":"alpha","api_secret":"sk_live_111","title":"First"}"#
                     }
                 },
                 {
                     "id": "m2",
-                    "match": { "methods": ["GET"], "urls": ["exact:/2.0/files/10002"] },
+                    "match": "GET exact:/2.0/files/10002",
                     "response": {
                         "status": 200,
-                        "body": r#"{"doc_ref":"beta","api_secret":"sk_live_222","title":"Second"}"#
+                        "json": {"doc_ref":"beta","api_secret":"sk_live_222","title":"Second"}
                     }
                 },
                 {
                     "id": "m3",
-                    "match": { "methods": ["GET"], "urls": ["exact:/2.0/files/10003"] },
+                    "match": "GET exact:/2.0/files/10003",
                     "response": {
                         "status": 200,
-                        "body": r#"{"doc_ref":"gamma","api_secret":"sk_live_333","title":"Third"}"#
+                        "text": r#"{"doc_ref":"gamma","api_secret":"sk_live_333","title":"Third"}"#
                     }
                 }
             ]

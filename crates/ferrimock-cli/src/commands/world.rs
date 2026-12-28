@@ -1,7 +1,7 @@
 //! Explaining the entity world a mocks directory builds.
 //!
 //! There is no `serve` here. A schema declares entities, not routes, so the
-//! way to serve one is a mock with `serve:` and a `match.url` — which is also
+//! way to serve one is a mock with `serve` and `at` — which is also
 //! the only place that can say the API lives behind `https://api.example.com`
 //! rather than on localhost.
 
@@ -15,10 +15,10 @@ use ferrimock::engine::MockRegistry;
 
 use super::ui;
 
-/// The data behind `serve:` mocks
+/// The records behind the mocks that serve
 ///
-/// A spec describes types and how they relate. ferrimock fills them with
-/// records that fit together, the same for every protocol that serves them.
+/// The types of a mock file or of a spec say how records relate. ferrimock fills
+/// them with records that fit together, the same for every protocol that serves them.
 #[derive(Args)]
 pub struct WorldCommand {
     #[command(subcommand)]

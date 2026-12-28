@@ -309,8 +309,7 @@ async fn a_matching_mock_answers_and_the_upstream_is_never_touched() {
         r"
 mocks:
   - id: users
-    match:
-      GET: /api/users
+    match: GET /api/users
     response:
       json:
         users: [{ id: 1, name: Salama }]
@@ -347,8 +346,7 @@ async fn an_unmatched_request_falls_through_to_the_upstream() {
         r"
 mocks:
   - id: users
-    match:
-      GET: /api/users
+    match: GET /api/users
     response:
       json: { ok: true }
 ",
@@ -381,9 +379,8 @@ async fn a_network_error_mock_drops_the_connection() {
         r"
 mocks:
   - id: offline
-    match:
-      GET: /api/users
-    network_error: true
+    match: GET /api/users
+    response: { error: network }
 ",
     )
     .await;
@@ -436,13 +433,11 @@ async fn a_passthrough_handler_forwards_to_the_upstream() {
 mocks:
   - id: passes
     priority: 200
-    match:
-      GET: /api/users
+    match: GET /api/users
     response:
       template: '{"headers": {"x-ferrimock-passthrough": "1"}, "body": ""}'
   - id: behind
-    match:
-      GET: /api/users
+    match: GET /api/users
     response:
       json: { from: behind }
 "#,
@@ -476,13 +471,11 @@ async fn a_fall_through_handler_is_answered_by_the_next_mock() {
 mocks:
   - id: falls
     priority: 200
-    match:
-      GET: /api/users
+    match: GET /api/users
     response:
       template: '{"headers": {"x-ferrimock-fallthrough": "1"}, "body": ""}'
   - id: behind
-    match:
-      GET: /api/users
+    match: GET /api/users
     response:
       json: { from: behind }
 "#,
@@ -514,8 +507,7 @@ async fn a_patch_mock_rewrites_what_the_upstream_said() {
         r"
 mocks:
   - id: rewrite-path
-    match:
-      GET: /echo
+    match: GET /echo
     patch:
       jsonpath:
         $.path: /rewritten-by-the-mock
@@ -555,8 +547,7 @@ async fn a_rewritten_path_keeps_the_encoding_of_what_it_takes_over() {
         r"
 mocks:
   - id: moved
-    match:
-      GET: /old/:id
+    match: GET /old/:id
     request:
       rewrite_path: '/echo/{{ captures.id }}'
 ",
@@ -586,8 +577,7 @@ async fn a_request_body_is_not_read_when_no_mock_matches_on_one() {
         r"
 mocks:
   - id: by-path-only
-    match:
-      GET: /never
+    match: GET /never
     response:
       json: { ok: true }
 ",
@@ -772,8 +762,7 @@ async fn recording_captures_forwarded_traffic_but_not_mocked_responses() {
         r"
 mocks:
   - id: mocked
-    match:
-      GET: /mocked
+    match: GET /mocked
     response:
       json: { from: mock }
 ",

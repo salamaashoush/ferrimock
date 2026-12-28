@@ -527,7 +527,13 @@ pub fn try_render_fast(
                 match seg {
                     TemplateSegment::Literal(s) => out.push_str(s),
                     TemplateSegment::Method => out.push_str(method),
-                    TemplateSegment::Uri => out.push_str(uri),
+                    TemplateSegment::Uri => {
+                        out.push_str(uri);
+                        if let Some(query) = query.filter(|_| !uri.contains('?')) {
+                            out.push('?');
+                            out.push_str(query);
+                        }
+                    }
                     TemplateSegment::Path => out.push_str(path),
                     TemplateSegment::Capture(key, written) => {
                         let direct = captures.get(key.as_ref());

@@ -36,7 +36,6 @@ fn parse_name_or_regex(value: Value<'_>, label: &str) -> ferrijs::js::Result<Scr
 }
 
 struct ParsedMcpOptions {
-    once: bool,
     times: Option<u32>,
     id: Option<String>,
     meta: Option<Box<ScriptMcpCatalogMeta>>,
@@ -45,31 +44,25 @@ struct ParsedMcpOptions {
 fn parse_mcp_options(options: Option<Object<'_>>) -> ferrijs::js::Result<ParsedMcpOptions> {
     let Some(obj) = options else {
         return Ok(ParsedMcpOptions {
-            once: false,
             times: None,
             id: None,
             meta: None,
         });
     };
-    let once = obj.get::<_, Option<bool>>("once")?.unwrap_or(false);
-    let times = obj.get::<_, Option<u32>>("times")?;
+    let times = super::register::parse_times(Some(&obj))?;
     let id = obj.get::<_, Option<String>>("id")?;
 
     let description = obj.get::<_, Option<String>>("description")?;
     let title = obj.get::<_, Option<String>>("title")?;
     let name = obj.get::<_, Option<String>>("name")?;
-    let mime_type = obj
-        .get::<_, Option<String>>("mimeType")?
-        .or(obj.get::<_, Option<String>>("mime_type")?);
+    let mime_type = obj.get::<_, Option<String>>("mimeType")?;
     let input_schema = obj
         .get::<_, Option<Value<'_>>>("inputSchema")?
-        .or(obj.get::<_, Option<Value<'_>>>("input_schema")?)
         .filter(|v| !v.is_undefined() && !v.is_null())
         .map(js_to_json)
         .transpose()?;
     let output_schema = obj
         .get::<_, Option<Value<'_>>>("outputSchema")?
-        .or(obj.get::<_, Option<Value<'_>>>("output_schema")?)
         .filter(|v| !v.is_undefined() && !v.is_null())
         .map(js_to_json)
         .transpose()?;
@@ -100,12 +93,7 @@ fn parse_mcp_options(options: Option<Object<'_>>) -> ferrijs::js::Result<ParsedM
         None
     };
 
-    Ok(ParsedMcpOptions {
-        once,
-        times,
-        id,
-        meta,
-    })
+    Ok(ParsedMcpOptions { times, id, meta })
 }
 
 fn register_mcp<'js>(
@@ -120,10 +108,9 @@ fn register_mcp<'js>(
         target,
         endpoint,
         meta: parsed.meta,
-        times: parsed.times,
         id: parsed.id,
     };
-    define(ctx, kind, handler, parsed.once)
+    define(ctx, kind, handler, parsed.times)
 }
 
 fn mcp_tool<'js>(

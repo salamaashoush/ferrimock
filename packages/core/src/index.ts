@@ -10,8 +10,6 @@ export type {
   HarLoadOptions,
   InterceptScope,
   ListedHandler,
-  MachineCoverageReport,
-  MachineFireResult,
   MatchedAction,
   MatchedResult,
   MockCallInfo,
@@ -113,7 +111,6 @@ export type {
   AiResolverReturn,
   AiResponseOptions,
   AiResponseValue,
-  AiThinkingOptions,
   AiToolCallOptions,
   AiToolCallSpec,
   AiUsageOptions,
@@ -165,9 +162,12 @@ export type {
 
 // Ferrimock-native surface (fake data, entity world, embedded server, services)
 export { fake, FerrimockServer } from "@ferrimock/node";
-export { world } from "./world.js";
+export { machine } from "./machine.js";
+export type { Fired, MachineCoverage, MachineOptions, StateOptions, States } from "./machine.js";
+export { presign, presignForm } from "./uploads.js";
+export type { PresignFormOptions, PresignOptions } from "./uploads.js";
+export { serve, world } from "./world.js";
 export type {
-  DefineOptions,
   Entities,
   EntityCollection,
   EntityField,
@@ -175,6 +175,12 @@ export type {
   EntityQuery,
   EntitySchema,
   EntityTypes,
+  ServeBehaviour,
+  ServeOperation,
+  ServeActionOptions,
+  ServeOperationOptions,
+  ServeOptions,
+  WorldOptions,
 } from "./world.js";
 export { services } from "./services.js";
 export type {

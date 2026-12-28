@@ -74,7 +74,16 @@ struct HandlerSpec {
     #[serde(default)]
     endpoint: Option<String>,
     #[serde(default)]
-    once: bool,
+    times: Option<u32>,
+    /// What `serve` was called with.
+    #[serde(default)]
+    written: Value,
+}
+
+#[derive(Deserialize)]
+struct Served {
+    what: String,
+    options: Value,
 }
 
 #[derive(Deserialize, Clone, Copy, PartialEq)]
@@ -86,6 +95,8 @@ enum Kind {
     Mutation,
     Operation,
     WebSocket,
+    /// The routes of a type.
+    Serve,
 }
 
 #[derive(Deserialize)]
@@ -113,6 +124,22 @@ fn elsewhere() -> ferrimock::types::HandlerFn {
     Arc::new(|_| Box::pin(async { Ok(DynamicResponse::fallthrough()) }))
 }
 
+fn definitions(spec: &HandlerSpec) -> Result<Vec<MockDefinition>> {
+    let mut mocks = match spec.kind {
+        Kind::Serve => {
+            let served: Served = serde_json::from_value(spec.written.clone()).map_err(failure)?;
+            ferrimock::config::served_from_code(&served.what, served.options, &global_world())
+                .map_err(failure)?
+        }
+        _ => return Ok(vec![definition(spec)?]),
+    };
+    // The page removes them by the handler that they are of.
+    for (at, mock) in mocks.iter_mut().enumerate() {
+        mock.id = format!("{}#{at}", spec.id).into();
+    }
+    Ok(mocks)
+}
+
 fn definition(spec: &HandlerSpec) -> Result<MockDefinition> {
     let regex = spec.regex.as_ref().map(RegexSpec::compile).transpose()?;
     let target = spec.target.as_deref().unwrap_or("*");
@@ -126,7 +153,7 @@ fn definition(spec: &HandlerSpec) -> Result<MockDefinition> {
             None => handler::graphql::mutation(target, elsewhere()),
         },
         Kind::Operation => handler::graphql::operation(elsewhere()),
-        Kind::Http | Kind::Sse | Kind::WebSocket => {
+        Kind::Http | Kind::Sse | Kind::WebSocket | Kind::Serve => {
             let path = if regex.is_some() { "*" } else { target };
             let path = path
                 .strip_prefix("wss:")
@@ -168,7 +195,9 @@ fn definition(spec: &HandlerSpec) -> Result<MockDefinition> {
             .set_body(BodySource::foreign_handler(function));
     }
     mock.id = spec.id.as_str().into();
-    mock.once = spec.once;
+    if spec.times.is_some() {
+        mock.times = spec.times;
+    }
     Ok(mock)
 }
 
@@ -205,7 +234,11 @@ impl Engine {
     #[wasm_bindgen(js_name = addHandlers)]
     pub fn add_handlers(&self, specs: &JsValue, at_run_time: bool) -> Result<()> {
         let specs: Vec<HandlerSpec> = serde_json::from_value(from_js(specs)?).map_err(failure)?;
-        let mocks = specs.iter().map(definition).collect::<Result<Vec<_>>>()?;
+        let mocks = specs
+            .iter()
+            .map(definitions)
+            .collect::<Result<Vec<_>>>()?
+            .concat();
         self.handlers
             .borrow_mut()
             .extend(mocks.iter().map(|mock| mock.id.to_string()));
@@ -223,8 +256,7 @@ impl Engine {
     /// Add one mock, written as in a mock file.
     #[wasm_bindgen(js_name = addMock)]
     pub async fn add_mock(&self, config: JsValue) -> Result<String> {
-        let config: ferrimock::config::MockConfig =
-            serde_json::from_value(from_js(&config)?).map_err(failure)?;
+        let config = ferrimock::config::mock_from_code(from_js(&config)?).map_err(failure)?;
         let id = self
             .registry
             .add_mock_config(config)
@@ -405,7 +437,7 @@ impl Engine {
         if self
             .registry
             .get_mock(id)
-            .is_some_and(|mock| mock.effective_times().is_some())
+            .is_some_and(|mock| mock.times.is_some())
         {
             self.matcher.refund_use(id);
         }
@@ -741,19 +773,89 @@ fn values(given: &JsValue) -> Result<Value> {
     }
 }
 
+/// The state machines, which handlers and mock files share.
+#[wasm_bindgen]
+pub struct StateMachines;
+
+/// Whether a guard holds: `asked` says so of one that is a function.
+fn holds(name: &str, key: &str, guard: &str, asked: &Function) -> bool {
+    match asked.call1(&JsValue::NULL, &guard.into()) {
+        Ok(said) => said.as_bool().unwrap_or_else(|| {
+            ferrimock::template::get_global_machines().evaluate_guard(name, guard, key, None)
+        }),
+        Err(_) => false,
+    }
+}
+
+#[wasm_bindgen]
+impl StateMachines {
+    pub fn define(name: &str, states: &JsValue) -> Result<()> {
+        let machine = ferrimock::config::machine_from_code(from_js(states)?).map_err(failure)?;
+        ferrimock::template::get_global_machines().declare_in_code(name, machine);
+        Ok(())
+    }
+
+    #[must_use]
+    pub fn state(name: &str, key: &str) -> Option<String> {
+        let state = ferrimock::template::get_global_machines().state_of(name, key);
+        state.map(|state| state.to_string())
+    }
+
+    #[must_use]
+    pub fn can(name: &str, event: &str, key: &str, guard: &Function) -> bool {
+        ferrimock::template::get_global_machines()
+            .can(name, key, event, |asked| holds(name, key, asked, guard))
+    }
+
+    pub fn fire(name: &str, event: &str, key: &str, guard: &Function) -> Result<JsValue> {
+        let machines = ferrimock::template::get_global_machines();
+        let fired = machines.fire(name, key, event, |asked| holds(name, key, asked, guard));
+        to_js(&machines.told(name, key, &fired).map_err(failure)?)
+    }
+
+    pub fn set(name: &str, key: &str, state: &str) -> Result<()> {
+        ferrimock::template::get_global_machines()
+            .force_state(name, key, state)
+            .map_err(failure)
+    }
+
+    pub fn guard(name: &str, guard: &str, expression: &str) {
+        ferrimock::template::get_global_machines().register_expr_guard(name, guard, expression);
+    }
+
+    pub fn coverage() -> Result<JsValue> {
+        let coverage = ferrimock::template::get_global_machines().coverage();
+        to_js(&serde_json::to_value(coverage).map_err(failure)?)
+    }
+
+    pub fn reset() {
+        ferrimock::template::get_global_machines().reset();
+    }
+}
+
+/// Sign a URL that a client is to send or fetch a file with.
+#[wasm_bindgen]
+pub fn presign(url: &str, options: &JsValue) -> Result<String> {
+    let wanted = ferrimock::config::from_code(from_js(options)?, &[]).map_err(failure)?;
+    ferrimock::storage::sign::presign(url, &wanted).map_err(failure)
+}
+
+/// Sign a form that a page is to send a file with.
+#[wasm_bindgen(js_name = presignForm)]
+pub fn presign_form(url: &str, options: &JsValue) -> Result<JsValue> {
+    let wanted = ferrimock::config::from_code(from_js(options)?, &[]).map_err(failure)?;
+    to_js(&ferrimock::storage::sign::presign_form(url, &wanted).map_err(failure)?)
+}
+
 /// The entities, which handlers, mock files and served schemas share.
 #[wasm_bindgen]
 pub struct Entities;
 
 #[wasm_bindgen]
 impl Entities {
-    pub fn define(types: &JsValue, options: &JsValue) -> Result<()> {
-        let types = serde_json::from_value(from_js(types)?).map_err(failure)?;
-        let options = match from_js(options)? {
-            Value::Null => ferrimock::spec::define::Options::default(),
-            options => serde_json::from_value(options).map_err(failure)?,
-        };
-        global_world().add_types(types, options).map_err(failure)
+    pub fn define(block: &JsValue) -> Result<()> {
+        let block = ferrimock::config::from_code(from_js(block)?, &[]).map_err(failure)?;
+        global_world().define(&block).map_err(failure)
     }
 
     pub fn types() -> Vec<String> {

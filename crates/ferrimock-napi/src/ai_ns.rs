@@ -119,8 +119,7 @@ fn build_ai_handler_mock(
     }
 
     if let Some(opts) = options {
-        mock_def.once = opts.once.unwrap_or(false);
-        mock_def.times = opts.times;
+        mock_def.times = opts.times.or((opts.once == Some(true)).then_some(1));
         if let Some(custom_id) = opts.id {
             mock_def.id = custom_id.into();
         }
@@ -202,6 +201,14 @@ pub fn gemini_generate(
         "AI_GEMINI",
         "ai gemini.generate",
     )
+}
+
+/// What `AiResponse.text("hi", { … })` and the others make.
+#[napi(namespace = "ai", js_name = "respond")]
+pub fn respond(made: String, args: Vec<serde_json::Value>) -> Result<serde_json::Value> {
+    AiResponseConfig::from_code(&made, args)
+        .and_then(|config| Ok(serde_json::to_value(config)?))
+        .map_err(|e| Error::from_reason(e.to_string()))
 }
 
 /// Check whether a JS handler returned an `AiResponse.*` marker response.

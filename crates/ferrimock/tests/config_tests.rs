@@ -7,7 +7,7 @@
 //! Edge case tests for config.rs to improve coverage from 68.71% to 90%+
 
 use ferrimock::config::{
-    HeaderMatchConfig, MatchConfig, MockCollectionConfig, MockConfig, RequestConfig, ReturnConfig,
+    HeaderMatchConfig, MatchConfig, MockCollectionConfig, MockConfig, ResponseConfig,
 };
 use rustc_hash::FxHashMap;
 use std::time::Duration;
@@ -256,7 +256,7 @@ async fn test_from_file_json_with_log_in_content() {
 
     // JSON that contains "log" but not as top-level key
     let content =
-        r#"{"mocks": [{"id": "test", "match": {"url": "/log"}, "return": {"status": 200}}]}"#;
+        r#"{"mocks": [{"id": "test", "match": {"url": "/log"}, "response": {"status": 200}}]}"#;
 
     std::fs::write(&file_path, content).unwrap();
 
@@ -295,51 +295,18 @@ async fn test_into_mock_definitions_with_dir() {
         enabled: true,
         vars: None,
         mocks: vec![MockConfig {
-            recorded_body: None,
             id: "test".into(),
-            description: None,
-            priority: 100,
-            enabled: true,
-            once: false,
-            times: None,
-            chaos: None,
-            scope: None,
-            vars: None,
             match_config: Some(MatchConfig {
-                host: None,
-                method: Some("GET".to_string()),
-                methods: vec![],
-                url: Some("/test".to_string()),
-                urls: vec![],
-                headers: FxHashMap::default(),
-                query: FxHashMap::default(),
-                graphql: None,
-                mcp: None,
-                ai: None,
-                body: FxHashMap::default(),
+                methods: vec!["GET".to_string()],
+                urls: vec!["/test".to_string()],
+                ..MatchConfig::default()
             }),
-            request: None,
-            response_config: Some(ReturnConfig::Structured {
+            response_config: Some(ResponseConfig {
                 status: Some(200),
                 headers: FxHashMap::default(),
-                body: Some("test".to_string()),
-                template: None,
-                file: None,
-                template_file: None,
-                json: Box::new(serde_json::Value::Null),
-                mcp: None,
-                ai: None,
+                body: ferrimock::config::Body::Text("test".to_string()),
             }),
-            patch: None,
-            delay: None,
-            network_error: None,
-            sse: None,
-            ws: None,
-            serve: None,
-            when: None,
-            states: None,
-            fire: None,
-            on_conflict: None,
+            ..MockConfig::default()
         }],
         world: None,
         machines: None,
@@ -362,39 +329,13 @@ async fn test_into_mock_definitions_with_dir() {
 #[tokio::test]
 async fn test_mock_config_missing_match() {
     let config = MockConfig {
-        recorded_body: None,
         id: "test".into(),
-        description: None,
-        priority: 100,
-        enabled: true,
-        once: false,
-        times: None,
-        chaos: None,
-        scope: None,
-        vars: None,
-        match_config: None,
-        request: None,
-        response_config: Some(ReturnConfig::Structured {
+        response_config: Some(ResponseConfig {
             status: Some(200),
             headers: FxHashMap::default(),
-            body: Some("test".to_string()),
-            template: None,
-            file: None,
-            template_file: None,
-            json: Box::new(serde_json::Value::Null),
-            mcp: None,
-            ai: None,
+            body: ferrimock::config::Body::Text("test".to_string()),
         }),
-        patch: None,
-        delay: None,
-        network_error: None,
-        sse: None,
-        ws: None,
-        serve: None,
-        when: None,
-        states: None,
-        fire: None,
-        on_conflict: None,
+        ..MockConfig::default()
     };
 
     let result = config.into_mock_definition().await;
@@ -403,48 +344,20 @@ async fn test_mock_config_missing_match() {
         result
             .unwrap_err()
             .to_string()
-            .contains("Missing 'match' configuration")
+            .contains("`match` is missing")
     );
 }
 
 #[tokio::test]
 async fn test_mock_config_missing_return() {
     let config = MockConfig {
-        recorded_body: None,
         id: "test".into(),
-        description: None,
-        priority: 100,
-        enabled: true,
-        once: false,
-        times: None,
-        chaos: None,
-        scope: None,
-        vars: None,
         match_config: Some(MatchConfig {
-            host: None,
-            method: Some("GET".to_string()),
-            methods: vec![],
-            url: Some("/test".to_string()),
-            urls: vec![],
-            headers: FxHashMap::default(),
-            query: FxHashMap::default(),
-            graphql: None,
-            mcp: None,
-            ai: None,
-            body: FxHashMap::default(),
+            methods: vec!["GET".to_string()],
+            urls: vec!["/test".to_string()],
+            ..MatchConfig::default()
         }),
-        request: None,
-        response_config: None,
-        patch: None,
-        delay: None,
-        network_error: None,
-        sse: None,
-        ws: None,
-        serve: None,
-        when: None,
-        states: None,
-        fire: None,
-        on_conflict: None,
+        ..MockConfig::default()
     };
 
     // No response_config means it defaults to empty response (no longer an error)
@@ -487,8 +400,8 @@ mocks:
 
     let config: MockCollectionConfig = ferrimock::yaml::from_str(yaml).unwrap();
     let match_config = config.mocks[0].match_config.as_ref().unwrap();
-    assert_eq!(match_config.method, Some("POST".to_string()));
-    assert_eq!(match_config.url, Some("/api/users".to_string()));
+    assert_eq!(match_config.methods, ["POST"]);
+    assert_eq!(match_config.urls, ["/api/users"]);
 }
 
 #[test]
@@ -503,8 +416,8 @@ mocks:
 
     let config: MockCollectionConfig = ferrimock::yaml::from_str(yaml).unwrap();
     let match_config = config.mocks[0].match_config.as_ref().unwrap();
-    assert_eq!(match_config.method, Some("GET".to_string()));
-    assert_eq!(match_config.url, Some("/path/with/spaces".to_string()));
+    assert_eq!(match_config.methods, ["GET"]);
+    assert_eq!(match_config.urls, ["/path/with/spaces"]);
 }
 
 #[test]
@@ -533,12 +446,7 @@ mocks:
 
     let result = ferrimock::yaml::from_str::<MockCollectionConfig>(yaml);
     assert!(result.is_err());
-    assert!(
-        result
-            .unwrap_err()
-            .to_string()
-            .contains("Invalid HTTP method")
-    );
+    assert!(result.unwrap_err().to_string().contains("is no request"));
 }
 
 #[test]
@@ -546,8 +454,7 @@ fn test_match_method_shortcut_get() {
     let yaml = r#"
 mocks:
   - id: "test"
-    match:
-      GET: "/api/health"
+    match: GET /api/health
     response:
       status: 200
 "#;
@@ -564,9 +471,11 @@ fn test_match_method_shortcut_multiple() {
 mocks:
   - id: "test"
     match:
-      GET: "/api/users"
-      POST: "/api/users"
-      DELETE: "/api/users/:id"
+      method: [GET, POST, DELETE]
+      url:
+        - "/api/users"
+        - "/api/users"
+        - "/api/users/:id"
     response:
       status: 200
 "#;
@@ -586,15 +495,17 @@ fn test_match_method_shortcut_all_http_methods() {
 mocks:
   - id: "test"
     match:
-      GET: "/1"
-      POST: "/2"
-      PUT: "/3"
-      DELETE: "/4"
-      PATCH: "/5"
-      HEAD: "/6"
-      OPTIONS: "/7"
-      TRACE: "/8"
-      CONNECT: "/9"
+      method: [GET, POST, PUT, DELETE, PATCH, HEAD, OPTIONS, TRACE, CONNECT]
+      url:
+        - "/1"
+        - "/2"
+        - "/3"
+        - "/4"
+        - "/5"
+        - "/6"
+        - "/7"
+        - "/8"
+        - "/9"
     response:
       status: 200
 "#;
@@ -605,56 +516,22 @@ mocks:
 }
 
 #[test]
-fn test_match_method_shortcut_case_insensitive() {
-    let yaml = r#"
-mocks:
-  - id: "test"
-    match:
-      get: "/api/test"
-    response:
-      status: 200
-"#;
-
-    let config: MockCollectionConfig = ferrimock::yaml::from_str(yaml).unwrap();
-    let match_config = config.mocks[0].match_config.as_ref().unwrap();
-    assert!(match_config.methods.iter().any(|value| value == "get"));
-}
-
-#[test]
-fn test_match_singular_and_plural_methods() {
-    let yaml = r#"
-mocks:
-  - id: "test"
-    match:
-      method: "GET"
-      methods: ["POST", "PUT"]
-      url: "/test"
-    response:
-      status: 200
-"#;
-
-    let config: MockCollectionConfig = ferrimock::yaml::from_str(yaml).unwrap();
-    let match_config = config.mocks[0].match_config.as_ref().unwrap();
-    assert_eq!(match_config.method, Some("GET".to_string()));
-    assert_eq!(match_config.methods.len(), 2);
-}
-
-#[test]
 fn test_match_singular_and_plural_urls() {
     let yaml = r#"
 mocks:
   - id: "test"
     match:
-      url: "/test1"
-      urls: ["/test2", "/test3"]
+      url:
+        - "/test1"
+        - "/test2"
+        - "/test3"
     response:
       status: 200
 "#;
 
     let config: MockCollectionConfig = ferrimock::yaml::from_str(yaml).unwrap();
     let match_config = config.mocks[0].match_config.as_ref().unwrap();
-    assert_eq!(match_config.url, Some("/test1".to_string()));
-    assert_eq!(match_config.urls.len(), 2);
+    assert_eq!(match_config.urls, ["/test1", "/test2", "/test3"]);
 }
 
 #[test]
@@ -717,130 +594,18 @@ mocks:
 #[test]
 fn test_match_config_serialization() {
     let match_config = MatchConfig {
-        method: Some("GET".to_string()),
-        url: Some("/test".to_string()),
+        methods: vec!["GET".to_string()],
+        urls: vec!["/test".to_string()],
         ..Default::default()
     };
 
     let serialized = ferrimock::yaml::to_string(&match_config).unwrap();
-    assert!(serialized.contains("method"));
-    assert!(serialized.contains("url"));
+    assert_eq!(serialized.trim(), "GET /test");
 }
 
 // ============================================================================
-// ReturnConfig Tests - All Variants
+// ResponseConfig Tests - All Variants
 // ============================================================================
-
-#[test]
-fn test_return_template_variant() {
-    let yaml = r#"
-mocks:
-  - id: "test"
-    match:
-      url: "/test"
-    return: "{{ request.body }}"
-"#;
-
-    let config: MockCollectionConfig = ferrimock::yaml::from_str(yaml).unwrap();
-    let response_config = config.mocks[0].response_config.as_ref().unwrap();
-    match response_config {
-        ReturnConfig::Template(s) => assert!(s.contains("request.body")),
-        _ => panic!("Expected Template variant"),
-    }
-}
-
-#[test]
-fn test_return_status_shortcuts_single() {
-    let yaml = r#"
-mocks:
-  - id: "test"
-    match:
-      url: "/test"
-    response:
-      "200": "OK"
-"#;
-
-    let config: MockCollectionConfig = ferrimock::yaml::from_str(yaml).unwrap();
-    let response_config = config.mocks[0].response_config.as_ref().unwrap();
-    match response_config {
-        ReturnConfig::StatusShortcuts(shortcuts) => {
-            assert_eq!(shortcuts.len(), 1);
-            assert_eq!(shortcuts.get(&200), Some(&"OK".to_string()));
-        }
-        _ => panic!("Expected StatusShortcuts variant"),
-    }
-}
-
-#[test]
-fn test_return_status_shortcuts_multiple() {
-    let yaml = r#"
-mocks:
-  - id: "test"
-    match:
-      url: "/test"
-    response:
-      "200": "OK"
-      "201": "Created"
-      "404": "Not Found"
-"#;
-
-    let config: MockCollectionConfig = ferrimock::yaml::from_str(yaml).unwrap();
-    let response_config = config.mocks[0].response_config.as_ref().unwrap();
-    match response_config {
-        ReturnConfig::StatusShortcuts(shortcuts) => {
-            assert_eq!(shortcuts.len(), 3);
-            assert!(shortcuts.contains_key(&200));
-            assert!(shortcuts.contains_key(&201));
-            assert!(shortcuts.contains_key(&404));
-        }
-        _ => panic!("Expected StatusShortcuts variant"),
-    }
-}
-
-#[test]
-fn test_return_status_shortcuts_boundary_codes() {
-    let yaml = r#"
-mocks:
-  - id: "test"
-    match:
-      url: "/test"
-    response:
-      "100": "Continue"
-      "599": "Network error"
-"#;
-
-    let config: MockCollectionConfig = ferrimock::yaml::from_str(yaml).unwrap();
-    let response_config = config.mocks[0].response_config.as_ref().unwrap();
-    match response_config {
-        ReturnConfig::StatusShortcuts(shortcuts) => {
-            assert!(shortcuts.contains_key(&100));
-            assert!(shortcuts.contains_key(&599));
-        }
-        _ => panic!("Expected StatusShortcuts variant"),
-    }
-}
-
-#[test]
-fn test_return_status_shortcuts_mixed_with_structured_error() {
-    let yaml = r#"
-mocks:
-  - id: "test"
-    match:
-      url: "/test"
-    response:
-      "200": "OK"
-      status: 201
-"#;
-
-    let result = ferrimock::yaml::from_str::<MockCollectionConfig>(yaml);
-    assert!(result.is_err());
-    assert!(
-        result
-            .unwrap_err()
-            .to_string()
-            .contains("Cannot mix status shortcuts")
-    );
-}
 
 #[test]
 fn test_return_structured_basic() {
@@ -851,18 +616,16 @@ mocks:
       url: "/test"
     response:
       status: 200
-      body: "test"
+      text: "test"
 "#;
 
     let config: MockCollectionConfig = ferrimock::yaml::from_str(yaml).unwrap();
     let response_config = config.mocks[0].response_config.as_ref().unwrap();
-    match response_config {
-        ReturnConfig::Structured { status, body, .. } => {
-            assert_eq!(*status, Some(200));
-            assert_eq!(body, &Some("test".to_string()));
-        }
-        _ => panic!("Expected Structured variant"),
-    }
+    let status = response_config.status;
+    let body = response_config.text();
+
+    assert_eq!(status, Some(200));
+    assert_eq!(body.map(String::as_str), Some("test"));
 }
 
 #[test]
@@ -881,15 +644,12 @@ mocks:
 
     let config: MockCollectionConfig = ferrimock::yaml::from_str(yaml).unwrap();
     let response_config = config.mocks[0].response_config.as_ref().unwrap();
-    match response_config {
-        ReturnConfig::Structured { json, .. } => {
-            assert!(json.is_object());
-            let obj = json.as_object().unwrap();
-            assert_eq!(obj.get("name").unwrap().as_str(), Some("test"));
-            assert_eq!(obj.get("count").unwrap().as_i64(), Some(42));
-        }
-        _ => panic!("Expected Structured variant"),
-    }
+    let json = response_config.json().unwrap();
+
+    assert!(json.is_object());
+    let obj = json.as_object().unwrap();
+    assert_eq!(obj.get("name").unwrap().as_str(), Some("test"));
+    assert_eq!(obj.get("count").unwrap().as_i64(), Some(42));
 }
 
 #[test]
@@ -908,16 +668,13 @@ mocks:
 
     let config: MockCollectionConfig = ferrimock::yaml::from_str(yaml).unwrap();
     let response_config = config.mocks[0].response_config.as_ref().unwrap();
-    match response_config {
-        ReturnConfig::Structured { headers, .. } => {
-            assert_eq!(headers.len(), 2);
-            assert_eq!(
-                headers.get("content-type"),
-                Some(&"application/json".to_string())
-            );
-        }
-        _ => panic!("Expected Structured variant"),
-    }
+    let headers = &response_config.headers;
+
+    assert_eq!(headers.len(), 2);
+    assert_eq!(
+        headers.get("content-type"),
+        Some(&"application/json".to_string())
+    );
 }
 
 #[test]
@@ -938,101 +695,23 @@ mocks:
 
 #[test]
 fn test_return_default() {
-    let config = ReturnConfig::default();
-    match config {
-        ReturnConfig::Structured {
-            status,
-            headers,
-            body,
-            template,
-            file,
-            template_file,
-            json,
-            mcp,
-            ai,
-        } => {
-            assert_eq!(status, None);
-            assert!(headers.is_empty());
-            assert_eq!(body, None);
-            assert_eq!(template, None);
-            assert_eq!(file, None);
-            assert_eq!(template_file, None);
-            assert!(json.is_null());
-            assert!(mcp.is_none());
-            assert!(ai.is_none());
-        }
-        _ => panic!("Expected Structured variant"),
-    }
-}
-
-#[test]
-fn test_response_config_body_method() {
-    let config1 = ReturnConfig::Template("template body".to_string());
-    assert_eq!(config1.body(), Some(&"template body".to_string()));
-
-    let mut shortcuts = FxHashMap::default();
-    shortcuts.insert(200, "ok body".to_string());
-    let config2 = ReturnConfig::StatusShortcuts(shortcuts);
-    assert_eq!(config2.body(), Some(&"ok body".to_string()));
-
-    let config3 = ReturnConfig::Structured {
-        status: Some(200),
-        headers: FxHashMap::default(),
-        body: Some("structured body".to_string()),
-        template: None,
-        file: None,
-        template_file: None,
-        json: Box::new(serde_json::Value::Null),
-        mcp: None,
-        ai: None,
-    };
-    assert_eq!(config3.body(), Some(&"structured body".to_string()));
-}
-
-#[test]
-fn test_response_config_status_method() {
-    let config1 = ReturnConfig::Template("template".to_string());
-    assert_eq!(config1.status(), None);
-
-    let mut shortcuts = FxHashMap::default();
-    shortcuts.insert(201, "created".to_string());
-    shortcuts.insert(404, "not found".to_string());
-    let config2 = ReturnConfig::StatusShortcuts(shortcuts);
-    // Should return first status code
-    let status = config2.status();
-    assert!(status == Some(201) || status == Some(404));
-
-    let config3 = ReturnConfig::Structured {
-        status: Some(204),
-        headers: FxHashMap::default(),
-        body: None,
-        template: None,
-        file: None,
-        template_file: None,
-        json: Box::new(serde_json::Value::Null),
-        mcp: None,
-        ai: None,
-    };
-    assert_eq!(config3.status(), Some(204));
+    let config = ResponseConfig::default();
+    assert_eq!(config.status, None);
+    assert!(config.headers.is_empty());
+    assert!(!config.has_body());
 }
 
 #[test]
 fn test_return_serialization() {
-    let config = ReturnConfig::Structured {
+    let config = ResponseConfig {
         status: Some(200),
         headers: FxHashMap::default(),
-        body: Some("test".to_string()),
-        template: None,
-        file: None,
-        template_file: None,
-        json: Box::new(serde_json::Value::Null),
-        mcp: None,
-        ai: None,
+        body: ferrimock::config::Body::Text("test".to_string()),
     };
 
     let serialized = ferrimock::yaml::to_string(&config).unwrap();
     assert!(serialized.contains("status"));
-    assert!(serialized.contains("body"));
+    assert!(serialized.contains("text"));
 }
 
 // ============================================================================
@@ -1052,12 +731,9 @@ mocks:
 
     let config: MockCollectionConfig = ferrimock::yaml::from_str(yaml).unwrap();
     let response_config = config.mocks[0].response_config.as_ref().unwrap();
-    match response_config {
-        ReturnConfig::Structured { file, .. } => {
-            assert_eq!(file, &Some("response.json".to_string()));
-        }
-        _ => panic!("Expected Structured variant"),
-    }
+    let file = response_config.file();
+
+    assert_eq!(file.map(String::as_str), Some("response.json"));
 }
 
 #[test]
@@ -1068,17 +744,14 @@ mocks:
     match:
       url: "/test"
     response:
-      template_file: "response.tpl"
+      template: { file: "response.tpl" }
 "#;
 
     let config: MockCollectionConfig = ferrimock::yaml::from_str(yaml).unwrap();
     let response_config = config.mocks[0].response_config.as_ref().unwrap();
-    match response_config {
-        ReturnConfig::Structured { template_file, .. } => {
-            assert_eq!(template_file, &Some("response.tpl".to_string()));
-        }
-        _ => panic!("Expected Structured variant"),
-    }
+    let template_file = response_config.template_file();
+
+    assert_eq!(template_file.map(String::as_str), Some("response.tpl"));
 }
 
 #[test]
@@ -1094,12 +767,9 @@ mocks:
 
     let config: MockCollectionConfig = ferrimock::yaml::from_str(yaml).unwrap();
     let response_config = config.mocks[0].response_config.as_ref().unwrap();
-    match response_config {
-        ReturnConfig::Structured { template, .. } => {
-            assert!(template.as_ref().unwrap().contains("{{"));
-        }
-        _ => panic!("Expected Structured variant"),
-    }
+    let template = response_config.template();
+
+    assert!(template.unwrap().contains("{{"));
 }
 
 #[test]
@@ -1115,12 +785,9 @@ mocks:
 
     let config: MockCollectionConfig = ferrimock::yaml::from_str(yaml).unwrap();
     let response_config = config.mocks[0].response_config.as_ref().unwrap();
-    match response_config {
-        ReturnConfig::Structured { template, .. } => {
-            assert!(template.as_ref().unwrap().contains("{%"));
-        }
-        _ => panic!("Expected Structured variant"),
-    }
+    let template = response_config.template();
+
+    assert!(template.unwrap().contains("{%"));
 }
 
 #[test]
@@ -1136,12 +803,9 @@ mocks:
 
     let config: MockCollectionConfig = ferrimock::yaml::from_str(yaml).unwrap();
     let response_config = config.mocks[0].response_config.as_ref().unwrap();
-    match response_config {
-        ReturnConfig::Structured { json, .. } => {
-            assert!(json.as_str().unwrap().contains("{{"));
-        }
-        _ => panic!("Expected Structured variant"),
-    }
+    let json = response_config.json().unwrap();
+
+    assert!(json.as_str().unwrap().contains("{{"));
 }
 
 #[test]
@@ -1160,47 +824,25 @@ mocks:
 
     let config: MockCollectionConfig = ferrimock::yaml::from_str(yaml).unwrap();
     let response_config = config.mocks[0].response_config.as_ref().unwrap();
-    match response_config {
-        ReturnConfig::Structured { json, .. } => {
-            assert!(json.is_object());
-        }
-        _ => panic!("Expected Structured variant"),
-    }
+    let json = response_config.json().unwrap();
+
+    assert!(json.is_object());
 }
 
 // ============================================================================
-// BodyMatcherConfig Tests - Via RequestConfig
+// Body matchers
 // ============================================================================
 
 #[tokio::test]
-async fn test_body_matcher_legacy_contains_string() {
+async fn test_body_matcher_needs_all_of_it() {
     let yaml = r#"
 mocks:
   - id: "test"
     match:
       url: "/test"
       body:
-        contains: "text"
-    response:
-      status: 200
-"#;
-
-    let config: MockCollectionConfig = ferrimock::yaml::from_str(yaml).unwrap();
-    let mock_def = config.into_mock_definitions().await.unwrap();
-    let matcher = mock_def[0].request.body_matcher.as_ref().unwrap();
-    assert!(matcher.matches(b"this text is here", None));
-    assert!(!matcher.matches(b"no match", None));
-}
-
-#[tokio::test]
-async fn test_body_matcher_legacy_contains_array() {
-    let yaml = r#"
-mocks:
-  - id: "test"
-    match:
-      url: "/test"
-      body:
-        contains: ["text1", "text2"]
+        "@text1": true
+        "@text2": true
     response:
       status: 200
 "#;
@@ -1212,26 +854,6 @@ mocks:
     assert!(matcher.matches(b"text1 and text2 are here", None));
     assert!(!matcher.matches(b"text1 is here", None));
     assert!(!matcher.matches(b"text2 is here", None));
-}
-
-#[tokio::test]
-async fn test_body_matcher_legacy_regex() {
-    let yaml = r#"
-mocks:
-  - id: "test"
-    match:
-      url: "/test"
-      body:
-        regex: "\\d{3}"
-    response:
-      status: 200
-"#;
-
-    let config: MockCollectionConfig = ferrimock::yaml::from_str(yaml).unwrap();
-    let mock_def = config.into_mock_definitions().await.unwrap();
-    let matcher = mock_def[0].request.body_matcher.as_ref().unwrap();
-    assert!(matcher.matches(b"number 123 here", None));
-    assert!(!matcher.matches(b"no numbers", None));
 }
 
 #[tokio::test]
@@ -1251,6 +873,7 @@ mocks:
     let mock_def = config.into_mock_definitions().await.unwrap();
     let matcher = mock_def[0].request.body_matcher.as_ref().unwrap();
     assert!(matcher.matches(b"number 456", None));
+    assert!(!matcher.matches(b"no numbers", None));
 }
 
 #[tokio::test]
@@ -1270,6 +893,7 @@ mocks:
     let mock_def = config.into_mock_definitions().await.unwrap();
     let matcher = mock_def[0].request.body_matcher.as_ref().unwrap();
     assert!(matcher.matches(b"this is important", None));
+    assert!(!matcher.matches(b"no match", None));
 }
 
 #[tokio::test]
@@ -1292,7 +916,7 @@ mocks:
 }
 
 // ============================================================================
-// HeaderMatchConfig Tests - Via RequestConfig
+// HeaderMatchConfig Tests - Via MatchConfig
 // ============================================================================
 
 #[tokio::test]
@@ -1398,10 +1022,10 @@ mocks:
 #[test]
 fn test_url_pattern_express_optional_param() {
     let yaml = r#"
-url_patterns: ["/api/users/:id?"]
+url: ["/api/users/:id?"]
 "#;
 
-    let config: RequestConfig = ferrimock::yaml::from_str(yaml).unwrap();
+    let config: MatchConfig = ferrimock::yaml::from_str(yaml).unwrap();
     let matcher = config.into_request_matcher().unwrap();
     assert_eq!(matcher.url_patterns.len(), 1);
 }
@@ -1409,10 +1033,10 @@ url_patterns: ["/api/users/:id?"]
 #[test]
 fn test_url_pattern_express_multiple_params() {
     let yaml = r#"
-url_patterns: ["/users/:user_id/posts/:post_id/comments/:comment_id"]
+url: ["/users/:user_id/posts/:post_id/comments/:comment_id"]
 "#;
 
-    let config: RequestConfig = ferrimock::yaml::from_str(yaml).unwrap();
+    let config: MatchConfig = ferrimock::yaml::from_str(yaml).unwrap();
     let matcher = config.into_request_matcher().unwrap();
     assert_eq!(matcher.url_patterns.len(), 1);
 }
@@ -1420,10 +1044,10 @@ url_patterns: ["/users/:user_id/posts/:post_id/comments/:comment_id"]
 #[test]
 fn test_url_pattern_express_with_wildcard() {
     let yaml = r#"
-url_patterns: ["/api/*/users/:id"]
+url: ["/api/*/users/:id"]
 "#;
 
-    let config: RequestConfig = ferrimock::yaml::from_str(yaml).unwrap();
+    let config: MatchConfig = ferrimock::yaml::from_str(yaml).unwrap();
     let matcher = config.into_request_matcher().unwrap();
     assert_eq!(matcher.url_patterns.len(), 1);
 }
@@ -1431,10 +1055,10 @@ url_patterns: ["/api/*/users/:id"]
 #[test]
 fn test_url_pattern_glob_double_star() {
     let yaml = r#"
-url_patterns: ["/api/**/files"]
+url: ["/api/**/files"]
 "#;
 
-    let config: RequestConfig = ferrimock::yaml::from_str(yaml).unwrap();
+    let config: MatchConfig = ferrimock::yaml::from_str(yaml).unwrap();
     let matcher = config.into_request_matcher().unwrap();
     assert_eq!(matcher.url_patterns.len(), 1);
 }
@@ -1442,10 +1066,10 @@ url_patterns: ["/api/**/files"]
 #[test]
 fn test_url_pattern_glob_single_star() {
     let yaml = r#"
-url_patterns: ["/api/*/data"]
+url: ["/api/*/data"]
 "#;
 
-    let config: RequestConfig = ferrimock::yaml::from_str(yaml).unwrap();
+    let config: MatchConfig = ferrimock::yaml::from_str(yaml).unwrap();
     let matcher = config.into_request_matcher().unwrap();
     assert_eq!(matcher.url_patterns.len(), 1);
 }
@@ -1453,10 +1077,10 @@ url_patterns: ["/api/*/data"]
 #[test]
 fn test_url_pattern_regex_digit() {
     let yaml = r#"
-url_patterns: ["^/api/v\\d+/users$"]
+url: ["~^/api/v\\d+/users$"]
 "#;
 
-    let config: RequestConfig = ferrimock::yaml::from_str(yaml).unwrap();
+    let config: MatchConfig = ferrimock::yaml::from_str(yaml).unwrap();
     let matcher = config.into_request_matcher().unwrap();
     assert_eq!(matcher.url_patterns.len(), 1);
 }
@@ -1464,10 +1088,10 @@ url_patterns: ["^/api/v\\d+/users$"]
 #[test]
 fn test_url_pattern_regex_word() {
     let yaml = r#"
-url_patterns: ["/api/\\w+"]
+url: ["/api/\\w+"]
 "#;
 
-    let config: RequestConfig = ferrimock::yaml::from_str(yaml).unwrap();
+    let config: MatchConfig = ferrimock::yaml::from_str(yaml).unwrap();
     let matcher = config.into_request_matcher().unwrap();
     assert_eq!(matcher.url_patterns.len(), 1);
 }
@@ -1475,10 +1099,10 @@ url_patterns: ["/api/\\w+"]
 #[test]
 fn test_url_pattern_regex_whitespace() {
     let yaml = r#"
-url_patterns: ["/api/\\s+"]
+url: ["/api/\\s+"]
 "#;
 
-    let config: RequestConfig = ferrimock::yaml::from_str(yaml).unwrap();
+    let config: MatchConfig = ferrimock::yaml::from_str(yaml).unwrap();
     let matcher = config.into_request_matcher().unwrap();
     assert_eq!(matcher.url_patterns.len(), 1);
 }
@@ -1486,10 +1110,10 @@ url_patterns: ["/api/\\s+"]
 #[test]
 fn test_url_pattern_regex_bracket() {
     let yaml = r#"
-url_patterns: ["/api/[a-z]+"]
+url: ["/api/[a-z]+"]
 "#;
 
-    let config: RequestConfig = ferrimock::yaml::from_str(yaml).unwrap();
+    let config: MatchConfig = ferrimock::yaml::from_str(yaml).unwrap();
     let matcher = config.into_request_matcher().unwrap();
     assert_eq!(matcher.url_patterns.len(), 1);
 }
@@ -1497,10 +1121,10 @@ url_patterns: ["/api/[a-z]+"]
 #[test]
 fn test_url_pattern_regex_paren() {
     let yaml = r#"
-url_patterns: ["/api/(users|posts)"]
+url: ["/api/(users|posts)"]
 "#;
 
-    let config: RequestConfig = ferrimock::yaml::from_str(yaml).unwrap();
+    let config: MatchConfig = ferrimock::yaml::from_str(yaml).unwrap();
     let matcher = config.into_request_matcher().unwrap();
     assert_eq!(matcher.url_patterns.len(), 1);
 }
@@ -1508,10 +1132,10 @@ url_patterns: ["/api/(users|posts)"]
 #[test]
 fn test_url_pattern_regex_plus() {
     let yaml = r#"
-url_patterns: ["/api/.+"]
+url: ["/api/.+"]
 "#;
 
-    let config: RequestConfig = ferrimock::yaml::from_str(yaml).unwrap();
+    let config: MatchConfig = ferrimock::yaml::from_str(yaml).unwrap();
     let matcher = config.into_request_matcher().unwrap();
     assert_eq!(matcher.url_patterns.len(), 1);
 }
@@ -1519,10 +1143,10 @@ url_patterns: ["/api/.+"]
 #[test]
 fn test_url_pattern_regex_star() {
     let yaml = r#"
-url_patterns: ["/api/.*"]
+url: ["/api/.*"]
 "#;
 
-    let config: RequestConfig = ferrimock::yaml::from_str(yaml).unwrap();
+    let config: MatchConfig = ferrimock::yaml::from_str(yaml).unwrap();
     let matcher = config.into_request_matcher().unwrap();
     assert_eq!(matcher.url_patterns.len(), 1);
 }
@@ -1530,10 +1154,10 @@ url_patterns: ["/api/.*"]
 #[test]
 fn test_url_pattern_exact_simple() {
     let yaml = r#"
-url_patterns: ["/api/users"]
+url: ["/api/users"]
 "#;
 
-    let config: RequestConfig = ferrimock::yaml::from_str(yaml).unwrap();
+    let config: MatchConfig = ferrimock::yaml::from_str(yaml).unwrap();
     let matcher = config.into_request_matcher().unwrap();
     assert_eq!(matcher.url_patterns.len(), 1);
 }
@@ -1646,7 +1270,7 @@ mocks:
   - id: "test"
     match:
       url: "/test"
-    delay: "100m"
+    delay: "100min"
     response:
       status: 200
 "#;
@@ -1674,18 +1298,18 @@ mocks:
 }
 
 // ============================================================================
-// RequestConfig Tests
+// MatchConfig Tests
 // ============================================================================
 
 #[test]
 fn test_request_config_valid_custom_method() {
     // HTTP spec allows custom methods, so "CUSTOM" should be accepted
     let yaml = r#"
-methods: ["CUSTOM"]
-url_patterns: ["/test"]
+method: ["CUSTOM"]
+url: ["/test"]
 "#;
 
-    let config: RequestConfig = ferrimock::yaml::from_str(yaml).unwrap();
+    let config: MatchConfig = ferrimock::yaml::from_str(yaml).unwrap();
     let result = config.into_request_matcher();
     // Custom methods are allowed, so this should succeed
     assert!(result.is_ok());
@@ -1701,16 +1325,9 @@ fn test_request_config_invalid_header_name() {
         HeaderMatchConfig::Exact("value".to_string()),
     );
 
-    let config = RequestConfig {
-        host: None,
-        methods: vec![],
-        url_patterns: vec![],
+    let config = MatchConfig {
         headers,
-        query: FxHashMap::default(),
-        body_matcher: None,
-        graphql_matcher: None,
-        mcp_matcher: None,
-        ai_matcher: None,
+        ..MatchConfig::default()
     };
 
     let result = config.into_request_matcher();
@@ -1729,16 +1346,9 @@ fn test_request_config_query_matchers() {
     query.insert("page".to_string(), "1".to_string());
     query.insert("limit".to_string(), "10".to_string());
 
-    let config = RequestConfig {
-        host: None,
-        methods: vec![],
-        url_patterns: vec![],
-        headers: FxHashMap::default(),
+    let config = MatchConfig {
         query,
-        body_matcher: None,
-        graphql_matcher: None,
-        mcp_matcher: None,
-        ai_matcher: None,
+        ..MatchConfig::default()
     };
 
     let result = config.into_request_matcher().unwrap();
@@ -1824,7 +1434,7 @@ mocks:
     match:
       url: "/test"
     response:
-      template_file: "nonexistent.tpl"
+      template: { file: "nonexistent.tpl" }
 "#;
 
     let config: MockCollectionConfig = ferrimock::yaml::from_str(yaml).unwrap();
@@ -1853,7 +1463,7 @@ mocks:
     match:
       url: "/test"
     response:
-      template_file: "{}"
+      template: {{ file: "{}" }}
 "#,
         template_path.display().to_string().replace('\\', "/")
     );
@@ -1875,51 +1485,18 @@ async fn test_body_file_with_config_dir() {
     std::fs::write(&file_path, "test content").unwrap();
 
     let config = MockConfig {
-        recorded_body: None,
         id: "test".into(),
-        description: None,
-        priority: 100,
-        enabled: true,
-        once: false,
-        times: None,
-        chaos: None,
-        scope: None,
-        vars: None,
         match_config: Some(MatchConfig {
-            host: None,
-            method: Some("GET".to_string()),
-            methods: vec![],
-            url: Some("/test".to_string()),
-            urls: vec![],
-            headers: FxHashMap::default(),
-            query: FxHashMap::default(),
-            graphql: None,
-            mcp: None,
-            ai: None,
-            body: FxHashMap::default(),
+            methods: vec!["GET".to_string()],
+            urls: vec!["/test".to_string()],
+            ..MatchConfig::default()
         }),
-        request: None,
-        response_config: Some(ReturnConfig::Structured {
+        response_config: Some(ResponseConfig {
             status: Some(200),
             headers: FxHashMap::default(),
-            body: None,
-            template: None,
-            file: Some("response.txt".to_string()),
-            template_file: None,
-            json: Box::new(serde_json::Value::Null),
-            mcp: None,
-            ai: None,
+            body: ferrimock::config::Body::File("response.txt".to_string()),
         }),
-        patch: None,
-        delay: None,
-        network_error: None,
-        sse: None,
-        ws: None,
-        serve: None,
-        when: None,
-        states: None,
-        fire: None,
-        on_conflict: None,
+        ..MockConfig::default()
     };
 
     let result = config
@@ -1931,51 +1508,18 @@ async fn test_body_file_with_config_dir() {
 #[tokio::test]
 async fn test_body_file_not_found_fallback() {
     let config = MockConfig {
-        recorded_body: None,
         id: "test".into(),
-        description: None,
-        priority: 100,
-        enabled: true,
-        once: false,
-        times: None,
-        chaos: None,
-        scope: None,
-        vars: None,
         match_config: Some(MatchConfig {
-            host: None,
-            method: Some("GET".to_string()),
-            methods: vec![],
-            url: Some("/test".to_string()),
-            urls: vec![],
-            headers: FxHashMap::default(),
-            query: FxHashMap::default(),
-            graphql: None,
-            mcp: None,
-            ai: None,
-            body: FxHashMap::default(),
+            methods: vec!["GET".to_string()],
+            urls: vec!["/test".to_string()],
+            ..MatchConfig::default()
         }),
-        request: None,
-        response_config: Some(ReturnConfig::Structured {
+        response_config: Some(ResponseConfig {
             status: Some(200),
             headers: FxHashMap::default(),
-            body: None,
-            template: None,
-            file: Some("nonexistent.txt".to_string()),
-            template_file: None,
-            json: Box::new(serde_json::Value::Null),
-            mcp: None,
-            ai: None,
+            body: ferrimock::config::Body::File("nonexistent.txt".to_string()),
         }),
-        patch: None,
-        delay: None,
-        network_error: None,
-        sse: None,
-        ws: None,
-        serve: None,
-        when: None,
-        states: None,
-        fire: None,
-        on_conflict: None,
+        ..MockConfig::default()
     };
 
     // Should succeed but file will be loaded on-demand
@@ -1996,7 +1540,6 @@ mocks:
       method: "GET"
       url: "/api/users/:id"
     request:
-      delay: "500ms"
       timeout: "10s"
       forward_to: "https://staging.example.com"
       rewrite_path: "/v2/users/{{ captures.id }}"
@@ -2016,6 +1559,7 @@ mocks:
           "$.clientId": "test-client"
     response:
       status: 200
+    delay: "500ms"
 "#;
 
     let config: MockCollectionConfig = ferrimock::yaml::from_str(yaml).unwrap();
@@ -2027,7 +1571,7 @@ mocks:
         .as_ref()
         .expect("request transforms should exist");
 
-    assert_eq!(request.delay.as_deref(), Some("500ms"));
+    assert_eq!(mock.delay.as_deref(), Some("500ms"));
     assert_eq!(request.timeout.as_deref(), Some("10s"));
     assert_eq!(
         request.forward_to.as_deref(),
@@ -2072,7 +1616,6 @@ mocks:
 
     assert_eq!(request.headers.add.len(), 2);
     assert_eq!(request.headers.remove.len(), 1);
-    assert!(request.delay.is_none());
     assert!(request.timeout.is_none());
     assert!(request.forward_to.is_none());
     assert!(request.rewrite_path.is_none());
@@ -2216,7 +1759,7 @@ mocks:
           x-injected: "value"
     response:
       status: 200
-      body: '{"test": true}'
+      text: '{"test": true}'
 "#;
 
     let config = MockCollectionConfig::from_yaml(yaml).unwrap();
@@ -2228,7 +1771,7 @@ mocks:
 
     let err = result.unwrap_err().to_string();
     assert!(
-        err.contains("Cannot combine full mock body"),
+        err.contains("`request` and `patch`"),
         "Error should mention conflicting modes, got: {err}"
     );
 }
@@ -2263,7 +1806,6 @@ mocks:
       method: "GET"
       url: "/api/users/:id"
     request:
-      delay: "200ms"
       timeout: "10s"
       forward_to: "https://staging.example.com"
       rewrite_path: "/v2/users"
@@ -2280,6 +1822,7 @@ mocks:
           "$.injected": true
     response:
       status: 200
+    delay: "200ms"
 "#;
 
     let config = MockCollectionConfig::from_yaml(yaml).unwrap();
@@ -2294,7 +1837,7 @@ mocks:
     // Header add (1) + header remove (1) + query add (1) + query remove (1) + body jsonpath (1) = 5
     assert_eq!(rt.patches.len(), 5);
 
-    assert_eq!(rt.pre_delay, Some(Duration::from_millis(200)));
+    assert_eq!(defs[0].response.delay, Some(Duration::from_millis(200)));
 
     assert_eq!(rt.upstream_options.timeout, Some(Duration::from_secs(10)));
     assert_eq!(
@@ -2303,61 +1846,6 @@ mocks:
     );
 
     assert_eq!(rt.rewrite_path.as_deref(), Some("/v2/users"));
-}
-
-#[test]
-fn test_is_full_mock_method() {
-    // Template variant: is_full_mock = true
-    let template = ReturnConfig::Template("hello".to_string());
-    assert!(template.is_full_mock());
-
-    // StatusShortcuts variant: is_full_mock = true
-    let mut shortcuts = FxHashMap::default();
-    shortcuts.insert(200u16, "ok".to_string());
-    let status_shortcuts = ReturnConfig::StatusShortcuts(shortcuts);
-    assert!(status_shortcuts.is_full_mock());
-
-    // Structured with body Some: is_full_mock = true
-    let with_body = ReturnConfig::Structured {
-        status: Some(200),
-        headers: FxHashMap::default(),
-        body: Some("test".to_string()),
-        template: None,
-        file: None,
-        template_file: None,
-        json: Box::new(serde_json::Value::Null),
-        mcp: None,
-        ai: None,
-    };
-    assert!(with_body.is_full_mock());
-
-    // Structured with json object (non-null): is_full_mock = true
-    let with_json = ReturnConfig::Structured {
-        status: Some(200),
-        headers: FxHashMap::default(),
-        body: None,
-        template: None,
-        file: None,
-        template_file: None,
-        json: Box::new(serde_json::json!({"key": "value"})),
-        mcp: None,
-        ai: None,
-    };
-    assert!(with_json.is_full_mock());
-
-    // Structured with neither body nor json: is_full_mock = false
-    let empty_structured = ReturnConfig::Structured {
-        status: Some(200),
-        headers: FxHashMap::default(),
-        body: None,
-        template: None,
-        file: None,
-        template_file: None,
-        json: Box::new(serde_json::Value::Null),
-        mcp: None,
-        ai: None,
-    };
-    assert!(!empty_structured.is_full_mock());
 }
 
 async fn answer(yaml: &str, uri: &str) -> Option<(String, std::time::Duration)> {
@@ -2386,7 +1874,7 @@ async fn answer(yaml: &str, uri: &str) -> Option<(String, std::time::Duration)> 
 
 #[tokio::test]
 async fn a_delay_is_waited_for_once() {
-    for body in ["body: x", "json: { a: 1 }", "template: '{{ method }}'"] {
+    for body in ["text: x", "json: { a: 1 }", "template: '{{ method }}'"] {
         let yaml = format!(
             "mocks:\n  - {{ id: slow, match: 'GET /slow', delay: 200ms, response: {{ {body} }} }}\n"
         );
@@ -2398,8 +1886,7 @@ async fn a_delay_is_waited_for_once() {
 
 #[tokio::test]
 async fn a_url_can_be_a_regex_like_any_other_field() {
-    let yaml =
-        "mocks:\n  - { id: v, match: { GET: '~^/v[0-9]+/orders$' }, response: { body: ok } }\n";
+    let yaml = "mocks:\n  - { id: v, match: 'GET ~^/v[0-9]+/orders$', response: { text: ok } }\n";
     assert!(answer(yaml, "/v2/orders").await.is_some());
     assert!(answer(yaml, "/vx/orders").await.is_none());
 }
@@ -2448,7 +1935,7 @@ machines:
 mocks:
   - id: pay
     match: 'GET /pay/:id'
-    fire: { machine: order, key: '{{ captures.id }}', event: pay }
+    machine: { name: order, key: '{{ captures.id }}', fire: pay }
     response: { template: '{\"now\": {{ machine_state(machine=\"order\", key=\"a b\") | json_encode }}}' }
 ";
     assert_eq!(
@@ -2459,7 +1946,7 @@ mocks:
 
 #[tokio::test]
 async fn a_query_matcher_reads_a_plus_as_a_space() {
-    let yaml = "mocks:\n  - { id: q, match: { GET: /q, query: { name: 'Ada Lovelace' } }, response: { body: ok } }\n";
+    let yaml = "mocks:\n  - { id: q, match: { method: GET, url: /q, query: { name: 'Ada Lovelace' } }, response: { text: ok } }\n";
     for sent in ["Ada+Lovelace", "Ada%20Lovelace"] {
         assert!(
             answer(yaml, &format!("/q?name={sent}")).await.is_some(),
@@ -2485,7 +1972,7 @@ fn url_patterns_read_as_they_are_written() {
         ("/users", "/users"),
         ("/users/:id/v1.2/:tab", "/users/:id/v1.2/:tab"),
         ("~^/a/(b|c)$", "~^/a/(b|c)$"),
-        ("prefix:/api", "prefix:/api"),
+        ("/api/*", "/api/*"),
     ] {
         let pattern = ferrimock::config::parse_url_pattern(written).unwrap();
         assert_eq!(pattern.to_string(), shown);

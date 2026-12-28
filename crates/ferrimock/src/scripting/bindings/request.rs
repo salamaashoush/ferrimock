@@ -73,22 +73,7 @@ fn absolute_url(context: &RequestContext) -> String {
         .headers
         .get("host")
         .map_or("localhost", String::as_str);
-    // The query as it was sent, where it is known.
-    if context.uri.contains('?') {
-        return format!("http://{host}{}", context.uri);
-    }
-    let mut url = format!("http://{host}{}", context.path);
-    let mut separator = '?';
-    for (name, value) in &context.query {
-        url.push(separator);
-        separator = '&';
-        url.push_str(name);
-        if !value.is_empty() {
-            url.push('=');
-            url.push_str(value);
-        }
-    }
-    url
+    format!("http://{host}{}", context.uri)
 }
 
 /// The Fetch `Request` of what reached the engine.

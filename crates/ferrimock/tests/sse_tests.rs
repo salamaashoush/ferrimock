@@ -69,13 +69,14 @@ async fn declarative_events_play_in_order_with_metadata() {
         r#"
 mocks:
   - id: ticker
-    match: { url: "/api/ticker", methods: [GET] }
-    sse:
-      retry: 3000
-      events:
-        - "hello"
-        - { event: price, id: "1", data: { px: 123 } }
-        - { event: done, data: finished }
+    match: GET /api/ticker
+    response:
+      sse:
+        retry: 3000
+        events:
+          - "hello"
+          - { event: price, id: "1", data: { px: 123 } }
+          - { event: done, data: finished }
 "#,
     )
     .await;
@@ -139,10 +140,11 @@ async fn per_event_delay_and_repeat() {
 mocks:
   - id: repeater
     match: { url: "/api/stream" }
-    sse:
-      repeat: 3
-      events:
-        - { data: tick, delay: 20ms }
+    response:
+      sse:
+        repeat: 3
+        events:
+          - { data: tick, delay: 20ms }
 "#,
     )
     .await;
@@ -170,9 +172,10 @@ async fn templates_render_with_captures_and_query() {
 mocks:
   - id: templated
     match: { url: "/api/feed/:channel" }
-    sse:
-      events:
-        - { event: update, data_template: '{"chan":"{{ captures.channel }}","q":"{{ query.filter }}"}' }
+    response:
+      sse:
+        events:
+          - { event: update, template: '{"chan":"{{ captures.channel }}","q":"{{ query.filter }}"}' }
 "#,
     )
     .await;
@@ -190,10 +193,11 @@ async fn close_after_false_holds_the_connection_open() {
 mocks:
   - id: open-ended
     match: { url: "/api/open" }
-    sse:
-      close_after: false
-      events:
-        - "first"
+    response:
+      sse:
+        close_after: false
+        events:
+          - "first"
 "#,
     )
     .await;
@@ -223,36 +227,25 @@ async fn streaming_config_conflicts_are_rejected() {
 mocks:
   - id: bad
     match: { url: "/x" }
-    sse:
-      events: ["a"]
-    ws:
-      echo: true
+    response:
+      sse:
+        events: ["a"]
+      ws:
+        echo: true
 "#;
-    let collection: ferrimock::config::MockCollectionConfig =
-        ferrimock::yaml::from_str(yaml).expect("parse");
-    let err = collection.mocks[0]
-        .clone()
-        .into_mock_definition()
-        .await
-        .expect_err("sse+ws must be rejected");
-    assert!(err.to_string().contains("sse"), "{err}");
+    let read = ferrimock::config::MockCollectionConfig::from_yaml(yaml);
+    let said = read.expect_err("sse+ws must be rejected").to_string();
+    assert!(said.contains("sse and ws"), "{said}");
 
     let yaml = r#"
 mocks:
   - id: bad-body
     match: { url: "/x" }
-    response: { body: "nope" }
-    sse:
-      events: ["a"]
+    response: { text: "nope", sse: { events: ["a"] } }
 "#;
-    let collection: ferrimock::config::MockCollectionConfig =
-        ferrimock::yaml::from_str(yaml).expect("parse");
-    let err = collection.mocks[0]
-        .clone()
-        .into_mock_definition()
-        .await
-        .expect_err("sse+body must be rejected");
-    assert!(err.to_string().contains("full mock"), "{err}");
+    let read = ferrimock::config::MockCollectionConfig::from_yaml(yaml);
+    let said = read.expect_err("sse+text must be rejected").to_string();
+    assert!(said.contains("text and sse"), "{said}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -265,10 +258,11 @@ async fn declarative_upstream_relays_the_real_stream() {
 mocks:
   - id: real-stream
     match: { url: "/real" }
-    sse:
-      events:
-        - { id: "1", data: alpha }
-        - { event: tick, data: { n: 2 } }
+    response:
+      sse:
+        events:
+          - { id: "1", data: alpha }
+          - { event: tick, data: { n: 2 } }
 "#,
     )
     .expect("write");
@@ -285,8 +279,9 @@ mocks:
 mocks:
   - id: relay
     match: {{ url: "/relay" }}
-    sse:
-      upstream: {}/real
+    response:
+      sse:
+        upstream: {}/real
 "#,
         upstream.url
     ))
@@ -328,11 +323,12 @@ async fn declarative_upstream_reconnects_with_last_event_id() {
 mocks:
   - id: real-stream
     match: { url: "/real" }
-    sse:
-      retry: 50
-      events:
-        - { id: "7", data: alpha }
-        - data_template: 'last={{ headers["last-event-id"] | default(value="none") }}'
+    response:
+      sse:
+        retry: 50
+        events:
+          - { id: "7", data: alpha }
+          - template: 'last={{ headers["last-event-id"] | default(value="none") }}'
 "#,
     )
     .expect("write");
@@ -349,8 +345,9 @@ mocks:
 mocks:
   - id: relay
     match: {{ url: "/relay" }}
-    sse:
-      upstream: {}/real
+    response:
+      sse:
+        upstream: {}/real
 "#,
         upstream.url
     ))
@@ -386,7 +383,7 @@ async fn upstream_wrong_content_type_answers_bad_gateway() {
 mocks:
   - id: plain
     match: { url: "/real" }
-    response: { body: "{}" }
+    response: { text: "{}" }
 "#,
     )
     .expect("write");
@@ -403,8 +400,9 @@ mocks:
 mocks:
   - id: relay
     match: {{ url: "/relay" }}
-    sse:
-      upstream: {}/real
+    response:
+      sse:
+        upstream: {}/real
 "#,
         upstream.url
     ))
@@ -423,8 +421,9 @@ async fn upstream_failure_answers_bad_gateway() {
 mocks:
   - id: dead-relay
     match: { url: "/dead" }
-    sse:
-      upstream: http://127.0.0.1:1/real
+    response:
+      sse:
+        upstream: http://127.0.0.1:1/real
 "#,
     )
     .await;
@@ -439,9 +438,10 @@ async fn upstream_config_conflicts_are_rejected() {
 mocks:
   - id: bad
     match: { url: "/x" }
-    sse:
-      upstream: http://real.example.com/stream
-      events: ["a"]
+    response:
+      sse:
+        upstream: http://real.example.com/stream
+        events: ["a"]
 "#;
     let collection: ferrimock::config::MockCollectionConfig =
         ferrimock::yaml::from_str(yaml).expect("parse");
@@ -456,8 +456,9 @@ mocks:
 mocks:
   - id: bad-scheme
     match: { url: "/x" }
-    sse:
-      upstream: ws://real.example.com/stream
+    response:
+      sse:
+        upstream: ws://real.example.com/stream
 "#;
     let collection: ferrimock::config::MockCollectionConfig =
         ferrimock::yaml::from_str(yaml).expect("parse");
@@ -476,10 +477,11 @@ async fn removing_the_mock_ends_an_open_stream() {
 mocks:
   - id: endless
     match: { url: "/api/endless" }
-    sse:
-      close_after: false
-      events:
-        - "first"
+    response:
+      sse:
+        close_after: false
+        events:
+          - "first"
 "#,
     )
     .await;
@@ -515,8 +517,9 @@ async fn ws_mock_hit_without_upgrade_returns_426() {
 mocks:
   - id: only-ws
     match: { url: "/ws/only" }
-    ws:
-      echo: true
+    response:
+      ws:
+        echo: true
 "#,
     )
     .await;

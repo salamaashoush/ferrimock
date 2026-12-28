@@ -16,7 +16,7 @@ use crate::ai::{
     ResolvedToolCall, ResolvedUsage, build_json_response, resolve_model, resolve_tool_calls,
     resolve_usage, should_fire_fault,
 };
-use crate::config::ai::{AiConfig, AiFaultConfig, AiFaultKind, StreamMode};
+use crate::config::ai::{AiFaultConfig, AiFaultKind, AiResponseConfig, StreamMode};
 use crate::types::{DynamicStreamFn, DynamicStreamOutcome, RequestContext, SseMessage, SseSinkMsg};
 
 const DEFAULT_ANTHROPIC_MODEL: &str = "claude-sonnet-4-5-20250929";
@@ -24,7 +24,7 @@ const DEFAULT_THINKING_SIGNATURE: &str = "EqoBCkYIARgCKkBferrimockSignature01234
 
 /// Build a [`DynamicStreamFn`] for `protocol: anthropic`.
 #[must_use]
-pub fn build_handler(config: Arc<AiConfig>) -> DynamicStreamFn {
+pub fn build_handler(config: Arc<AiResponseConfig>) -> DynamicStreamFn {
     let counter = Arc::new(AtomicU64::new(1));
     Arc::new(move |ctx: RequestContext| {
         let cfg = Arc::clone(&config);
@@ -55,7 +55,7 @@ fn should_stream(mode: StreamMode, ctx: &RequestContext) -> bool {
     }
 }
 
-fn anthropic_headers(config: &AiConfig, req_seq: u64) -> FxHashMap<String, String> {
+fn anthropic_headers(config: &AiResponseConfig, req_seq: u64) -> FxHashMap<String, String> {
     let mut headers = FxHashMap::default();
     let rl = config.rate_limit.as_ref();
     let request_id = rl
@@ -152,7 +152,7 @@ fn upfront_fault_response(
 }
 
 pub(crate) async fn handle_anthropic(
-    config: &AiConfig,
+    config: &AiResponseConfig,
     ctx: &RequestContext,
     req_seq: u64,
     active_fault: Option<AiFaultConfig>,

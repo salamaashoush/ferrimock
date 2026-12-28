@@ -4,7 +4,7 @@
 //! and registry-scoped [`crate::mcp::McpSessionStore`] as Streamable HTTP:
 //! - `serve: mcp` mounts (`initialize`, `tools/list`, `resources/list`, `prompts/list`,
 //!   per-capability mocks, strict `inputSchema` validation) work identically over stdio.
-//! - Higher-priority `match.mcp` overrides (`times: 1`, `arguments`, `when:`/`states:`,
+//! - Higher-priority `match.mcp` overrides (`times: 1`, `arguments`, by state,
 //!   progress, logs, `elicitation/create`, `sampling/createMessage`) compose identically.
 //! - Incoming client JSON-RPC responses (no `method`, has `id` + `result`/`error`) are
 //!   routed straight into `session.pending_requests` so bidirectional server-initiated
@@ -372,7 +372,7 @@ async fn dispatch_stdio_request<W: AsyncWrite + Unpin>(
             match handler(ctx).await {
                 Ok(DynamicStreamOutcome::Buffered(resp)) => {
                     if resp.is_fallthrough() {
-                        if mock_def.effective_times().is_some() {
+                        if mock_def.times.is_some() {
                             matcher.refund_use(mock_def.id.as_str());
                         }
                         exclude.push(mock_def.id.to_string());
@@ -456,7 +456,7 @@ async fn dispatch_stdio_request<W: AsyncWrite + Unpin>(
             .await?;
 
         if dyn_resp.is_fallthrough() {
-            if mock_def.effective_times().is_some() {
+            if mock_def.times.is_some() {
                 matcher.refund_use(mock_def.id.as_str());
             }
             exclude.push(mock_def.id.to_string());

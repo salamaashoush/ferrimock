@@ -166,8 +166,8 @@ export function setupWorker(...handlers: AnyHandler[]): SetupWorkerApi {
       const isGraphql = /\.(graphql|gql)$/.test(new URL(url, document.baseURI).pathname);
       const id = `serve:${url}`;
       const mock = isGraphql
-        ? { id, match: { POST: at === "/" ? "/graphql" : at }, serve: "graphql" }
-        : { id, match: { url: at }, serve: "rest" };
+        ? { id, serve: "graphql", at: at === "/" ? "/graphql" : at }
+        : { id, serve: "rest", at };
       const file = `ferrimock-serve-${++requests}.json`;
       provideFile(file, JSON.stringify({ world: { schemas: [new URL(url, document.baseURI).href] }, mocks: [mock] }));
       return interceptor.loadMockFile(file);

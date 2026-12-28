@@ -34,7 +34,7 @@ describe("interceptor correctness: abort, redirects, XHR", () => {
     await interceptor.addMock({
       id: "slow",
       match: { method: "GET", url: "/slow" },
-      response: { status: 200, body: "ok" },
+      response: { text: "ok" },
       delay: "500ms",
     });
     interceptor.apply();

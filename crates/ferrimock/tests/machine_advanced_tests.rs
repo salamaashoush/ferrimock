@@ -7,7 +7,7 @@
 )]
 //! Wave 4 Workstream E.2 integration tests:
 //! - Declarative YAML guards (`body_json.qty <= 10`) and callback `GuardFn`s (fail-closed)
-//! - HTTP 409 Conflict branching on `NoEdge` and `Refused` (never HTTP 500) + `on_conflict` override
+//! - HTTP 409 Conflict branching on `NoEdge` and `Refused` (never HTTP 500) + `refused` of its own
 //! - `/__ferrimock/machines` management API CRUD, fire, 409, force-set, reset, and coverage
 //! - QuickJS `machine` global (`state`, `can`, `fire`, `set`, `guard`, `reset`, `coverage`)
 //! - Public `ferrimock::scripting::{drain_registered_mocks, clear_registered_mocks}` embedder bridge
@@ -117,9 +117,9 @@ machines:
 
 mocks:
   - id: get-order
-    match: { GET: "/api/orders/:id" }
-    when: { machine: order, key: "{{ captures.id }}" }
-    states:
+    match: GET /api/orders/:id
+    machine: { name: order, key: "{{ captures.id }}" }
+    responses:
       created: { status: 200, json: { state: "created" } }
       paid: { status: 200, json: { state: "paid" } }
       shipped: { status: 200, json: { state: "shipped" } }
@@ -127,14 +127,14 @@ mocks:
       cancelled: { status: 200, json: { state: "cancelled" } }
 
   - id: pay-order
-    match: { POST: "/api/orders/:id/pay" }
-    fire: { machine: order, key: "{{ captures.id }}", event: pay }
+    match: POST /api/orders/:id/pay
+    machine: { name: order, key: "{{ captures.id }}", fire: pay }
     response:
       template: '{"ok": true, "state": "{{ _fired }}"}'
 
   - id: ship-order
-    match: { POST: "/api/orders/:id/ship" }
-    fire: { machine: order, key: "{{ captures.id }}", event: ship }
+    match: POST /api/orders/:id/ship
+    machine: { name: order, key: "{{ captures.id }}", fire: ship }
     response:
       template: '{"ok": true, "state": "{{ _fired }}"}'
 "#;
@@ -223,8 +223,8 @@ machines:
 
 mocks:
   - id: unlock-vault
-    match: { POST: "/api/vault/:id/unlock" }
-    fire: { machine: vault, key: "{{ captures.id }}", event: unlock }
+    match: POST /api/vault/:id/unlock
+    machine: { name: vault, key: "{{ captures.id }}", fire: unlock }
     response:
       template: '{"state": "{{ _fired }}"}'
 "#;
@@ -279,7 +279,7 @@ mocks:
 }
 
 #[tokio::test]
-async fn custom_on_conflict_response_override() {
+async fn refused_is_the_answer_where_it_is_given() {
     let yaml = r#"
 machines:
   cart:
@@ -293,23 +293,23 @@ machines:
 
 mocks:
   - id: checkout-custom-status
-    match: { POST: "/api/cart/:id/checkout" }
-    fire: { machine: cart, key: "{{ captures.id }}", event: checkout }
+    match: POST /api/cart/:id/checkout
+    machine: { name: cart, key: "{{ captures.id }}", fire: checkout }
     response:
       status: 201
       template: '{"status": "{{ _fired }}"}'
-    on_conflict:
+    refused:
       status: 422
       headers:
         x-conflict-source: custom-handler
       template: '{"code": "CHECKOUT_DENIED", "from": "{{ _fired.from }}", "why": "{{ _fired.status }}"}'
 
   - id: checkout-default-409-status
-    match: { POST: "/api/cart-default/:id/checkout" }
-    fire: { machine: cart, key: "{{ captures.id }}", event: checkout }
+    match: POST /api/cart-default/:id/checkout
+    machine: { name: cart, key: "{{ captures.id }}", fire: checkout }
     response:
       json: { ok: true }
-    on_conflict:
+    refused:
       json: { customConflict: true }
 "#;
     let server = TestServer::start_yaml(yaml).await;
@@ -334,7 +334,7 @@ mocks:
     assert_eq!(body["from"], "browsing");
     assert_eq!(body["why"], "refused");
 
-    // `on_conflict` without explicit `status:` defaults to HTTP 409.
+    // `refused` without explicit `status:` defaults to HTTP 409.
     let resp = client
         .post(server.url("/api/cart-default/c2/checkout"))
         .json(&serde_json::json!({ "items": [] }))

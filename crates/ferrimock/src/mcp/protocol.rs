@@ -191,11 +191,7 @@ pub struct McpToolDef {
     pub description: Option<String>,
     #[serde(default = "default_input_schema", alias = "input_schema")]
     pub input_schema: Value,
-    #[serde(
-        default,
-        alias = "output_schema",
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_schema: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub annotations: Option<McpToolAnnotations>,
@@ -225,7 +221,7 @@ pub struct McpResourceDef {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
-    #[serde(default, alias = "mime_type", skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mime_type: Option<String>,
 }
 
@@ -244,12 +240,11 @@ impl From<&McpResourceConfig> for McpResourceDef {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct McpResourceTemplateDef {
-    #[serde(alias = "uri_template")]
     pub uri_template: String,
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
-    #[serde(default, alias = "mime_type", skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mime_type: Option<String>,
 }
 

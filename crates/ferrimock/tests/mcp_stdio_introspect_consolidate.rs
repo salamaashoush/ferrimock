@@ -105,48 +105,46 @@ async fn mcp_stdio_duplex_full_lifecycle_elicitation_and_times_override() {
     let yaml = r#"
 mocks:
   - id: ops-stdio
-    match:
-      url: /mcp
-    serve:
-      protocol: mcp
-      behaviour:
-        validate: strict
-      mcp:
-        server_name: ops-stdio-mcp
-        server_version: "1.4.0"
-        instructions: "Operations MCP server over stdio."
-        tools:
-          - name: deploy_service
-            title: Deploy Service
-            description: Deploy a service with operator confirmation
-            input_schema:
+    serve: mcp
+    at: /mcp
+    behaviour:
+      validate: strict
+    mcp:
+      server_name: ops-stdio-mcp
+      server_version: "1.4.0"
+      instructions: "Operations MCP server over stdio."
+      tools:
+        - name: deploy_service
+          title: Deploy Service
+          description: Deploy a service with operator confirmation
+          input_schema:
+            type: object
+            required: [target]
+            properties:
+              target: { type: string }
+          logs:
+            - level: info
+              logger: deployer
+              data: "Starting deploy for {{ args.target }}"
+          progress:
+            - progress: 1
+              total: 2
+              message: "Building {{ args.target }}"
+            - progress: 2
+              total: 2
+              message: "Awaiting operator approval"
+          elicitation:
+            message: "Confirm deploy to {{ args.target }}?"
+            requested_schema:
               type: object
-              required: [target]
               properties:
-                target: { type: string }
-            logs:
-              - level: info
-                logger: deployer
-                data: "Starting deploy for {{ args.target }}"
-            progress_steps:
-              - progress: 1
-                total: 2
-                message: "Building {{ args.target }}"
-              - progress: 2
-                total: 2
-                message: "Awaiting operator approval"
-            elicitation:
-              message: "Confirm deploy to {{ args.target }}?"
-              requested_schema:
-                type: object
-                properties:
-                  approved: { type: string }
-              timeout: "5s"
-            result: "Deployed {{ args.target }} (approved={{ vars.elicitation.content.approved }})"
-            structured_content:
-              target: "{{ args.target }}"
-              approved: "{{ vars.elicitation.content.approved }}"
-              status: deployed
+                approved: { type: string }
+            timeout: "5s"
+          text: "Deployed {{ args.target }} (approved={{ vars.elicitation.content.approved }})"
+          structured_content:
+            target: "{{ args.target }}"
+            approved: "{{ vars.elicitation.content.approved }}"
+            status: deployed
 
   - id: lock-prod-once
     times: 1
@@ -357,61 +355,59 @@ async fn mcp_live_http_introspection_round_trip() {
     let yaml = r#"
 mocks:
   - id: ops-http
-    match:
-      url: /mcp
-    serve:
-      protocol: mcp
-      mcp:
-        server_name: acme-ops-mcp
-        server_version: "3.1.4"
-        instructions: "Read-only diagnostics and safe deploys."
-        page_size: 1
-        auth:
-          authorization_servers: ["https://auth.acme.test"]
-          require_bearer: true
-          valid_tokens: ["introspect-secret"]
-        tools:
-          - name: deploy_service
-            title: Deploy Service
-            description: Deploy a service
-            input_schema:
-              type: object
-              required: [service, env]
-              properties:
-                service: { type: string }
-                env: { type: string, enum: [staging, prod] }
-            result: "deployed"
-          - name: rollback_service
-            description: Roll back a deployment
-            input_schema:
-              type: object
-              required: [service]
-              properties:
-                service: { type: string }
-            result: "rolled back"
-        resources:
-          - uri: "config://cluster/prod"
-            name: Prod Cluster Config
-            description: Current cluster topology
-            mime_type: application/json
-            text: '{"region":"us-east-1"}'
-        resource_templates:
-          - uri_template: "logs://service/{name}"
-            name: Service Logs
-            description: Tail service logs
-            mime_type: text/plain
-        prompts:
-          - name: incident_brief
-            description: Draft an incident brief
-            arguments:
-              - name: service
-                description: Affected service name
-                required: true
-            messages:
-              - role: user
-                content:
-                  type: text
-                  text: "Summarize incident for {{ args.service }}"
+    serve: mcp
+    at: /mcp
+    mcp:
+      server_name: acme-ops-mcp
+      server_version: "3.1.4"
+      instructions: "Read-only diagnostics and safe deploys."
+      page_size: 1
+      auth:
+        authorization_servers: ["https://auth.acme.test"]
+        require_bearer: true
+        valid_tokens: ["introspect-secret"]
+      tools:
+        - name: deploy_service
+          title: Deploy Service
+          description: Deploy a service
+          input_schema:
+            type: object
+            required: [service, env]
+            properties:
+              service: { type: string }
+              env: { type: string, enum: [staging, prod] }
+          text: "deployed"
+        - name: rollback_service
+          description: Roll back a deployment
+          input_schema:
+            type: object
+            required: [service]
+            properties:
+              service: { type: string }
+          text: "rolled back"
+      resources:
+        - uri: "config://cluster/prod"
+          name: Prod Cluster Config
+          description: Current cluster topology
+          mime_type: application/json
+          text: '{"region":"us-east-1"}'
+      resource_templates:
+        - uri_template: "logs://service/{name}"
+          name: Service Logs
+          description: Tail service logs
+          mime_type: text/plain
+      prompts:
+        - name: incident_brief
+          description: Draft an incident brief
+          arguments:
+            - name: service
+              description: Affected service name
+              required: true
+          messages:
+            - role: user
+              content:
+                type: text
+                text: "Summarize incident for {{ args.service }}"
 "#;
 
     let registry = MockRegistry::isolated();
@@ -800,13 +796,13 @@ async fn mcp_record_consolidate_and_replay_cleanly() {
         })
         .expect("recorded deploy_service mock");
     assert!(
-        first_tool_mock.sse.is_none(),
+        first_tool_mock
+            .response_config
+            .as_ref()
+            .is_none_or(|response| response.sse().is_none()),
         "SSE frames lifted into response.mcp"
     );
-    let first_resp_headers = first_tool_mock
-        .response_config
-        .as_ref()
-        .and_then(|r| r.headers());
+    let first_resp_headers = first_tool_mock.response_config.as_ref().map(|r| &r.headers);
     assert!(
         first_resp_headers
             .is_none_or(|h| !h.keys().any(|k| k.eq_ignore_ascii_case("mcp-session-id"))),
@@ -830,12 +826,12 @@ async fn mcp_record_consolidate_and_replay_cleanly() {
     let serve_mock = consolidated
         .mocks
         .iter()
-        .find(|m| m.serve.as_ref().is_some_and(|s| s.protocol() == "mcp"))
+        .find(|m| m.serve.as_ref().is_some_and(|s| s.what == "mcp"))
         .expect("synthesized serve: mcp mock");
     let mcp_opts = serve_mock
         .serve
         .as_ref()
-        .and_then(|s| s.mcp())
+        .and_then(|s| s.mcp.as_deref())
         .expect("serve.mcp options");
     assert_eq!(mcp_opts.server_name, "recorded-ops");
     assert_eq!(mcp_opts.server_version, "0.9.0");
@@ -844,7 +840,7 @@ async fn mcp_record_consolidate_and_replay_cleanly() {
     let tool = &mcp_opts.tools[0];
     assert_eq!(tool.name, "deploy_service");
     assert_eq!(
-        tool.result.as_deref(),
+        tool.text.as_deref(),
         Some("Deployed {{ args.service }} v{{ args.version }}")
     );
     assert_eq!(
@@ -860,9 +856,9 @@ async fn mcp_record_consolidate_and_replay_cleanly() {
         tool.logs[0].data,
         json!("Deploying {{ args.service }} {{ args.version }}")
     );
-    assert_eq!(tool.progress_steps.len(), 1);
+    assert_eq!(tool.progress.len(), 1);
     assert_eq!(
-        tool.progress_steps[0].message.as_deref(),
+        tool.progress[0].message.as_deref(),
         Some("Finished {{ args.service }}")
     );
     assert_eq!(mcp_opts.resource_templates.len(), 1);

@@ -516,7 +516,7 @@ describe("declarative mocks", () => {
     await interceptor.addMock({
       id: "decl-test",
       match: { method: "GET", url: "/api/decl" },
-      response: { status: 200, body: '{"source":"declarative"}' },
+      response: { status: 200, text: '{"source":"declarative"}' },
     });
     interceptor.apply();
     const res = await fetch("http://localhost/api/decl");
@@ -588,7 +588,7 @@ describe("performance: Ferrimock vs MSW", () => {
     await m.addMock({
       id: "bench",
       match: { method: "GET", url: "/api/bench" },
-      response: { status: 200, body: '{"id":"123","name":"John"}' },
+      response: { status: 200, text: '{"id":"123","name":"John"}' },
     });
     m.apply();
     const start = performance.now();

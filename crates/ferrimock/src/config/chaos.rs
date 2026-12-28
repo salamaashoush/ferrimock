@@ -1,32 +1,9 @@
 //! Declarative YAML/JSON configuration for deterministic chaos & fault injection.
 
-use crate::config::response::parse_duration;
+use super::duration::DurationSpec;
 use crate::types::{ChaosProfile, CorruptMode, FaultKind, FaultRule, LatencyModel};
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
-use std::time::Duration;
-
-/// Duration expressed either as a human-readable string (`"50ms"`, `"1.5s"`, `"500us"`)
-/// or as an integer number of milliseconds (`50`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(untagged)]
-pub enum DurationSpec {
-    /// Milliseconds as a plain integer.
-    Millis(u64),
-    /// Human-readable duration string parsed by [`parse_duration`].
-    Text(String),
-}
-
-impl DurationSpec {
-    /// Parse this duration spec into a [`Duration`].
-    pub fn into_duration(self) -> crate::Result<Duration> {
-        match self {
-            Self::Millis(ms) => Ok(Duration::from_millis(ms)),
-            Self::Text(text) => parse_duration(&text),
-        }
-    }
-}
 
 /// Declarative latency distribution configuration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -60,10 +37,10 @@ impl LatencyConfig {
     /// Validate and lower into a runtime [`LatencyModel`].
     pub fn into_latency_model(self) -> crate::Result<LatencyModel> {
         match self {
-            Self::Fixed { duration } => Ok(LatencyModel::Fixed(duration.into_duration()?)),
+            Self::Fixed { duration } => Ok(LatencyModel::Fixed(duration.as_duration())),
             Self::Uniform { min, max } => {
-                let min = min.into_duration()?;
-                let max = max.into_duration()?;
+                let min = min.as_duration();
+                let max = max.as_duration();
                 if max < min {
                     return Err(crate::mp_err!(
                         "chaos latency uniform: `max` ({max:?}) must be >= `min` ({min:?})"
@@ -72,15 +49,15 @@ impl LatencyConfig {
                 Ok(LatencyModel::Uniform { min, max })
             }
             Self::Normal { mean, stddev, max } => {
-                let mean = mean.into_duration()?;
-                let stddev = stddev.into_duration()?;
-                let max = max.map(DurationSpec::into_duration).transpose()?;
+                let mean = mean.as_duration();
+                let stddev = stddev.as_duration();
+                let max = max.map(|max| max.as_duration());
                 Ok(LatencyModel::Normal { mean, stddev, max })
             }
             Self::LogNormal { mean, stddev, max } => {
-                let mean = mean.into_duration()?;
-                let stddev = stddev.into_duration()?;
-                let max = max.map(DurationSpec::into_duration).transpose()?;
+                let mean = mean.as_duration();
+                let stddev = stddev.as_duration();
+                let max = max.map(|max| max.as_duration());
                 if mean.is_zero() {
                     return Err(crate::mp_err!(
                         "chaos latency log_normal: `mean` must be > 0"
@@ -264,7 +241,7 @@ impl FaultRuleConfig {
             Self::Stall { rate, duration } => Ok(FaultRule {
                 rate: validate_rate(rate, "stall")?,
                 kind: FaultKind::Stall {
-                    duration: duration.into_duration()?,
+                    duration: duration.as_duration(),
                 },
             }),
             Self::SseAbort {
@@ -334,7 +311,7 @@ latency:
   type: log_normal
   mean: "50ms"
   stddev: "15ms"
-  max: 250
+  max: 250ms
 faults:
   - type: tcp_reset
     rate: 0.1

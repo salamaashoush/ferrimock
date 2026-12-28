@@ -7,7 +7,7 @@
  * ```yaml
  * # ferrimock.config.yaml
  * port: 3006
- * mocksDir: ./mocks
+ * mocks_dir: ./mocks
  * cors: true
  * watch: true
  * ```

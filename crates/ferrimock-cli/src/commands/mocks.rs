@@ -34,6 +34,7 @@ impl TextOrJson {
 ///   ferrimock new
 ///   ferrimock new "/api/users/:id" --template
 ///   ferrimock new /api/orders -X POST --status 201 -d @order.json
+///   ferrimock new /api/orders --kind records
 #[derive(Args, Debug, Clone)]
 #[command(verbatim_doc_comment)]
 pub struct NewArgs {
@@ -69,7 +70,7 @@ pub struct NewArgs {
     #[arg(long, value_name = "NAME")]
     pub collection: Option<String>,
 
-    /// What kind of connection it answers
+    /// What to begin with
     #[arg(long, value_enum, default_value_t = Kind::Http)]
     pub kind: Kind,
 
@@ -84,7 +85,10 @@ pub struct NewArgs {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum Kind {
+    /// One answer
     Http,
+    /// Records that a client can list, make, change and delete
+    Records,
     /// Server-sent events
     Sse,
     /// WebSocket
@@ -393,6 +397,7 @@ pub fn new(args: NewArgs) -> Result<()> {
             Kind::Http => "http",
             Kind::Sse => "sse",
             Kind::Ws => "ws",
+            Kind::Records => "records",
         }
         .to_string(),
         interactive: args.interactive,

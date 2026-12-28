@@ -17,7 +17,8 @@ use crate::scripting::slots::{
 #[ferrijs::class(rename = "RequestHandler")]
 pub struct Handler {
     spec: ScriptMockSpec,
-    resolver: Saved<Function<'static>>,
+    /// `None` where the engine answers by itself.
+    resolver: Option<Saved<Function<'static>>>,
 }
 
 impl Handler {
@@ -26,6 +27,7 @@ impl Handler {
         spec: ScriptMockSpec,
         resolver: Saved<Function<'static>>,
     ) -> ferrijs::js::Result<Class<'js, Self>> {
+        let resolver = Some(resolver);
         Class::instance(ctx.clone(), Self { spec, resolver })
     }
 }
@@ -85,6 +87,15 @@ impl Handler {
                 info.set("path", path.as_str())?;
                 format!("GET {path}")
             }
+            ScriptMockKind::Ready(mock) => {
+                let method = mock.request.methods.first();
+                let method = method.map_or("/.+/", http::Method::as_str);
+                let path = mock.request.url_patterns.first();
+                let path = path.map_or_else(|| "*".to_string(), ToString::to_string);
+                info.set("method", method)?;
+                info.set("path", path.as_str())?;
+                format!("{method} {path}")
+            }
             ScriptMockKind::Ws { path } => path_text(path),
             ScriptMockKind::Mcp { .. } => "mcp".to_owned(),
             ScriptMockKind::Ai { .. } => "ai".to_owned(),
@@ -108,7 +119,7 @@ pub(super) fn define<'js>(
     ctx: &Ctx<'js>,
     kind: ScriptMockKind,
     resolver: Function<'js>,
-    once: bool,
+    times: Option<u32>,
 ) -> ferrijs::js::Result<Class<'js, Handler>> {
     let is_generator = super::register::is_generator_fn(&resolver);
     let resolver = Saved::save(ctx, resolver);
@@ -116,13 +127,40 @@ pub(super) fn define<'js>(
         let spec = ScriptMockSpec {
             kind,
             slot: slots.insert(resolver.clone()),
-            once,
+            times,
             is_generator,
         };
         slots.push_spec(spec.clone());
         spec
     });
     Handler::instance(ctx, spec, resolver)
+}
+
+/// Register mocks that the engine answers without a function, and return a
+/// handler for each.
+pub(super) fn ready<'js>(
+    ctx: &Ctx<'js>,
+    mocks: Vec<crate::types::MockDefinition>,
+) -> ferrijs::js::Result<Vec<Class<'js, Handler>>> {
+    mocks
+        .into_iter()
+        .map(|mock| {
+            let times = mock.times;
+            let kind = ScriptMockKind::Ready(std::sync::Arc::new(mock));
+            let spec = with_slots(ctx, |slots| {
+                let spec = ScriptMockSpec {
+                    kind,
+                    slot: slots.number(),
+                    times,
+                    is_generator: false,
+                };
+                slots.push_spec(spec.clone());
+                spec
+            });
+            let resolver = None;
+            Class::instance(ctx.clone(), Handler { spec, resolver })
+        })
+        .collect()
 }
 
 /// The specs of `handlers`, which are no longer among those that only were
@@ -151,7 +189,9 @@ pub(in crate::scripting) fn take<'js>(
         let ScriptMockKind::Ws { path } = &handler.spec.kind else {
             with_slots(ctx, |slots| {
                 slots.forget_spec(handler.spec.slot);
-                slots.keep(handler.spec.slot, &handler.resolver);
+                if let Some(resolver) = &handler.resolver {
+                    slots.keep(handler.spec.slot, resolver);
+                }
             });
             specs.push(handler.spec.clone());
             continue;
@@ -165,7 +205,9 @@ pub(in crate::scripting) fn take<'js>(
             slots.forget_spec(handler.spec.slot);
             let link =
                 link.unwrap_or_else(|| slots.new_ws_link_of(path.clone(), handler.spec.slot));
-            slots.add_ws_link_listener(link, handler.resolver.clone());
+            if let Some(resolver) = &handler.resolver {
+                slots.add_ws_link_listener(link, resolver.clone());
+            }
             link
         });
         if known.is_none() {

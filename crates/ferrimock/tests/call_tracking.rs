@@ -17,7 +17,6 @@ fn create_test_mock(id: &str) -> MockDefinition {
         id: id.into(),
         priority: 100,
         enabled: true,
-        once: false,
         times: None,
         chaos: None,
         scope: None,

@@ -251,7 +251,7 @@ fn json(raw: &str) -> Result<serde_json::Value, String> {
 pub struct FakeImageArgs {
     /// photo, person, product, logo, screenshot, chart, map, qr and more; `ferrimock fake list --category image`
     #[arg(value_name = "KIND", default_value = "placeholder")]
-    pub image_type: String,
+    pub kind: String,
 
     /// Size in pixels, as `800x600` or `256` [default: what suits the kind]
     #[arg(long, value_name = "WxH", value_parser = size)]
@@ -564,10 +564,10 @@ pub async fn execute(cmd: FakeCommand) -> anyhow::Result<()> {
             let named = args.file.output.as_deref().and_then(ImageFormat::of);
             let format = args.format.or(named).unwrap_or_default();
             let (width, height) = args.size.unwrap_or_else(|| {
-                ferrimock::services::fake_image::size_of(&args.image_type, None, None)
+                ferrimock::services::fake_image::size_of(&args.kind, None, None)
             });
             ops::image(&ops::Image {
-                image_type: args.image_type,
+                kind: args.kind,
                 width,
                 height,
                 bg_color: args.background,
@@ -583,7 +583,6 @@ pub async fn execute(cmd: FakeCommand) -> anyhow::Result<()> {
                 octaves: args.octaves,
                 cells: args.cells,
                 rows: args.rows,
-                kind: None,
                 style: args.style,
                 title: args.title,
                 data: args.data,

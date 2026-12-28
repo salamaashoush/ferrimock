@@ -19,7 +19,6 @@ fn mock(id: &str, path: &str, source_file: Option<&str>) -> MockDefinition {
         id: id.into(),
         priority: 100,
         enabled: true,
-        once: false,
         times: None,
         chaos: None,
         source_file: source_file.map(ToString::to_string),
@@ -116,7 +115,7 @@ fn coverage_sorts_served_by_count_and_excludes_removed_mocks() {
 fn a_consumed_once_mock_reads_as_served_but_disabled() {
     let registry = MockRegistry::new();
     let mut once = mock("once", "/api/once", None);
-    once.once = true;
+    once.times = Some(1);
     registry.add_mock(once);
     let matcher = MockMatcher::new(registry.clone());
 

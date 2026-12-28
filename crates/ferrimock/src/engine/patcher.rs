@@ -76,7 +76,6 @@ pub struct ResponsePatcher {
 pub struct PatchPlan {
     pub response_patches: Vec<PatchOperation>,
     pub request_patches: Vec<crate::types::RequestPatch>,
-    pub pre_delay: Option<std::time::Duration>,
     pub post_delay: Option<std::time::Duration>,
     pub status_override: Option<http::StatusCode>,
     pub upstream_options: crate::types::UpstreamOptions,

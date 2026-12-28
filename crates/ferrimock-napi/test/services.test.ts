@@ -53,8 +53,7 @@ describe("services.create", () => {
       format: "yaml",
     });
     expect(result.mockId).toBe("get-api-users-id");
-    expect(result.content).toContain("url: /api/users/:id");
-    expect(result.content).toContain("method: GET");
+    expect(result.content).toContain("match: GET /api/users/:id");
   });
 
   it("creates a mock with template", () => {
@@ -145,7 +144,7 @@ describe("services.listGenerators", () => {
 describe("services.fakeImage", () => {
   it("generates a placeholder image", () => {
     const result = services.fakeImage({
-      imageType: "placeholder",
+      kind: "placeholder",
       width: 100,
       height: 100,
     });

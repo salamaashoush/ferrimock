@@ -165,7 +165,7 @@ fn sse_register<'js>(
         &ctx,
         kind,
         handler,
-        super::register::parse_once(options.0.flatten())?,
+        super::register::parse_times(options.0.flatten().as_ref())?,
     )
 }
 

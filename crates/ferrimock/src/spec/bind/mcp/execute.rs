@@ -303,7 +303,7 @@ impl BoundTool {
             );
         };
 
-        match self.world.get(entity, &key) {
+        match self.world.get_stored(entity, &key) {
             Some(record) => (record, false),
             None => (
                 json!({
@@ -324,7 +324,7 @@ impl BoundTool {
         args: &JsonValue,
     ) -> (JsonValue, bool) {
         let query = self.build_entity_query(entity, args);
-        let page = match self.world.list(entity, &query) {
+        let page = match self.world.list_stored(entity, &query) {
             Ok(p) => p,
             Err(e) => {
                 return (
@@ -376,7 +376,7 @@ impl BoundTool {
             None => args.clone(),
         };
 
-        match self.world.create(entity, values) {
+        match self.world.create_stored(entity, values) {
             Ok(created) => (wrap_payload(created, payload_field), false),
             Err(e) => (
                 json!({
@@ -416,7 +416,7 @@ impl BoundTool {
             JsonValue::Object(map)
         };
 
-        match self.world.update(entity, &key, patch) {
+        match self.world.update_stored(entity, &key, patch) {
             Ok(updated) => (wrap_payload(updated, payload_field), false),
             Err(e) => (
                 json!({
@@ -448,7 +448,7 @@ impl BoundTool {
             );
         };
 
-        let existing = self.world.get(entity, &key);
+        let existing = self.world.get_stored(entity, &key);
         if existing.is_none() {
             return (
                 json!({
@@ -500,7 +500,7 @@ impl BoundTool {
             .or_else(|| keys.first().cloned());
 
         if let Some(k) = key
-            && let Some(record) = self.world.get(entity, &k.to_string())
+            && let Some(record) = self.world.get_stored(entity, &k.to_string())
         {
             return (record, false);
         }

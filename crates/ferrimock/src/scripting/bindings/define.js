@@ -1,5 +1,6 @@
 // `world.define`, as `packages/core/src/world.ts` has it for Node and browsers.
-(world, defineTypes) => (types, options) => {
+(world, defineBlock) => (block) => {
+  const types = block.types ?? {};
   const names = Object.keys(types);
   const jsonSchema = (name) => {
     const standard = types[name]["~standard"];
@@ -11,8 +12,9 @@
     return standard.jsonSchema.output({ target: "draft-2020-12" });
   };
   const plain = (value) => JSON.parse(JSON.stringify(value));
-  defineTypes(plain(Object.fromEntries(names.map((name) => [name, jsonSchema(name)]))), plain(options ?? {}));
+  defineBlock(plain({ ...block, types: Object.fromEntries(names.map((name) => [name, jsonSchema(name)])) }));
   const collection = (name) => ({
+    type: name,
     get: (key) => world.get(name, String(key)),
     list: (query) => world.list(name, query),
     count: () => world.count(name),

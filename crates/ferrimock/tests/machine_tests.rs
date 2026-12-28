@@ -32,12 +32,12 @@ machines:
 
 mocks:
   - id: get-order
-    match: { GET: "/api/order/:id" }
+    match: GET /api/order/:id
     response:
       template: '{"state": "{{ machine_state(machine="order", key=captures.id) }}"}'
 
   - id: pay-order
-    match: { POST: "/api/order/:id/pay" }
+    match: POST /api/order/:id/pay
     response:
       template: |-
         {%- if machine_can(machine="order", key=captures.id, event="pay") -%}
@@ -47,7 +47,7 @@ mocks:
         {%- endif -%}
 
   - id: ship-order
-    match: { POST: "/api/order/:id/ship" }
+    match: POST /api/order/:id/ship
     response:
       template: |-
         {%- if machine_can(machine="order", key=captures.id, event="ship") -%}
@@ -174,16 +174,16 @@ machines:
 
 mocks:
   - id: read-gate
-    match: { GET: "/gate/:id" }
-    when: { machine: gate, key: "{{ captures.id }}" }
-    states:
+    match: GET /gate/:id
+    machine: { name: gate, key: "{{ captures.id }}" }
+    responses:
       shut: { status: 423, json: { state: "shut" } }
       ajar: { status: 200, json: { state: "ajar" } }
       wide: { status: 200, json: { state: "wide" } }
 
   - id: open-gate
-    match: { POST: "/gate/:id/open" }
-    fire: { machine: gate, key: "{{ captures.id }}", event: open }
+    match: POST /gate/:id/open
+    machine: { name: gate, key: "{{ captures.id }}", fire: open }
     response:
       template: '{"moved": "{{ _fired }}"}'
 "#;

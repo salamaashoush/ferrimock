@@ -58,18 +58,19 @@ async fn on_connect_actions_and_message_rules() {
 mocks:
   - id: chat
     match: { url: "/ws/chat" }
-    ws:
-      on_connect:
-        - send: { type: welcome }
-      on_message:
-        - match: { exact: ping }
-          actions: [ { send: pong } ]
-        - match: { json_path: "$.type", equals: subscribe }
-          actions: [ { send: '{"ok":true}' } ]
-        - match: { regex: "^rex:" }
-          actions: [ { send: matched-regex } ]
-        - match: { exact: bye }
-          actions: [ { close: { code: 4000, reason: done } } ]
+    response:
+      ws:
+        on_connect:
+          - send: { type: welcome }
+        on_message:
+          - match: { exact: ping }
+            actions: [{ send: pong }]
+          - match: { json_path: "$.type", equals: subscribe }
+            actions: [{ send: '{"ok":true}' }]
+          - match: { regex: "^rex:" }
+            actions: [{ send: matched-regex }]
+          - match: { exact: bye }
+            actions: [{ close: { code: 4000, reason: done } }]
 "#,
     )
     .await;
@@ -109,11 +110,12 @@ async fn echo_mode_and_binary_send() {
 mocks:
   - id: echoer
     match: { url: '/ws/echo' }
-    ws:
-      echo: true
-      on_message:
-        - match: { exact: gimme-binary }
-          actions: [ { send_binary: 'AAECAwQ=' } ]
+    response:
+      ws:
+        echo: true
+        on_message:
+          - match: { exact: gimme-binary }
+            actions: [{ binary: 'AAECAwQ=' }]
 ",
     )
     .await;
@@ -144,14 +146,15 @@ async fn path_params_render_in_templates_and_delay_runs() {
 mocks:
   - id: rooms
     match: { url: "/ws/room/:roomId" }
-    ws:
-      on_connect:
-        - delay: 30ms
-        - send_template: '{"room":"{{ captures.roomId }}"}'
-      on_message:
-        - match: { any: true }
-          actions:
-            - send_template: '{"echoed": {{ body_json.n }}, "room": "{{ captures.roomId }}"}'
+    response:
+      ws:
+        on_connect:
+          - delay: 30ms
+          - template: '{"room":"{{ captures.roomId }}"}'
+        on_message:
+          - match: { any: true }
+            actions:
+              - template: '{"echoed": {{ body_json.n }}, "room": "{{ captures.roomId }}"}'
 "#,
     )
     .await;
@@ -181,9 +184,10 @@ async fn subprotocol_negotiated_on_handshake() {
 mocks:
   - id: proto
     match: { url: '/ws/proto' }
-    ws:
-      subprotocol: chat.v2
-      on_connect: [ { send: hi } ]
+    response:
+      ws:
+        subprotocol: chat.v2
+        on_connect: [{ send: hi }]
 ",
     )
     .await;
@@ -218,11 +222,12 @@ async fn plain_get_falls_through_and_non_upgrade_hits_other_mocks() {
 mocks:
   - id: socket
     match: { url: "/api/live" }
-    ws:
-      on_connect: [ { send: ws-hello } ]
+    response:
+      ws:
+        on_connect: [{ send: ws-hello }]
   - id: rest
-    match: { url: "/api/live", methods: [GET] }
-    response: { body: "plain http" }
+    match: GET /api/live
+    response: { text: "plain http" }
 "#,
     )
     .await;
@@ -250,9 +255,10 @@ async fn upstream_forwarding_passthrough() {
 mocks:
   - id: real
     match: { url: '/real' }
-    ws:
-      echo: true
-      on_connect: [ { send: from-upstream } ]
+    response:
+      ws:
+        echo: true
+        on_connect: [{ send: from-upstream }]
 ",
     )
     .await;
@@ -263,13 +269,14 @@ mocks:
 mocks:
   - id: proxy
     match: {{ url: '/ws/proxy' }}
-    ws:
-      upstream: {upstream_ws}/real
-      on_message:
-        - match: {{ exact: local }}
-          actions: [ {{ send: handled-locally }} ]
-        - match: {{ any: true }}
-          actions: [ forward ]
+    response:
+      ws:
+        upstream: {upstream_ws}/real
+        on_message:
+          - match: {{ exact: local }}
+            actions: [{{ send: handled-locally }}]
+          - match: {{ any: true }}
+            actions: [forward]
 ",
     ))
     .await;
@@ -296,14 +303,15 @@ async fn binary_message_matchers() {
 mocks:
   - id: bin-rules
     match: { url: '/ws/bin-rules' }
-    ws:
-      on_message:
-        - match: { binary_base64: 'AAECAw==' }
-          actions: [ { send: exact-bytes } ]
-        - match: { binary_prefix_base64: '//4=' }
-          actions: [ { send: prefix-bytes } ]
-        - match: { any: true }
-          actions: [ { send: fallback } ]
+    response:
+      ws:
+        on_message:
+          - match: { binary_base64: 'AAECAw==' }
+            actions: [{ send: exact-bytes }]
+          - match: { binary_prefix_base64: '//4=' }
+            actions: [{ send: prefix-bytes }]
+          - match: { any: true }
+            actions: [{ send: fallback }]
 ",
     )
     .await;
@@ -338,9 +346,10 @@ async fn removing_the_mock_closes_live_connections() {
 mocks:
   - id: doomed
     match: { url: '/ws/doomed' }
-    ws:
-      echo: true
-      on_connect: [ { send: hi } ]
+    response:
+      ws:
+        echo: true
+        on_connect: [{ send: hi }]
 ",
     )
     .await;

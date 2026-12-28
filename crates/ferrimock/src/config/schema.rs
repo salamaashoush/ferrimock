@@ -1,8 +1,8 @@
 //! The mock format as a JSON Schema: what editors complete from, and what a
 //! misspelled key is found with.
 //!
-//! Loading ignores keys it does not know, because a file may be written for a
-//! newer version. A check must not: `delai: 2s` answers at once and says
+//! Loading only warns of a key it does not know, because a file may be written
+//! for a newer version. A check fails: `delai: 2s` answers at once and says
 //! nothing.
 
 use crate::core::levenshtein_distance;
@@ -13,47 +13,6 @@ use std::sync::OnceLock;
 /// Where the schema of the latest release is published.
 pub const SCHEMA_URL: &str = "https://salamaashoush.github.io/ferrimock/mock.schema.json";
 
-/// Other names of a key, which `serde` takes and the derived schema leaves out:
-/// type, key, other name.
-#[rustfmt::skip]
-const ALIASES: &[(&str, &str, &str)] = &[
-    ("AiResponseConfig", "strict_state", "strict"),
-    ("AiUsageConfig", "completion_tokens", "output_tokens"),
-    ("AiUsageConfig", "prompt_tokens", "input_tokens"),
-    ("AiUsageConfig", "reasoning_tokens", "thoughts_tokens"),
-    ("McpElicitationConfig", "requested_schema", "requestedSchema"),
-    ("McpElicitationConfig", "requested_schema", "schema"),
-    ("McpResourceConfig", "mime_type", "mimeType"),
-    ("McpResourceTemplateConfig", "mime_type", "mimeType"),
-    ("McpResourceTemplateConfig", "uri_template", "uriTemplate"),
-    ("McpResponseConfig", "input_schema", "inputSchema"),
-    ("McpResponseConfig", "is_error", "isError"),
-    ("McpResponseConfig", "mime_type", "mimeType"),
-    ("McpResponseConfig", "output_schema", "outputSchema"),
-    ("McpResponseConfig", "progress", "progress_steps"),
-    ("McpResponseConfig", "raw_result", "rawResult"),
-    ("McpResponseConfig", "resource_blob", "resourceBlob"),
-    ("McpResponseConfig", "resource_text", "resourceText"),
-    ("McpResponseConfig", "structured_content", "structuredContent"),
-    ("McpResponseConfig", "text", "result"),
-    ("McpSamplingConfig", "max_tokens", "maxTokens"),
-    ("McpSamplingConfig", "system_prompt", "systemPrompt"),
-    ("McpToolAnnotationsConfig", "destructive_hint", "destructiveHint"),
-    ("McpToolAnnotationsConfig", "idempotent_hint", "idempotentHint"),
-    ("McpToolAnnotationsConfig", "open_world_hint", "openWorldHint"),
-    ("McpToolAnnotationsConfig", "read_only_hint", "readOnlyHint"),
-    ("McpToolConfig", "input_schema", "inputSchema"),
-    ("McpToolConfig", "is_error", "isError"),
-    ("McpToolConfig", "output_schema", "outputSchema"),
-    ("McpToolConfig", "progress_steps", "progress"),
-    ("McpToolConfig", "result", "text"),
-    ("McpToolConfig", "structured_content", "structuredContent"),
-    ("McpToolExecutionConfig", "task_support", "taskSupport"),
-    ("MockConfig", "response", "return"),
-    ("RequestTransformConfig", "forward_to", "forwardTo"),
-    ("RequestTransformConfig", "rewrite_path", "rewritePath"),
-];
-
 /// The schema of a mock file.
 pub fn mock_schema() -> &'static Value {
     static SCHEMA: OnceLock<Value> = OnceLock::new();
@@ -62,15 +21,6 @@ pub fn mock_schema() -> &'static Value {
         if let Some(object) = schema.as_object_mut() {
             object.insert("$id".into(), SCHEMA_URL.into());
             object.insert("title".into(), "ferrimock mocks".into());
-        }
-        for (owner, key, alias) in ALIASES {
-            if let Some(properties) = schema
-                .pointer_mut(&format!("/$defs/{owner}/properties"))
-                .and_then(Value::as_object_mut)
-                && let Some(described) = properties.get(*key).cloned()
-            {
-                properties.insert((*alias).into(), described);
-            }
         }
         schema
     })
@@ -239,7 +189,7 @@ mod tests {
     fn slips_are_found_where_they_are() {
         assert_eq!(
             found(
-                "mock: []\nmocks:\n  - id: a\n    match: { GET: /a, bodyy: {} }\n    delai: 2s\n    response: { json: { statsu: 1 }, statsu: 404 }\n"
+                "mock: []\nmocks:\n  - id: a\n    match: { method: GET, url: /a, bodyy: {} }\n    delai: 2s\n    response: { json: { statsu: 1 }, statsu: 404 }\n"
             ),
             [
                 (String::new(), "mock".into(), Some("mocks".into())),
@@ -258,64 +208,16 @@ mod tests {
     fn what_users_name_is_theirs() {
         assert_eq!(
             found(
-                "vars: { anything: { goes: 1 } }\nmachines: { my_order: { states: [{ name: a, on: { go: b } }, { name: b }] } }\nmocks:\n  - id: a\n    match: { GET: /a, headers: { x-mine: y }, query: { q: z }, body: { $.a: 1 } }\n    response: { headers: { x-any: y }, json: { deep: { er: 1 } } }\n  - { id: b, match: 'GET /b', response: { 404: gone } }\n"
+                "vars: { anything: { goes: 1 } }\nmachines: { my_order: { states: [{ name: a, on: { go: b } }, { name: b }] } }\nmocks:\n  - id: a\n    match: { method: GET, url: /a, headers: { x-mine: y }, query: { q: z }, body: { $.a: 1 } }\n    response: { headers: { x-any: y }, json: { deep: { er: 1 } } }\n  - { id: b, match: 'GET /b', response: { status: 404, text: gone } }\n"
             ),
             []
         );
     }
 
-    /// Reads the attributes, so that a new alias cannot be forgotten here.
-    #[test]
-    fn every_alias_is_in_the_schema() {
-        let owner = regex::Regex::new(r"^\s*(?:pub )?struct (\w+)").unwrap();
-        let alias = regex::Regex::new(r#"\balias = "(\w+)""#).unwrap();
-        let field = regex::Regex::new(r"^\s+(?:pub )?(\w+): ").unwrap();
-        let mut declared = BTreeSet::new();
-        for source in [
-            include_str!("ai.rs"),
-            include_str!("mcp.rs"),
-            include_str!("parser.rs"),
-            include_str!("request_transform.rs"),
-            include_str!("streaming.rs"),
-            include_str!("matcher.rs"),
-            include_str!("chaos.rs"),
-            include_str!("invariants.rs"),
-            include_str!("patches.rs"),
-            include_str!("conformance.rs"),
-            include_str!("serve.rs"),
-        ] {
-            let (mut within, mut names) = (String::new(), Vec::new());
-            for line in source.lines() {
-                if let Some(found) = owner.captures(line) {
-                    within = found[1].to_string();
-                    names.clear();
-                }
-                names.extend(alias.captures_iter(line).map(|c| c[1].to_string()));
-                if let Some(found) = field.captures(line) {
-                    let key = found[1].trim_end_matches("_config").to_string();
-                    declared.extend(
-                        std::mem::take(&mut names)
-                            .into_iter()
-                            .map(|n| (within.clone(), key.clone(), n)),
-                    );
-                }
-            }
-        }
-        let listed: BTreeSet<_> = ALIASES
-            .iter()
-            .map(|(a, b, c)| ((*a).to_string(), (*b).to_string(), (*c).to_string()))
-            .collect();
-        assert_eq!(declared, listed);
-        for (owner, _, name) in ALIASES {
-            let place = format!("/$defs/{owner}/properties/{name}");
-            assert!(mock_schema().pointer(&place).is_some(), "{place}");
-        }
-    }
-
     #[test]
     fn a_far_off_key_gets_no_guess() {
         assert_eq!(
-            found("mocks: [{ id: a, match: 'GET /a', network_error: true, zebra: 1 }]"),
+            found("mocks: [{ id: a, match: 'GET /a', response: { error: network }, zebra: 1 }]"),
             [("mocks[0]".into(), "zebra".into(), None)]
         );
     }

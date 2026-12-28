@@ -19,5 +19,5 @@ machines:
 
 mocks:
   - id: graphql
-    match: { POST: "/graphql" }
     serve: graphql
+    at: /graphql

@@ -6,7 +6,10 @@ use super::ui;
 use std::io::{self, Write};
 use std::path::PathBuf;
 
-use ferrimock::services::create::{CreateInput, MockKind, create, generate_template_body};
+use ferrimock::config::{Body, HeaderMatchConfig};
+use ferrimock::services::create::{
+    CreateInput, MockKind, create, generate_template_body, scaffold, write,
+};
 
 /// Wizard state holding all configuration
 #[derive(Debug, Clone)]
@@ -101,7 +104,7 @@ pub fn run_wizard(
     if kind == MockKind::Http {
         print!(
             "{} [{}]: ",
-            ui::emphasis("Mock kind (http/ws/sse)"),
+            ui::emphasis("Mock kind (http/records/ws/sse)"),
             ui::dim("http")
         );
         io::stdout().flush()?;
@@ -174,6 +177,7 @@ fn run_streaming_wizard(
 ) -> anyhow::Result<()> {
     let (label, default_url) = match kind {
         MockKind::Ws => ("WebSocket", "/ws/chat"),
+        MockKind::Records => ("Records", "/api/orders"),
         // Http never reaches here (the full wizard handles it).
         MockKind::Sse | MockKind::Http => ("Server-Sent Events", "/events"),
     };
@@ -368,7 +372,10 @@ fn step_request_matching(state: &mut WizardState) -> anyhow::Result<()> {
                 break;
             }
 
-            print!("  {} (regex): ", ui::dim("Pattern"));
+            print!(
+                "  {}: ",
+                ui::dim("Value, `~regex`, `?` for any, or `!` for none")
+            );
             io::stdout().flush()?;
             let mut pattern = String::new();
             io::stdin().read_line(&mut pattern)?;
@@ -399,7 +406,10 @@ fn step_request_matching(state: &mut WizardState) -> anyhow::Result<()> {
                 break;
             }
 
-            print!("  {} (regex): ", ui::dim("Pattern"));
+            print!(
+                "  {}: ",
+                ui::dim("Value, `~regex`, `?` for any, or `!` for none")
+            );
             io::stdout().flush()?;
             let mut pattern = String::new();
             io::stdin().read_line(&mut pattern)?;
@@ -431,7 +441,7 @@ fn step_request_matching(state: &mut WizardState) -> anyhow::Result<()> {
             io::stdin().read_line(&mut path)?;
             let path = path.trim();
 
-            print!("  {} (regex): ", ui::dim("Pattern"));
+            print!("  {}: ", ui::dim("Value"));
             io::stdout().flush()?;
             let mut pattern = String::new();
             io::stdin().read_line(&mut pattern)?;
@@ -643,10 +653,7 @@ fn step_response_body(state: &mut WizardState) -> anyhow::Result<()> {
             }
             state.template_body = lines.concat().trim_end().to_string();
         }
-        BodySource::File(path) => {
-            state.template_body = format!("@{path}");
-        }
-        BodySource::Empty => {
+        BodySource::File(_) | BodySource::Empty => {
             state.template_body = String::new();
         }
     }
@@ -832,18 +839,12 @@ fn step_review_and_save(state: &WizardState) -> anyhow::Result<()> {
     crate::say!();
 
     // Generate and show the mock configuration
-    let body = if state.template_body.is_empty() {
-        r#"{"message": "Mock response"}"#.to_string()
-    } else {
-        state.template_body.clone()
-    };
-
     let format = if state.format == "json" {
         "json"
     } else {
         "yaml"
     };
-    let mock_config = generate_mock_content(state, &body, format)?;
+    let mock_config = generate_mock_content(state, format)?;
 
     ui::preview_box("Generated Configuration", &mock_config);
 
@@ -912,21 +913,21 @@ fn detect_url_pattern_type(url: &str) -> &'static str {
 
 fn generate_user_template() -> String {
     r#"{
-  "id": "{{ fake_uuid() }}",
+  "id": {{ fake_uuid() | json_encode }},
   "type": "user",
-  "name": "{{ fake_name() }}",
-  "login": "{{ fake_email() }}",
-  "created_at": "{{ fake_iso_date() }}",
-  "modified_at": "{{ fake_iso_date() }}",
+  "name": {{ fake_name() | json_encode }},
+  "login": {{ fake_email() | json_encode }},
+  "created_at": {{ fake_iso_date() | json_encode }},
+  "modified_at": {{ fake_iso_date() | json_encode }},
   "language": "en",
   "timezone": "America/Los_Angeles",
   "space_amount": 10737418240,
   "space_used": {{ fake_number(min=0, max=5000000000) }},
   "max_upload_size": 5368709120,
   "status": "active",
-  "job_title": "{{ fake_job_title() }}",
-  "phone": "{{ fake_phone() }}",
-  "address": "{{ fake_address() }}"
+  "job_title": {{ fake_job_title() | json_encode }},
+  "phone": {{ fake_phone() | json_encode }},
+  "address": {{ fake_address() | json_encode }}
 }"#
     .to_string()
 }
@@ -936,41 +937,41 @@ fn generate_list_template() -> String {
   "entries": [
     {% for i in range(start=0, end=10) %}
     {
-      "id": "{{ fake_uuid() }}",
+      "id": {{ fake_uuid() | json_encode }},
       "type": "item",
-      "name": "{{ fake_sentence(words=4) }}",
-      "created_at": "{{ fake_iso_date() }}",
-      "modified_at": "{{ fake_iso_date() }}"
+      "name": {{ fake_sentence(words=4) | json_encode }},
+      "created_at": {{ fake_iso_date() | json_encode }},
+      "modified_at": {{ fake_iso_date() | json_encode }}
     }{% if not loop.last %},{% endif %}
     {% endfor %}
   ],
-  "total_count": {{ request_query.limit | default(value=100) }},
-  "limit": {{ request_query.limit | default(value=10) }},
-  "offset": {{ request_query.offset | default(value=0) }}
+  "total_count": {{ query.limit | default(value=100) }},
+  "limit": {{ query.limit | default(value=10) }},
+  "offset": {{ query.offset | default(value=0) }}
 }"#
     .to_string()
 }
 
 fn generate_item_template() -> String {
     r#"{
-  "id": "{{ captures.id | default(value=fake_uuid()) }}",
+  "id": {{ captures.id | default(value=fake_uuid()) | json_encode }},
   "type": "item",
-  "name": "{{ fake_sentence(words=4) }}",
-  "description": "{{ fake_paragraph(sentences=2) }}",
+  "name": {{ fake_sentence(words=4) | json_encode }},
+  "description": {{ fake_paragraph(sentences=2) | json_encode }},
   "size": {{ fake_number(min=1024, max=10485760) }},
-  "created_at": "{{ fake_iso_date() }}",
-  "modified_at": "{{ fake_iso_date() }}",
+  "created_at": {{ fake_iso_date() | json_encode }},
+  "modified_at": {{ fake_iso_date() | json_encode }},
   "created_by": {
-    "id": "{{ fake_uuid() }}",
+    "id": {{ fake_uuid() | json_encode }},
     "type": "user",
-    "name": "{{ fake_name() }}",
-    "login": "{{ fake_email() }}"
+    "name": {{ fake_name() | json_encode }},
+    "login": {{ fake_email() | json_encode }}
   },
   "owned_by": {
-    "id": "{{ fake_uuid() }}",
+    "id": {{ fake_uuid() | json_encode }},
     "type": "user",
-    "name": "{{ fake_name() }}",
-    "login": "{{ fake_email() }}"
+    "name": {{ fake_name() | json_encode }},
+    "login": {{ fake_email() | json_encode }}
   }
 }"#
     .to_string()
@@ -978,16 +979,16 @@ fn generate_item_template() -> String {
 
 fn generate_create_template() -> String {
     r#"{
-  "id": "{{ fake_uuid() }}",
-  "type": "{{ body_json.type | default(value='item') }}",
-  "name": "{{ body_json.name | default(value='New Item') }}",
-  "created_at": "{{ now() }}",
-  "modified_at": "{{ now() }}",
+  "id": {{ fake_uuid() | json_encode }},
+  "type": {{ body_json.type | default(value='item') | json_encode }},
+  "name": {{ body_json.name | default(value='New Item') | json_encode }},
+  "created_at": {{ now() | json_encode }},
+  "modified_at": {{ now() | json_encode }},
   "created_by": {
-    "id": "{{ fake_uuid() }}",
+    "id": {{ fake_uuid() | json_encode }},
     "type": "user",
-    "name": "{{ fake_name() }}",
-    "login": "{{ fake_email() }}"
+    "name": {{ fake_name() | json_encode }},
+    "login": {{ fake_email() | json_encode }}
   }
 }"#
     .to_string()
@@ -995,16 +996,16 @@ fn generate_create_template() -> String {
 
 fn generate_update_template() -> String {
     r#"{
-  "id": "{{ captures.id | default(value=fake_uuid()) }}",
+  "id": {{ captures.id | default(value=fake_uuid()) | json_encode }},
   "type": "item",
-  "name": "{{ body_json.name | default(value='Updated Item') }}",
-  "description": "{{ body_json.description | default(value='') }}",
-  "modified_at": "{{ now() }}",
+  "name": {{ body_json.name | default(value='Updated Item') | json_encode }},
+  "description": {{ body_json.description | default(value='') | json_encode }},
+  "modified_at": {{ now() | json_encode }},
   "modified_by": {
-    "id": "{{ fake_uuid() }}",
+    "id": {{ fake_uuid() | json_encode }},
     "type": "user",
-    "name": "{{ fake_name() }}",
-    "login": "{{ fake_email() }}"
+    "name": {{ fake_name() | json_encode }},
+    "login": {{ fake_email() | json_encode }}
   }
 }"#
     .to_string()
@@ -1041,8 +1042,9 @@ fn generate_error_template(status: u16) -> String {
     )
 }
 
-fn generate_mock_content(state: &WizardState, body: &str, format: &str) -> anyhow::Result<String> {
-    let result = create(CreateInput {
+fn generate_mock_content(state: &WizardState, format: &str) -> anyhow::Result<String> {
+    let is_template = matches!(state.body_source, BodySource::Template);
+    let mut collection = scaffold(CreateInput {
         url: state.url_pattern.clone(),
         method: state
             .methods
@@ -1050,13 +1052,38 @@ fn generate_mock_content(state: &WizardState, body: &str, format: &str) -> anyho
             .map_or("GET", String::as_str)
             .to_string(),
         status: state.status,
-        body: Some(body.to_string()),
-        template: matches!(state.body_source, BodySource::Template),
+        body: Some(state.template_body.clone()),
+        template: is_template,
         id: Some(state.mock_id.clone()),
         priority: state.priority,
         collection: state.collection.clone(),
         format: format.to_string(),
         kind: MockKind::Http,
     })?;
-    Ok(result.content)
+    if let Some(mock) = collection.mocks.first_mut() {
+        mock.delay = state.delay_ms.map(|delay| format!("{delay}ms"));
+        if let Some(asked) = &mut mock.match_config {
+            asked.methods.clone_from(&state.methods);
+            for (name, value) in &state.header_matchers {
+                let value = HeaderMatchConfig::Exact(value.clone());
+                asked.headers.insert(name.clone(), value);
+            }
+            asked.query.extend(state.query_matchers.iter().cloned());
+            if let Some((path, value)) = &state.body_matcher {
+                let value = serde_json::from_str(value).unwrap_or_else(|_| value.as_str().into());
+                asked.body.insert(path.clone(), value);
+            }
+        }
+        if let Some(response) = &mut mock.response_config {
+            if let BodySource::File(path) = &state.body_source {
+                response.body = Body::File(path.clone());
+            }
+            // JSON says so itself.
+            if matches!(response.body, Body::Text(_) | Body::Template(_)) {
+                let kind = ("content-type".to_string(), state.content_type.clone());
+                response.headers.extend([kind]);
+            }
+        }
+    }
+    Ok(write(&collection, format)?)
 }

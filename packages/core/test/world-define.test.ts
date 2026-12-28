@@ -30,10 +30,11 @@ describe("world.define", () => {
       total: z.number().min(1).max(500),
       tags: z.array(z.string()),
     });
-    const db = world.define(
-      { Customer, Purchase },
-      { counts: { Purchase: 40 }, relations: { "Purchase.approvedBy": "Customer" } }
-    );
+    const db = world.define({
+      types: { Customer, Purchase },
+      counts: { Purchase: 40 },
+      relations: { "Purchase.approvedBy": "Customer" },
+    });
 
     for (const customer of db.Customer.list().records) Customer.parse(customer);
     const purchases = db.Purchase.list();
@@ -58,34 +59,41 @@ describe("world.define", () => {
 
   test("takes ArkType, Valibot, and types without any library", () => {
     const db = world.define({
-      Pet: type({ id: "string", name: "string", "age?": "0<=number.integer<=30" }),
-      Vet: toStandardJsonSchema(v.object({ id: v.string(), email: v.pipe(v.string(), v.email()) })),
-      Visit: { id: "integer", pet: "Pet", vet: "Vet", kind: ["checkup", "surgery"], note: "string?" },
+      types: {
+        Pet: type({ id: "string", name: "string", "age?": "0<=number.integer<=30" }),
+        Vet: toStandardJsonSchema(v.object({ id: v.string(), email: v.pipe(v.string(), v.email()) })),
+        Visit: { id: "integer", pet: "Pet", vet: "Vet(id)", kind: ["checkup", "surgery"], note: "string?" },
+      },
     });
     expect(db.Pet.list().records[0]!.name).toBeString();
     expect(db.Vet.list().records[0]!.email).toContain("@");
     const visit = db.Visit.list().records[0]!;
-    expect(db.Pet.get(visit.pet)).toBeDefined();
+    expect(db.Pet.get(visit.pet.id)).toEqual(visit.pet);
+    expect(Object.keys(visit.vet)).toEqual(["id"]);
     expect(["checkup", "surgery"]).toContain(visit.kind);
   });
 
   test("says what is wrong", () => {
-    expect(() => world.define({ Bad: v.object({ id: v.string() }) })).toThrow("toStandardJsonSchema");
-    expect(() => world.define({ Bad: { id: "text" } })).toThrow("`Bad.id`: `text`");
-    expect(() => world.define({ Bad: z.object({ id: z.string() }) }, { relations: { "Bad.x": "Pet" } })).toThrow(
-      "no field `x`"
-    );
+    expect(() => world.define({ types: { Bad: v.object({ id: v.string() }) } })).toThrow("toStandardJsonSchema");
+    expect(() => world.define({ types: { Bad: { id: "text" } } })).toThrow("`Bad.id`: `text`");
+    expect(() =>
+      world.define({ types: { Bad: z.object({ id: z.string() }) }, relations: { "Bad.x": "Pet" } })
+    ).toThrow("no field `x`");
+    // @ts-expect-error There is no such option.
+    expect(() => world.define({ types: {}, cont: 3 })).toThrow("no option `cont`");
     expect(world.types()).not.toContain("Bad");
   });
 
   test("is a backend with one mock, and handlers win over it", async () => {
-    const db = world.define({ Ticket: z.object({ id: z.string(), title: z.string(), open: z.boolean() }) });
+    const db = world.define({
+      types: { Ticket: z.object({ id: z.string(), title: z.string(), open: z.boolean() }) },
+    });
     const server = setupServer(
       http.get("http://localhost/api/tickets/special", () => HttpResponse.json({ special: true }))
     );
     server.listen({ onUnhandledRequest: "error" });
     try {
-      await server.addMock({ id: "tickets", match: { url: "http://localhost/api" }, serve: "rest" });
+      await server.addMock({ id: "tickets", serve: "rest", at: "http://localhost/api" });
       const created = await fetch("http://localhost/api/tickets", {
         method: "POST",
         headers: { "content-type": "application/json" },
@@ -116,8 +124,9 @@ describe("world.define", () => {
   counts: { Track: 12 }
 mocks:
   - id: music
-    match: { url: http://localhost/music }
-    serve: { protocol: rest, schema: types.openapi.json }
+    serve: rest
+    at: http://localhost/music
+    schema: types.openapi.json
 `
     );
     const server = setupServer();

@@ -103,7 +103,7 @@ describe("Server mode (real axum server, real TCP)", () => {
       response: {
         status: 200,
         headers: { "content-type": "application/json" },
-        body: '{"id":"123","name":"John"}',
+        text: '{"id":"123","name":"John"}',
       },
     });
     const url = await server.listen();

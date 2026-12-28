@@ -5,18 +5,13 @@
 // A function of a script's takes its arguments and `Ctx` by value.
 #![allow(clippy::needless_pass_by_value)]
 
-use std::time::Duration;
-
-use ferrijs::js::{Class, Ctx, Exception, Func, Object, Opt, OrThrow, Value};
+use ferrijs::js::{Class, Ctx, Exception, Func, Object, Opt, OrThrow, Rest, Value};
 use serde_json::{Value as JsonValue, json};
 
 use super::handler::{Handler, define};
 use super::response;
-use crate::ai::cadence::{ChunkBy, DEFAULT_CADENCE_SEED, TokenCadence};
-use crate::config::ai::{
-    AiFaultConfig, AiFaultKind, AiProtocol, AiRateLimitConfig, AiResponseConfig, AiToolCallConfig,
-    AiUsageConfig, CadenceConfig, ChunkByConfig, DurationSpec, StreamMode,
-};
+use crate::ai::cadence::TokenCadence;
+use crate::config::ai::{AiProtocol, AiResponseConfig, CadenceConfig, ChunkByConfig};
 use crate::handler::AI_RESPONSE_MARKER_HEADER;
 use crate::scripting::slots::{ScriptAiFilter, ScriptMockKind};
 
@@ -34,232 +29,29 @@ fn from_js_opt(value: Option<Value<'_>>) -> ferrijs::js::Result<JsonValue> {
     }
 }
 
-fn parse_cadence_from_obj(obj: &serde_json::Map<String, JsonValue>) -> TokenCadence {
-    let ttft = obj
-        .get("ttftMs")
-        .or_else(|| obj.get("ttft_ms"))
-        .and_then(JsonValue::as_u64)
-        .map_or(Duration::ZERO, Duration::from_millis);
-    let inter_token = obj
-        .get("interTokenMs")
-        .or_else(|| obj.get("inter_token_ms"))
-        .and_then(JsonValue::as_u64)
-        .map(Duration::from_millis);
-    let tokens_per_sec = obj
-        .get("tokensPerSec")
-        .or_else(|| obj.get("tokens_per_sec"))
-        .and_then(JsonValue::as_f64);
-    let jitter = obj
-        .get("jitterMs")
-        .or_else(|| obj.get("jitter_ms"))
-        .and_then(JsonValue::as_u64)
-        .map_or(Duration::ZERO, Duration::from_millis);
-    let seed = obj
-        .get("seed")
-        .and_then(JsonValue::as_u64)
-        .unwrap_or(DEFAULT_CADENCE_SEED);
-
-    let chunk_by = if let Some(arr) = obj.get("tokens").and_then(JsonValue::as_array) {
-        let explicit = arr
-            .iter()
-            .filter_map(|v| v.as_str().map(str::to_string))
-            .collect();
-        ChunkBy::Explicit(explicit)
-    } else if let Some(n) = obj
-        .get("fixedChars")
-        .or_else(|| obj.get("fixed_chars"))
-        .and_then(JsonValue::as_u64)
-        .and_then(|n| usize::try_from(n).ok())
-    {
-        ChunkBy::FixedChars(n.max(1))
-    } else {
-        match obj
-            .get("chunkBy")
-            .or_else(|| obj.get("chunk_by"))
-            .and_then(JsonValue::as_str)
-        {
-            Some("char") => ChunkBy::Char,
-            _ => ChunkBy::Word,
-        }
-    };
-
-    TokenCadence {
-        ttft,
-        inter_token,
-        tokens_per_sec,
-        jitter,
-        seed,
-        chunk_by,
-    }
-}
-
-fn parse_cadence_config(obj: &serde_json::Map<String, JsonValue>) -> CadenceConfig {
-    let ttft = obj
-        .get("ttftMs")
-        .or_else(|| obj.get("ttft_ms"))
-        .and_then(JsonValue::as_u64)
-        .map(|ms| DurationSpec(Duration::from_millis(ms)));
-    let inter_token = obj
-        .get("interTokenMs")
-        .or_else(|| obj.get("inter_token_ms"))
-        .and_then(JsonValue::as_u64)
-        .map(|ms| DurationSpec(Duration::from_millis(ms)));
-    let tokens_per_sec = obj
-        .get("tokensPerSec")
-        .or_else(|| obj.get("tokens_per_sec"))
-        .and_then(JsonValue::as_f64);
-    let jitter = obj
-        .get("jitterMs")
-        .or_else(|| obj.get("jitter_ms"))
-        .and_then(JsonValue::as_u64)
-        .map(|ms| DurationSpec(Duration::from_millis(ms)));
-    let seed = obj.get("seed").and_then(JsonValue::as_u64);
-    let chunk_by = if let Some(n) = obj
-        .get("fixedChars")
-        .or_else(|| obj.get("fixed_chars"))
-        .and_then(JsonValue::as_u64)
-        .and_then(|n| usize::try_from(n).ok())
-    {
-        Some(ChunkByConfig::FixedChars(n.max(1)))
-    } else {
-        match obj
-            .get("chunkBy")
-            .or_else(|| obj.get("chunk_by"))
-            .and_then(JsonValue::as_str)
-        {
-            Some("char") => Some(ChunkByConfig::Char),
-            Some("word") => Some(ChunkByConfig::Word),
-            _ => None,
-        }
-    };
-
-    CadenceConfig {
-        ttft,
-        inter_token,
-        tokens_per_sec,
-        jitter,
-        seed,
-        chunk_by,
-    }
-}
-
-fn apply_common_ai_opts(cfg: &mut AiResponseConfig, opts: &serde_json::Map<String, JsonValue>) {
-    if let Some(m) = opts.get("model").and_then(JsonValue::as_str) {
-        cfg.model = Some(m.to_string());
-    }
-    if let Some(fr) = opts
-        .get("finishReason")
-        .or_else(|| opts.get("finish_reason"))
-        .and_then(JsonValue::as_str)
-    {
-        cfg.finish_reason = Some(fr.to_string());
-    }
-    if let Some(stream_val) = opts.get("stream") {
-        if let Some(b) = stream_val.as_bool() {
-            cfg.stream = if b {
-                StreamMode::True
-            } else {
-                StreamMode::False
-            };
-        } else if stream_val.as_str() == Some("auto") {
-            cfg.stream = StreamMode::Auto;
-        }
-    }
-    if let Some(sig) = opts
-        .get("thinkingSignature")
-        .or_else(|| opts.get("thinking_signature"))
-        .or_else(|| opts.get("signature"))
-        .and_then(JsonValue::as_str)
-    {
-        cfg.thinking_signature = Some(sig.to_string());
-    }
-    if let Some(u) = opts.get("usage").and_then(JsonValue::as_object) {
-        cfg.usage = Some(AiUsageConfig {
-            prompt_tokens: u
-                .get("promptTokens")
-                .or_else(|| u.get("prompt_tokens"))
-                .or_else(|| u.get("inputTokens"))
-                .or_else(|| u.get("input_tokens"))
-                .and_then(JsonValue::as_u64),
-            completion_tokens: u
-                .get("completionTokens")
-                .or_else(|| u.get("completion_tokens"))
-                .or_else(|| u.get("outputTokens"))
-                .or_else(|| u.get("output_tokens"))
-                .and_then(JsonValue::as_u64),
-            reasoning_tokens: u
-                .get("reasoningTokens")
-                .or_else(|| u.get("reasoning_tokens"))
-                .or_else(|| u.get("thoughtsTokens"))
-                .and_then(JsonValue::as_u64),
-        });
-    }
-    if let Some(cad) = opts.get("cadence").and_then(JsonValue::as_object) {
-        cfg.cadence = parse_cadence_config(cad);
-    } else if opts.contains_key("ttftMs")
-        || opts.contains_key("interTokenMs")
-        || opts.contains_key("tokensPerSec")
-        || opts.contains_key("jitterMs")
-        || opts.contains_key("seed")
-        || opts.contains_key("chunkBy")
-    {
-        cfg.cadence = parse_cadence_config(opts);
-    }
-    if let Some(rl) = opts
-        .get("rateLimit")
-        .or_else(|| opts.get("rate_limit"))
-        .and_then(JsonValue::as_object)
-    {
-        cfg.rate_limit = Some(AiRateLimitConfig {
-            limit_requests: rl
-                .get("limitRequests")
-                .or_else(|| rl.get("limit_requests"))
-                .and_then(JsonValue::as_u64),
-            remaining_requests: rl
-                .get("remainingRequests")
-                .or_else(|| rl.get("remaining_requests"))
-                .and_then(JsonValue::as_u64),
-            reset_requests: rl
-                .get("resetRequests")
-                .or_else(|| rl.get("reset_requests"))
-                .and_then(JsonValue::as_str)
-                .map(str::to_string),
-            limit_tokens: rl
-                .get("limitTokens")
-                .or_else(|| rl.get("limit_tokens"))
-                .and_then(JsonValue::as_u64),
-            remaining_tokens: rl
-                .get("remainingTokens")
-                .or_else(|| rl.get("remaining_tokens"))
-                .and_then(JsonValue::as_u64),
-            reset_tokens: rl
-                .get("resetTokens")
-                .or_else(|| rl.get("reset_tokens"))
-                .and_then(JsonValue::as_str)
-                .map(str::to_string),
-            request_id: rl
-                .get("requestId")
-                .or_else(|| rl.get("request_id"))
-                .and_then(JsonValue::as_str)
-                .map(str::to_string),
-        });
-    }
-}
-
-/// `ai.cadence({ content?, tokens?, ttftMs?, interTokenMs?, tokensPerSec?, jitterMs?, seed?, chunkBy? })`
+/// `ai.cadence({ content, tokens, count, ttft: "30ms", tokensPerSec: 120, seed: 42 })`:
+/// the pieces that a text is sent in, and how long each of them takes.
 fn ai_cadence<'js>(ctx: Ctx<'js>, options: Opt<Value<'js>>) -> ferrijs::js::Result<Value<'js>> {
-    let raw = from_js_opt(options.0)?;
-    let obj = raw
-        .as_object()
-        .ok_or("ai.cadence expects an options object")
-        .or_type_error(&ctx)?;
-    let cadence = parse_cadence_from_obj(obj);
-    let content = obj.get("content").and_then(JsonValue::as_str).unwrap_or("");
-    let req_ctx = crate::types::RequestContext::new();
-    let tokens = cadence.tokenize(content, &req_ctx);
-    let count = obj
-        .get("count")
-        .and_then(JsonValue::as_u64)
+    let JsonValue::Object(mut options) = from_js_opt(options.0)? else {
+        return Err(Exception::throw_type(
+            &ctx,
+            "ai.cadence expects an options object",
+        ));
+    };
+    let content = options.remove("content");
+    let tokens = options.remove("tokens");
+    let count = options.remove("count").and_then(|count| count.as_u64());
+    let mut config: CadenceConfig =
+        crate::config::from_code(options.into(), &["chunkBy"]).or_throw(&ctx)?;
+    if let Some(tokens) = tokens {
+        config.chunk_by = Some(ChunkByConfig::Explicit(
+            serde_json::from_value(tokens).or_throw(&ctx)?,
+        ));
+    }
+    let cadence = TokenCadence::from_config(&config, None);
+    let content = content.as_ref().and_then(JsonValue::as_str).unwrap_or("");
+    let tokens = cadence.tokenize(content, &crate::types::RequestContext::new());
+    let count = count
         .and_then(|n| usize::try_from(n).ok())
         .unwrap_or(tokens.len());
     let delays_ms: Vec<f64> = cadence
@@ -310,7 +102,6 @@ fn register_ai_handler<'js>(
 
     let mut filter = ScriptAiFilter::default();
     let mut endpoint: Option<String> = None;
-    let mut once = false;
     let mut times: Option<u32> = None;
     let mut id: Option<String> = None;
 
@@ -318,26 +109,17 @@ fn register_ai_handler<'js>(
         filter.model = f.get::<_, Option<String>>("model")?;
         filter.prompt = f.get::<_, Option<String>>("prompt")?;
         filter.system = f.get::<_, Option<String>>("system")?;
-        filter.tool_result = f
-            .get::<_, Option<String>>("toolResult")?
-            .or(f.get::<_, Option<String>>("tool_result")?);
-        filter.has_tool_result = f
-            .get::<_, Option<bool>>("hasToolResult")?
-            .or(f.get::<_, Option<bool>>("has_tool_result")?);
+        filter.tool_result = f.get::<_, Option<String>>("toolResult")?;
+        filter.has_tool_result = f.get::<_, Option<bool>>("hasToolResult")?;
         filter.stream = f.get::<_, Option<bool>>("stream")?;
-        endpoint = f
-            .get::<_, Option<String>>("url")?
-            .or(f.get::<_, Option<String>>("endpoint")?);
+        endpoint = f.get::<_, Option<String>>("url")?;
     }
 
     if let Some(o) = opts_obj {
-        once = o.get::<_, Option<bool>>("once")?.unwrap_or(false);
-        times = o.get::<_, Option<u32>>("times")?;
+        times = super::register::parse_times(Some(&o))?;
         id = o.get::<_, Option<String>>("id")?;
         if endpoint.is_none() {
-            endpoint = o
-                .get::<_, Option<String>>("url")?
-                .or(o.get::<_, Option<String>>("endpoint")?);
+            endpoint = o.get::<_, Option<String>>("url")?;
         }
     }
 
@@ -345,10 +127,9 @@ fn register_ai_handler<'js>(
         protocol,
         filter: Box::new(filter),
         endpoint,
-        times,
         id,
     };
-    define(ctx, kind, handler, once)
+    define(ctx, kind, handler, times)
 }
 
 fn ai_openai_chat<'js>(
@@ -416,225 +197,22 @@ fn make_ai_response<'js>(
     response::configured(ctx, AI_RESPONSE_MARKER_HEADER, config)
 }
 
-fn ai_resp_text<'js>(
-    ctx: Ctx<'js>,
-    content: String,
-    opts: Opt<Value<'js>>,
-) -> ferrijs::js::Result<Value<'js>> {
-    let mut cfg = AiResponseConfig {
-        content: Some(content),
-        ..AiResponseConfig::default()
-    };
-    let raw = from_js_opt(opts.0)?;
-    if let Some(map) = raw.as_object() {
-        apply_common_ai_opts(&mut cfg, map);
-    }
-    make_ai_response(&ctx, &cfg)
-}
-
-fn ai_resp_tool_call<'js>(
-    ctx: Ctx<'js>,
-    name: String,
-    arguments: Opt<Value<'js>>,
-    opts: Opt<Value<'js>>,
-) -> ferrijs::js::Result<Value<'js>> {
-    let args_val = from_js_opt(arguments.0)?;
-    let raw_opts = from_js_opt(opts.0)?;
-    let opts_map = raw_opts.as_object();
-    let call_id = opts_map
-        .and_then(|m| m.get("id").and_then(JsonValue::as_str))
-        .map(str::to_string);
-    let chunk_chars = opts_map
-        .and_then(|m| {
-            m.get("argumentChunkChars")
-                .or_else(|| m.get("argument_chunk_chars"))
-                .and_then(JsonValue::as_u64)
-        })
-        .and_then(|n| usize::try_from(n).ok());
-
-    let mut cfg = AiResponseConfig {
-        tool_calls: vec![AiToolCallConfig {
-            id: call_id,
-            name,
-            arguments: args_val,
-            argument_chunk_chars: chunk_chars,
-        }],
-        ..AiResponseConfig::default()
-    };
-    if let Some(map) = opts_map {
-        apply_common_ai_opts(&mut cfg, map);
-    }
-    make_ai_response(&ctx, &cfg)
-}
-
-fn ai_resp_tool_calls<'js>(
-    ctx: Ctx<'js>,
-    calls: Value<'js>,
-    opts: Opt<Value<'js>>,
-) -> ferrijs::js::Result<Value<'js>> {
-    let calls_json = from_js_opt(Some(calls))?;
-    let arr = calls_json
-        .as_array()
-        .ok_or_else(|| Exception::throw_type(&ctx, "AiResponse.toolCalls expects an array"))?;
-    let mut tool_calls = Vec::with_capacity(arr.len());
-    for entry in arr {
-        let Some(obj) = entry.as_object() else {
-            return Err(Exception::throw_type(
-                &ctx,
-                "Each tool call must be an object with { name, arguments }",
-            ));
-        };
-        let name = obj
-            .get("name")
-            .and_then(JsonValue::as_str)
-            .ok_or_else(|| Exception::throw_type(&ctx, "Tool call missing string 'name'"))?
-            .to_string();
-        let id = obj
-            .get("id")
-            .and_then(JsonValue::as_str)
-            .map(str::to_string);
-        let arguments = obj.get("arguments").cloned().unwrap_or_else(|| json!({}));
-        let argument_chunk_chars = obj
-            .get("argumentChunkChars")
-            .or_else(|| obj.get("argument_chunk_chars"))
-            .and_then(JsonValue::as_u64)
-            .and_then(|n| usize::try_from(n).ok());
-        tool_calls.push(AiToolCallConfig {
-            id,
-            name,
-            arguments,
-            argument_chunk_chars,
+/// `AiResponse.text("hi", { model: "m" })` and the others.
+fn ai_response(
+    made: &'static str,
+) -> impl for<'js> Fn(Ctx<'js>, Rest<Value<'js>>) -> ferrijs::js::Result<Value<'js>> {
+    move |ctx, args| {
+        let args = args.0.into_iter().map(|arg| {
+            if arg.is_undefined() {
+                Ok(JsonValue::Null)
+            } else {
+                ferrijs_serde::from_value(arg).or_throw(&ctx)
+            }
         });
+        let args = args.collect::<ferrijs::js::Result<Vec<JsonValue>>>()?;
+        let config = AiResponseConfig::from_code(made, args).or_type_error(&ctx)?;
+        make_ai_response(&ctx, &config)
     }
-    let mut cfg = AiResponseConfig {
-        tool_calls,
-        ..AiResponseConfig::default()
-    };
-    let raw_opts = from_js_opt(opts.0)?;
-    if let Some(map) = raw_opts.as_object() {
-        apply_common_ai_opts(&mut cfg, map);
-    }
-    make_ai_response(&ctx, &cfg)
-}
-
-fn ai_resp_thinking<'js>(
-    ctx: Ctx<'js>,
-    reasoning: String,
-    content: String,
-    opts: Opt<Value<'js>>,
-) -> ferrijs::js::Result<Value<'js>> {
-    let mut cfg = AiResponseConfig {
-        reasoning: Some(reasoning),
-        content: Some(content),
-        ..AiResponseConfig::default()
-    };
-    let raw_opts = from_js_opt(opts.0)?;
-    if let Some(map) = raw_opts.as_object() {
-        apply_common_ai_opts(&mut cfg, map);
-    }
-    make_ai_response(&ctx, &cfg)
-}
-
-fn ai_resp_error<'js>(ctx: Ctx<'js>, opts: Value<'js>) -> ferrijs::js::Result<Value<'js>> {
-    let raw = from_js_opt(Some(opts))?;
-    let map = raw
-        .as_object()
-        .ok_or_else(|| Exception::throw_type(&ctx, "AiResponse.error expects an options object"))?;
-    let kind_str = map
-        .get("kind")
-        .and_then(JsonValue::as_str)
-        .unwrap_or("server_error");
-    let kind = match kind_str {
-        "rate_limit" | "rateLimit" => AiFaultKind::RateLimit,
-        "context_length" | "contextLength" => AiFaultKind::ContextLength,
-        "overloaded" => AiFaultKind::Overloaded,
-        "abort" => AiFaultKind::Abort,
-        "mid_stream_error" | "midStreamError" => AiFaultKind::MidStreamError,
-        _ => AiFaultKind::ServerError,
-    };
-    let fault = AiFaultConfig {
-        kind,
-        rate: map.get("rate").and_then(JsonValue::as_f64),
-        status: map
-            .get("status")
-            .and_then(JsonValue::as_u64)
-            .and_then(|s| u16::try_from(s).ok()),
-        message: map
-            .get("message")
-            .and_then(JsonValue::as_str)
-            .map(str::to_string),
-        code: map
-            .get("code")
-            .and_then(JsonValue::as_str)
-            .map(str::to_string),
-        error_type: map
-            .get("errorType")
-            .or_else(|| map.get("error_type"))
-            .and_then(JsonValue::as_str)
-            .map(str::to_string),
-        retry_after: map
-            .get("retryAfter")
-            .or_else(|| map.get("retry_after"))
-            .and_then(JsonValue::as_u64),
-        after_tokens: map
-            .get("afterTokens")
-            .or_else(|| map.get("after_tokens"))
-            .and_then(JsonValue::as_u64)
-            .and_then(|n| usize::try_from(n).ok()),
-    };
-    let mut cfg = AiResponseConfig {
-        fault: Some(fault),
-        ..AiResponseConfig::default()
-    };
-    if let Some(content) = map.get("content").and_then(JsonValue::as_str) {
-        cfg.content = Some(content.to_string());
-    }
-    apply_common_ai_opts(&mut cfg, map);
-    make_ai_response(&ctx, &cfg)
-}
-
-fn ai_resp_stream<'js>(
-    ctx: Ctx<'js>,
-    tokens_or_text: Value<'js>,
-    opts: Opt<Value<'js>>,
-) -> ferrijs::js::Result<Value<'js>> {
-    let first = from_js_opt(Some(tokens_or_text))?;
-    let mut cfg = AiResponseConfig {
-        stream: StreamMode::True,
-        ..AiResponseConfig::default()
-    };
-    match first {
-        JsonValue::Array(arr) => {
-            cfg.tokens = Some(
-                arr.into_iter()
-                    .filter_map(|v| v.as_str().map(str::to_string))
-                    .collect(),
-            );
-        }
-        JsonValue::String(s) => {
-            cfg.content = Some(s);
-        }
-        JsonValue::Object(map) => {
-            if let Some(s) = map.get("content").and_then(JsonValue::as_str) {
-                cfg.content = Some(s.to_string());
-            }
-            if let Some(arr) = map.get("tokens").and_then(JsonValue::as_array) {
-                cfg.tokens = Some(
-                    arr.iter()
-                        .filter_map(|v| v.as_str().map(str::to_string))
-                        .collect(),
-                );
-            }
-            apply_common_ai_opts(&mut cfg, &map);
-        }
-        _ => {}
-    }
-    let raw_opts = from_js_opt(opts.0)?;
-    if let Some(map) = raw_opts.as_object() {
-        apply_common_ai_opts(&mut cfg, map);
-    }
-    cfg.stream = StreamMode::True;
-    make_ai_response(&ctx, &cfg)
 }
 
 /// Extract an [`AiResponseConfig`] if `value` was created by `AiResponse.*`.
@@ -661,12 +239,17 @@ pub fn install(ctx: &Ctx<'_>) -> ferrijs::js::Result<()> {
     ctx.globals().set("ai", ai)?;
 
     let ai_resp = Object::new(ctx.clone())?;
-    ai_resp.set("text", Func::from(ai_resp_text))?;
-    ai_resp.set("toolCall", Func::from(ai_resp_tool_call))?;
-    ai_resp.set("toolCalls", Func::from(ai_resp_tool_calls))?;
-    ai_resp.set("thinking", Func::from(ai_resp_thinking))?;
-    ai_resp.set("error", Func::from(ai_resp_error))?;
-    ai_resp.set("stream", Func::from(ai_resp_stream))?;
+    for made in [
+        "text",
+        "toolCall",
+        "toolCalls",
+        "thinking",
+        "error",
+        "stream",
+    ] {
+        let make = ferrijs::js::Function::new(ctx.clone(), ai_response(made))?;
+        ai_resp.set(made, make)?;
+    }
     ctx.globals().set("AiResponse", ai_resp)?;
 
     Ok(())
@@ -727,8 +310,8 @@ mod tests {
                         let out: String = ctx
                             .eval(
                                 r#"
-                                const c1 = ai.cadence({ content: "Hello world!", ttftMs: 10, interTokenMs: 5, jitterMs: 3, seed: 7 });
-                                const c2 = ai.cadence({ content: "Hello world!", ttftMs: 10, interTokenMs: 5, jitterMs: 3, seed: 7 });
+                                const c1 = ai.cadence({ content: "Hello world!", ttft: "10ms", interToken: "5ms", jitter: "3ms", seed: 7 });
+                                const c2 = ai.cadence({ content: "Hello world!", ttft: "10ms", interToken: "5ms", jitter: "3ms", seed: 7 });
                                 JSON.stringify({
                                     sameCadence: JSON.stringify(c1.delaysMs) === JSON.stringify(c2.delaysMs),
                                     tokenCount: c1.tokens.length,

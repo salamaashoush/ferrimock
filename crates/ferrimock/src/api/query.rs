@@ -161,7 +161,6 @@ mod tests {
             id: id.into(),
             priority,
             enabled,
-            once: false,
             times: None,
             chaos: None,
             scope: scope.map(Into::into),

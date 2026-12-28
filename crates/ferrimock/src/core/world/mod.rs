@@ -17,6 +17,7 @@ pub mod algebra;
 pub mod doctor;
 pub mod model;
 pub mod overrides;
+pub(crate) mod show;
 pub mod store;
 pub mod viewer;
 
@@ -318,6 +319,10 @@ pub struct World {
     /// Types written down by hand, by where they were written.
     #[cfg(feature = "spec")]
     pub(crate) defined: RwLock<std::collections::BTreeMap<String, crate::spec::define::Types>>,
+    pub(crate) definitions: std::sync::atomic::AtomicUsize,
+    /// The files that were sent to `serve: uploads`.
+    #[cfg(feature = "uploads")]
+    pub(crate) storage: crate::storage::Storage,
 }
 
 impl Default for World {
@@ -346,6 +351,9 @@ impl World {
         Self {
             graph: RwLock::new(graph),
             store: RwLock::new(store),
+            definitions: std::sync::atomic::AtomicUsize::new(0),
+            #[cfg(feature = "uploads")]
+            storage: crate::storage::Storage::default(),
             settings: RwLock::new(Settings::default()),
             rebuilding: parking_lot::Mutex::new(()),
             #[cfg(feature = "graphql")]
@@ -464,6 +472,13 @@ impl World {
         // the graph is recomposed rather than left as it was built.
         self.recompose();
         self.rebuild().map(|_| ())
+    }
+
+    /// The records that `source` gave.
+    #[cfg(feature = "spec")]
+    pub(crate) fn records_from(&self, source: &Path) -> Records {
+        let settings = self.settings.read();
+        settings.records.get(source).cloned().unwrap_or_default()
     }
 
     /// Merge a schema's entities in and record how it is served.
@@ -633,9 +648,17 @@ impl World {
         Ok(conflicts)
     }
 
+    /// How often somebody has said what there is, for a script that does only that.
+    #[must_use]
+    pub fn definitions(&self) -> usize {
+        self.definitions.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     /// Drop every write, leaving exactly what the seed derives.
     pub fn reset(&self) {
         self.store.read().reset();
+        #[cfg(feature = "uploads")]
+        self.storage.reset();
     }
 
     /// Write the world's state out, where a collection asked for one.
@@ -747,7 +770,7 @@ impl World {
             [only] => Ok((*only).clone()),
             many => Err(crate::mp_err!(
                 "mock `{mock_id}`: `serve: {protocol}` matches {} schemas{}. Name one with \
-                 `serve: {{ protocol: {protocol}, schema: <path> }}`",
+                 `schema: <path>`",
                 many.len(),
                 list_paths(many)
             )),
@@ -777,16 +800,100 @@ impl World {
         self.store().entity_key_of(entity, key)
     }
 
+    // As an API shows them: a link is the record that it refers to.
+
     /// Read one instance by key.
     #[must_use]
     pub fn get(&self, entity: &str, key: &str) -> Option<JsonValue> {
+        let store = self.store();
+        let record = store.get(entity, &store.entity_key_of(entity, key))?;
+        Some(shown(&store, record))
+    }
+
+    /// Read a slice of an entity's instances.
+    pub fn list(&self, entity: &str, query: &EntityQuery) -> crate::Result<EntityPage> {
+        let store = self.store();
+        let page = store.list(entity, &query.to_selection())?;
+        Ok(EntityPage {
+            total: page.total,
+            has_next: page.has_next,
+            has_previous: page.has_previous,
+            records: page
+                .records
+                .into_iter()
+                .map(|held| shown(&store, held))
+                .collect(),
+        })
+    }
+
+    /// Follow a relation from one instance.
+    pub fn related(
+        &self,
+        entity: &str,
+        key: &str,
+        field: &str,
+        query: &EntityQuery,
+    ) -> crate::Result<EntityPage> {
+        let store = self.store();
+        let key = store.entity_key_of(entity, key);
+        let page = store.related(entity, &key, field, &query.to_selection())?;
+        Ok(EntityPage {
+            total: page.total,
+            has_next: page.has_next,
+            has_previous: page.has_previous,
+            records: page
+                .records
+                .into_iter()
+                .map(|held| shown(&store, held))
+                .collect(),
+        })
+    }
+
+    /// Create an instance. Fields left out are generated from the seed, so the
+    /// result validates against the same schema a real one would.
+    pub fn create(&self, entity: &str, values: JsonValue) -> crate::Result<JsonValue> {
+        let store = self.store();
+        match store.apply(entity, Mutation::Insert { values })? {
+            store::Written::Created(record) => Ok(shown(&store, record)),
+            other => Err(crate::mp_err!("expected a creation, got {other:?}")),
+        }
+    }
+
+    /// Merge fields into an existing instance.
+    pub fn update(&self, entity: &str, key: &str, values: JsonValue) -> crate::Result<JsonValue> {
+        let key = self.entity_key(entity, key);
+        self.change(entity, Mutation::Patch { key, values })
+    }
+
+    /// Replace an instance wholesale, keeping its key.
+    pub fn replace(&self, entity: &str, key: &str, values: JsonValue) -> crate::Result<JsonValue> {
+        let key = self.entity_key(entity, key);
+        self.change(entity, Mutation::Replace { key, values })
+    }
+
+    fn change(&self, entity: &str, mutation: Mutation) -> crate::Result<JsonValue> {
+        let store = self.store();
+        match store.apply(entity, mutation)? {
+            store::Written::Updated(record) => Ok(shown(&store, record)),
+            other => Err(crate::mp_err!("expected an update, got {other:?}")),
+        }
+    }
+
+    // As they are stored: a link is the key of what it refers to.
+
+    #[cfg(feature = "spec")]
+    pub(crate) fn get_stored(&self, entity: &str, key: &str) -> Option<JsonValue> {
         self.store()
             .get(entity, &self.entity_key(entity, key))
             .map(record_json)
     }
 
-    /// Read a slice of an entity's instances.
-    pub fn list(&self, entity: &str, query: &EntityQuery) -> crate::Result<EntityPage> {
+    #[cfg(feature = "spec")]
+    pub(crate) fn list_stored(
+        &self,
+        entity: &str,
+        query: &EntityQuery,
+    ) -> crate::Result<EntityPage> {
         let page = self.store().list(entity, &query.to_selection())?;
         Ok(EntityPage {
             records: page.records.into_iter().map(record_json).collect(),
@@ -796,8 +903,8 @@ impl World {
         })
     }
 
-    /// Follow a relation from one instance.
-    pub fn related(
+    #[cfg(feature = "spec")]
+    pub(crate) fn related_stored(
         &self,
         entity: &str,
         key: &str,
@@ -818,30 +925,26 @@ impl World {
         })
     }
 
-    /// Create an instance. Fields left out are generated from the seed, so the
-    /// result validates against the same schema a real one would.
-    pub fn create(&self, entity: &str, values: JsonValue) -> crate::Result<JsonValue> {
+    #[cfg(feature = "spec")]
+    pub(crate) fn create_stored(
+        &self,
+        entity: &str,
+        values: JsonValue,
+    ) -> crate::Result<JsonValue> {
         match self.store().apply(entity, Mutation::Insert { values })? {
             store::Written::Created(record) => Ok(record_json(record)),
             other => Err(crate::mp_err!("expected a creation, got {other:?}")),
         }
     }
 
-    /// Merge fields into an existing instance.
-    pub fn update(&self, entity: &str, key: &str, values: JsonValue) -> crate::Result<JsonValue> {
+    #[cfg(feature = "spec")]
+    pub(crate) fn update_stored(
+        &self,
+        entity: &str,
+        key: &str,
+        values: JsonValue,
+    ) -> crate::Result<JsonValue> {
         let mutation = Mutation::Patch {
-            key: self.entity_key(entity, key),
-            values,
-        };
-        match self.store().apply(entity, mutation)? {
-            store::Written::Updated(record) => Ok(record_json(record)),
-            other => Err(crate::mp_err!("expected an update, got {other:?}")),
-        }
-    }
-
-    /// Replace an instance wholesale, keeping its key.
-    pub fn replace(&self, entity: &str, key: &str, values: JsonValue) -> crate::Result<JsonValue> {
-        let mutation = Mutation::Replace {
             key: self.entity_key(entity, key),
             values,
         };
@@ -898,6 +1001,12 @@ fn absorb_into(graph: &mut EntityGraph, entity: &EntityType) {
     }
 }
 
+fn shown(store: &EntityStore, record: Record) -> JsonValue {
+    let entity = record.entity.clone();
+    show::Show(store).record(&entity, JsonValue::Object(record.fields), 0, None)
+}
+
+#[cfg(feature = "spec")]
 fn record_json(record: Record) -> JsonValue {
     JsonValue::Object(record.fields)
 }

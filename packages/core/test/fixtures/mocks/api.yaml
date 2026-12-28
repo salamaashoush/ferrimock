@@ -7,4 +7,6 @@ mocks:
       status: 200
       headers:
         content-type: application/json
-      body: '{"source":"yaml","message":"hello from yaml"}'
+      json:
+        source: yaml
+        message: hello from yaml

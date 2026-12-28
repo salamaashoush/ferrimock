@@ -8,6 +8,5 @@ world:
 
 mocks:
   - id: napi-graphql
-    match:
-      POST: https://napi.example.com/graphql
     serve: graphql
+    at: https://napi.example.com/graphql

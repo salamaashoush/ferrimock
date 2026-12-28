@@ -2,7 +2,7 @@
 
 use super::ai::AiMatchConfig;
 use super::mcp::McpMatchConfig;
-use super::patterns::{is_valid_http_method, parse_url_pattern};
+use super::patterns::{is_valid_http_method, parse_url};
 use crate::types::{
     BodyMatcher, HeaderMatcher, HostMatcher, QueryMatcher, RequestMatcher, SmallVec, UrlPattern,
 };
@@ -12,45 +12,239 @@ use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
 use std::str::FromStr;
 
-/// Match configuration (flat syntax)
-/// Supports both singular and plural forms for methods/urls
-/// Also supports ultra-flat syntax:
-/// - `match = "GET /url"` - parses method and URL from string
-/// - `match.GET = "/url"` - HTTP method as key
+/// Which requests a mock is for.
+///
+/// ```yaml
+/// match: GET /users/:id
+/// match: { method: [GET, HEAD], url: /users/:id, query: { full: "true" } }
+/// ```
 #[derive(Debug, Clone, Default)]
 pub struct MatchConfig {
-    /// Single HTTP method (e.g., "GET")
-    pub method: Option<String>,
-
-    /// Multiple HTTP methods
+    /// Any of these, and any at all where there are none.
     pub methods: Vec<String>,
-
-    /// Single URL pattern
-    pub url: Option<String>,
-
-    /// Multiple URL patterns
     pub urls: Vec<String>,
-
-    /// Optional host / authority matcher (e.g., "api.stripe.com", "*.stripe.com", "~^api\\.")
+    /// `api.example.com`, `*.example.com` or `~^api\.`
     pub host: Option<String>,
-
-    /// Header matching conditions
     pub headers: FxHashMap<String, HeaderMatchConfig>,
-
-    /// Query parameter matching (inline syntax)
     pub query: FxHashMap<String, String>,
-
-    /// Body matcher configuration (inline syntax with auto-detection)
+    /// What the body has. A form and its files are in it as `form` and `files`.
     pub body: FxHashMap<String, serde_json::Value>,
-
-    /// GraphQL matcher configuration
     pub graphql: Option<GraphQLMatchConfig>,
-
-    /// MCP JSON-RPC matcher configuration
     pub mcp: Option<McpMatchConfig>,
-
-    /// AI / LLM request matcher configuration
     pub ai: Option<AiMatchConfig>,
+}
+
+/// One, or a list of them.
+#[derive(Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(untagged)]
+enum OneOrMore {
+    One(String),
+    More(Vec<String>),
+}
+
+impl OneOrMore {
+    fn of(mut held: Vec<String>) -> Option<Self> {
+        match held.len() {
+            0 => None,
+            1 => held.pop().map(Self::One),
+            _ => Some(Self::More(held)),
+        }
+    }
+
+    fn all(held: Option<Self>) -> Vec<String> {
+        match held {
+            None => Vec::new(),
+            Some(Self::One(one)) => vec![one],
+            Some(Self::More(more)) => more,
+        }
+    }
+}
+
+/// A file of a form.
+#[cfg(feature = "schema")]
+#[derive(schemars::JsonSchema)]
+#[schemars(untagged)]
+#[expect(
+    dead_code,
+    reason = "says what the field looks like, and is never built"
+)]
+enum FileSchema {
+    Any(bool),
+    One {
+        /// Name of the file, or `~regex`
+        name: Option<String>,
+        /// Media type, such as `image/png` or `image/*`
+        r#type: Option<String>,
+        /// At least so large, such as `5MB`
+        min_size: Option<String>,
+        /// At most so large, such as `5MB`
+        max_size: Option<String>,
+    },
+}
+
+/// A match as a file has it.
+#[derive(Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(default)]
+struct MatchWritten {
+    /// `GET`, or a list
+    #[serde(skip_serializing_if = "Option::is_none")]
+    method: Option<OneOrMore>,
+    /// `/users/:id`, `/files/**`, `https://api.example.com/users`, `~^/v[12]/`, or
+    /// a list
+    #[serde(skip_serializing_if = "Option::is_none")]
+    url: Option<OneOrMore>,
+    /// `api.example.com`, `*.example.com` or `~regex`
+    #[serde(skip_serializing_if = "Option::is_none")]
+    host: Option<String>,
+    #[serde(skip_serializing_if = "FxHashMap::is_empty")]
+    #[allow(clippy::disallowed_types)]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "std::collections::HashMap<String, serde_json::Value>")
+    )]
+    headers: FxHashMap<String, HeaderMatchConfig>,
+    /// Text, `~regex`, `?` for any and `!` for none
+    #[serde(skip_serializing_if = "FxHashMap::is_empty")]
+    #[allow(clippy::disallowed_types)]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "std::collections::HashMap<String, String>")
+    )]
+    query: FxHashMap<String, String>,
+    /// By JSONPath (`$.user.id`), `~regex` or `@text`
+    #[serde(skip_serializing_if = "FxHashMap::is_empty")]
+    #[allow(clippy::disallowed_types)]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "std::collections::HashMap<String, serde_json::Value>")
+    )]
+    body: FxHashMap<String, serde_json::Value>,
+    /// Fields of a form, by name: text, `~regex`, or `*` for any
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "Option<std::collections::BTreeMap<String, serde_json::Value>>")
+    )]
+    form: Option<serde_json::Value>,
+    /// Files of a form, by the name of their field, or `*` for any field
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "Option<std::collections::BTreeMap<String, FileSchema>>")
+    )]
+    files: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    graphql: Option<GraphQLMatchConfig>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mcp: Option<McpMatchConfig>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ai: Option<AiMatchConfig>,
+}
+
+impl MatchConfig {
+    /// `GET /users/:id`
+    fn from_line(line: &str) -> Result<Self, String> {
+        let line = line.trim();
+        let (method, url) = match line.split_once(char::is_whitespace) {
+            Some((method, url)) if is_valid_http_method(method) => (Some(method), url.trim()),
+            _ => (None, line),
+        };
+        if url.is_empty() || (method.is_none() && !url.starts_with(['/', '~', '*', 'h'])) {
+            return Err(format!(
+                "`{line}` is no request: write a method and a URL, as in `GET /users/:id`"
+            ));
+        }
+        Ok(Self {
+            methods: method.into_iter().map(str::to_string).collect(),
+            urls: vec![url.to_string()],
+            ..Self::default()
+        })
+    }
+}
+
+impl<'de> Deserialize<'de> for MatchConfig {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Reader;
+
+        impl<'de> serde::de::Visitor<'de> for Reader {
+            type Value = MatchConfig;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("`GET /users/:id`, or a mapping with `method`, `url` and the like")
+            }
+
+            fn visit_str<E: serde::de::Error>(self, line: &str) -> Result<MatchConfig, E> {
+                MatchConfig::from_line(line).map_err(E::custom)
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                map: A,
+            ) -> Result<MatchConfig, A::Error> {
+                let written =
+                    MatchWritten::deserialize(serde::de::value::MapAccessDeserializer::new(map))?;
+                let mut body = written.body;
+                for (name, held) in [("form", written.form), ("files", written.files)] {
+                    if let Some(held) = held {
+                        body.insert(name.to_string(), held);
+                    }
+                }
+                Ok(MatchConfig {
+                    methods: OneOrMore::all(written.method),
+                    urls: OneOrMore::all(written.url),
+                    host: written.host,
+                    headers: written.headers,
+                    query: written.query,
+                    body,
+                    graphql: written.graphql,
+                    mcp: written.mcp,
+                    ai: written.ai,
+                })
+            }
+        }
+
+        deserializer.deserialize_any(Reader)
+    }
+}
+
+impl Serialize for MatchConfig {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut body = self.body.clone();
+        let written = MatchWritten {
+            method: OneOrMore::of(self.methods.clone()),
+            url: OneOrMore::of(self.urls.clone()),
+            host: self.host.clone(),
+            headers: self.headers.clone(),
+            query: self.query.clone(),
+            form: body.remove("form"),
+            files: body.remove("files"),
+            body,
+            graphql: self.graphql.clone(),
+            mcp: self.mcp.clone(),
+            ai: self.ai.clone(),
+        };
+        // Most mocks are for a method and a path, which is one line.
+        if let (Some(OneOrMore::One(method)), Some(OneOrMore::One(url))) =
+            (&written.method, &written.url)
+        {
+            let has_more = written.host.is_some()
+                || !written.headers.is_empty()
+                || !written.query.is_empty()
+                || !written.body.is_empty()
+                || written.form.is_some()
+                || written.files.is_some()
+                || written.graphql.is_some()
+                || written.mcp.is_some()
+                || written.ai.is_some();
+            let line = format!("{method} {url}");
+            if !has_more && Self::from_line(&line).is_ok() {
+                return serializer.serialize_str(&line);
+            }
+        }
+        written.serialize(serializer)
+    }
 }
 
 #[cfg(feature = "schema")]
@@ -59,346 +253,19 @@ impl schemars::JsonSchema for MatchConfig {
         "MatchConfig".into()
     }
 
-    fn json_schema(schema_gen: &mut schemars::SchemaGenerator) -> schemars::Schema {
-        let graphql = schema_gen.subschema_for::<GraphQLMatchConfig>();
-        let mcp = schema_gen.subschema_for::<McpMatchConfig>();
-        let ai = schema_gen.subschema_for::<AiMatchConfig>();
-        let value = serde_json::json!({
-          "description": "Request matching configuration. Supports string shorthand ('GET /url') or structured object.",
-          "oneOf": [
-            {
-              "type": "string",
-              "description": "Ultra-flat syntax: 'METHOD /url' (e.g., 'GET /api/users')"
-            },
-            {
-              "type": "object",
-              "description": "Structured match configuration with method/url/headers/query/body/graphql fields, or HTTP method as key (e.g., GET: '/url')",
-              "properties": {
-                "method": { "type": "string", "description": "Single HTTP method" },
-                "methods": { "type": "array", "items": { "type": "string" }, "description": "Multiple HTTP methods" },
-                "url": { "type": "string", "description": "Single URL pattern" },
-                "urls": { "type": "array", "items": { "type": "string" }, "description": "Multiple URL patterns" },
-                "host": { "type": "string", "description": "Host / authority matcher (exact, *.wildcard, or ~regex)" },
-                "headers": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Header matching conditions" },
-                "query": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Query parameter matching" },
-                "body": { "type": "object", "description": "Body matcher (key prefix: $ for JSONPath, ~ for regex, @ for contains)" },
-                "form": {
-                  "type": "object",
-                  "description": "Fields of a form, by name: text, `~regex`, or `*` for any",
-                  "additionalProperties": { "type": ["string", "number", "boolean"] }
-                },
-                "files": {
-                  "type": "object",
-                  "description": "Files of a form, by the name of their field, or `*` for any field",
-                  "additionalProperties": {
-                    "oneOf": [
-                      { "const": true },
-                      { "const": "*" },
-                      {
-                        "type": "object",
-                        "additionalProperties": false,
-                        "properties": {
-                          "name": { "type": "string", "description": "Name of the file, or `~regex`" },
-                          "type": { "type": "string", "description": "Media type, such as `image/png` or `image/*`" },
-                          "min_size": { "type": ["string", "integer"], "description": "At least so large, such as `5MB`" },
-                          "max_size": { "type": ["string", "integer"], "description": "At most so large, such as `5MB`" }
-                        }
-                      }
-                    ]
-                  }
-                },
-                "graphql": graphql,
-                "mcp": mcp,
-                "ai": ai,
-                "GET": { "type": "string", "description": "Method-as-key shortcut" },
-                "POST": { "type": "string", "description": "Method-as-key shortcut" },
-                "PUT": { "type": "string", "description": "Method-as-key shortcut" },
-                "DELETE": { "type": "string", "description": "Method-as-key shortcut" },
-                "PATCH": { "type": "string", "description": "Method-as-key shortcut" },
-                "HEAD": { "type": "string", "description": "Method-as-key shortcut" },
-                "OPTIONS": { "type": "string", "description": "Method-as-key shortcut" }
-              },
-              "patternProperties": {
-                "^(get|post|put|delete|patch|head|options|trace|connect|TRACE|CONNECT)$": { "type": "string" }
-              }
-            }
-          ]
-        });
-        if let serde_json::Value::Object(map) = value {
-            map.into()
-        } else {
-            serde_json::Map::new().into()
-        }
-    }
-}
-
-// Custom serialization for MatchConfig
-impl serde::Serialize for MatchConfig {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: serde::Serializer,
-    {
-        use serde::ser::SerializeMap;
-
-        let mut map = serializer.serialize_map(None)?;
-
-        if let Some(m) = &self.method {
-            map.serialize_entry("method", m)?;
-        }
-        if !self.methods.is_empty() {
-            map.serialize_entry("methods", &self.methods)?;
-        }
-        if let Some(u) = &self.url {
-            map.serialize_entry("url", u)?;
-        }
-        if !self.urls.is_empty() {
-            map.serialize_entry("urls", &self.urls)?;
-        }
-        if let Some(h) = &self.host {
-            map.serialize_entry("host", h)?;
-        }
-        if !self.headers.is_empty() {
-            map.serialize_entry("headers", &self.headers)?;
-        }
-        if !self.query.is_empty() {
-            map.serialize_entry("query", &self.query)?;
-        }
-        if !self.body.is_empty() {
-            map.serialize_entry("body", &self.body)?;
-        }
-        if let Some(g) = &self.graphql {
-            map.serialize_entry("graphql", g)?;
-        }
-        if let Some(m) = &self.mcp {
-            map.serialize_entry("mcp", m)?;
-        }
-        if let Some(a) = &self.ai {
-            map.serialize_entry("ai", a)?;
-        }
-
-        map.end()
-    }
-}
-
-// Custom deserialization for MatchConfig
-impl<'de> serde::Deserialize<'de> for MatchConfig {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        use serde::de::Error;
-
-        #[derive(Deserialize)]
-        #[serde(untagged)]
-        #[allow(clippy::large_enum_variant)]
-        enum Helper {
-            /// Ultra-flat string syntax: "GET /url"
-            String(String),
-
-            /// Structured form with potential method shortcuts
-            Structured {
-                #[serde(default)]
-                method: Option<String>,
-                #[serde(default)]
-                methods: Vec<String>,
-                #[serde(default)]
-                url: Option<String>,
-                #[serde(default)]
-                urls: Vec<String>,
-                #[serde(default)]
-                host: Option<String>,
-                #[serde(default)]
-                headers: FxHashMap<String, HeaderMatchConfig>,
-                #[serde(default)]
-                query: FxHashMap<String, String>,
-                #[serde(default)]
-                body: FxHashMap<String, serde_json::Value>,
-                #[serde(default)]
-                form: Option<serde_json::Value>,
-                #[serde(default)]
-                files: Option<serde_json::Value>,
-                #[serde(default)]
-                graphql: Option<GraphQLMatchConfig>,
-                #[serde(default)]
-                mcp: Option<McpMatchConfig>,
-                #[serde(default)]
-                ai: Option<AiMatchConfig>,
-
-                /// Capture any unknown fields for HTTP method shortcuts
-                #[serde(flatten)]
-                extra: FxHashMap<String, serde_json::Value>,
-            },
-        }
-
-        let helper = Helper::deserialize(deserializer)?;
-
-        match helper {
-            // Parse "GET /url" or "POST /api/users"
-            Helper::String(s) => {
-                let parts: Vec<&str> = s.splitn(2, ' ').collect();
-                if parts.len() != 2 {
-                    return Err(D::Error::custom(format!(
-                        "Invalid match string '{s}'. Expected format: 'METHOD /url'"
-                    )));
-                }
-
-                let method = parts
-                    .first()
-                    .ok_or_else(|| D::Error::custom("missing method"))?
-                    .trim()
-                    .to_string();
-                let url = parts
-                    .get(1)
-                    .ok_or_else(|| D::Error::custom("missing url"))?
-                    .trim()
-                    .to_string();
-
-                // Validate HTTP method
-                if !is_valid_http_method(&method) {
-                    return Err(D::Error::custom(format!("Invalid HTTP method: {method}")));
-                }
-
-                Ok(MatchConfig {
-                    method: Some(method),
-                    url: Some(url),
-                    ..Default::default()
-                })
-            }
-
-            // Structured form with potential method shortcuts
-            Helper::Structured {
-                method,
-                mut methods,
-                url,
-                mut urls,
-                host,
-                headers,
-                query,
-                mut body,
-                form,
-                files,
-                graphql,
-                mcp,
-                ai,
-                extra,
-            } => {
-                // A form is what a body can be, and is matched as one.
-                for (name, held) in [("form", form), ("files", files)] {
-                    if let Some(held) = held {
-                        body.insert(name.to_string(), held);
-                    }
-                }
-
-                // Check for HTTP method shortcuts (e.g., match.GET = "/url")
-                for (key, value) in &extra {
-                    if is_valid_http_method(key) {
-                        // This is a method shortcut: match.GET = "/url"
-                        methods.push(key.clone());
-
-                        // Value should be a URL pattern (string)
-                        if let Some(url_str) = value.as_str() {
-                            urls.push(url_str.to_string());
-                        } else {
-                            return Err(D::Error::custom(format!(
-                                "Method shortcut value must be a string URL pattern, got: {value:?}"
-                            )));
-                        }
-                    }
-                }
-
-                Ok(MatchConfig {
-                    method,
-                    methods,
-                    url,
-                    urls,
-                    host,
-                    headers,
-                    query,
-                    body,
-                    graphql,
-                    mcp,
-                    ai,
-                })
-            }
-        }
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        let written = generator.subschema_for::<MatchWritten>();
+        schemars::json_schema!({
+            "description": "Which requests a mock is for: `GET /users/:id`, or all that there is to say",
+            "anyOf": [
+                { "type": "string", "description": "A method and a URL, as in `GET /users/:id`" },
+                written,
+            ],
+        })
     }
 }
 
 impl MatchConfig {
-    /// Convert to RequestConfig for backward compatibility
-    pub fn into_request_config(self) -> RequestConfig {
-        let mut methods = self.methods;
-        if let Some(method) = self.method {
-            methods.push(method);
-        }
-
-        let mut url_patterns = self.urls;
-        if let Some(url) = self.url {
-            url_patterns.push(url);
-        }
-
-        // Convert body map to BodyMatcherConfig if present
-        let body_matcher = if self.body.is_empty() {
-            None
-        } else {
-            Some(BodyMatcherConfig::Inline(self.body))
-        };
-
-        RequestConfig {
-            methods,
-            url_patterns,
-            host: self.host,
-            headers: self.headers,
-            query: self.query,
-            body_matcher,
-            graphql_matcher: self.graphql,
-            mcp_matcher: self.mcp,
-            ai_matcher: self.ai,
-        }
-    }
-}
-
-/// Request matching configuration
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-pub struct RequestConfig {
-    /// HTTP methods to match (empty = match all)
-    #[serde(default)]
-    pub methods: Vec<String>,
-
-    /// URL patterns to match
-    #[serde(default)]
-    pub url_patterns: Vec<String>,
-
-    /// Optional host / authority matcher
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub host: Option<String>,
-
-    /// Header matching conditions
-    #[serde(default)]
-    pub headers: FxHashMap<String, HeaderMatchConfig>,
-
-    /// Query parameter matching (inline syntax)
-    #[serde(default)]
-    pub query: FxHashMap<String, String>,
-
-    /// Body matcher configuration
-    #[serde(default)]
-    pub body_matcher: Option<BodyMatcherConfig>,
-
-    /// GraphQL matcher configuration
-    #[serde(default)]
-    pub graphql_matcher: Option<GraphQLMatchConfig>,
-
-    /// MCP matcher configuration
-    #[serde(default)]
-    pub mcp_matcher: Option<McpMatchConfig>,
-
-    /// AI matcher configuration
-    #[serde(default)]
-    pub ai_matcher: Option<AiMatchConfig>,
-}
-
-impl RequestConfig {
     /// Convert to a RequestMatcher
     pub fn into_request_matcher(self) -> crate::Result<RequestMatcher> {
         // Parse methods
@@ -409,24 +276,12 @@ impl RequestConfig {
             .collect();
         let mut methods = methods?;
 
-        // Parse URL patterns.
-        //
-        // A bare absolute URL splits into a path pattern and a Host matcher,
-        // the same way `http.get("https://api.example.com/x")` does — a server
-        // sees `GET /x` with `Host: api.example.com`, never the whole URL, so
-        // keeping it as one string would never match anything behind a proxy.
-        // An `exact:`-prefixed URL is left whole: that is what the HAR loader
-        // and the consolidator emit, and they mean the request line verbatim.
         let mut hosts: SmallVec<[String; 1]> = SmallVec::new();
         let mut url_patterns: SmallVec<[UrlPattern; 1]> = SmallVec::new();
-        for pattern in &self.url_patterns {
-            match UrlPattern::split_absolute_url(pattern) {
-                Some((host, path)) => {
-                    hosts.push(host.to_string());
-                    url_patterns.push(parse_url_pattern(path)?);
-                }
-                None => url_patterns.push(parse_url_pattern(pattern)?),
-            }
+        for url in &self.urls {
+            let (host, pattern) = parse_url(url)?;
+            hosts.extend(host.map(str::to_string));
+            url_patterns.push(pattern);
         }
 
         // Parse header matchers
@@ -481,28 +336,21 @@ impl RequestConfig {
         let query_matchers = query_matchers?;
 
         // Parse body matcher
-        let body_matcher = self
-            .body_matcher
-            .map(BodyMatcherConfig::into_body_matcher)
+        let body_matcher = (!self.body.is_empty())
+            .then(|| body_matcher(&self.body))
             .transpose()?;
 
         // Parse GraphQL matcher
         let graphql_matcher = self
-            .graphql_matcher
+            .graphql
             .map(GraphQLMatchConfig::into_graphql_matcher)
             .transpose()?;
 
         // Parse MCP matcher
-        let mcp_matcher = self
-            .mcp_matcher
-            .map(McpMatchConfig::into_mcp_matcher)
-            .transpose()?;
+        let mcp_matcher = self.mcp.map(McpMatchConfig::into_mcp_matcher).transpose()?;
 
         // Parse AI matcher
-        let ai_matcher = self
-            .ai_matcher
-            .map(AiMatchConfig::into_ai_matcher)
-            .transpose()?;
+        let ai_matcher = self.ai.map(AiMatchConfig::into_ai_matcher).transpose()?;
 
         // Auto-default methods to [POST] when mcp or ai matcher is set and no explicit method was given.
         if methods.is_empty() && (mcp_matcher.is_some() || ai_matcher.is_some()) {
@@ -560,113 +408,45 @@ impl HeaderMatchConfig {
     }
 }
 
-/// Body matcher configuration - inline syntax only with auto-detection
-///
-/// Auto-detection based on key prefix:
-/// - `"$.path" = value` - JSONPath ($ prefix)
-/// - `"~pattern" = true` - Regex (~ prefix)
-/// - `"@text" = true` - Contains (@ prefix)
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(untagged)]
-pub enum BodyMatcherConfig {
-    /// Inline syntax - HashMap with auto-detection based on key prefixes
-    Inline(
-        #[allow(clippy::disallowed_types)]
-        #[cfg_attr(
-            feature = "schema",
-            schemars(with = "std::collections::HashMap<String, serde_json::Value>")
-        )]
-        FxHashMap<String, serde_json::Value>,
-    ),
-}
-
-impl BodyMatcherConfig {
-    pub fn into_body_matcher(self) -> crate::Result<BodyMatcher> {
-        match self {
-            BodyMatcherConfig::Inline(map) => {
-                if map.is_empty() {
-                    return Err(crate::mp_err!("Body matcher map is empty"));
-                }
-
-                let mut matchers: Vec<BodyMatcher> = Vec::with_capacity(map.len());
-                let mut form = crate::uploads::FormMatcher::default();
-                if let Some(fields) = map.get("form") {
-                    form = form.with_fields(fields)?;
-                }
-                if let Some(files) = map.get("files") {
-                    form = form.with_files(files)?;
-                }
-                if map.contains_key("form") || map.contains_key("files") {
-                    matchers.push(BodyMatcher::Form(form));
-                }
-                for (key, value) in &map {
-                    if key == "form" || key == "files" {
-                        continue;
-                    }
-                    if key == "contains" {
-                        if let Some(arr) = value.as_array() {
-                            if arr.is_empty() {
-                                return Err(crate::mp_err!("contains array cannot be empty"));
-                            }
-                            for item in arr {
-                                let text = item.as_str().ok_or_else(|| {
-                                    crate::mp_err!("contains array must contain strings")
-                                })?;
-                                matchers.push(BodyMatcher::contains(text));
-                            }
-                        } else if let Some(text) = value.as_str() {
-                            matchers.push(BodyMatcher::contains(text));
-                        } else {
-                            return Err(crate::mp_err!(
-                                "contains value must be a string or array of strings"
-                            ));
-                        }
-                    } else if key == "regex" {
-                        let pattern = value
-                            .as_str()
-                            .ok_or_else(|| crate::mp_err!("regex value must be a string"))?;
-                        matchers.push(
-                            BodyMatcher::regex(pattern)
-                                .map_err(|e| crate::mp_err!("Invalid regex pattern: {e}"))?,
-                        );
-                    } else if key == "json_path" {
-                        let obj = value
-                            .as_object()
-                            .ok_or_else(|| crate::mp_err!("json_path value must be an object"))?;
-                        if obj.is_empty() {
-                            return Err(crate::mp_err!("json_path object is empty"));
-                        }
-                        for (path, expected_value) in obj {
-                            matchers
-                                .push(BodyMatcher::json_path(path.clone(), expected_value.clone()));
-                        }
-                    } else if let Some(regex_pattern) = key.strip_prefix('~') {
-                        matchers.push(
-                            BodyMatcher::regex(regex_pattern)
-                                .map_err(|e| crate::mp_err!("Invalid regex pattern: {e}"))?,
-                        );
-                    } else if let Some(contains_text) = key.strip_prefix('@') {
-                        matchers.push(BodyMatcher::contains(contains_text));
-                    } else if key.starts_with('$') {
-                        matchers.push(BodyMatcher::json_path(key.clone(), value.clone()));
-                    } else {
-                        return Err(crate::mp_err!(
-                            "Body matcher key '{key}' must start with $, ~, or @ for JSONPath, regex, or contains matching"
-                        ));
-                    }
-                }
-
-                if matchers.len() == 1 {
-                    matchers
-                        .into_iter()
-                        .next()
-                        .ok_or_else(|| crate::mp_err!("Body matcher map is empty"))
-                } else {
-                    Ok(BodyMatcher::all(matchers))
-                }
-            }
+/// What a body has to have: `$.path` with its value, `~regex`, `@text`, and the
+/// `form` and `files` of one that is a form.
+fn body_matcher(asked: &FxHashMap<String, serde_json::Value>) -> crate::Result<BodyMatcher> {
+    let mut matchers: Vec<BodyMatcher> = Vec::with_capacity(asked.len());
+    if asked.contains_key("form") || asked.contains_key("files") {
+        let mut form = crate::uploads::FormMatcher::default();
+        if let Some(fields) = asked.get("form") {
+            form = form.with_fields(fields)?;
         }
+        if let Some(files) = asked.get("files") {
+            form = form.with_files(files)?;
+        }
+        matchers.push(BodyMatcher::Form(form));
+    }
+    for (key, value) in asked {
+        if key == "form" || key == "files" {
+            continue;
+        }
+        if let Some(pattern) = key.strip_prefix('~') {
+            matchers.push(
+                BodyMatcher::regex(pattern)
+                    .map_err(|e| crate::mp_err!("Invalid regex pattern: {e}"))?,
+            );
+        } else if let Some(text) = key.strip_prefix('@') {
+            matchers.push(BodyMatcher::contains(text));
+        } else if key.starts_with('$') {
+            matchers.push(BodyMatcher::json_path(key.clone(), value.clone()));
+        } else {
+            return Err(crate::mp_err!(
+                "`body` has no `{key}`: it takes a JSONPath such as `$.id`, `~regex` or `@text`"
+            ));
+        }
+    }
+    if matchers.len() == 1 {
+        matchers
+            .pop()
+            .ok_or_else(|| crate::mp_err!("`body` asks for nothing"))
+    } else {
+        Ok(BodyMatcher::all(matchers))
     }
 }
 
@@ -912,14 +692,13 @@ mod tests {
     #[test]
     fn test_header_match_simple() {
         let yaml = r#"
-url_patterns:
+url:
   - "/test"
 headers:
   content-type: "application/json"
 "#;
 
-        let config: RequestConfig =
-            crate::yaml::from_str(yaml).expect("Failed to parse YAML config");
+        let config: MatchConfig = crate::yaml::from_str(yaml).expect("Failed to parse YAML config");
         let matcher = config
             .into_request_matcher()
             .expect("Failed to convert to request matcher");
@@ -932,16 +711,9 @@ headers:
         let mut body_map = FxHashMap::default();
         body_map.insert("@test".to_string(), serde_json::Value::Bool(true));
 
-        let config = RequestConfig {
-            methods: vec![],
-            url_patterns: vec![],
-            host: None,
-            headers: FxHashMap::default(),
-            body_matcher: Some(BodyMatcherConfig::Inline(body_map)),
-            query: FxHashMap::default(),
-            graphql_matcher: None,
-            mcp_matcher: None,
-            ai_matcher: None,
+        let config = MatchConfig {
+            body: body_map,
+            ..MatchConfig::default()
         };
 
         let matcher = config
@@ -964,16 +736,9 @@ headers:
             serde_json::Value::Bool(true),
         );
 
-        let config = RequestConfig {
-            methods: vec![],
-            url_patterns: vec![],
-            host: None,
-            headers: FxHashMap::default(),
-            body_matcher: Some(BodyMatcherConfig::Inline(body_map)),
-            query: FxHashMap::default(),
-            graphql_matcher: None,
-            mcp_matcher: None,
-            ai_matcher: None,
+        let config = MatchConfig {
+            body: body_map,
+            ..MatchConfig::default()
         };
 
         let matcher = config
@@ -996,16 +761,9 @@ headers:
             serde_json::Value::String("John".to_string()),
         );
 
-        let config = RequestConfig {
-            methods: vec![],
-            url_patterns: vec![],
-            host: None,
-            headers: FxHashMap::default(),
-            body_matcher: Some(BodyMatcherConfig::Inline(body_map)),
-            query: FxHashMap::default(),
-            graphql_matcher: None,
-            mcp_matcher: None,
-            ai_matcher: None,
+        let config = MatchConfig {
+            body: body_map,
+            ..MatchConfig::default()
         };
 
         let matcher = config
@@ -1022,19 +780,13 @@ headers:
 
     #[test]
     fn test_multiple_absolute_urls_preserve_all_hosts() {
-        let config = RequestConfig {
+        let config = MatchConfig {
             methods: vec!["GET".to_string()],
-            url_patterns: vec![
+            urls: vec![
                 "https://api-a.example.com/v1/items".to_string(),
                 "https://api-b.example.com/v1/items".to_string(),
             ],
-            host: None,
-            headers: FxHashMap::default(),
-            body_matcher: None,
-            query: FxHashMap::default(),
-            graphql_matcher: None,
-            mcp_matcher: None,
-            ai_matcher: None,
+            ..MatchConfig::default()
         };
 
         let matcher = config

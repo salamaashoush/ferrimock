@@ -340,6 +340,7 @@ impl FerrimockServer {
                 // .js/.mjs mock files on V8 in this same process.
                 let dir_options = ferrimock::engine::registry::DirLoadOptions {
                     load_scripts: false,
+                    ..Default::default()
                 };
                 let mut total = self
                     .registry
@@ -371,6 +372,7 @@ impl FerrimockServer {
             // .js/.mjs mock files on V8 in this same process.
             let dir_options = ferrimock::engine::registry::DirLoadOptions {
                 load_scripts: false,
+                ..Default::default()
             };
             self.registry
                 .load_from_directory_with(&dir_path, dir_options)
@@ -427,8 +429,8 @@ impl FerrimockServer {
     /// @returns The mock ID.
     #[napi]
     pub async fn add_mock(&self, config: serde_json::Value) -> Result<String> {
-        let mock_config: ferrimock::config::MockConfig = serde_json::from_value(config)
-            .map_err(|e| Error::from_reason(format!("Invalid mock config: {e}")))?;
+        let mock_config = ferrimock::config::mock_from_code(config)
+            .map_err(|e| Error::from_reason(format!("Invalid mock: {e}")))?;
 
         let id = self
             .registry
@@ -562,82 +564,6 @@ impl FerrimockServer {
             .map_err(|e| Error::from_reason(format!("Failed to serialize coverage: {e}")))
     }
 
-    /// Current state of a machine instance, or `null` if the machine is not declared.
-    #[napi]
-    pub fn machine_state(&self, machine: String, key: Option<String>) -> Option<String> {
-        let key = key.unwrap_or_default();
-        self.registry
-            .machines()
-            .state_of(&machine, &key)
-            .map(|s| s.to_string())
-    }
-
-    /// Whether `event` can fire from the machine instance's current state.
-    #[napi]
-    pub fn machine_can(&self, machine: String, event: String, key: Option<String>) -> bool {
-        let key = key.unwrap_or_default();
-        self.registry
-            .machines()
-            .can_fire(&machine, &key, &event, None)
-    }
-
-    /// Fire `event` on a machine instance, returning `{ ok, status, from, to?, guard?, allowed? }`.
-    #[napi]
-    pub fn machine_fire(
-        &self,
-        machine: String,
-        event: String,
-        key: Option<String>,
-    ) -> Result<serde_json::Value> {
-        let key = key.unwrap_or_default();
-        let machines = self.registry.machines();
-        match machines.fire_with_context(&machine, &key, &event, None) {
-            ferrimock::core::machine::Fired::Moved { from, to } => Ok(serde_json::json!({
-                "ok": true,
-                "status": "moved",
-                "from": from.as_str(),
-                "to": to.as_str(),
-            })),
-            ferrimock::core::machine::Fired::NoEdge { from } => Ok(serde_json::json!({
-                "ok": false,
-                "status": "no_edge",
-                "from": from.as_str(),
-                "allowed": machines.allowed_events(&machine, &key),
-            })),
-            ferrimock::core::machine::Fired::Refused { from, guard } => Ok(serde_json::json!({
-                "ok": false,
-                "status": "refused",
-                "from": from.as_str(),
-                "guard": guard.as_str(),
-            })),
-            ferrimock::core::machine::Fired::NoSuchMachine => Err(Error::from_reason(format!(
-                "no machine `{machine}` is declared"
-            ))),
-        }
-    }
-
-    /// Force-set a machine instance to a declared state (bypasses edges and guards).
-    #[napi]
-    pub fn machine_set(&self, machine: String, key: String, state: String) -> Result<()> {
-        self.registry
-            .machines()
-            .force_state(&machine, &key, &state)
-            .map_err(|e| Error::from_reason(e.to_string()))
-    }
-
-    /// State and transition coverage across all declared machines.
-    #[napi]
-    pub fn machine_coverage(&self) -> Result<serde_json::Value> {
-        serde_json::to_value(self.registry.machines().coverage())
-            .map_err(|e| Error::from_reason(format!("Failed to serialize machine coverage: {e}")))
-    }
-
-    /// Reset all machine instances and transition coverage — call between tests.
-    #[napi]
-    pub fn reset_machines(&self) {
-        self.registry.machines().reset();
-    }
-
     /// Reset all per-mock chaos PRNG sequence counters back to 0 so seeded chaos
     /// replays identically.
     #[napi]
@@ -768,7 +694,7 @@ impl FerrimockServer {
     }
 
     /// Explain why a request matched — or failed to match — every registered mock.
-    /// Read-only: does not consume `once` mocks, increment match counts, or record calls.
+    /// Read-only: does not use up `times`, increment match counts, or record calls.
     #[napi]
     pub fn explain(
         &self,
@@ -838,7 +764,7 @@ impl FerrimockServer {
     /// Every WebSocket mock matching a connection handshake, in
     /// precedence order — the interceptor lane dispatches an intercepted
     /// connection to ALL matching `ws` handlers (MSW semantics). No side
-    /// effects (no `once` consumption, no call tracking).
+    /// effects (no `times` consumption, no call tracking).
     ///
     /// @param url - The connection URL (`wss://host/path`).
     #[napi]
@@ -1065,7 +991,7 @@ impl FerrimockServer {
                 let default_status = mock_def.response.status;
                 let def_headers = mock_def.response.headers.clone();
                 let kind = handler_kind_for(mock_def);
-                let once = mock_def.once;
+                let is_limited = mock_def.times.is_some();
 
                 // Validate MCP protocol version & session ID for standalone `mcp.*` handlers
                 let mcp_session_headers = if kind == HandlerKind::Mcp {
@@ -1189,8 +1115,8 @@ impl FerrimockServer {
                             MaybePromise::resolved(&ctx.env, Some(matched))
                         }
                         None => {
-                            if once {
-                                matcher.reenable_mock(&mock_id);
+                            if is_limited {
+                                matcher.refund_use(&mock_id);
                             }
                             continue_async_fallthrough(
                                 &ctx.env,
@@ -1260,8 +1186,8 @@ impl FerrimockServer {
                         return unsafe { Unknown::from_napi_value(env.raw(), raw) };
                     }
                     None => {
-                        if once {
-                            self.matcher.reenable_mock(&mock_id);
+                        if is_limited {
+                            self.matcher.refund_use(&mock_id);
                         }
                         exclude.push(mock_id);
                         continue;
@@ -1483,7 +1409,7 @@ impl FerrimockServer {
                 let default_status = mock_def.response.status;
                 let def_headers = mock_def.response.headers.clone();
                 let kind = handler_kind_for(mock_def);
-                let once = mock_def.once;
+                let is_limited = mock_def.times.is_some();
 
                 let mcp_session_headers = if kind == HandlerKind::Mcp {
                     match crate::mcp_ns::validate_mcp_request_session(
@@ -1621,8 +1547,8 @@ impl FerrimockServer {
                             MaybePromise::resolved_action(&ctx.env, action)
                         }
                         None => {
-                            if once {
-                                matcher.reenable_mock(&mock_id);
+                            if is_limited {
+                                matcher.refund_use(&mock_id);
                             }
                             continue_async_action_fallthrough(
                                 &ctx.env,
@@ -1711,8 +1637,8 @@ impl FerrimockServer {
                         return unsafe { Unknown::from_napi_value(env.raw(), raw) };
                     }
                     None => {
-                        if once {
-                            self.matcher.reenable_mock(&mock_id);
+                        if is_limited {
+                            self.matcher.refund_use(&mock_id);
                         }
                         exclude.push(mock_id);
                         continue;
@@ -1857,7 +1783,6 @@ impl FerrimockServer {
             headers: out_headers,
             body: body_u8,
             mock_id: pending.plan.mock_id.to_string(),
-            fallthrough: None,
             sse_stream_id: None,
         })
     }
@@ -1875,10 +1800,8 @@ impl FerrimockServer {
     ///    - Declarative: response already built
     ///    - Handler: FunctionRef direct call (~1us)
     ///
-    /// Returns null if no mock matches. When a handler falls through
-    /// (returns null/undefined), resolves with `{ fallthrough: true,
-    /// mockId }` — re-call with that ID added to `excludeIds` to try the
-    /// next candidate (MSW semantics; the JS interceptor loops).
+    /// Returns null if no mock matches. A handler that returns nothing leaves
+    /// the request to the next one.
     #[allow(private_interfaces)] // MaybePromise is an internal raw-value wrapper
     #[napi(ts_return_type = "Promise<MatchedResponse | null>")]
     #[allow(clippy::too_many_arguments)]
@@ -1891,13 +1814,12 @@ impl FerrimockServer {
         headers: Option<HashMap<String, String>>,
         body: Option<Either<String, Uint8Array>>,
         request_id: Option<String>,
-        exclude_ids: Option<Vec<String>>,
     ) -> Result<PromiseRaw<'env, MaybePromise>> {
         let handler_refs = Arc::clone(&self.handler_refs);
         // Reuse the long-lived matcher (cheap Arc-based clone) instead of
         // building a fresh one with an empty LRU per request.
         let matcher = self.matcher.clone();
-        // Second clone captured by the JS-thread resolver: undoes `once`
+        // Second clone captured by the JS-thread resolver: undoes `times`
         // consumption when the handler falls through.
         let resolver_matcher = self.matcher.clone();
 
@@ -1934,7 +1856,7 @@ impl FerrimockServer {
                 // declarative candidate — nothing after it is ever reachable,
                 // and generating responses for candidates that never run would
                 // charge every single-match request for the rare deep chain.
-                let mut exclude: Vec<String> = exclude_ids.clone().unwrap_or_default();
+                let mut exclude: Vec<String> = Vec::new();
                 let mut candidates: Vec<Candidate> = Vec::new();
 
                 loop {
@@ -2004,7 +1926,7 @@ impl FerrimockServer {
                             def_headers: mock_def.response.headers.clone(),
                             context,
                             kind: handler_kind_for(mock_def),
-                            once: mock_def.once,
+                            is_limited: mock_def.times.is_some(),
                         })));
                         continue;
                     }
@@ -2101,7 +2023,7 @@ fn run_chain(
             def_headers,
             context,
             kind,
-            once,
+            is_limited,
         } = handler;
 
         let raw_result = {
@@ -2146,9 +2068,9 @@ fn run_chain(
                 )?),
                 None => {
                     // MSW does not count a handler as used when it falls
-                    // through, so a consumed `once` is given back.
-                    if once {
-                        matcher.reenable_mock(&mock_id);
+                    // through, so a use of `times` is given back.
+                    if is_limited {
+                        matcher.refund_use(&mock_id);
                     }
                     if next < candidates.len() {
                         run_chain(
@@ -2186,8 +2108,8 @@ fn run_chain(
                 );
             }
             None => {
-                if once {
-                    matcher.reenable_mock(&mock_id);
+                if is_limited {
+                    matcher.refund_use(&mock_id);
                 }
                 index += 1;
             }
@@ -2243,12 +2165,6 @@ pub struct MatchedResponse {
     pub headers: HashMap<String, String>,
     pub body: Uint8Array,
     pub mock_id: String,
-    /// Set when a handler returned null/undefined: re-match with this
-    /// mock's ID excluded (MSW fall-through).
-    /// Legacy wire field. The native resolver now walks the whole fall-through
-    /// chain itself, so a caller never sees a fall-through marker and this is
-    /// always absent.
-    pub fallthrough: Option<bool>,
     /// Live SSE stream handle ID for `StreamingResponse::DynamicStream` SSE outcomes.
     /// Consume chunks with `server.readSseChunk(sseStreamId)` and close on cancel with
     /// `server.closeSseStream(sseStreamId)`.
@@ -2300,7 +2216,6 @@ pub struct JsMatchedAction {
     pub headers: Option<HashMap<String, String>>,
     pub body: Option<Uint8Array>,
     // -- Fields for kind == "patch_upstream" --
-    pub pre_delay_ms: Option<u32>,
     pub post_delay_ms: Option<u32>,
     pub status_override: Option<u32>,
     pub forward_to: Option<String>,
@@ -2321,7 +2236,6 @@ impl JsMatchedAction {
             status_text: resp.status_text,
             headers: Some(resp.headers),
             body: Some(resp.body),
-            pre_delay_ms: None,
             post_delay_ms: None,
             status_override: None,
             forward_to: None,
@@ -2342,7 +2256,6 @@ impl JsMatchedAction {
             status_text: None,
             headers: None,
             body: None,
-            pre_delay_ms: None,
             post_delay_ms: None,
             status_override: None,
             forward_to: None,
@@ -2424,7 +2337,7 @@ struct HandlerCandidate {
     def_headers: FxHashMap<String, String>,
     context: RequestContext,
     kind: HandlerKind,
-    once: bool,
+    is_limited: bool,
 }
 
 /// One link in the fall-through chain. Both payloads are boxed: the common
@@ -2568,7 +2481,7 @@ fn continue_async_fallthrough(
             let default_status = mock_def.response.status;
             let def_headers = mock_def.response.headers.clone();
             let kind = handler_kind_for(mock_def);
-            let once = mock_def.once;
+            let is_limited = mock_def.times.is_some();
 
             let mcp_session_headers = if kind == HandlerKind::Mcp {
                 match crate::mcp_ns::validate_mcp_request_session(registry, mock_def, &context) {
@@ -2666,8 +2579,8 @@ fn continue_async_fallthrough(
                         MaybePromise::resolved(&ctx.env, Some(matched))
                     }
                     None => {
-                        if once {
-                            next_matcher.reenable_mock(&mock_id);
+                        if is_limited {
+                            next_matcher.refund_use(&mock_id);
                         }
                         continue_async_fallthrough(
                             &ctx.env,
@@ -2730,8 +2643,8 @@ fn continue_async_fallthrough(
                     return MaybePromise::resolved(env, Some(matched));
                 }
                 None => {
-                    if once {
-                        matcher.reenable_mock(&mock_id);
+                    if is_limited {
+                        matcher.refund_use(&mock_id);
                     }
                     exclude.push(mock_id);
                     continue;
@@ -2819,7 +2732,6 @@ fn build_matched_response(
         headers,
         body,
         mock_id: mock_id.to_string(),
-        fallthrough: None,
         sse_stream_id: None,
     }
 }
@@ -2888,7 +2800,6 @@ fn register_sse_stream_response(
         headers,
         body: Uint8Array::new(Vec::new()),
         mock_id: mock_id.to_string(),
-        fallthrough: None,
         sse_stream_id: Some(stream_id),
     }
 }
@@ -3005,18 +2916,16 @@ fn build_patch_upstream_action(
         _ => Vec::new(),
     };
 
-    let (request_patches, pre_delay, upstream_options, raw_rewrite_path) =
+    let (request_patches, upstream_options, raw_rewrite_path) =
         if let Some(rt) = &mock_def.request_transforms {
             (
                 rt.patches.clone(),
-                rt.pre_delay,
                 rt.upstream_options.clone(),
                 rt.rewrite_path.clone(),
             )
         } else {
             (
                 Vec::new(),
-                None,
                 ferrimock::types::UpstreamOptions::default(),
                 None,
             )
@@ -3103,7 +3012,6 @@ fn build_patch_upstream_action(
     let plan = ferrimock::engine::PatchPlan {
         response_patches,
         request_patches,
-        pre_delay,
         post_delay,
         status_override: None,
         upstream_options: upstream_options.clone(),
@@ -3143,7 +3051,6 @@ fn build_patch_upstream_action(
         status_text: None,
         headers: None,
         body: None,
-        pre_delay_ms: duration_ms(pre_delay),
         post_delay_ms: duration_ms(post_delay),
         status_override: None,
         forward_to: upstream_options.forward_to,
@@ -3272,7 +3179,7 @@ fn continue_async_action_fallthrough(
             let default_status = mock_def.response.status;
             let def_headers = mock_def.response.headers.clone();
             let kind = handler_kind_for(mock_def);
-            let once = mock_def.once;
+            let is_limited = mock_def.times.is_some();
 
             let mcp_session_headers = if kind == HandlerKind::Mcp {
                 match crate::mcp_ns::validate_mcp_request_session(registry, mock_def, &context) {
@@ -3392,8 +3299,8 @@ fn continue_async_action_fallthrough(
                         MaybePromise::resolved_action(&ctx.env, action)
                     }
                     None => {
-                        if once {
-                            next_matcher.reenable_mock(&mock_id);
+                        if is_limited {
+                            next_matcher.refund_use(&mock_id);
                         }
                         continue_async_action_fallthrough(
                             &ctx.env,
@@ -3467,8 +3374,8 @@ fn continue_async_action_fallthrough(
                     return MaybePromise::resolved_action(env, action);
                 }
                 None => {
-                    if once {
-                        matcher.reenable_mock(&mock_id);
+                    if is_limited {
+                        matcher.refund_use(&mock_id);
                     }
                     exclude.push(mock_id);
                     continue;
@@ -3608,20 +3515,14 @@ pub struct JsHarLoadOptions {
     /// Strip browser-specific headers (default: true).
     pub strip_browser_headers: Option<bool>,
     /// Convert absolute URLs to relative paths (default: true).
-    /// Superseded when `urlMatching` / `urlMatchingMode` is set.
+    /// Superseded when `urlMatching` is set.
     pub normalize_urls: Option<bool>,
     /// Explicit multi-origin URL matching strategy: `"pathOnly"`, `"hostScoped"`, or `"fullOrigin"`.
     pub url_matching: Option<String>,
-    /// Alias for `urlMatching`: `"pathOnly"`, `"hostScoped"`, or `"fullOrigin"`.
-    pub url_matching_mode: Option<String>,
     /// Restrict loaded entries to matching hostnames (exact host or subdomain match).
-    pub domain_filter: Option<Vec<String>>,
-    /// Alias for `domainFilter` (consistent with `services.convert`).
-    pub allowed_domains: Option<Vec<String>>,
+    pub domains: Option<Vec<String>>,
     /// Skip static asset entries like `.js`, `.css`, `.png` (default: true).
     pub exclude_static_assets: Option<bool>,
-    /// Alias for `excludeStaticAssets` (default: true).
-    pub skip_static_assets: Option<bool>,
     /// Shorthand toggle controlling `stripBrowserHeaders`, `stripSensitiveHeaders`,
     /// and `stripInfrastructureHeaders` unless overridden individually.
     pub strip_headers: Option<bool>,
@@ -3636,8 +3537,6 @@ pub struct JsHarLoadOptions {
     pub strip_sensitive_query_params: Option<bool>,
     /// Replay repeated requests with differing answers in recorded order (default: true).
     pub sequence_repeated_requests: Option<bool>,
-    /// Alias for `sequenceRepeatedRequests` (default: true).
-    pub sequence_duplicates: Option<bool>,
     /// Directory for extracted large response body files (default: inline all bodies).
     pub body_output_dir: Option<String>,
     /// Size threshold in bytes for body extraction (default: 102400).
@@ -3647,22 +3546,8 @@ pub struct JsHarLoadOptions {
     pub preserve_latency: Option<bool>,
 }
 
-fn parse_url_matching_mode(raw: &str) -> Result<ferrimock::config::UrlMatchingMode> {
-    let trimmed = raw.trim();
-    if let Ok(mode) = serde_json::from_value::<ferrimock::config::UrlMatchingMode>(
-        serde_json::Value::String(trimmed.to_string()),
-    ) {
-        return Ok(mode);
-    }
-    let normalized = trimmed.replace('-', "_");
-    serde_json::from_value::<ferrimock::config::UrlMatchingMode>(serde_json::Value::String(
-        normalized,
-    ))
-    .map_err(|_| {
-        Error::from_reason(format!(
-            "Invalid urlMatching / urlMatchingMode '{raw}'. Expected one of: 'pathOnly', 'hostScoped', 'fullOrigin'"
-        ))
-    })
+fn parse_url_matching_mode(said: String) -> Result<ferrimock::config::UrlMatchingMode> {
+    serde_json::from_value(said.into()).map_err(|e| Error::from_reason(format!("urlMatching: {e}")))
 }
 
 fn into_har_load_options(js: JsHarLoadOptions) -> Result<ferrimock::config::HarLoadOptions> {
@@ -3691,16 +3576,16 @@ fn into_har_load_options(js: JsHarLoadOptions) -> Result<ferrimock::config::HarL
     if let Some(v) = js.normalize_urls {
         opts.normalize_urls = v;
     }
-    if let Some(mode_raw) = js.url_matching.or(js.url_matching_mode) {
-        opts.url_matching = Some(parse_url_matching_mode(&mode_raw)?);
+    if let Some(mode) = js.url_matching {
+        opts.url_matching = Some(parse_url_matching_mode(mode)?);
     }
-    if let Some(v) = js.exclude_static_assets.or(js.skip_static_assets) {
+    if let Some(v) = js.exclude_static_assets {
         opts.exclude_static_assets = v;
     }
     if let Some(v) = js.strip_sensitive_query_params {
         opts.strip_sensitive_query_params = v;
     }
-    if let Some(v) = js.sequence_repeated_requests.or(js.sequence_duplicates) {
+    if let Some(v) = js.sequence_repeated_requests {
         opts.sequence_repeated_requests = v;
     }
     if let Some(dir) = js.body_output_dir {
@@ -3713,7 +3598,7 @@ fn into_har_load_options(js: JsHarLoadOptions) -> Result<ferrimock::config::HarL
         opts.preserve_latency = v;
     }
 
-    if let Some(domains) = js.domain_filter.or(js.allowed_domains) {
+    if let Some(domains) = js.domains {
         let normalized: Vec<String> = domains
             .into_iter()
             .map(|d| {

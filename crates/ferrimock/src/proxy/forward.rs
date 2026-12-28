@@ -122,7 +122,6 @@ pub async fn handle(
         Some(MockAction::PatchUpstream {
             response_patches,
             request_patches,
-            pre_delay,
             post_delay,
             status_override,
             upstream_options,
@@ -146,7 +145,6 @@ pub async fn handle(
             let patch = PatchPlan {
                 response_patches,
                 request_patches,
-                pre_delay,
                 post_delay,
                 status_override,
                 forward_to: upstream_options.forward_to,
@@ -682,7 +680,6 @@ fn build_http_mock_definition(
         id: mock_id.into(),
         priority: 500,
         enabled: true,
-        once: false,
         times: None,
         chaos: None,
         scope: None,
@@ -756,7 +753,6 @@ fn build_sse_mock_definition(
         id: mock_id.into(),
         priority: 500,
         enabled: true,
-        once: false,
         times: None,
         chaos: None,
         scope: None,
@@ -790,7 +786,6 @@ fn build_sse_mock_definition(
 struct PatchPlan {
     response_patches: Vec<crate::types::PatchOperation>,
     request_patches: Vec<crate::types::RequestPatch>,
-    pre_delay: Option<Duration>,
     post_delay: Option<Duration>,
     status_override: Option<StatusCode>,
     forward_to: Option<String>,
@@ -909,10 +904,6 @@ async fn patch_upstream(
         None,
     );
     headers::request_identity_encoding(&mut upstream_headers);
-
-    if let Some(delay) = plan.pre_delay {
-        tokio::time::sleep(delay).await;
-    }
 
     let mut request = Request::new(pending.into_request_body());
     *request.method_mut() = parts.method.clone();

@@ -85,7 +85,6 @@ pub enum ScriptMockKind {
         target: ScriptMcpTarget,
         endpoint: Option<String>,
         meta: Option<Box<ScriptMcpCatalogMeta>>,
-        times: Option<u32>,
         id: Option<String>,
     },
     /// First-class AI / LLM protocol handler (`ai.openai.{chat,responses}`, `ai.anthropic.messages`, `ai.gemini.generate`).
@@ -93,11 +92,12 @@ pub enum ScriptMockKind {
         protocol: crate::config::ai::AiProtocol,
         filter: Box<ScriptAiFilter>,
         endpoint: Option<String>,
-        times: Option<u32>,
         id: Option<String>,
     },
     /// Server-Sent Events resolver (`sse(path, resolver)`).
     Sse { path: ScriptPath },
+    /// Mocks that need no function of the script (`serve`).
+    Ready(std::sync::Arc<crate::types::MockDefinition>),
     /// WebSocket link (`ws.link(url | RegExp)`); the slot id is the link
     /// id whose connection listeners live in the link table.
     Ws { path: ScriptPath },
@@ -110,6 +110,7 @@ impl ScriptMockKind {
             Self::Http { path, .. } | Self::Sse { path } | Self::Ws { path } => {
                 matches!(path, ScriptPath::Pattern(url) if url.starts_with('/'))
             }
+            Self::Ready(mock) => mock.request.host.is_none(),
             Self::GraphQL { .. } | Self::Mcp { .. } | Self::Ai { .. } => false,
         }
     }
@@ -127,7 +128,8 @@ pub enum ScriptGraphQLOp {
 pub struct ScriptMockSpec {
     pub kind: ScriptMockKind,
     pub slot: u64,
-    pub once: bool,
+    /// After how many answers it is used up.
+    pub times: Option<u32>,
     /// Resolver is a (async) generator function: each request advances
     /// its iterator; after exhaustion the last value repeats (MSW).
     pub is_generator: bool,
@@ -210,6 +212,13 @@ impl HandlerSlots {
 
     pub fn set_last_value(&mut self, slot: u64, value: Saved<Value<'static>>) {
         self.last_values.insert(slot, value);
+    }
+
+    /// A number for a mock that has no function.
+    pub fn number(&mut self) -> u64 {
+        let slot = self.next_slot;
+        self.next_slot += 1;
+        slot
     }
 
     pub fn push_spec(&mut self, spec: ScriptMockSpec) {

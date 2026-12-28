@@ -30,7 +30,6 @@ fn create_test_mock(
         id: id.into(),
         priority,
         enabled: true,
-        once: false,
         times: None,
         chaos: None,
         source_file: None,
@@ -1692,7 +1691,7 @@ fn a_once_mock_retires_even_when_it_could_be_cached() {
         smallvec![],
         None,
     );
-    first.once = true;
+    first.times = Some(1);
     first.response = ResponseGenerator::new(StatusCode::OK, BodySource::inline("pending"));
     registry.add_mock(first);
 
@@ -1740,7 +1739,7 @@ fn a_reenabled_once_mock_retires_again() {
         smallvec![],
         None,
     );
-    first.once = true;
+    first.times = Some(1);
     registry.add_mock(first);
     registry.add_mock(create_test_mock(
         "second",
@@ -1775,7 +1774,7 @@ fn a_reenabled_once_mock_retires_again() {
     };
 
     assert_eq!(ask(), "first");
-    matcher.reenable_mock("first");
+    matcher.refund_use("first");
     assert_eq!(ask(), "first", "handed back, it gets another turn");
     assert_eq!(
         ask(),

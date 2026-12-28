@@ -172,7 +172,7 @@ describe("Observability parity: setupServer & FerrimockInterceptor", () => {
     await interceptor.addMock({
       id: "get-user-123",
       match: { method: "GET", url: "/api/users/123" },
-      response: { status: 200, body: '{"id":123}' },
+      response: { json: { id: 123 } },
     });
 
     // Trigger misses with different numeric IDs

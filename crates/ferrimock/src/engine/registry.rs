@@ -35,6 +35,16 @@ pub(crate) const OPENAPI_SUFFIXES: [&str; 3] = [".openapi.yaml", ".openapi.yml",
 /// consistently whether or not the `spec` feature is enabled.
 pub(crate) const MCP_SUFFIXES: [&str; 3] = [".mcp.json", ".mcp.yaml", ".mcp.yml"];
 
+/// Whether a JSON or YAML file is something else than mocks, such as a body
+/// that one of them answers with.
+async fn is_beside_mocks(path: &std::path::Path) -> bool {
+    let Ok(text) = crate::fs::read_to_string(path).await else {
+        return false;
+    };
+    crate::yaml::from_str::<serde_json::Value>(&text)
+        .is_ok_and(|document| !crate::config::MockCollectionConfig::is_one(&document))
+}
+
 fn is_openapi_document(path: &std::path::Path) -> bool {
     path.file_name()
         .and_then(|name| name.to_str())
@@ -67,11 +77,16 @@ pub struct DirLoadOptions {
     /// Load `.js`/`.mjs` script mocks (requires the `scripting` feature).
     /// Disable when a JS runtime alongside this process owns those files.
     pub load_scripts: bool,
+    /// Pass over keys that no mock file has, where something else reports them.
+    pub skip_unknown_keys: bool,
 }
 
 impl Default for DirLoadOptions {
     fn default() -> Self {
-        Self { load_scripts: true }
+        Self {
+            load_scripts: true,
+            skip_unknown_keys: false,
+        }
     }
 }
 
@@ -166,7 +181,7 @@ pub struct MockRegistry {
     /// [`RoutingSnapshot`] so hot-path increments are a single `Relaxed` atomic
     /// op without touching `DashMap`.
     match_counts: Arc<DashMap<LeanString, Arc<AtomicU64>>>,
-    /// Wait-free remaining-uses budget per limited mock (`times` / `once`).
+    /// Wait-free remaining-uses budget per limited mock (`times`).
     /// Shared directly into [`CompiledMock`] so concurrent requests atomically
     /// claim uses via CAS without locks or double-firing.
     remaining_uses: Arc<DashMap<LeanString, Arc<AtomicU32>>>,
@@ -696,12 +711,16 @@ impl MockRegistry {
         // Parse every collection before registering any of them: a `serve:`
         // mock resolves against the world, and the world is not complete until
         // every collection's `world:` block and every schema has been read.
-        let parsed_collections = futures_util::future::join_all(
-            collection_files
-                .iter()
-                .map(crate::config::MockCollectionConfig::from_file),
-        )
-        .await;
+        let parsed_collections =
+            futures_util::future::join_all(collection_files.iter().map(async |file| {
+                use crate::config::MockCollectionConfig;
+                if options.skip_unknown_keys {
+                    MockCollectionConfig::from_file_telling(file, &mut Vec::new()).await
+                } else {
+                    MockCollectionConfig::from_file(file).await
+                }
+            }))
+            .await;
 
         let mut collections = Vec::with_capacity(parsed_collections.len());
         for (i, result) in parsed_collections.into_iter().enumerate() {
@@ -713,6 +732,9 @@ impl MockRegistry {
                     collections.push((file.clone(), collection));
                 }
                 Ok(_) => {}
+                Err(_) if is_beside_mocks(file).await => {
+                    tracing::debug!(file = %file.display(), "no mock file");
+                }
                 Err(e) => {
                     tracing::warn!(file = %file.display(), error = %e, "failed to parse mock collection");
                     self.record_load_issue(file.display(), Some(file), &e);
@@ -1000,8 +1022,6 @@ impl MockRegistry {
         collection: &crate::config::MockCollectionConfig,
         path: &std::path::Path,
     ) -> crate::Result<()> {
-        use crate::config::parser::{CascadeDelete, CascadeWhere};
-
         let Some(config) = &collection.world else {
             return Ok(());
         };
@@ -1011,33 +1031,7 @@ impl MockRegistry {
             Some(records) => records.read(config_dir).await?,
             None => crate::core::world::store::Records::new(),
         };
-        let settings = crate::core::WorldSettings {
-            records,
-            seed: config.seed,
-            default_count: config.count,
-            scale: config.scale,
-            counts: config
-                .counts
-                .iter()
-                .flatten()
-                .map(|(entity, count)| (LeanString::from(entity.as_str()), *count))
-                .collect(),
-            cascade_delete: config.cascade_delete.map(|cascade| match cascade {
-                CascadeDelete::All(all) => all,
-                CascadeDelete::Some(CascadeWhere::Required) => true,
-            }),
-            keep_loose: config
-                .cascade_delete
-                .map(|cascade| cascade == CascadeDelete::Some(CascadeWhere::Required)),
-            viewer: config.viewer.as_deref().map(LeanString::from),
-            // Relative to the collection that named it, like every other path
-            // a collection carries.
-            persistence: config
-                .persistence
-                .as_ref()
-                .map(|name| config_dir.join(name)),
-            overrides: config.field_rules(collection.machines.as_ref())?,
-        };
+        let settings = config.settings(records, config_dir, collection.machines.as_ref())?;
         self.world.configure(&settings, path)?;
 
         for schema in &config.schemas {
@@ -1048,7 +1042,7 @@ impl MockRegistry {
         }
 
         self.world
-            .define_types(&path.to_string_lossy(), &config.types)
+            .define_types(&path.to_string_lossy(), &config.types, &config.relations)
             .map_err(|e| crate::mp_err!("{}: world.types: {e}", path.display()))?;
 
         // After the schemas, not before: a rule is judged against the world it
@@ -1371,7 +1365,7 @@ impl MockRegistry {
 
     fn add_mock_at(&self, mock: MockDefinition, seq: u64) {
         self.insertion_seq.insert(mock.id.clone(), seq);
-        if let Some(budget) = mock.effective_times() {
+        if let Some(budget) = mock.times {
             self.remaining_uses
                 .insert(mock.id.clone(), Arc::new(AtomicU32::new(budget)));
         } else {
@@ -1511,7 +1505,7 @@ impl MockRegistry {
                 }
             },
             |mock| {
-                let budget = mock.effective_times()?;
+                let budget = mock.times?;
                 if let Some(existing) = self.remaining_uses.get(&mock.id) {
                     Some(Arc::clone(existing.value()))
                 } else {
@@ -1686,7 +1680,7 @@ impl MockRegistry {
         if !self.mocks.contains_key(&mock.id) {
             return Err(crate::mp_err!("Mock with ID '{}' not found", mock.id));
         }
-        if let Some(budget) = mock.effective_times() {
+        if let Some(budget) = mock.times {
             self.remaining_uses
                 .insert(mock.id.clone(), Arc::new(AtomicU32::new(budget)));
         } else {
@@ -1707,7 +1701,7 @@ impl MockRegistry {
             let Some(mut entry) = self.mocks.get_mut(id) else {
                 return Err(crate::mp_err!("Mock with ID '{id}' not found"));
             };
-            if let Some(budget) = entry.value().effective_times() {
+            if let Some(budget) = entry.value().times {
                 if let Some(rem) = self.remaining_uses.get(id) {
                     let _ = rem.compare_exchange(0, budget, Ordering::AcqRel, Ordering::Acquire);
                 } else {
@@ -1745,7 +1739,7 @@ impl MockRegistry {
 
     // ===== Wait-Free `times` Budget Management =====
 
-    /// Inspect remaining uses for a `times` / `once` mock (`None` for unlimited mocks).
+    /// Inspect remaining uses for a `times` mock (`None` for unlimited mocks).
     #[must_use]
     pub fn remaining_uses(&self, id: &str) -> Option<u32> {
         self.remaining_uses
@@ -1778,13 +1772,13 @@ impl MockRegistry {
         }
     }
 
-    /// Refund one consumed use to a `times` / `once` mock (e.g., on MSW fall-through),
-    /// clamped to `effective_times()`, and re-enable the mock if it had been disabled
+    /// Refund one consumed use to a `times` mock (e.g., on MSW fall-through),
+    /// clamped to `times`, and re-enable the mock if it had been disabled
     /// on exhaustion.
     pub fn refund_use(&self, id: &str) {
         let mut reenabled = false;
         if let Some(mut entry) = self.mocks.get_mut(id) {
-            if let Some(budget) = entry.value().effective_times() {
+            if let Some(budget) = entry.value().times {
                 if let Some(rem) = self.remaining_uses.get(id) {
                     let _ = rem.try_update(Ordering::AcqRel, Ordering::Acquire, |v| {
                         (v < budget).then_some(v.saturating_add(1))
@@ -1794,7 +1788,7 @@ impl MockRegistry {
                         .insert(entry.key().clone(), Arc::new(AtomicU32::new(budget)));
                 }
             }
-            if !entry.value().enabled && entry.value().effective_times().is_none_or(|b| b > 0) {
+            if !entry.value().enabled && entry.value().times.is_none_or(|b| b > 0) {
                 let mut mock = (**entry.value()).clone();
                 mock.enabled = true;
                 *entry.value_mut() = Arc::new(mock);
@@ -1806,12 +1800,12 @@ impl MockRegistry {
         }
     }
 
-    /// Restore all limited (`times` / `once`) mocks back to their configured match budgets
+    /// Restore all limited (`times`) mocks back to their configured match budgets
     /// and re-enable any that were disabled on exhaustion.
     pub fn restore_handlers(&self) {
         let mut changed = false;
         for mut entry in self.mocks.iter_mut() {
-            let Some(budget) = entry.value().effective_times() else {
+            let Some(budget) = entry.value().times else {
                 continue;
             };
             if let Some(rem) = self.remaining_uses.get(entry.key()) {
@@ -2646,7 +2640,6 @@ mod tests {
             id: id.into(),
             priority,
             enabled,
-            once: false,
             times: None,
             chaos: None,
             scope: None,
@@ -2679,7 +2672,6 @@ mod tests {
             id: id.into(),
             priority,
             enabled,
-            once: false,
             times: None,
             chaos: None,
             scope,
@@ -2783,7 +2775,7 @@ mod tests {
             handler_body(crate::types::ContextNeeds::ALL),
         ] {
             let mut once_mock = exact_mock("once", "/api/once", body.clone());
-            once_mock.once = true;
+            once_mock.times = Some(1);
             let fallback = exact_mock("fallback", "/api/once", body);
 
             let registry = MockRegistry::with_mocks(vec![once_mock, fallback]);

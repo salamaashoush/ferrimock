@@ -10,17 +10,15 @@ use serde::{Deserialize, Serialize};
 /// Can be defined in `ferrimock.config.yaml`, `ferrimock.config.json`,
 /// or (via the Node.js layer) `ferrimock.config.ts` / `ferrimock.config.js`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
+#[serde(default)]
 pub struct FerrimockConfig {
     /// Port to listen on (default: 3006)
     pub port: Option<u16>,
     /// Host to bind to (default: "127.0.0.1")
     pub host: Option<String>,
     /// Directory containing mock collection files (default: "mocks/collections")
-    #[serde(alias = "mocks_dir")]
     pub mocks_dir: Option<String>,
     /// Additional mock files to load (YAML/JSON/HAR)
-    #[serde(alias = "mock_files")]
     pub mock_files: Option<Vec<String>>,
     /// Enable CORS headers
     pub cors: Option<bool>,
@@ -29,7 +27,6 @@ pub struct FerrimockConfig {
     /// Enable verbose logging
     pub verbose: Option<bool>,
     /// Log mock match details for every request
-    #[serde(alias = "log_matches")]
     pub log_matches: Option<bool>,
 }
 
@@ -52,8 +49,7 @@ pub fn parse_config_string(
     format: &str,
 ) -> Result<FerrimockConfig, crate::FerrimockError> {
     match format {
-        "json" => Ok(serde_json::from_str(content)?),
-        "yaml" | "yml" => Ok(crate::yaml::from_str(content)?),
+        "json" | "yaml" | "yml" => crate::config::read_whole("a configuration", content),
         other => crate::mp_bail!("Unsupported config format: .{other} (use .yaml, .yml, or .json)"),
     }
 }

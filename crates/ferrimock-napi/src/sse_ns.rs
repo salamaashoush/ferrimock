@@ -154,7 +154,7 @@ pub fn sse(
     mock.streaming = Some(ferrimock::types::StreamingResponse::SseHandler(
         streaming_fn,
     ));
-    mock.once = options.and_then(|o| o.once).unwrap_or(false);
+    mock.times = options.and_then(|o| o.budget());
 
     Ok(RequestHandler::host_resolved(
         mock,

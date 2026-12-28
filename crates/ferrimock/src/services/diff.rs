@@ -141,22 +141,7 @@ async fn load_mocks_from_directory(dir: &Path) -> Result<Vec<MockConfig>, crate:
 
     let mut mocks = Vec::new();
     for file in files {
-        let content = tokio::fs::read_to_string(&file).await?;
-        let ext = file
-            .extension()
-            .and_then(|s| s.to_str())
-            .map(str::to_ascii_lowercase);
-        let collection = match ext.as_deref() {
-            Some("yaml" | "yml") => MockCollectionConfig::from_yaml(&content)?,
-            Some("json") => {
-                if looks_like_har_json(&content) {
-                    MockCollectionConfig::from_har(&content).await?
-                } else {
-                    MockCollectionConfig::from_json(&content)?
-                }
-            }
-            _ => continue,
-        };
+        let collection = MockCollectionConfig::from_file(file).await?;
         if collection.enabled {
             mocks.extend(collection.mocks);
         }
@@ -279,12 +264,10 @@ mod tests {
         .await
         .expect("write har");
 
-        let mock_yaml = r#"
+        let mock_yaml = r"
 mocks:
   - id: items
-    match:
-      methods: ["GET"]
-      url: "exact:/v1/items"
+    match: GET exact:/v1/items
     response:
       status: 200
       headers:
@@ -293,7 +276,7 @@ mocks:
         name: Widget
         price: 9.5
         in_stock: true
-"#;
+";
         tokio::fs::write(mocks_dir.join("items.yaml"), mock_yaml)
             .await
             .expect("write yaml");

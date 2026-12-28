@@ -18,7 +18,7 @@ use crate::ai::{
     ResolvedToolCall, ResolvedUsage, build_json_response, resolve_model, resolve_tool_calls,
     resolve_usage, should_fire_fault,
 };
-use crate::config::ai::{AiConfig, AiFaultConfig, AiFaultKind, StreamMode};
+use crate::config::ai::{AiFaultConfig, AiFaultKind, AiResponseConfig, StreamMode};
 use crate::types::{DynamicStreamFn, DynamicStreamOutcome, RequestContext, SseMessage, SseSinkMsg};
 
 const DEFAULT_OPENAI_MODEL: &str = "gpt-4o";
@@ -26,7 +26,7 @@ const DEFAULT_CREATED_TS: u64 = 1_740_000_000;
 
 /// Build a [`DynamicStreamFn`] for `protocol: openai_chat`.
 #[must_use]
-pub fn build_chat_handler(config: Arc<AiConfig>) -> DynamicStreamFn {
+pub fn build_chat_handler(config: Arc<AiResponseConfig>) -> DynamicStreamFn {
     let counter = Arc::new(AtomicU64::new(1));
     Arc::new(move |ctx: RequestContext| {
         let cfg = Arc::clone(&config);
@@ -46,7 +46,7 @@ pub fn build_chat_handler(config: Arc<AiConfig>) -> DynamicStreamFn {
 
 /// Build a [`DynamicStreamFn`] for `protocol: openai_responses`.
 #[must_use]
-pub fn build_responses_handler(config: Arc<AiConfig>) -> DynamicStreamFn {
+pub fn build_responses_handler(config: Arc<AiResponseConfig>) -> DynamicStreamFn {
     let counter = Arc::new(AtomicU64::new(1));
     let state_store: Arc<DashMap<String, Value>> = Arc::new(DashMap::new());
     Arc::new(move |ctx: RequestContext| {
@@ -79,7 +79,7 @@ fn should_stream(mode: StreamMode, ctx: &RequestContext) -> bool {
     }
 }
 
-fn openai_headers(config: &AiConfig, req_seq: u64) -> FxHashMap<String, String> {
+fn openai_headers(config: &AiResponseConfig, req_seq: u64) -> FxHashMap<String, String> {
     let mut headers = FxHashMap::default();
     let rl = config.rate_limit.as_ref();
     let request_id = rl
@@ -189,7 +189,7 @@ fn upfront_fault_response(
 // ---------------------------------------------------------------------------
 
 pub(crate) async fn handle_chat(
-    config: &AiConfig,
+    config: &AiResponseConfig,
     ctx: &RequestContext,
     req_seq: u64,
     active_fault: Option<AiFaultConfig>,
@@ -619,7 +619,7 @@ async fn emit_chat_mid_stream_fault(
 // ---------------------------------------------------------------------------
 
 pub(crate) async fn handle_responses(
-    config: &AiConfig,
+    config: &AiResponseConfig,
     mut ctx: RequestContext,
     state_store: &Arc<DashMap<String, Value>>,
     req_seq: u64,

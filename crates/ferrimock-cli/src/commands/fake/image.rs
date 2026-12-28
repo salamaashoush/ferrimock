@@ -5,12 +5,12 @@
 use super::file::numbered;
 use crate::commands::ui;
 use crate::ops::fake::{self, Image};
-use ferrimock::services::fake_image::{FakeImageOutput, FakeImageRequest};
+use ferrimock::services::fake_image::{FakeImageRequest, FakeImageResult};
 
 /// Convert CLI/ops [`Image`] options into a [`FakeImageRequest`].
 pub fn to_service_request(opts: &Image) -> FakeImageRequest {
     FakeImageRequest {
-        image_type: opts.image_type.clone(),
+        kind: opts.kind.clone(),
         width: opts.width,
         height: opts.height,
         bg_color: opts.bg_color.clone(),
@@ -20,13 +20,12 @@ pub fn to_service_request(opts: &Image) -> FakeImageRequest {
         start_color: opts.start.clone(),
         end_color: opts.end.clone(),
         direction: opts.direction.clone(),
-        image_format: opts.format.clone(),
+        format: opts.format.clone(),
         quality: opts.quality,
         colored: opts.colored,
         octaves: opts.octaves,
         cells: opts.cells,
         rows: opts.rows,
-        kind: opts.kind.clone(),
         points: opts.points,
         seed: opts.seed.clone(),
         dark: opts.dark,
@@ -51,7 +50,7 @@ pub fn generate_fake_image(opts: &Image) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn emit_one(opts: &Image, img: &FakeImageOutput, index: usize, count: usize) -> anyhow::Result<()> {
+fn emit_one(opts: &Image, img: &FakeImageResult, index: usize, count: usize) -> anyhow::Result<()> {
     if let Some(path) = opts.output.as_deref() {
         let path = numbered(path, index, count);
         if let Some(parent) = std::path::Path::new(&path).parent()

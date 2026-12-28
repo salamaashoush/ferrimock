@@ -613,6 +613,28 @@ fn flatten(name: &str) -> String {
         .collect()
 }
 
+/// `order-lines` holds one `OrderLine` for each.
+pub(crate) fn type_name(resource: &str) -> String {
+    let singular = singular_of(resource);
+    let mut name = String::new();
+    let mut starts = true;
+    for c in singular.chars() {
+        if !c.is_ascii_alphanumeric() {
+            starts = true;
+        } else if starts {
+            name.push(c.to_ascii_uppercase());
+            starts = false;
+        } else {
+            name.push(c);
+        }
+    }
+    if name.starts_with(|c: char| c.is_ascii_alphabetic()) {
+        name
+    } else {
+        format!("Item{name}")
+    }
+}
+
 pub(crate) fn singular_of(name: &str) -> String {
     const IRREGULAR: [(&str, &str); 6] = [
         ("people", "person"),
@@ -1007,6 +1029,40 @@ pub fn subresource_parent<'a>(
         }
         Some((entity, param.clone(), field.clone()))
     })
+}
+
+/// The entity that a collection belongs to by the path alone, its parameter,
+/// and the field of the collection's records that says to which.
+///
+/// Nothing on a `Customer` has to say that there are orders for
+/// `/customers/{id}/orders` to be the ones that name that customer.
+#[must_use]
+pub fn owner_by_path<'a>(
+    graph: &'a EntityGraph,
+    operation: &Operation,
+    child: &str,
+) -> Option<(&'a EntityType, LeanString, LeanString)> {
+    let mut before = operation.segments.iter().rev();
+    let Some(Segment::Literal(_)) = before.next() else {
+        return None;
+    };
+    let Some(Segment::Param(param)) = before.next() else {
+        return None;
+    };
+    let around = match before.next() {
+        Some(Segment::Literal(name)) => Some(flatten(&singular_of(name))),
+        _ => None,
+    };
+    let said = flatten(param.as_str());
+    let (field, relation) = graph.get(child)?.relations().find(|(_, relation)| {
+        let name = flatten(relation.target.as_str());
+        relation.cardinality == Cardinality::One
+            && (around.as_ref() == Some(&name)
+                || said.strip_suffix("id").is_some_and(|said| said == name))
+    })?;
+    let owner = graph.get(relation.target.as_str())?;
+    let field = relation.carrier.key_field(&field.name).clone();
+    Some((owner, param.clone(), field))
 }
 
 /// The schemas a table declares, as `Arc`s the binding can hold.

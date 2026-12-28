@@ -40,8 +40,6 @@ pub enum MockAction {
         response_patches: Vec<PatchOperation>,
         /// Request patches (headers, query, body)
         request_patches: Vec<RequestPatch>,
-        /// Delay before forwarding to upstream
-        pre_delay: Option<std::time::Duration>,
         /// Delay after receiving upstream response
         post_delay: Option<std::time::Duration>,
         /// Override upstream status code (from response.status in patch mode)
@@ -57,7 +55,7 @@ pub enum MockAction {
         /// Mock-level variables (for template rendering in patches)
         vars: Option<serde_json::Map<String, serde_json::Value>>,
     },
-    /// Fail the request at the transport, as `network_error: true` and
+    /// Fail the request at the transport, as `error: network` and
     /// `HttpResponse.error()` ask: the embedder tears the connection down
     /// instead of answering (see [`crate::services::serve::network_error_response`]).
     NetworkError {
@@ -779,11 +777,6 @@ impl MockMatcher {
     /// when its resolver falls through, so fall-through paths refund 1 use and
     /// re-enable the mock if it had been disabled on exhaustion.
     pub fn refund_use(&self, id: &str) {
-        self.registry.refund_use(id);
-    }
-
-    /// Backwards-compatible alias for [`Self::refund_use`].
-    pub fn reenable_mock(&self, id: &str) {
         self.registry.refund_use(id);
     }
 
@@ -1615,7 +1608,7 @@ impl MockMatcher {
                 Resolution::Answer(action) => return Some(action),
                 Resolution::Passthrough => return None,
                 Resolution::FallThrough => {
-                    if mock.effective_times().is_some() {
+                    if mock.times.is_some() {
                         self.refund_use(mock.id.as_str());
                     }
                     exclude.push(mock.id.to_string());
@@ -1660,7 +1653,7 @@ impl MockMatcher {
 
     /// Take back the use of a mock that did not answer after all.
     pub fn decline(&self, mock: &MockDefinition, exclude: &mut Vec<String>) {
-        if mock.effective_times().is_some() {
+        if mock.times.is_some() {
             self.refund_use(mock.id.as_str());
         }
         exclude.push(mock.id.to_string());
@@ -1687,16 +1680,15 @@ impl MockMatcher {
             _ => vec![],
         };
 
-        let (request_patches, pre_delay, upstream_options, rewrite_path) =
+        let (request_patches, upstream_options, rewrite_path) =
             if let Some(rt) = &mock_def.request_transforms {
                 (
                     rt.patches.clone(),
-                    rt.pre_delay,
                     rt.upstream_options.clone(),
                     rt.rewrite_path.clone(),
                 )
             } else {
-                (vec![], None, UpstreamOptions::default(), None)
+                (vec![], UpstreamOptions::default(), None)
             };
 
         let post_delay = mock_def.response.delay;
@@ -1704,7 +1696,6 @@ impl MockMatcher {
         MockAction::PatchUpstream {
             response_patches,
             request_patches,
-            pre_delay,
             post_delay,
             status_override: None,
             upstream_options,
@@ -2017,7 +2008,6 @@ mod tests {
             id: id.into(),
             priority,
             enabled: true,
-            once: false,
             times: None,
             chaos: None,
             scope: None,
@@ -3033,13 +3023,13 @@ mod tests {
 mocks:
   - id: multi-origin
     match:
-      methods: ["GET"]
-      urls:
+      method: "GET"
+      url:
         - "https://alpha.test/v1/data"
         - "https://beta.test/v1/data"
     response:
       status: 200
-      body: "ok"
+      text: "ok"
 "#;
         let registry = MockRegistry::isolated();
         assert_eq!(registry.load_yaml_str(yaml).await.unwrap(), 1);

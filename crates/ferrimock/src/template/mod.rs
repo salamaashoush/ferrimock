@@ -36,6 +36,8 @@ pub mod graphql_helpers;
 pub mod machine;
 pub mod plugin;
 pub mod store;
+#[cfg(feature = "uploads")]
+mod uploads;
 
 // Re-export public APIs
 pub use engine::hash_template;

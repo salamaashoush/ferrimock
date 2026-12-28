@@ -159,14 +159,12 @@ world:
 mocks:
   # The whole document, at an absolute base URL a proxy can front.
   - id: filestore-rest
-    match:
-      url: https://api.example.com/2.0
     serve: rest
 
   # One endpoint forced to fail; the rest of the document keeps serving.
+    at: https://api.example.com/2.0
   - id: uploads-down
-    match:
-      POST: https://api.example.com/2.0/files/content
+    match: POST https://api.example.com/2.0/files/content
     response:
       status: 503
       json:
@@ -174,8 +172,7 @@ mocks:
 
   # A declarative template reading the same entities the document serves.
   - id: folder-count
-    match:
-      GET: https://api.example.com/2.0/stats/folders
+    match: GET https://api.example.com/2.0/stats/folders
     response:
       template: '{"total": {{ entity_count(type="Folder") }}}'
 "#;
@@ -670,29 +667,6 @@ async fn a_document_with_no_mock_serving_it_registers_no_routes() {
 }
 
 #[tokio::test]
-async fn a_method_on_the_mount_is_refused_because_operations_carry_their_own() {
-    let dir = tempfile::tempdir().unwrap();
-    std::fs::write(dir.path().join("filestore.openapi.yaml"), DOCUMENT).unwrap();
-    std::fs::write(
-        dir.path().join("mocks.yaml"),
-        "world:\n  schemas: [filestore.openapi.yaml]\nmocks:\n  - id: filestore-rest\n    match:\n      \
-         GET: https://api.example.com/2.0\n    serve: rest\n",
-    )
-    .unwrap();
-
-    let registry = MockRegistry::with_world(Arc::new(World::new()));
-    registry.load_from_directory(dir.path()).await.unwrap();
-
-    assert!(
-        registry
-            .get_all_mocks()
-            .iter()
-            .all(|mock| !mock.id.starts_with("filestore-rest")),
-        "a mount naming a method would either contradict the operations or be ignored"
-    );
-}
-
-#[tokio::test]
 async fn a_graphql_schema_and_a_document_serve_the_same_entities() {
     const SDL: &str = "type User { id: ID!, login: String! } type Query { users: [User!]! } schema { query: Query }";
 
@@ -701,9 +675,7 @@ async fn a_graphql_schema_and_a_document_serve_the_same_entities() {
     std::fs::write(dir.path().join("schema.graphql"), SDL).unwrap();
     std::fs::write(
         dir.path().join("mocks.yaml"),
-        "world:\n  seed: 42\n  counts: { User: 3 }\nmocks:\n  - id: filestore-rest\n    match:\n      \
-         url: https://api.example.com/2.0\n    serve: rest\n  - id: filestore-graphql\n    match:\n      \
-         POST: https://api.example.com/graphql\n    serve: graphql\n",
+        "world:\n  seed: 42\n  counts: { User: 3 }\nmocks:\n  - id: filestore-rest\n    serve: rest\n    at: https://api.example.com/2.0\n  - id: filestore-graphql\n    serve: graphql\n    at: https://api.example.com/graphql\n",
     )
     .unwrap();
 
@@ -811,9 +783,8 @@ world:
 
 mocks:
   - id: shop
-    match:
-      url: https://api.example.com
     serve: rest
+    at: https://api.example.com
 ";
 
 async fn load_numbered() -> (tempfile::TempDir, Arc<MockRegistry>) {
@@ -993,9 +964,8 @@ world:
 
 mocks:
   - id: ws
-    match:
-      url: https://api.example.com
     serve: rest
+    at: https://api.example.com
 ";
 
 async fn load_nested() -> (tempfile::TempDir, Arc<MockRegistry>) {
@@ -1136,9 +1106,8 @@ world:
 
 mocks:
   - id: ws
-    match:
-      url: https://api.example.com
     serve: rest
+    at: https://api.example.com
 "#;
 
 async fn load_overridden() -> (tempfile::TempDir, Arc<MockRegistry>) {
@@ -1264,7 +1233,7 @@ async fn load_viewer(bound: bool) -> (tempfile::TempDir, Arc<MockRegistry>) {
     std::fs::write(
         dir.path().join("mocks.yaml"),
         format!(
-            "name: Directory\nworld:\n  schemas:\n    - directory.openapi.yaml\n  seed: 5\n{viewer}\nmocks:\n  - id: dir\n    match:\n      url: https://api.example.com\n    serve: rest\n"
+            "name: Directory\nworld:\n  schemas:\n    - directory.openapi.yaml\n  seed: 5\n{viewer}\nmocks:\n  - id: dir\n    serve: rest\n    at: https://api.example.com\n"
         ),
     )
     .unwrap();
@@ -1418,7 +1387,7 @@ async fn load_behaving(behaviour: &str) -> (tempfile::TempDir, Arc<MockRegistry>
     std::fs::write(
         dir.path().join("mocks.yaml"),
         format!(
-            "name: Notes\nworld:\n  schemas:\n    - notes.openapi.yaml\n  seed: 9\n  counts:\n    Note: 5\n\nmocks:\n  - id: notes\n    match:\n      url: https://api.example.com\n    serve:\n      protocol: rest\n      behaviour: {{ {behaviour} }}\n"
+            "name: Notes\nworld:\n  schemas:\n    - notes.openapi.yaml\n  seed: 9\n  counts:\n    Note: 5\n\nmocks:\n  - id: notes\n    serve: rest\n    at: https://api.example.com\n    behaviour: {{ {behaviour} }}\n"
         ),
     )
     .unwrap();

@@ -33,7 +33,7 @@ describe("overhead profiling", () => {
     await server.addMock({
       id: "static",
       match: { method: "GET", url: "/bench" },
-      response: { status: 200, body: '{"ok":true}' },
+      response: { status: 200, text: '{"ok":true}' },
     });
     const url = await server.listen();
     for (let i = 0; i < 100; i++) await fetch(`${url}/bench`);

@@ -9,7 +9,6 @@
 
 use std::sync::Arc;
 
-use super::parser::ServeConfig;
 use crate::core::World;
 use crate::types::MockDefinition;
 
@@ -80,7 +79,7 @@ impl ValidationMode {
 /// What a mount asked the serve layer to do beyond answering.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(default, deny_unknown_fields)]
+#[serde(default)]
 pub struct Behaviour {
     /// `ETag` on a single record, `If-None-Match` answering 304, `If-Match`
     /// answering 412.
@@ -148,8 +147,246 @@ impl Behaviour {
     }
 }
 
+/// Something that can be done to a type.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "lowercase")]
+pub enum Does {
+    List,
+    Get,
+    Create,
+    Update,
+    Replace,
+    Delete,
+}
+
+impl Does {
+    pub const ALL: [Self; 6] = [
+        Self::List,
+        Self::Get,
+        Self::Create,
+        Self::Update,
+        Self::Replace,
+        Self::Delete,
+    ];
+
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::List => "list",
+            Self::Get => "get",
+            Self::Create => "create",
+            Self::Update => "update",
+            Self::Replace => "replace",
+            Self::Delete => "delete",
+        }
+    }
+
+    pub const fn method(self) -> &'static str {
+        match self {
+            Self::List | Self::Get => "GET",
+            Self::Create => "POST",
+            Self::Update => "PATCH",
+            Self::Replace => "PUT",
+            Self::Delete => "DELETE",
+        }
+    }
+
+    /// Whether it is about one that there is.
+    #[must_use]
+    pub const fn is_of_one(self) -> bool {
+        !matches!(self, Self::List | Self::Create)
+    }
+}
+
+/// One of them, where it is not as usual.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(default)]
+pub struct OperationOptions {
+    /// What comes back, as a field is written: `{ data: "Order[]" }`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub answer: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status: Option<u16>,
+    /// What can be in the query. All fields can, where nothing is said.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub query: Option<serde_json::Map<String, serde_json::Value>>,
+    /// What a client sends, where the record is in a field of it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub body: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub method: Option<String>,
+    /// Whether a `PUT` keeps what it is not sent.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub merges: bool,
+}
+
+/// Something that a client does to one record and that is no change it writes
+/// itself, such as `POST /orders/7/pay`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(default)]
+pub struct ActionOptions {
+    /// What it changes: `{ status: paid }`. Nothing has to be said where the
+    /// action is an event of `states`, which says where it leads.
+    #[serde(skip_serializing_if = "serde_json::Map::is_empty")]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "std::collections::BTreeMap<String, serde_json::Value>")
+    )]
+    pub set: serde_json::Map<String, serde_json::Value>,
+    /// What comes back: the record, unless this says otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub answer: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status: Option<u16>,
+    /// `POST`, unless this says otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub method: Option<String>,
+}
+
+/// Actions by their name, which is the last part of their path.
+///
+/// They are a list where there is nothing more to say of them: `[pay, ship]`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
+pub struct Actions(pub std::collections::BTreeMap<String, ActionOptions>);
+
+impl Actions {
+    pub(super) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for Actions {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Reader;
+
+        impl<'de> serde::de::Visitor<'de> for Reader {
+            type Value = Actions;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("actions by their name, or a list of names")
+            }
+
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut list: A,
+            ) -> Result<Actions, A::Error> {
+                let mut actions = Actions::default();
+                while let Some(name) = list.next_element()? {
+                    actions.0.insert(name, ActionOptions::default());
+                }
+                Ok(actions)
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Actions, A::Error> {
+                let mut actions = Actions::default();
+                while let Some((name, options)) = map.next_entry::<_, Option<ActionOptions>>()? {
+                    actions.0.insert(name, options.unwrap_or_default());
+                }
+                Ok(actions)
+            }
+        }
+
+        deserializer.deserialize_any(Reader)
+    }
+}
+
+#[cfg(feature = "schema")]
+impl schemars::JsonSchema for Actions {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "Actions".into()
+    }
+
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        let one = generator.subschema_for::<Option<ActionOptions>>();
+        schemars::json_schema!({
+            "anyOf": [
+                { "type": "array", "items": { "type": "string" } },
+                { "type": "object", "additionalProperties": one },
+            ],
+        })
+    }
+}
+
+/// Where the records of a type are, and what is around them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RouteOptions {
+    /// What can be done. Everything, where nothing is said.
+    pub only: Option<Vec<Does>>,
+    /// The field that a path has of a record, where that is not its key.
+    pub by: Option<String>,
+    /// The key of the one record that this is about, as `/me` is.
+    pub record: Option<serde_json::Value>,
+    pub actions: Actions,
+    pub list: OperationOptions,
+    pub get: OperationOptions,
+    pub create: OperationOptions,
+    pub update: OperationOptions,
+    pub replace: OperationOptions,
+    pub delete: OperationOptions,
+    /// How errors look, by status.
+    pub errors: std::collections::BTreeMap<String, serde_json::Value>,
+}
+
+impl RouteOptions {
+    #[cfg(all(feature = "spec", feature = "consolidator"))]
+    pub(crate) const fn of_mut(&mut self, does: Does) -> &mut OperationOptions {
+        match does {
+            Does::List => &mut self.list,
+            Does::Get => &mut self.get,
+            Does::Create => &mut self.create,
+            Does::Update => &mut self.update,
+            Does::Replace => &mut self.replace,
+            Does::Delete => &mut self.delete,
+        }
+    }
+
+    #[cfg(feature = "spec")]
+    pub(crate) const fn of(&self, does: Does) -> &OperationOptions {
+        match does {
+            Does::List => &self.list,
+            Does::Get => &self.get,
+            Does::Create => &self.create,
+            Does::Update => &self.update,
+            Does::Replace => &self.replace,
+            Does::Delete => &self.delete,
+        }
+    }
+}
+
+impl OperationOptions {
+    pub(super) fn is_usual(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// What a `serve:` mock serves, and where.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ServeConfig {
+    /// `rest`, `graphql`, `mcp`, `uploads`, or one of the `types` of the world.
+    pub what: String,
+    /// The path or URL that it is at.
+    pub at: String,
+    /// The schema, where the world has more than one for the protocol.
+    pub schema: Option<String>,
+    /// What a real server does that a schema does not say.
+    pub behaviour: Behaviour,
+    pub mcp: Option<Box<super::mcp::McpServeOptions>>,
+    #[cfg(feature = "uploads")]
+    pub uploads: Option<Box<crate::storage::UploadsConfig>>,
+    pub routes: RouteOptions,
+}
+
 /// Protocols `serve:` understands, for the error when it does not.
-const KNOWN_PROTOCOLS: [&str; 3] = ["graphql", "rest", "mcp"];
+#[cfg(feature = "spec")]
+pub(crate) const KNOWN_PROTOCOLS: [&str; 4] = ["graphql", "rest", "mcp", "uploads"];
 
 /// Priority a schema-derived route takes.
 ///
@@ -185,7 +422,7 @@ pub fn expand_with_context(
     #[cfg(feature = "mcp")] mcp_sessions: Option<&Arc<crate::mcp::McpSessionStore>>,
     template_runtime: Option<&crate::template::TemplateRuntime>,
 ) -> crate::Result<Vec<MockDefinition>> {
-    match serve.protocol() {
+    match serve.what.as_str() {
         "graphql" => {
             let world = world.ok_or_else(|| {
                 crate::mp_err!(
@@ -196,7 +433,7 @@ pub fn expand_with_context(
             })?;
             expand_graphql(mock, serve, world)
         }
-        "rest" | "openapi" => {
+        "rest" => {
             let world = world.ok_or_else(|| {
                 crate::mp_err!(
                     "mock `{}`: `serve: rest` needs the entity world, which only the \
@@ -220,11 +457,20 @@ pub fn expand_with_context(
                 ))
             }
         }
-        other => Err(crate::mp_err!(
-            "mock `{}`: `{other}` is not a protocol `serve:` understands (known: {})",
-            mock.id,
-            KNOWN_PROTOCOLS.join(", ")
-        )),
+        #[cfg(feature = "uploads")]
+        "uploads" => {
+            let world = world.ok_or_else(|| {
+                crate::mp_err!("mock `{}`: `serve: uploads` needs the world", mock.id)
+            })?;
+            let config = serve.uploads.as_deref().cloned().unwrap_or_default();
+            crate::storage::mount(mock, &serve.at, &config, world)
+        }
+        name => {
+            let world = world.ok_or_else(|| {
+                crate::mp_err!("mock `{}`: `serve: {name}` needs the entity world", mock.id)
+            })?;
+            expand_type(&mock, serve, world)
+        }
     }
 }
 
@@ -239,7 +485,7 @@ fn expand_mcp(
     if !mock.request.methods.is_empty() {
         return Err(crate::mp_err!(
             "mock `{}`: `serve: mcp` mounts POST, GET, and DELETE on the MCP endpoint, \
-             so `match` must not pin an HTTP method. Write `url:` instead.",
+             so it takes no `match`.",
             mock.id
         ));
     }
@@ -252,7 +498,7 @@ fn expand_mcp(
         &owned_store
     };
 
-    let has_inline_capabilities = serve.mcp().is_some_and(|opts| {
+    let has_inline_capabilities = serve.mcp.as_deref().is_some_and(|opts| {
         !opts.tools.is_empty()
             || !opts.resources.is_empty()
             || !opts.resource_templates.is_empty()
@@ -260,12 +506,12 @@ fn expand_mcp(
     });
 
     #[cfg(feature = "spec")]
-    let should_use_schema = serve.schema().is_some()
+    let should_use_schema = serve.schema.as_deref().is_some()
         || (!has_inline_capabilities
             && world.is_some_and(|w| w.schemas().iter().any(|s| s.binding.protocol() == "mcp")));
 
     #[cfg(not(feature = "spec"))]
-    let should_use_schema = serve.schema().is_some();
+    let should_use_schema = serve.schema.as_deref().is_some();
 
     if should_use_schema {
         #[cfg(feature = "spec")]
@@ -290,8 +536,8 @@ fn expand_mcp(
     }
 
     let default_opts = super::mcp::McpServeOptions::default();
-    let opts = serve.mcp().unwrap_or(&default_opts);
-    crate::mcp::http::expand_inline_mcp(mock, opts, serve.behaviour(), sessions, template_runtime)
+    let opts = serve.mcp.as_deref().unwrap_or(&default_opts);
+    crate::mcp::http::expand_inline_mcp(mock, opts, serve.behaviour, sessions, template_runtime)
 }
 
 #[cfg(all(feature = "mcp", feature = "spec"))]
@@ -304,10 +550,10 @@ fn expand_mcp_schema(
     use crate::core::world::Binding;
     use crate::spec::bind::mcp::McpBackend;
 
-    let schema = world.resolve_schema("mcp", serve.schema(), mock.id.as_str())?;
+    let schema = world.resolve_schema("mcp", serve.schema.as_deref(), mock.id.as_str())?;
     let backend = match &schema.binding {
-        Binding::Mcp(manifest) => McpBackend::build(manifest, world, serve.behaviour()),
-        Binding::OpenApi(table) => McpBackend::from_openapi(table, world, serve.behaviour()),
+        Binding::Mcp(manifest) => McpBackend::build(manifest, world, serve.behaviour),
+        Binding::OpenApi(table) => McpBackend::from_openapi(table, world, serve.behaviour),
         Binding::GraphQL(_) => {
             return Err(crate::mp_err!(
                 "mock `{}`: {} is neither an MCP manifest nor an OpenAPI document",
@@ -317,7 +563,7 @@ fn expand_mcp_schema(
         }
     };
 
-    crate::spec::emit::bind_mcp(mock, &backend, serve.mcp(), sessions)
+    crate::spec::emit::bind_mcp(mock, &backend, serve.mcp.as_deref(), sessions)
 }
 
 #[cfg(feature = "spec")]
@@ -329,7 +575,7 @@ fn expand_graphql(
     use crate::core::world::Binding;
     use crate::spec::bind::graphql::GraphQLBackend;
 
-    let schema = world.resolve_schema("graphql", serve.schema(), mock.id.as_str())?;
+    let schema = world.resolve_schema("graphql", serve.schema.as_deref(), mock.id.as_str())?;
     let Binding::GraphQL(parsed) = &schema.binding else {
         return Err(crate::mp_err!(
             "mock `{}`: {} is not a GraphQL schema",
@@ -379,7 +625,7 @@ fn expand_rest(
     if !mock.request.methods.is_empty() {
         return Err(crate::mp_err!(
             "mock `{}`: `serve: rest` mounts every operation at its own method, so \
-             `match` must not name one. Write `url:` rather than `{}:`.",
+             it takes no `match`, which names `{}`.",
             mock.id,
             mock.request
                 .methods
@@ -388,7 +634,7 @@ fn expand_rest(
         ));
     }
 
-    let schema = world.resolve_schema("rest", serve.schema(), mock.id.as_str())?;
+    let schema = world.resolve_schema("rest", serve.schema.as_deref(), mock.id.as_str())?;
     let Binding::OpenApi(table) = &schema.binding else {
         return Err(crate::mp_err!(
             "mock `{}`: {} is not an OpenAPI document",
@@ -401,12 +647,42 @@ fn expand_rest(
         table,
         world,
         &crate::profile::DefaultProfile,
-        serve.behaviour(),
+        serve.behaviour,
     );
     // `source_file` stays whatever the caller set, for the same reason it does
     // under `serve: graphql`: the mocks are declared in a collection, and that
     // is the file `reload_file` knows how to re-run.
     crate::spec::emit::bind_rest(mock, &backend)
+}
+
+/// Expand `serve: Order` into a mock for each thing that can be done to one.
+#[cfg(feature = "spec")]
+fn expand_type(
+    mock: &MockDefinition,
+    serve: &ServeConfig,
+    world: &Arc<World>,
+) -> crate::Result<Vec<MockDefinition>> {
+    let path = crate::types::UrlPattern::split_absolute_url(&serve.at)
+        .map_or(serve.at.as_str(), |(_, path)| path);
+    let backend = world.backend_for(&serve.what, path, &serve.routes, serve.behaviour);
+    let backend = backend.map_err(|error| crate::mp_err!("mock `{}`: {error}", mock.id))?;
+    // The routes have all of the path, with the parameters that are in it.
+    let mut mock = mock.clone();
+    mock.request.url_patterns = smallvec::SmallVec::new();
+    crate::spec::emit::bind_rest(&mock, &backend)
+}
+
+#[cfg(not(feature = "spec"))]
+fn expand_type(
+    mock: &MockDefinition,
+    serve: &ServeConfig,
+    _world: &Arc<World>,
+) -> crate::Result<Vec<MockDefinition>> {
+    Err(crate::mp_err!(
+        "mock `{}`: serving `{}` needs the `spec` feature",
+        mock.id,
+        serve.what
+    ))
 }
 
 #[cfg(not(feature = "spec"))]
@@ -473,17 +749,22 @@ mod tests {
         let world = Arc::new(World::new());
         let mock = crate::config::MockConfig {
             id: "x".into(),
-            match_config: Some(crate::config::MatchConfig {
-                url: Some("/graphql".to_string()),
-                ..crate::config::MatchConfig::default()
-            }),
+            serve: Some(Box::new(ServeConfig {
+                what: "soap".to_string(),
+                at: "/graphql".to_string(),
+                ..ServeConfig::default()
+            })),
             ..crate::config::MockConfig::default()
         };
-        let error = expand(
-            futures_executor::block_on(mock.into_mock_definition_with_dir(None)).unwrap(),
-            &ServeConfig::Protocol("soap".to_string()),
-            &world,
-        )
+        let collection = crate::config::MockCollectionConfig {
+            mocks: vec![mock],
+            ..crate::config::MockCollectionConfig::default()
+        };
+        let error = futures_executor::block_on(collection.into_mock_definitions_in(
+            None,
+            None,
+            Some(&world),
+        ))
         .unwrap_err()
         .to_string();
         assert!(error.contains("soap"), "unexpected: {error}");

@@ -374,7 +374,7 @@ fn show_debug_matching(
 
         if !attempt.enabled && attempt.failures().count() == 0 {
             println!(
-                "  {} every criterion matches, but the mock is disabled (a consumed `once` mock, or disabled via the API)",
+                "  {} every criterion matches, but the mock is disabled (it has answered as often as `times` says, or was disabled)",
                 CROSS_ICON.red()
             );
         }

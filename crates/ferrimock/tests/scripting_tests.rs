@@ -367,7 +367,7 @@ async fn once_option_is_carried_onto_the_mock() {
 
     let host = ScriptHost::new();
     let mocks = host.load_file(&path, None).await.expect("load");
-    assert!(mocks[0].once);
+    assert_eq!(mocks[0].times, Some(1));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1586,6 +1586,7 @@ http.get('/api/items', ({ request }) => {
     let mocks = host.load_file(&path, None).await.expect("load");
 
     let mut ctx = request("GET", "/api/items");
+    ctx.uri = "/api/items?q=find".to_string();
     ctx.headers
         .insert("host".to_string(), "svc.test:9000".to_string());
     ctx.query.insert("q".to_string(), "find".to_string());
@@ -2084,11 +2085,12 @@ proto.addEventListener('connection', ({ client, info }) => {
 mocks:
   - id: real-sse
     match: { url: "/real" }
-    sse:
-      events:
-        - { data: from-upstream }
-        - { event: secret, data: hidden }
-        - { data: tail }
+    response:
+      sse:
+        events:
+          - { data: from-upstream }
+          - { event: secret, data: hidden }
+          - { data: tail }
 "#,
         )
         .expect("write yaml");
@@ -2167,9 +2169,10 @@ sse('{}/real', async ({{ client, server }}) => {{
 mocks:
   - id: real
     match: { url: '/real' }
-    ws:
-      echo: true
-      on_connect: [ { send: upstream-hello } ]
+    response:
+      ws:
+        echo: true
+        on_connect: [{ send: upstream-hello }]
 ",
         )
         .expect("write yaml");
@@ -2325,10 +2328,11 @@ const Author = {
     },
   },
 };
-const db = world.define(
-  { Author, Book: { id: "integer", title: "string", writer: "string" } },
-  { counts: { Book: 9 }, relations: { "Book.writer": "Author" } },
-);
+const db = world.define({
+  types: { Author, Book: { id: "integer", title: "string", writer: "string" } },
+  counts: { Book: 9 },
+  relations: { "Book.writer": "Author" },
+});
 
 http.get('/books', async () => {
   await delay(1);
@@ -2388,7 +2392,7 @@ mod worlds {
             dir.path(),
             "notes.mjs",
             "
-world.define({ Note: { id: 'string', text: 'string' } }, { counts: { Note: 3 } });
+world.define({ types: { Note: { id: 'string', text: 'string' } }, counts: { Note: 3 } });
 http.post('/notes', () => HttpResponse.json(world.create('Note', { text: 'mine' })));
 http.get('/notes', () => HttpResponse.json(world.count('Note')));
 ",
@@ -2448,8 +2452,8 @@ http.get('/notes', () => HttpResponse.json(world.count('Note')));
                             ctx.eval::<(), _>(
                                 "
 const types = { Cart: { id: 'string', of: 'string' } };
-for (const context of [alice, bob]) context.world.define(types, { counts: { Cart: 1 } });
-world.define(types, { counts: { Cart: 5 } });
+for (const context of [alice, bob]) context.world.define({ types, counts: { Cart: 1 } });
+world.define({ types, counts: { Cart: 5 } });
 http.get('/cart', () => HttpResponse.json(alice.world.count('Cart')));
 ",
                             )?;
@@ -2496,7 +2500,7 @@ JSON.stringify([world.count('Cart'), alice.world.count('Cart'), bob.world.count(
                             drain_registered_mocks(&ctx, vm.clone(), registry)
                                 .map_err(|e| ferrijs::ScriptError::internal(e.to_string()))?;
                         }
-                        ctx.eval::<(), _>("world.define({ Tab: { id: 'string' } });")
+                        ctx.eval::<(), _>("world.define({ types: { Tab: { id: 'string' } } });")
                             .map_err(|e| ferrijs::ScriptError::internal(e.to_string()))
                     })
                 }),
@@ -2526,7 +2530,7 @@ JSON.stringify([world.count('Cart'), alice.world.count('Cart'), bob.world.count(
                     Box::pin(async move {
                         let define = |name: &str| {
                             ctx.eval::<(), _>(format!(
-                                "world.define({{ {name}: {{ id: 'string' }} }});"
+                                "world.define({{ types: {{ {name}: {{ id: 'string' }} }} }});"
                             ))
                             .expect("define");
                         };
@@ -3067,4 +3071,90 @@ async fn a_script_is_a_mock_file_like_any_other() {
     let path = write_mock(dir.path(), "hi.ts", source);
     let registry = ferrimock::engine::MockRegistry::isolated();
     assert_eq!(registry.load_collection_file(&path).await.unwrap(), 1);
+}
+
+#[cfg(feature = "spec")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_script_serves_records_and_adds_what_is_special() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("shop.records.json"),
+        r#"{ "Customer": [{ "id": 7, "name": "Ada" }],
+             "Order": [{ "id": 1, "status": "pending", "total": 5, "customer": 7 }] }"#,
+    )
+    .unwrap();
+    write_mock(
+        dir.path(),
+        "records.ts",
+        r#"
+import { world } from "ferrimock";
+import seed from "./shop.records.json" with { type: "json" };
+
+export const { Customer, Order } = world.define({
+  types: {
+    Customer: { id: "integer", name: "string" },
+    Order: { id: "integer", status: ["pending", "paid"], total: "number", customer: "Customer" },
+  },
+  records: seed,
+  states: { "Order.status": { pending: { pay: "paid" }, paid: {} } },
+});
+"#,
+    );
+    write_mock(
+        dir.path(),
+        "handlers.ts",
+        r#"
+import { http, HttpResponse, serve } from "ferrimock";
+import { Customer, Order } from "./records";
+
+export const handlers = [
+  ...serve(Order, { at: "/v1/orders", list: { answer: { data: "Order(id, status)[]" } } }),
+  http.get("/v1/orders/2", () => HttpResponse.json({ mine: true })),
+  http.post("/v1/orders/:id/pay", ({ params }) => {
+    const order = Order.get(params.id);
+    if (!order) return HttpResponse.json({ error: "not_found" }, { status: 404 });
+    if (order.status !== "pending") return HttpResponse.json({ error: "paid" }, { status: 409 });
+    return HttpResponse.json(Order.update(order.id, { status: "paid" }));
+  }),
+  http.get("/v1/me", () => HttpResponse.json({ name: Customer.get(7).name })),
+];
+"#,
+    );
+    let registry = ferrimock::engine::MockRegistry::isolated();
+    registry.load_from_directory(dir.path()).await.unwrap();
+    assert!(
+        registry.load_issues().is_empty(),
+        "{:?}",
+        registry.load_issues()
+    );
+    let matcher = ferrimock::engine::MockMatcher::new(registry);
+    let ask = |method: &str, path: &str| {
+        let request = http::Request::builder().method(method).uri(path);
+        let request = request.body(axum::body::Body::empty()).unwrap();
+        let matcher = matcher.clone();
+        async move {
+            let answer = ferrimock::services::serve::handle_request(&matcher, request).await;
+            let status = answer.status().as_u16();
+            let body = axum::body::to_bytes(answer.into_body(), 10_000)
+                .await
+                .unwrap();
+            (status, String::from_utf8(body.to_vec()).unwrap())
+        }
+    };
+    let shown = r#"{"id":1,"status":"paid","total":5,"customer":{"id":7,"name":"Ada"}}"#;
+    assert_eq!(
+        ask("POST", "/v1/orders/1/pay").await,
+        (200, shown.to_string())
+    );
+    assert_eq!(ask("POST", "/v1/orders/1/pay").await.0, 409);
+    assert_eq!(ask("POST", "/v1/orders/9/pay").await.0, 404);
+    assert_eq!(ask("GET", "/v1/orders/1").await, (200, shown.to_string()));
+    let mine = r#"{"mine":true}"#;
+    assert_eq!(ask("GET", "/v1/orders/2").await, (200, mine.to_string()));
+    let list = r#"{"data":[{"id":1,"status":"paid"}]}"#;
+    assert_eq!(ask("GET", "/v1/orders").await, (200, list.to_string()));
+    assert_eq!(
+        ask("GET", "/v1/me").await,
+        (200, r#"{"name":"Ada"}"#.to_string())
+    );
 }

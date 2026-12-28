@@ -22,8 +22,7 @@ async fn the_world_of_each_is_filled() {
     let registry = MockRegistry::isolated();
     let yaml = |name: &str, path: &str| {
         format!(
-            "world: {{ types: {{ {name}: {{ id: string }} }}, counts: {{ {name}: 2 }} }}\n\
-             mocks: [{{ id: {name}, match: {{ url: {path} }}, serve: rest }}]"
+            "world: {{ types: {{ {name}: {{ id: string }} }}, counts: {{ {name}: 2 }} }}\nmocks: [{{ id: {name}, serve: rest, at: {path} }}]"
         )
     };
     registry
@@ -139,13 +138,13 @@ machines:
 mocks:
   - id: status
     match: GET /order
-    when: { machine: typed, key: "1" }
-    states:
+    machine: { name: typed, key: "1" }
+    responses:
       draft: { json: { status: draft } }
       paid: { headers: { Content-Type: application/vnd.order+json }, json: { status: paid } }
   - id: pay
     match: POST /pay
-    fire: { machine: typed, event: pay, key: "1" }
+    machine: { name: typed, key: "1", fire: pay }
     response: { json: { status: paid } }
 "#,
         )

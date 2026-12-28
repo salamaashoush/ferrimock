@@ -20,10 +20,8 @@ enabled: true
 mocks:
   - id: templated-user
     priority: 100
-    match:
-      methods: ["GET"]
-      urls: ['regex:^/api/users/(?P<user_id>\\d+)$']
-    return:
+    match: GET ~^/api/users/(?P<user_id>\\d+)$
+    response:
       status: 200
       template: |-
         {
@@ -34,9 +32,7 @@ mocks:
 
   - id: patched-response
     priority: 100
-    match:
-      methods: ["GET"]
-      urls: ["exact:/api/patch-test"]
+    match: GET exact:/api/patch-test
     patch:
       jsonpath:
         "$.added_field": patched_value
@@ -54,17 +50,17 @@ mocks:
   - id: conditional-mock
     priority: 100
     match:
-      methods: ["POST"]
-      urls: ["exact:/api/conditional"]
+      method: "POST"
+      url: "exact:/api/conditional"
       query:
         env: test
       body:
         "$.type": test
       headers:
         Authorization: "~^Bearer .+"
-    return:
+    response:
       status: 200
-      body: '{"matched": true}'
+      text: '{"matched": true}'
 "#;
 
     // Parse the YAML
@@ -125,13 +121,11 @@ enabled: true
 mocks:
   - id: test-mock
     priority: 100
-    match:
-      methods: ["GET"]
-      urls: ["exact:/api/test"]
-    return:
+    match: GET exact:/api/test
+    delay: 10ms
+    response:
       status: 200
-      body: '{"test": true}'
-      delay: 10ms
+      text: '{"test": true}'
 "#;
 
     tokio::fs::write(mocks_dir.join("test.yaml"), mock_yaml)

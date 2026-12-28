@@ -43,8 +43,8 @@ machines:
       - name: paid
 mocks:
   - id: o
-    match: { GET: /o }
-    response: { status: 200, body: 'o' }
+    match: GET /o
+    response: { status: 200, text: 'o' }
 ",
         ),
         (
@@ -58,8 +58,8 @@ machines:
       - name: wide
 mocks:
   - id: g
-    match: { GET: /g }
-    response: { status: 200, body: 'g' }
+    match: GET /g
+    response: { status: 200, text: 'g' }
 ",
         ),
     ])
@@ -85,8 +85,8 @@ machines:
     states: [{ name: shut }, { name: wide }]
 mocks:
   - id: o
-    match: { GET: /o }
-    response: { status: 200, body: 'o' }
+    match: GET /o
+    response: { status: 200, text: 'o' }
 ",
     )])
     .await;

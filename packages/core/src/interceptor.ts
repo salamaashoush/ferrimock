@@ -54,20 +54,14 @@ export interface HarLoadOptions {
   excludeRedirects?: boolean;
   /** Strip browser-specific headers (default: `true`). */
   stripBrowserHeaders?: boolean;
-  /** Convert absolute URLs to relative paths (default: `true`). Superseded by `urlMatching` / `urlMatchingMode`. */
+  /** Convert absolute URLs to relative paths (default: `true`). Superseded by `urlMatching`. */
   normalizeUrls?: boolean;
   /** Explicit multi-origin URL matching strategy. */
   urlMatching?: UrlMatchingMode;
-  /** Alias for `urlMatching`. */
-  urlMatchingMode?: UrlMatchingMode;
   /** Restrict loaded entries to matching hostnames (exact host or subdomain match). */
-  domainFilter?: string[];
-  /** Alias for `domainFilter`. */
-  allowedDomains?: string[];
+  domains?: string[];
   /** Skip static asset entries like `.js`, `.css`, `.png` (default: `true`). */
   excludeStaticAssets?: boolean;
-  /** Alias for `excludeStaticAssets` (default: `true`). */
-  skipStaticAssets?: boolean;
   /** Shorthand toggle controlling browser, sensitive, and infrastructure header stripping. */
   stripHeaders?: boolean;
   /** Remove `Authorization`, `Cookie`, `Set-Cookie` headers (default: `true`). */
@@ -80,8 +74,6 @@ export interface HarLoadOptions {
   stripSensitiveQueryParams?: boolean;
   /** Replay repeated requests with differing answers in recorded order (default: `true`). */
   sequenceRepeatedRequests?: boolean;
-  /** Alias for `sequenceRepeatedRequests` (default: `true`). */
-  sequenceDuplicates?: boolean;
   /** Directory for extracted large response body files (default: inline all bodies). */
   bodyOutputDir?: string;
   /** Size threshold in bytes for body extraction (default: `102400`). */
@@ -115,20 +107,6 @@ export interface CoverageReport {
   unused: MockCoverage[];
   totalMatches: number;
   unreachedStates: string[];
-  untakenEdges: string[];
-}
-
-/** Result of firing a state machine event. */
-export type MachineFireResult =
-  | { ok: true; status: "moved"; from: string; to: string }
-  | { ok: false; status: "no_edge"; from: string; allowed: string[] }
-  | { ok: false; status: "refused"; from: string; guard: string };
-
-/** State and transition coverage report across all declared machines. */
-export interface MachineCoverageReport {
-  reachedStates: string[];
-  unreachedStates: string[];
-  takenEdges: string[];
   untakenEdges: string[];
 }
 
@@ -247,7 +225,6 @@ export type MatchedAction =
   | {
       kind: "patch_upstream";
       mockId: string;
-      preDelayMs?: number;
       postDelayMs?: number;
       statusOverride?: number;
       forwardTo?: string;
@@ -681,7 +658,6 @@ export class FerrimockInterceptor {
       return {
         kind: "patch_upstream",
         mockId: raw.mockId,
-        preDelayMs: raw.preDelayMs,
         postDelayMs: raw.postDelayMs,
         statusOverride: raw.statusOverride,
         forwardTo: raw.forwardTo,
@@ -1518,39 +1494,9 @@ export class FerrimockInterceptor {
     };
   }
 
-  /** Reset all state machine instances and transition coverage. */
-  resetMachines(): void {
-    this.server.resetMachines();
-  }
-
   /** Reset all per-mock chaos sequence counters so seeded faults replay identically. */
   resetChaos(): void {
     this.server.resetChaos();
-  }
-
-  /** Current state of a machine instance, or `undefined` if the machine is not declared. */
-  machineState(machine: string, key?: string): string | undefined {
-    return this.server.machineState(machine, key ?? null) ?? undefined;
-  }
-
-  /** Whether an event can fire from a machine instance's current state. */
-  machineCan(machine: string, event: string, key?: string): boolean {
-    return this.server.machineCan(machine, event, key ?? null);
-  }
-
-  /** Fire an event on a machine instance, returning the transition outcome. */
-  machineFire(machine: string, event: string, key?: string): MachineFireResult {
-    return this.server.machineFire(machine, event, key ?? null) as MachineFireResult;
-  }
-
-  /** Force-set a machine instance to a declared state. */
-  machineSet(machine: string, key: string, state: string): void {
-    this.server.machineSet(machine, key, state);
-  }
-
-  /** State and transition coverage across all declared machines. */
-  machineCoverage(): MachineCoverageReport {
-    return this.server.machineCoverage() as MachineCoverageReport;
   }
 
   // ===== Unhandled request handling =====

@@ -90,9 +90,15 @@ impl ScriptHost {
             .bundler()
             .compile(std::slice::from_ref(&canonical), &root, &module_name)
             .await?;
+        let world = match &self.runtime {
+            Some(runtime) => Arc::clone(&runtime.world),
+            None => crate::core::world::global_world(),
+        };
+        let known = world.definitions();
         let specs = evaluate_mock_module(&engine, &bundle).await?;
         let bundle = Arc::new(bundle);
-        if specs.is_empty() {
+        // One that says what there is has done its part.
+        if specs.is_empty() && world.definitions() == known {
             tracing::warn!(
                 target: "ferrimock::script",
                 "{} evaluated but registered no handlers (missing http.*/graphql.* calls?)",

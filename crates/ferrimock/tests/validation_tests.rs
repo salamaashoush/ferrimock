@@ -5,7 +5,7 @@
     clippy::indexing_slicing
 )]
 
-use ferrimock::config::{MatchConfig, MockCollectionConfig, MockConfig, ReturnConfig};
+use ferrimock::config::{MatchConfig, MockCollectionConfig, MockConfig, ResponseConfig};
 use ferrimock::engine::validation::{ErrorType, MockValidator, WarningType};
 use rustc_hash::FxHashMap;
 use std::fs;
@@ -25,7 +25,7 @@ mocks:
       url: /api/test
     response:
       status: 200
-      body: OK
+      text: OK
 ";
 
     fs::write(&file_path, valid_config).unwrap();
@@ -71,7 +71,7 @@ mocks:
   - id: test-mock
     match:
       method: GET
-      url: "^/api/[test"
+      url: "~^/api/[test"
     response:
       status: 200
 "#;
@@ -223,7 +223,7 @@ mocks:
       url: /test
     response:
       status: 200
-      template_file: nonexistent.txt
+      template: { file: nonexistent.txt }
 ";
 
     fs::write(&file_path, config).unwrap();
@@ -257,7 +257,7 @@ mocks:
       url: /test
     response:
       status: 200
-      template_file: template.txt
+      template: { file: template.txt }
 ";
 
     fs::write(&config_path, config).unwrap();
@@ -284,7 +284,7 @@ mocks:
   - id: test-mock
     response:
       status: 200
-      body: OK
+      text: OK
 ";
 
     fs::write(&file_path, config).unwrap();
@@ -426,7 +426,7 @@ async fn test_validate_json_file() {
       },
       "response": {
         "status": 200,
-        "body": "OK"
+        "text": "OK"
       }
     }
   ]
@@ -453,7 +453,7 @@ mocks:
       url: /test
     response:
       status: 200
-      body: OK
+      text: OK
 ";
 
     fs::write(&file_path, config).unwrap();
@@ -564,7 +564,7 @@ async fn test_validate_directory_nonexistent() {
 
 #[tokio::test]
 async fn test_validate_config_directly() {
-    use ferrimock::config::{MatchConfig, MockConfig, ReturnConfig};
+    use ferrimock::config::{MatchConfig, MockConfig, ResponseConfig};
 
     let config = MockCollectionConfig {
         name: None,
@@ -572,51 +572,18 @@ async fn test_validate_config_directly() {
         enabled: true,
         vars: None,
         mocks: vec![MockConfig {
-            recorded_body: None,
             id: "test".into(),
-            description: None,
-            enabled: true,
-            once: false,
-            times: None,
-            chaos: None,
-            priority: 100,
-            scope: None,
-            vars: None,
             match_config: Some(MatchConfig {
-                host: None,
-                method: Some("GET".to_string()),
-                methods: vec![],
-                url: Some("/test".to_string()),
-                urls: vec![],
-                query: FxHashMap::default(),
-                headers: FxHashMap::default(),
-                body: FxHashMap::default(),
-                graphql: None,
-                mcp: None,
-                ai: None,
+                methods: vec!["GET".to_string()],
+                urls: vec!["/test".to_string()],
+                ..MatchConfig::default()
             }),
-            request: None,
-            response_config: Some(ReturnConfig::Structured {
+            response_config: Some(ResponseConfig {
                 status: Some(200),
                 headers: FxHashMap::default(),
-                body: Some("OK".to_string()),
-                template: None,
-                file: None,
-                template_file: None,
-                json: Box::new(serde_json::Value::Null),
-                mcp: None,
-                ai: None,
+                body: ferrimock::config::Body::Text("OK".to_string()),
             }),
-            patch: None,
-            delay: None,
-            network_error: None,
-            sse: None,
-            ws: None,
-            serve: None,
-            when: None,
-            states: None,
-            fire: None,
-            on_conflict: None,
+            ..MockConfig::default()
         }],
         world: None,
         machines: None,
@@ -641,7 +608,7 @@ async fn test_validate_multiple_methods() {
 mocks:
   - id: test-mock
     match:
-      methods:
+      method:
         - GET
         - POST
         - CUSTOM
@@ -669,10 +636,10 @@ mocks:
   - id: test-mock
     match:
       method: GET
-      urls:
+      url:
         - /test1
         - "^/test2$"
-        - "^/invalid["
+        - "~^/invalid["
     response:
       status: 200
 "#;
@@ -810,7 +777,7 @@ mocks:
   - id: test-mock
     match:
       method: GET
-      url: "^/invalid["
+      url: "~^/invalid["
       headers:
         "Invalid Header!": value
     response:
@@ -856,9 +823,9 @@ mocks:
   - id: test-mock
     match:
       method: GET
-      urls:
+      url:
         - "^/valid$"
-        - "^/invalid["
+        - "~^/invalid["
         - "^/another(unclosed"
         - "^/ok$"
     response:
@@ -1001,13 +968,13 @@ async fn test_regex_pattern_detection() {
     // Test different patterns that should trigger regex validation
     // Note: YAML handles backslashes in quoted strings
     let patterns = vec![
-        ("^/api/users", true), // Starts with ^
-        ("/api/users$", true), // Ends with $
-        (r"/api/\d+", true),   // Contains \d (raw string to avoid double escaping)
-        (r"/api/\w+", true),   // Contains \w
-        ("/api/[0-9]", true),  // Contains [
-        ("/api/(test)", true), // Contains (
-        ("/api/users", false), // Plain URL
+        ("~^/api/users", true),
+        ("~/api/users$", true),
+        (r"~/api/\d+", true),
+        (r"~/api/\w+", true),
+        ("~/api/[0-9]", true),
+        ("/api/(test)", false),
+        ("/api/users", false),
     ];
 
     for (pattern, _is_regex) in patterns {
@@ -1193,7 +1160,7 @@ mocks:
       url: /test
     response:
       status: 200
-      template_file: template.txt
+      template: { file: template.txt }
 ";
 
     fs::write(&config_path, config).unwrap();
@@ -1221,7 +1188,7 @@ mocks:
       url: /test
     response:
       status: 200
-      template_file: template.txt
+      template: { file: template.txt }
 ";
 
     fs::write(&config_path, config).unwrap();
@@ -1310,51 +1277,18 @@ async fn test_validate_config_directly_with_errors() {
         enabled: true,
         vars: None,
         mocks: vec![MockConfig {
-            recorded_body: None,
             id: "test".into(),
-            description: None,
-            enabled: true,
-            once: false,
-            times: None,
-            chaos: None,
-            priority: 100,
-            scope: None,
-            vars: None,
             match_config: Some(MatchConfig {
-                host: None,
-                method: Some("INVALID METHOD".to_string()), // Space makes it invalid
-                methods: vec![],
-                url: Some("/test".to_string()),
-                urls: vec![],
-                query: FxHashMap::default(),
-                graphql: None,
-                mcp: None,
-                ai: None,
-                headers: FxHashMap::default(),
-                body: FxHashMap::default(),
+                methods: vec!["INVALID METHOD".to_string()],
+                urls: vec!["/test".to_string()],
+                ..MatchConfig::default()
             }),
-            request: None,
-            response_config: Some(ReturnConfig::Structured {
+            response_config: Some(ResponseConfig {
                 status: Some(999),
                 headers: FxHashMap::default(),
-                body: None,
-                template: None,
-                file: None,
-                template_file: None,
-                json: Box::new(serde_json::Value::Null),
-                mcp: None,
-                ai: None,
+                body: ferrimock::config::Body::Unsaid,
             }),
-            patch: None,
-            delay: None,
-            network_error: None,
-            sse: None,
-            ws: None,
-            serve: None,
-            when: None,
-            states: None,
-            fire: None,
-            on_conflict: None,
+            ..MockConfig::default()
         }],
         world: None,
         machines: None,
@@ -1385,98 +1319,33 @@ async fn test_validate_config_with_warnings() {
         vars: None,
         mocks: vec![
             MockConfig {
-                recorded_body: None,
                 id: "duplicate".into(),
-                description: None,
                 enabled: false,
-                once: false,
-                times: None,
-                chaos: None,
-                priority: 100,
-                scope: None,
-                vars: None,
                 match_config: Some(MatchConfig {
-                    host: None,
-                    method: Some("GET".to_string()),
-                    methods: vec![],
-                    url: Some("/test".to_string()),
-                    urls: vec![],
-                    query: FxHashMap::default(),
-                    graphql: None,
-                    mcp: None,
-                    ai: None,
-                    headers: FxHashMap::default(),
-                    body: FxHashMap::default(),
+                    methods: vec!["GET".to_string()],
+                    urls: vec!["/test".to_string()],
+                    ..MatchConfig::default()
                 }),
-                request: None,
-                response_config: Some(ReturnConfig::Structured {
+                response_config: Some(ResponseConfig {
                     status: Some(200),
                     headers: FxHashMap::default(),
-                    body: None,
-                    template: None,
-                    file: None,
-                    template_file: None,
-                    json: Box::new(serde_json::Value::Null),
-                    mcp: None,
-                    ai: None,
+                    body: ferrimock::config::Body::Unsaid,
                 }),
-                patch: None,
-                delay: None,
-                network_error: None,
-                sse: None,
-                ws: None,
-                serve: None,
-                when: None,
-                states: None,
-                fire: None,
-                on_conflict: None,
+                ..MockConfig::default()
             },
             MockConfig {
-                recorded_body: None,
                 id: "duplicate".into(),
-                description: None,
-                enabled: true,
-                once: false,
-                times: None,
-                chaos: None,
-                priority: 100,
-                scope: None,
-                vars: None,
                 match_config: Some(MatchConfig {
-                    host: None,
-                    method: Some("POST".to_string()),
-                    methods: vec![],
-                    url: Some("/test".to_string()),
-                    urls: vec![],
-                    query: FxHashMap::default(),
-                    graphql: None,
-                    mcp: None,
-                    ai: None,
-                    headers: FxHashMap::default(),
-                    body: FxHashMap::default(),
+                    methods: vec!["POST".to_string()],
+                    urls: vec!["/test".to_string()],
+                    ..MatchConfig::default()
                 }),
-                request: None,
-                response_config: Some(ReturnConfig::Structured {
+                response_config: Some(ResponseConfig {
                     status: Some(200),
                     headers: FxHashMap::default(),
-                    body: None,
-                    template: None,
-                    file: None,
-                    template_file: None,
-                    json: Box::new(serde_json::Value::Null),
-                    mcp: None,
-                    ai: None,
+                    body: ferrimock::config::Body::Unsaid,
                 }),
-                patch: None,
-                delay: None,
-                network_error: None,
-                sse: None,
-                ws: None,
-                serve: None,
-                when: None,
-                states: None,
-                fire: None,
-                on_conflict: None,
+                ..MockConfig::default()
             },
         ],
         world: None,
@@ -1637,7 +1506,7 @@ mocks:
       url: /test
     response:
       status: 200
-      body: OK
+      text: OK
 ";
 
     fs::write(&file_path, config).unwrap();
@@ -1661,8 +1530,8 @@ async fn test_method_and_methods_combination() {
 mocks:
   - id: test-mock
     match:
-      method: GET
-      methods:
+      method:
+        - GET
         - POST
         - PUT
       url: /test
@@ -1689,10 +1558,10 @@ mocks:
   - id: test-mock
     match:
       method: GET
-      url: /test1
-      urls:
+      url:
+        - /test1
         - /test2
-        - "^/test3$"
+        - "~^/test3$"
     response:
       status: 200
 "#;
@@ -1716,8 +1585,8 @@ mocks:
   - id: test-mock
     match:
       method: GET
-      url: /test1
-      urls:
+      url:
+        - /test1
         - /test2
         - "^/test[invalid"
     response:
@@ -1792,10 +1661,9 @@ mocks:
     match:
       method: GET
       url: /test
-    request:
-      delay: "100"
     response:
       status: 200
+    delay: "100"
 "#;
 
     let config = MockCollectionConfig::from_yaml(yaml).expect("Should parse YAML");
@@ -1804,7 +1672,7 @@ mocks:
 
     let err = result.unwrap_err().to_string();
     assert!(
-        err.contains("Invalid duration"),
+        err.contains("is no duration"),
         "Error should mention invalid duration, got: {err}"
     );
 }
@@ -1846,7 +1714,6 @@ mocks:
       method: GET
       url: /test
     request:
-      delay: 100ms
       headers:
         add:
           x-trace: abc
@@ -1855,6 +1722,7 @@ mocks:
           debug: "true"
     response:
       status: 200
+    delay: 100ms
 "#;
 
     let config = MockCollectionConfig::from_yaml(yaml).expect("Should parse YAML");
@@ -1879,7 +1747,7 @@ mocks:
           x-injected: value
     response:
       status: 200
-      body: '{"test": true}'
+      text: '{"test": true}'
 "#;
 
     let config = MockCollectionConfig::from_yaml(yaml).expect("Should parse YAML");
@@ -1891,7 +1759,7 @@ mocks:
 
     let err = result.unwrap_err().to_string();
     assert!(
-        err.contains("Cannot combine full mock body"),
+        err.contains("`request` and `patch`"),
         "Error should mention conflicting modes, got: {err}"
     );
 }
@@ -1911,10 +1779,9 @@ mocks:
     match:
       method: GET
       url: /test
-    request:
-      delay: "100"
     response:
       status: 200
+    delay: "100"
 "#;
 
     fs::write(&file_path, config).unwrap();
@@ -2101,7 +1968,7 @@ mocks:
           x-injected: value
     response:
       status: 200
-      body: '{"test": true}'
+      text: '{"test": true}'
 "#;
 
     fs::write(&file_path, config).unwrap();
@@ -2199,12 +2066,11 @@ async fn test_validate_valid_request_transforms_all_fields() {
 mocks:
   - id: valid-all-fields
     match:
-      methods:
+      method:
         - GET
         - POST
       url: "/api/users/:id"
     request:
-      delay: 200ms
       timeout: 30s
       forward_to: "https://staging.example.com"
       rewrite_path: "/v2/users/{{ captures.id }}"
@@ -2225,6 +2091,7 @@ mocks:
     patch:
       jsonpath:
         "$.source": proxied
+    delay: 200ms
 "#;
 
     fs::write(&file_path, config).unwrap();
@@ -2587,20 +2454,16 @@ async fn a_one_shot_sequence_is_not_an_overlap_warning() {
     let yaml = r#"
 mocks:
   - id: job-pending
-    once: true
-    match:
-      methods: [GET]
-      url: "exact:/api/jobs/7"
+    times: 1
+    match: GET exact:/api/jobs/7
     response:
       status: 200
-      body: '{"state":"pending"}'
+      text: '{"state":"pending"}'
   - id: job-done
-    match:
-      methods: [GET]
-      url: "exact:/api/jobs/7"
+    match: GET exact:/api/jobs/7
     response:
       status: 200
-      body: '{"state":"done"}'
+      text: '{"state":"done"}'
 "#;
 
     let config = MockCollectionConfig::from_yaml(yaml).expect("parses");

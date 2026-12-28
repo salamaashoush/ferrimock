@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use url::Url;
 
-pub use super::is_har_path;
+pub use super::response::Body;
 use super::{GraphQLMatchConfig, MatchConfig, MockConfig, ResponseConfig};
 
 /// Parse HAR text robustly under `serde_json/arbitrary_precision`.
@@ -530,7 +530,7 @@ pub(crate) fn match_key(mock: &MockConfig) -> Option<MatchKey> {
     pinned.sort_unstable();
     // A pinned request body is what makes two recordings of the same URL
     // selectable, so it belongs in the key -- otherwise they would still be
-    // treated as one repeated request and sequenced with `once`.
+    // treated as one repeated request and sequenced with `times`.
     let mut body: Vec<(String, String)> = m
         .body
         .iter()
@@ -564,10 +564,13 @@ pub(crate) struct RequestLine {
 
 /// Whether two recordings of the same request were answered the same way.
 fn same_answer(one: &MockConfig, other: &MockConfig) -> bool {
-    let events = |mock: &MockConfig| serde_json::to_value(&mock.sse).ok();
+    let events = |mock: &MockConfig| {
+        let sse = mock.response_config.as_ref().and_then(ResponseConfig::sse);
+        serde_json::to_value(sse).ok()
+    };
     // The rest of the headers is of the moment more often than not, as an id of the request.
     let headers = |mock: &MockConfig| {
-        let headers = mock.response_config.as_ref()?.headers()?;
+        let headers = &mock.response_config.as_ref()?.headers;
         let known = |wanted: &str| {
             let mut all = headers.iter();
             all.find(|(name, _)| name.eq_ignore_ascii_case(wanted))
@@ -579,20 +582,12 @@ fn same_answer(one: &MockConfig, other: &MockConfig) -> bool {
         return false;
     }
     match (one.response_config.as_ref(), other.response_config.as_ref()) {
-        (
-            Some(ResponseConfig::Structured {
-                status: one_status,
-                body: one_body,
-                file: one_file,
-                ..
-            }),
-            Some(ResponseConfig::Structured {
-                status: other_status,
-                body: other_body,
-                file: other_file,
-                ..
-            }),
-        ) => one_status == other_status && one_body == other_body && one_file == other_file,
+        (Some(one), Some(other)) => {
+            one.status == other.status
+                && one.text() == other.text()
+                && one.json() == other.json()
+                && one.file() == other.file()
+        }
         (None, None) => true,
         _ => false,
     }
@@ -605,7 +600,7 @@ fn same_answer(one: &MockConfig, other: &MockConfig) -> bool {
 /// differently as the session moves on — a list before and after an upload, a
 /// job that is pending and then done. Left alone, every one of those requests
 /// is answered by whichever recording came first and the rest are dead weight.
-/// Chaining them with `once` hands them back in the order they were recorded,
+/// Chaining them with `times` hands them back in the order they were recorded,
 /// and the final one keeps answering afterwards.
 ///
 /// Recordings that were answered identically are left alone: sequencing them
@@ -639,7 +634,7 @@ pub(crate) fn sequence_repeated_requests(mocks: &mut [MockConfig]) {
         }
         for &i in rest {
             if let Some(mock) = mocks.get_mut(i) {
-                mock.once = true;
+                mock.times = Some(1);
             }
         }
     }
@@ -687,15 +682,12 @@ fn should_use_file_body(body: &str, content_type: Option<&str>, threshold: usize
 #[serde(rename_all = "camelCase")]
 pub enum UrlMatchingMode {
     /// Match relative path only (origin-agnostic; default when `normalize_urls` is true).
-    #[serde(alias = "path_only", alias = "PathOnly")]
     PathOnly,
     /// Match relative path + normalized host (`match.host`, eliding default `:80`/`:443`).
     /// Ideal for multi-origin browser/proxy replay without collapsing two hosts onto one path.
-    #[serde(alias = "host_scoped", alias = "HostScoped")]
     HostScoped,
     /// Match relative path + full origin (`scheme://host[:port]` preserved verbatim,
     /// including explicit default `:80`/`:443` ports).
-    #[serde(alias = "full_origin", alias = "FullOrigin")]
     FullOrigin,
 }
 
@@ -704,34 +696,27 @@ pub enum UrlMatchingMode {
 #[serde(default, rename_all = "camelCase")]
 pub struct HarLoadOptions {
     /// Exclude OPTIONS preflight requests
-    #[serde(alias = "exclude_preflight")]
     pub exclude_preflight: bool,
     /// Exclude redirect responses (3xx)
-    #[serde(alias = "exclude_redirects")]
     pub exclude_redirects: bool,
     /// Strip browser-specific headers
-    #[serde(alias = "strip_browser_headers")]
     pub strip_browser_headers: bool,
     /// Convert absolute URLs to relative paths (default: true).
     /// Superseded when [`Self::url_matching`] is `Some(...)`.
-    #[serde(alias = "normalize_urls")]
     pub normalize_urls: bool,
     /// Explicit multi-origin URL matching strategy. When `None`, falls back to
     /// `normalize_urls` for backward compatibility.
-    #[serde(alias = "url_matching", skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub url_matching: Option<UrlMatchingMode>,
     /// Domain filter: only include entries from allowed domains.
     /// When None, all domains are included.
     #[serde(skip)]
     pub domain_filter: Option<Arc<dyn DomainFilter>>,
     /// Skip static asset entries like .js, .css, .png (default: true)
-    #[serde(alias = "exclude_static_assets")]
     pub exclude_static_assets: bool,
     /// Remove Authorization, Cookie, Set-Cookie headers (default: true)
-    #[serde(alias = "strip_sensitive_headers")]
     pub strip_sensitive_headers: bool,
     /// Remove date, server, x-envoy-*, alt-svc, etc. (default: true)
-    #[serde(alias = "strip_infrastructure_headers")]
     pub strip_infrastructure_headers: bool,
     /// Infrastructure headers a particular deployment adds, beyond the ones
     /// every recording carries. Consulted only while
@@ -739,18 +724,15 @@ pub struct HarLoadOptions {
     #[serde(skip)]
     pub extra_infrastructure_headers: Option<Arc<dyn HeaderFilter>>,
     /// Remove access_token, api_key from query strings (default: true)
-    #[serde(alias = "strip_sensitive_query_params")]
     pub strip_sensitive_query_params: bool,
     /// Replay a request recorded several times with differing answers in the
     /// order it was answered, rather than always giving back the first
     /// (default: true)
-    #[serde(alias = "sequence_repeated_requests")]
     pub sequence_repeated_requests: bool,
     /// Directory for extracted body files (None = inline all bodies)
-    #[serde(alias = "body_output_dir", skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub body_output_dir: Option<PathBuf>,
     /// Size threshold for body extraction (default: 100KB)
-    #[serde(alias = "body_size_threshold")]
     pub body_size_threshold: usize,
     /// Keep each entry's recorded latency as a `delay` on the mock
     /// (default: true).
@@ -759,7 +741,6 @@ pub struct HarLoadOptions {
     /// demonstration: a recording made against a real service carries its real
     /// latency, and replaying it honestly means waiting through every recorded
     /// second.
-    #[serde(alias = "preserve_latency")]
     pub preserve_latency: bool,
 }
 
@@ -1172,7 +1153,7 @@ impl HarLoader {
         let content_type = entry.response.content.mime_type.as_deref();
 
         // Determine if body should be extracted to a file
-        let (body_value, file_value) = if let Some(output_dir) = &self.options.body_output_dir
+        let response_body = if let Some(output_dir) = &self.options.body_output_dir
             && (is_base64
                 || should_use_file_body(&body, content_type, self.options.body_size_threshold))
         {
@@ -1186,70 +1167,48 @@ impl HarLoader {
             tokio::fs::write(&full_path, &bytes)
                 .await
                 .with_context(|| format!("Failed to write body file: {}", full_path.display()))?;
-            (None, Some(file_path))
+            Body::File(file_path)
         } else if is_base64 {
             // What is no text has its place in a file, which this is by itself.
-            (None, Some(format!("data:;base64,{body}")))
+            Body::File(format!("data:;base64,{body}"))
         } else {
-            (Some(body), None)
+            Body::Text(body)
         };
 
         // Calculate delay from timings (use wait time)
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let delay_ms = entry.timings.wait.max(0.0) as u64;
 
+        let mut response = ResponseConfig {
+            // Entries without a usable status are filtered out by
+            // `should_skip_entry`, so this only ever narrows a real one.
+            status: http_status(entry.response.status),
+            headers,
+            body: response_body,
+        };
+        response.text_to_json();
+
         Ok(Some(MockConfig {
-            recorded_body: None,
             id: mock_id.into(),
-            description: None,
             priority,
-            enabled: true,
-            once: false,
-            times: None,
-            chaos: None,
-            scope: None,
-            vars: None,
+            machine: None,
+            responses: None,
+            refused: None,
             match_config: Some(MatchConfig {
-                method: None,
                 methods: vec![entry.request.method.clone()],
-                url: None,
                 urls: vec![url_pattern],
                 host: matched_host,
-                headers: FxHashMap::default(),
                 query: pinned_query,
-                body: FxHashMap::default(),
                 graphql: graphql_matcher(entry),
-                mcp: None,
-                ai: None,
+                ..MatchConfig::default()
             }),
-            request: None,
-            response_config: Some(ResponseConfig::Structured {
-                // Entries without a usable status are filtered out by
-                // `should_skip_entry`, so this only ever narrows a real one.
-                status: http_status(entry.response.status),
-                headers,
-                body: body_value,
-                template: None,
-                file: file_value,
-                template_file: None,
-                json: Box::new(serde_json::Value::Null),
-                mcp: None,
-                ai: None,
-            }),
-            patch: None,
+            response_config: Some(response),
             delay: if self.options.preserve_latency && delay_ms > 0 {
                 Some(format!("{delay_ms}ms"))
             } else {
                 None
             },
-            network_error: None,
-            sse: None,
-            ws: None,
-            serve: None,
-            when: None,
-            states: None,
-            fire: None,
-            on_conflict: None,
+            ..MockConfig::default()
         }))
     }
 
@@ -1302,41 +1261,14 @@ impl HarLoader {
             let ws = build_ws_config(&frames);
             let index = mocks.len() + 1;
             mocks.push(MockConfig {
-                recorded_body: None,
                 id: format!("har-ws-{index}").into(),
-                description: None,
-                priority: 100,
-                enabled: true,
-                once: false,
-                times: None,
-                chaos: None,
-                scope: None,
-                vars: None,
                 match_config: Some(MatchConfig {
-                    method: None,
                     methods: vec!["GET".to_string()],
-                    url: None,
                     urls: vec![format!("exact:{normalized_url}")],
-                    host: None,
-                    headers: FxHashMap::default(),
-                    query: FxHashMap::default(),
-                    body: FxHashMap::default(),
-                    graphql: None,
-                    mcp: None,
-                    ai: None,
+                    ..MatchConfig::default()
                 }),
-                request: None,
-                response_config: None,
-                patch: None,
-                delay: None,
-                network_error: None,
-                sse: None,
-                ws: Some(ws),
-                serve: None,
-                when: None,
-                states: None,
-                fire: None,
-                on_conflict: None,
+                response_config: Some(ResponseConfig::of(Body::Ws(Box::new(ws)))),
+                ..MockConfig::default()
             });
         }
         Ok(mocks)
@@ -1498,8 +1430,8 @@ fn send_action(payload: &HarWsPayload) -> super::streaming::WsActionConfig {
         HarWsPayload::Text(text) => super::streaming::WsActionConfig::Send {
             send: serde_json::Value::String(text.clone()),
         },
-        HarWsPayload::Binary(encoded) => super::streaming::WsActionConfig::SendBinary {
-            send_binary: encoded.clone(),
+        HarWsPayload::Binary(encoded) => super::streaming::WsActionConfig::Binary {
+            binary: encoded.clone(),
         },
     }
 }
@@ -2081,8 +2013,8 @@ mod tests {
         assert_eq!(mocks.len(), 1);
         let rc = mocks[0].response_config.as_ref().unwrap();
         // Body should be in file, not inline
-        assert_eq!(rc.file_ref(), Some(&"bodies/har-entry-1.body".to_string()));
-        assert!(rc.body().is_none());
+        assert_eq!(rc.file(), Some(&"bodies/har-entry-1.body".to_string()));
+        assert!(rc.text().is_none());
 
         // Verify file was written
         let file_content =
@@ -2114,8 +2046,8 @@ mod tests {
         assert_eq!(mocks.len(), 1);
         let rc = mocks[0].response_config.as_ref().unwrap();
         // Small body should be inline
-        assert!(rc.body().is_some());
-        assert!(rc.file_ref().is_none());
+        assert!(rc.text().is_some());
+        assert!(rc.file().is_none());
     }
 
     // -- End-to-end --
@@ -2166,8 +2098,9 @@ mod tests {
         assert!(!mc.query.contains_key("access_token"));
 
         // Sensitive and infrastructure headers should be stripped
-        let rc = mock.response_config.as_ref().unwrap();
-        let headers = rc.headers().unwrap();
+        let mut rc = mock.response_config.clone().unwrap();
+        rc.json_to_text();
+        let headers = &rc.headers;
         assert!(headers.contains_key("content-type"));
         assert!(headers.contains_key("x-request-id"));
         assert!(!headers.contains_key("Authorization"));
@@ -2648,12 +2581,12 @@ mod tests {
             .await
             .expect("load .har.zip");
         assert_eq!(mocks.len(), 1);
-        match mocks[0].response_config.as_ref().expect("response") {
-            ResponseConfig::Structured { body, .. } => {
-                assert_eq!(body.as_deref(), Some(r#"{"user":"ada","role":"admin"}"#));
-            }
-            other => panic!("expected structured response, got {other:?}"),
-        }
+        let mut answer = mocks[0].response_config.clone().expect("response");
+        answer.json_to_text();
+        assert_eq!(
+            answer.text().map(String::as_str),
+            Some(r#"{"user":"ada","role":"admin"}"#)
+        );
 
         // Verify MockRegistry directory auto-discovery + reload_file also recognize `.har.zip`.
         let registry = crate::engine::MockRegistry::new();
@@ -2730,18 +2663,21 @@ mod tests {
         let mocks = loader.load_from_str(&har).await.expect("loads har");
         assert_eq!(mocks.len(), 4);
         assert!(
-            mocks[0].once,
+            mocks[0].times == Some(1),
             "first of two identical object-variable requests should be sequenced with once"
         );
         assert!(
-            !mocks[1].once,
+            mocks[1].times.is_none(),
             "distinct nested object variable must NOT be folded into a sequence"
         );
         assert!(
-            !mocks[2].once,
+            mocks[2].times.is_none(),
             "distinct array variable must NOT be folded into a sequence"
         );
-        assert!(!mocks[3].once, "last entry of sequence stays active");
+        assert!(
+            mocks[3].times.is_none(),
+            "last entry of sequence stays active"
+        );
 
         let registry = crate::engine::MockRegistry::new();
         for mock in mocks {
@@ -2792,7 +2728,7 @@ mod tests {
     }
 
     #[test]
-    fn har_load_options_serde_supports_camel_and_snake_case() {
+    fn har_load_options_are_read_as_javascript_writes_them() {
         let from_empty: HarLoadOptions = serde_json::from_str("{}").expect("empty defaults");
         assert!(from_empty.exclude_preflight);
         assert!(from_empty.preserve_latency);
@@ -2811,18 +2747,6 @@ mod tests {
         assert_eq!(from_camel.url_matching, Some(UrlMatchingMode::HostScoped));
         assert!(!from_camel.preserve_latency);
         assert_eq!(from_camel.body_size_threshold, 4096);
-
-        let from_snake: HarLoadOptions = serde_json::from_str(
-            r#"{
-                "exclude_redirects": false,
-                "url_matching": "full_origin",
-                "sequence_repeated_requests": false
-            }"#,
-        )
-        .expect("snake_case");
-        assert!(!from_snake.exclude_redirects);
-        assert_eq!(from_snake.url_matching, Some(UrlMatchingMode::FullOrigin));
-        assert!(!from_snake.sequence_repeated_requests);
 
         let serialized = serde_json::to_value(&from_camel).expect("serialize");
         assert_eq!(

@@ -19,7 +19,7 @@ media = ["ferrimock/fake-media"]
 
 # Empty for every other target, so that `cargo build --workspace` stays what it is.
 [target.'cfg(target_family = "wasm")'.dependencies]
-ferrimock = { path = "../ferrimock", default-features = false, features = ["spec"] }
+ferrimock = { path = "../ferrimock", default-features = false, features = ["spec", "uploads"] }
 http = { workspace = true }
 js-sys = "0.3"
 regex = { workspace = true }

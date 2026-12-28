@@ -3,77 +3,15 @@
 //! Strictly LLM provider configuration (OpenAI Chat, OpenAI Responses, Anthropic
 //! Messages, Google Gemini). MCP configuration lives in [`super::mcp`].
 
-use std::time::Duration;
-
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::response::parse_duration;
+use super::duration::DurationSpec;
 use crate::types::{AiMatcher, AiStringPattern, AiTextPattern};
 
 // ---------------------------------------------------------------------------
 // Shared helpers: duration & stream mode
 // ---------------------------------------------------------------------------
-
-/// Duration specified either as a human string (`"50ms"`, `"1.5s"`) or an
-/// integer number of milliseconds (`50`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DurationSpec(pub Duration);
-
-impl DurationSpec {
-    #[must_use]
-    pub const fn as_duration(&self) -> Duration {
-        self.0
-    }
-}
-
-impl From<Duration> for DurationSpec {
-    fn from(d: Duration) -> Self {
-        Self(d)
-    }
-}
-
-impl Serialize for DurationSpec {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(&format!("{}ms", self.0.as_millis()))
-    }
-}
-
-impl<'de> Deserialize<'de> for DurationSpec {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        #[derive(Deserialize)]
-        #[serde(untagged)]
-        enum Raw {
-            Millis(u64),
-            Text(String),
-        }
-
-        match Raw::deserialize(deserializer)? {
-            Raw::Millis(ms) => Ok(Self(Duration::from_millis(ms))),
-            Raw::Text(text) => parse_duration(&text)
-                .map(Self)
-                .map_err(serde::de::Error::custom),
-        }
-    }
-}
-
-#[cfg(feature = "schema")]
-impl schemars::JsonSchema for DurationSpec {
-    fn schema_name() -> std::borrow::Cow<'static, str> {
-        "DurationSpec".into()
-    }
-
-    fn json_schema(_gen: &mut schemars::SchemaGenerator) -> schemars::Schema {
-        let value = serde_json::json!({
-            "description": "Duration as a string (e.g. \"50ms\", \"2s\") or integer milliseconds",
-            "oneOf": [
-                { "type": "string" },
-                { "type": "integer", "minimum": 0 }
-            ]
-        });
-        object_schema(value)
-    }
-}
 
 /// Whether an AI endpoint responds with SSE streaming or buffered JSON.
 ///
@@ -311,25 +249,13 @@ pub struct AiToolCallConfig {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct AiUsageConfig {
-    #[serde(
-        default,
-        alias = "input_tokens",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub prompt_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_tokens: Option<u64>,
 
-    #[serde(
-        default,
-        alias = "output_tokens",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub completion_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_tokens: Option<u64>,
 
-    #[serde(
-        default,
-        alias = "thoughts_tokens",
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_tokens: Option<u64>,
 }
 
@@ -466,7 +392,7 @@ pub struct AiResponseConfig {
     pub stateful: bool,
 
     /// When `stateful: true`, return 404 if `previous_response_id` is unknown.
-    #[serde(default, alias = "strict")]
+    #[serde(default)]
     pub strict_state: bool,
 
     /// Optional upfront or mid-stream fault injection.
@@ -474,8 +400,92 @@ pub struct AiResponseConfig {
     pub fault: Option<AiFaultConfig>,
 }
 
-/// Alias for [`AiResponseConfig`].
-pub type AiConfig = AiResponseConfig;
+impl AiResponseConfig {
+    /// What `AiResponse.text("hi", { model: "m" })` and the others of it make:
+    /// `made` is `text`, and `args` are what it was called with. The options are
+    /// those of `response.ai` in a file.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error where there is no such option, or the value is wrong.
+    pub fn from_code(made: &str, args: Vec<Value>) -> crate::Result<Self> {
+        const FAULT: [&str; 8] = [
+            "kind",
+            "rate",
+            "status",
+            "message",
+            "code",
+            "errorType",
+            "retryAfter",
+            "afterTokens",
+        ];
+        let mut args = args.into_iter();
+        let mut next = || args.next().filter(|held| !held.is_null());
+        let mut said: Vec<(&str, Value)> = Vec::new();
+        match made {
+            "text" => said.extend(next().map(|content| ("content", content))),
+            "thinking" => {
+                said.extend(next().map(|reasoning| ("reasoning", reasoning)));
+                said.extend(next().map(|content| ("content", content)));
+            }
+            "toolCall" => {
+                let mut call = serde_json::Map::new();
+                call.extend(next().map(|name| ("name".to_string(), name)));
+                call.extend(next().map(|given| ("arguments".to_string(), given)));
+                said.push(("toolCalls", vec![Value::from(call)].into()));
+            }
+            "toolCalls" => said.extend(next().map(|calls| ("toolCalls", calls))),
+            "stream" => {
+                said.push(("stream", true.into()));
+                said.extend(next().map(|sent| {
+                    let name = if sent.is_array() { "tokens" } else { "content" };
+                    (name, sent)
+                }));
+            }
+            "error" => {}
+            _ => return Err(crate::mp_err!("there is no `AiResponse.{made}`")),
+        }
+        let mut options = match next() {
+            Some(Value::Object(options)) => options,
+            None => serde_json::Map::new(),
+            Some(_) => {
+                return Err(crate::mp_err!(
+                    "the options of `AiResponse.{made}` are an object"
+                ));
+            }
+        };
+        options.retain(|_, held| !held.is_null());
+        if made == "error" {
+            let of_it = FAULT.iter();
+            let of_it =
+                of_it.filter_map(|name| Some(((*name).to_string(), options.remove(*name)?)));
+            said.push(("fault", of_it.collect::<serde_json::Map<_, _>>().into()));
+        }
+        if made == "toolCall"
+            && let Some((_, Value::Array(calls))) = said.first_mut()
+            && let Some(call) = calls.first_mut().and_then(Value::as_object_mut)
+        {
+            for name in ["id", "argumentChunkChars"] {
+                call.extend(options.remove(name).map(|held| (name.to_string(), held)));
+            }
+        }
+        options.extend(
+            said.into_iter()
+                .map(|(name, held)| (name.to_string(), held)),
+        );
+        super::from_code(
+            options.into(),
+            &[
+                "usage",
+                "cadence",
+                "chunkBy",
+                "rateLimit",
+                "toolCalls",
+                "fault",
+            ],
+        )
+    }
+}
 
 fn default_empty_object() -> Value {
     Value::Object(serde_json::Map::new())

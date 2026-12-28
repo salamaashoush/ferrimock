@@ -49,7 +49,7 @@ describe("profile: where is the JS handler overhead", () => {
     await interceptor.addMock({
       id: "bench",
       match: { method: "GET", url: "/api/bench" },
-      response: { status: 200, body: '{"ok":true}' },
+      response: { json: { ok: true } },
     });
 
     const start = performance.now();
@@ -79,7 +79,7 @@ describe("profile: where is the JS handler overhead", () => {
     await interceptor.addMock({
       id: "bench",
       match: { method: "GET", url: "/api/bench" },
-      response: { status: 200, body: '{"ok":true}' },
+      response: { json: { ok: true } },
     });
     interceptor.apply();
 

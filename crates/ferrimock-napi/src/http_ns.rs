@@ -16,6 +16,14 @@ use std::sync::Arc;
 pub struct RequestHandlerOptions {
     /// Deactivate the handler after its first successful response.
     pub once: Option<bool>,
+    /// Deactivate it after so many.
+    pub times: Option<u32>,
+}
+
+impl RequestHandlerOptions {
+    pub(crate) fn budget(&self) -> Option<u32> {
+        self.times.or((self.once == Some(true)).then_some(1))
+    }
 }
 
 /// Internal holder for a handler-based MockDefinition.
@@ -73,6 +81,16 @@ impl RequestHandler {
         }
     }
 
+    /// One that the engine answers without the host.
+    pub(crate) fn answered(mock: MockDefinition) -> Self {
+        let path = mock.request.url_patterns.first();
+        Self {
+            pattern: path.map(ToString::to_string),
+            inner: Some(mock),
+            fn_ref: None,
+        }
+    }
+
     /// Take the inner MockDefinition, leaving None.
     pub(crate) fn take(&mut self) -> Result<MockDefinition> {
         self.inner
@@ -92,7 +110,7 @@ pub(crate) fn finish_handler(
     options: Option<RequestHandlerOptions>,
     pattern: Option<String>,
 ) -> RequestHandler {
-    mock_def.once = options.and_then(|o| o.once).unwrap_or(false);
+    mock_def.times = options.and_then(|o| o.budget());
     RequestHandler::host_resolved(mock_def, bridge.fn_ref, pattern)
 }
 

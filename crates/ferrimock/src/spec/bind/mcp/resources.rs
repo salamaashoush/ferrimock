@@ -77,7 +77,7 @@ impl BoundResource {
             .find(|e| e.name.eq_ignore_ascii_case(&candidate))?;
         let page = self
             .world
-            .list(entity.name.as_str(), &EntityQuery::default())
+            .list_stored(entity.name.as_str(), &EntityQuery::default())
             .ok()?;
         let payload = json!({
             "uri": uri,
@@ -137,7 +137,7 @@ impl BoundResourceTemplate {
                 .map(String::as_str);
 
             if let Some(key_str) = key {
-                return match self.world.get(binding.entity.as_str(), key_str) {
+                return match self.world.get_stored(binding.entity.as_str(), key_str) {
                     Some(record) => {
                         let mime = self.def.mime_type.as_deref().unwrap_or("application/json");
                         let text = serde_json::to_string_pretty(&record)

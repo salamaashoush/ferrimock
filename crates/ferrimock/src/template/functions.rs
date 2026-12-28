@@ -12,6 +12,8 @@ pub fn register_custom_functions(tera: &mut Tera) {
     super::store::register_all_functions(tera);
     super::machine::register_all_functions(tera);
     super::entities::register_all_functions(tera);
+    #[cfg(feature = "uploads")]
+    super::uploads::register_all_functions(tera);
     super::graphql_helpers::register_all_functions(tera);
 
     // Plugin functions registered by embedders via register_template_function()

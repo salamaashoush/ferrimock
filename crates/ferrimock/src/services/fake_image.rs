@@ -52,70 +52,29 @@ pub const IMAGE_TYPES: [(&str, &str); 38] = [
     ("solid", "one color"),
 ];
 
-/// Input for generating a single fake image (backward-compatible subset).
-#[derive(Debug, Clone)]
-pub struct FakeImageInput {
-    /// Image type: any of the kinds listed in [`IMAGE_TYPES`].
-    pub image_type: String,
-    pub width: u32,
-    pub height: u32,
-    pub bg_color: Option<String>,
-    pub text_color: Option<String>,
-    pub text: Option<String>,
-    pub initials: Option<String>,
-    pub start_color: Option<String>,
-    pub end_color: Option<String>,
-    pub direction: String,
-    pub image_format: String,
-    pub quality: u8,
-    pub colored: bool,
-}
-
-impl Default for FakeImageInput {
-    fn default() -> Self {
-        Self {
-            image_type: "placeholder".into(),
-            width: 200,
-            height: 200,
-            bg_color: None,
-            text_color: None,
-            text: None,
-            initials: None,
-            start_color: None,
-            end_color: None,
-            direction: "horizontal".into(),
-            image_format: "png".into(),
-            quality: 85,
-            colored: false,
-        }
-    }
-}
-
 /// Full fake image generation request covering all image kinds, per-kind
 /// tuning parameters, output format/quality, and batch count.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct FakeImageRequest {
     /// Image kind: any of the kinds listed in [`IMAGE_TYPES`].
-    #[serde(alias = "image_type")]
-    pub image_type: String,
+    pub kind: String,
     pub width: u32,
     pub height: u32,
-    #[serde(alias = "bg_color", skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub bg_color: Option<String>,
-    #[serde(alias = "text_color", skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub text_color: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub initials: Option<String>,
-    #[serde(alias = "start_color", skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub start_color: Option<String>,
-    #[serde(alias = "end_color", skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub end_color: Option<String>,
     pub direction: String,
-    #[serde(alias = "image_format")]
-    pub image_format: String,
+    pub format: String,
     pub quality: u8,
     pub colored: bool,
     /// Detail octaves for `plasma`.
@@ -127,9 +86,6 @@ pub struct FakeImageRequest {
     /// Row count for `heatmap`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rows: Option<u32>,
-    /// Chart shape for `chart`: `bar`, `line`, or `area`.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub kind: Option<String>,
     /// Data points for `chart`, digits for `barcode`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub points: Option<u32>,
@@ -154,7 +110,7 @@ pub struct FakeImageRequest {
 impl Default for FakeImageRequest {
     fn default() -> Self {
         Self {
-            image_type: "placeholder".into(),
+            kind: "placeholder".into(),
             width: 200,
             height: 200,
             bg_color: None,
@@ -164,13 +120,12 @@ impl Default for FakeImageRequest {
             start_color: None,
             end_color: None,
             direction: "horizontal".into(),
-            image_format: "png".into(),
+            format: "png".into(),
             quality: 85,
             colored: false,
             octaves: None,
             cells: None,
             rows: None,
-            kind: None,
             points: None,
             seed: None,
             dark: false,
@@ -178,27 +133,6 @@ impl Default for FakeImageRequest {
             title: None,
             data: None,
             count: 1,
-        }
-    }
-}
-
-impl From<FakeImageInput> for FakeImageRequest {
-    fn from(input: FakeImageInput) -> Self {
-        Self {
-            image_type: input.image_type,
-            width: input.width,
-            height: input.height,
-            bg_color: input.bg_color,
-            text_color: input.text_color,
-            text: input.text,
-            initials: input.initials,
-            start_color: input.start_color,
-            end_color: input.end_color,
-            direction: input.direction,
-            image_format: input.image_format,
-            quality: input.quality,
-            colored: input.colored,
-            ..Self::default()
         }
     }
 }
@@ -211,13 +145,10 @@ pub struct FakeImageResult {
     pub bytes: Vec<u8>,
 }
 
-/// Alias for structured image generation output returned by batch and single generators.
-pub type FakeImageOutput = FakeImageResult;
-
 /// Render one image of the requested kind as base64-encoded PNG.
 pub fn render_png_base64(request: &FakeImageRequest) -> Result<String, crate::FerrimockError> {
     let request = FakeImageRequest {
-        image_format: "png".into(),
+        format: "png".into(),
         ..request.clone()
     };
     generate_one(&request).map(|image| image.base64)
@@ -279,15 +210,11 @@ pub fn request_from(
     let mut held = serde_json::Map::new();
     for (name, value) in args {
         let name = match name.as_str() {
-            "kind" | "type" if kind.is_none() => "imageType",
-            "kind" => "style",
-            "format" => "imageFormat",
-            "color" | "text_color" => "textColor",
-            "background" | "bg_color" => "bgColor",
-            "from" | "start_color" => "startColor",
-            "to" | "end_color" => "endColor",
-            "columns" | "digits" => "points",
-            "modules" => "cells",
+            "kind" if kind.is_none() => "kind",
+            "text_color" => "textColor",
+            "bg_color" => "bgColor",
+            "start_color" => "startColor",
+            "end_color" => "endColor",
             // The lines of a scan, which are as many as fit since it is of a real page.
             "lines" => continue,
             "size" => {
@@ -296,7 +223,7 @@ pub fn request_from(
             }
             name @ ("width" | "height" | "text" | "initials" | "direction" | "quality"
             | "colored" | "octaves" | "cells" | "rows" | "points" | "seed" | "dark"
-            | "style" | "title" | "data") => name,
+            | "style" | "title" | "data" | "format") => name,
             other => crate::mp_bail!("an image has no argument {other:?}"),
         };
         // A template writes `5.0` where it calculated.
@@ -312,7 +239,7 @@ pub fn request_from(
     }
     let kind = kind.map_or_else(
         || {
-            held.get("imageType")
+            held.get("kind")
                 .and_then(Value::as_str)
                 .unwrap_or("photo")
                 .to_string()
@@ -326,7 +253,7 @@ pub fn request_from(
     let (width, height) = size_of(&kind, side("width"), side("height"));
     held.insert("width".into(), width.into());
     held.insert("height".into(), height.into());
-    held.insert("imageType".into(), kind.into());
+    held.insert("kind".into(), kind.into());
     serde_json::from_value(Value::Object(held))
         .map_err(|e| crate::mp_err!("arguments of an image: {e}"))
 }
@@ -334,7 +261,7 @@ pub fn request_from(
 fn picture_of(request: &FakeImageRequest) -> Result<Picture, crate::FerrimockError> {
     use crate::fake_data as fake;
 
-    let kind = request.image_type.to_ascii_lowercase();
+    let kind = request.kind.to_ascii_lowercase();
     if request.width == 0 || request.height == 0 {
         crate::mp_bail!("an image is at least one pixel wide and high");
     }
@@ -366,7 +293,7 @@ fn picture_of(request: &FakeImageRequest) -> Result<Picture, crate::FerrimockErr
         title: request.title.clone(),
         color: lead.or(if has_lead { ground } else { None }),
         background: if has_lead { None } else { ground },
-        style: request.style.clone().or_else(|| request.kind.clone()),
+        style: request.style.clone(),
         dark: request.dark,
         points: request
             .points
@@ -494,8 +421,8 @@ pub fn image_styles(kind: &str) -> &'static [&'static str] {
 
 /// Generate a single image from a full [`FakeImageRequest`], in the format it
 /// asks for.
-pub fn generate_one(request: &FakeImageRequest) -> Result<FakeImageOutput, crate::FerrimockError> {
-    let format = match request.image_format.to_ascii_lowercase().as_str() {
+pub fn generate_one(request: &FakeImageRequest) -> Result<FakeImageResult, crate::FerrimockError> {
+    let format = match request.format.to_ascii_lowercase().as_str() {
         "jpg" => "jpeg".to_string(),
         other => other.to_string(),
     };
@@ -521,7 +448,7 @@ pub fn generate_one(request: &FakeImageRequest) -> Result<FakeImageOutput, crate
     } else {
         encoded(&picture.pixels(), &format, request.quality)?
     };
-    Ok(FakeImageOutput {
+    Ok(FakeImageResult {
         base64: base64::engine::general_purpose::STANDARD.encode(&bytes),
         mime_type: (*mime_type).to_string(),
         bytes,
@@ -585,20 +512,13 @@ fn encoded(
 /// Generate `request.count.max(1)` images and return structured outputs for each.
 pub fn generate_images(
     request: &FakeImageRequest,
-) -> Result<Vec<FakeImageOutput>, crate::FerrimockError> {
+) -> Result<Vec<FakeImageResult>, crate::FerrimockError> {
     let count = request.count.max(1);
     let mut outputs = Vec::with_capacity(count);
     for _ in 0..count {
         outputs.push(generate_one(request)?);
     }
     Ok(outputs)
-}
-
-/// Generate a single fake image from [`FakeImageInput`].
-#[allow(clippy::needless_pass_by_value)] // owned input is the service API boundary
-pub fn generate(input: FakeImageInput) -> Result<FakeImageResult, crate::FerrimockError> {
-    let request = FakeImageRequest::from(input);
-    generate_one(&request)
 }
 
 #[cfg(test)]
@@ -610,7 +530,7 @@ mod tests {
     fn every_kind_is_drawn() {
         for &(kind, _) in &IMAGE_TYPES {
             let out = generate_one(&FakeImageRequest {
-                image_type: kind.to_string(),
+                kind: kind.to_string(),
                 width: 96,
                 height: 64,
                 ..FakeImageRequest::default()
@@ -627,10 +547,10 @@ mod tests {
     #[test]
     fn generate_images_supports_jpeg_and_batch_count() {
         let outputs = generate_images(&FakeImageRequest {
-            image_type: "gradient".into(),
+            kind: "gradient".into(),
             width: 64,
             height: 64,
-            image_format: "jpeg".into(),
+            format: "jpeg".into(),
             quality: 80,
             count: 3,
             ..FakeImageRequest::default()
@@ -663,7 +583,7 @@ mod tests {
                 .chain([None])
             {
                 let picture = generate_one(&FakeImageRequest {
-                    image_type: (*kind).to_string(),
+                    kind: (*kind).to_string(),
                     style: style.clone(),
                     width: 97,
                     height: 61,

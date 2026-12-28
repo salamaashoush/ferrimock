@@ -53,7 +53,6 @@ fn build_mixed_registry(route_count: usize) -> MockRegistry {
             id: format!("route-{i}").into(),
             priority: 100,
             enabled: true,
-            once: false,
             scope: None,
             source_file: None,
             request_transforms: None,

@@ -318,7 +318,6 @@ mod tests {
             request: RequestMatcher::default(),
             response: ResponseGenerator::new(StatusCode::OK, BodySource::inline("")),
             enabled: true,
-            once: false,
             scope: None,
             source_file: None,
             request_transforms: None,

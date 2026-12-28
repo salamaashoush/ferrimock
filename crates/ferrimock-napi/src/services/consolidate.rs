@@ -15,8 +15,6 @@ pub struct JsConsolidateInput {
     pub generalize: Option<bool>,
     /// Inline declarative consolidation profile: JSON string, YAML string, or plain object.
     pub profile: Option<serde_json::Value>,
-    /// Explicit JSON/YAML string for a declarative consolidation profile (alias for `profile`).
-    pub profile_json: Option<String>,
     /// Path to a JSON or YAML declarative consolidation profile file.
     pub profile_path: Option<String>,
 }
@@ -30,40 +28,17 @@ pub struct JsConsolidateResult {
     pub output_size: f64,
 }
 
-fn parse_inline_profile(
-    profile: Option<serde_json::Value>,
-    profile_json: Option<String>,
-) -> Result<Option<DeclarativeProfile>> {
-    if let Some(val) = profile
-        && !val.is_null()
-    {
-        let parsed = match val {
-            serde_json::Value::String(s) => DeclarativeProfile::from_str_auto(&s)
-                .map_err(|e| Error::from_reason(e.to_string()))?,
-            other => {
-                let p: DeclarativeProfile = serde_json::from_value(other).map_err(|e| {
-                    Error::from_reason(format!("Invalid consolidation profile: {e}"))
-                })?;
-                p.validate()
-                    .map_err(|e| Error::from_reason(e.to_string()))?;
-                p
-            }
-        };
-        return Ok(Some(parsed));
-    }
-
-    if let Some(raw) = profile_json {
-        let parsed = DeclarativeProfile::from_str_auto(&raw)
-            .map_err(|e| Error::from_reason(e.to_string()))?;
-        return Ok(Some(parsed));
-    }
-
-    Ok(None)
+fn parse_inline_profile(profile: serde_json::Value) -> Result<DeclarativeProfile> {
+    let profile = match profile {
+        serde_json::Value::String(text) => DeclarativeProfile::from_str_auto(&text),
+        options => DeclarativeProfile::from_code(options),
+    };
+    profile.map_err(|e| Error::from_reason(format!("Invalid consolidation profile: {e}")))
 }
 
 #[napi(namespace = "services")]
 pub async fn consolidate(input: JsConsolidateInput) -> Result<JsConsolidateResult> {
-    let profile = parse_inline_profile(input.profile, input.profile_json)?;
+    let profile = input.profile.map(parse_inline_profile).transpose()?;
     let profile_path = input.profile_path.map(PathBuf::from);
 
     let result = consolidate_with_request(ConsolidateRequest {

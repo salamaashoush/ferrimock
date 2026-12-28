@@ -77,15 +77,11 @@ impl McpManifest {
             .and_then(Value::as_object)
             .unwrap_or(root);
 
-        let server_info = effective
-            .get("serverInfo")
-            .or_else(|| effective.get("server_info"))
-            .and_then(Value::as_object);
+        let server_info = effective.get("serverInfo").and_then(Value::as_object);
 
         let server_name = server_info
             .and_then(|si| si.get("name"))
             .or_else(|| effective.get("serverName"))
-            .or_else(|| effective.get("server_name"))
             .or_else(|| effective.get("name"))
             .and_then(Value::as_str)
             .map(str::to_string);
@@ -93,14 +89,12 @@ impl McpManifest {
         let server_version = server_info
             .and_then(|si| si.get("version"))
             .or_else(|| effective.get("serverVersion"))
-            .or_else(|| effective.get("server_version"))
             .or_else(|| effective.get("version"))
             .and_then(Value::as_str)
             .map(str::to_string);
 
         let protocol_version = effective
             .get("protocolVersion")
-            .or_else(|| effective.get("protocol_version"))
             .and_then(Value::as_str)
             .map(str::to_string);
 
@@ -112,12 +106,8 @@ impl McpManifest {
 
         let tools = parse_vec_field(effective, root, &["tools"], "tool")?;
         let resources = parse_vec_field(effective, root, &["resources"], "resource")?;
-        let resource_templates = parse_vec_field(
-            effective,
-            root,
-            &["resourceTemplates", "resource_templates"],
-            "resource template",
-        )?;
+        let resource_templates =
+            parse_vec_field(effective, root, &["resourceTemplates"], "resource template")?;
         let prompts = parse_vec_field(effective, root, &["prompts"], "prompt")?;
 
         // Recognize valid MCP Registry `server.json` documents even when they carry

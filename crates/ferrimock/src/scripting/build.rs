@@ -94,6 +94,11 @@ pub(super) fn build_mock(realm: &Realm, spec: ScriptMockSpec) -> Result<MockDefi
             }
             mock
         }
+        ScriptMockKind::Ready(mock) => {
+            let mut mock = Arc::unwrap_or_clone(mock);
+            mock.source_file = realm.source_file().map(str::to_string);
+            return Ok(mock);
+        }
         ScriptMockKind::Sse { path } => {
             // Absolute http(s) paths double as the real endpoint
             // `server.connect()` dials for passthrough.
@@ -167,7 +172,6 @@ pub(super) fn build_mock(realm: &Realm, spec: ScriptMockSpec) -> Result<MockDefi
             target,
             endpoint,
             meta,
-            times,
             id,
         } => {
             let stream_fn =
@@ -184,7 +188,6 @@ pub(super) fn build_mock(realm: &Realm, spec: ScriptMockSpec) -> Result<MockDefi
                     .insert("__ferrimock_mcp_meta".to_string(), val);
             }
             mock.streaming = Some(crate::types::StreamingResponse::DynamicStream(stream_fn));
-            mock.times = times;
             if let Some(custom_id) = id {
                 mock.id = custom_id.into();
             }
@@ -194,7 +197,6 @@ pub(super) fn build_mock(realm: &Realm, spec: ScriptMockSpec) -> Result<MockDefi
             protocol,
             filter,
             endpoint,
-            times,
             id,
         } => {
             let stream_fn = super::bridge_streaming::build_ai_stream_handler_fn(
@@ -209,14 +211,15 @@ pub(super) fn build_mock(realm: &Realm, spec: ScriptMockSpec) -> Result<MockDefi
                 apply_graphql_endpoint(&mut mock, &ep);
             }
             mock.streaming = Some(crate::types::StreamingResponse::DynamicStream(stream_fn));
-            mock.times = times;
             if let Some(custom_id) = id {
                 mock.id = custom_id.into();
             }
             mock
         }
     };
-    mock.once = spec.once;
+    if spec.times.is_some() {
+        mock.times = spec.times;
+    }
     mock.source_file = realm.source_file().map(str::to_string);
     Ok(mock)
 }

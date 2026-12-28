@@ -204,7 +204,6 @@ fn build_mock_def(spec: &SpecMock) -> MockDefinition {
         id: LeanString::from(spec.id.as_str()),
         priority: spec.priority,
         enabled: true,
-        once: false,
         times: None,
         chaos: None,
         scope: None,
@@ -381,7 +380,6 @@ fn overlapping_parameter_routes_follow_precedence() {
                     request: matcher(route),
                     response: ResponseGenerator::new(StatusCode::OK, BodySource::inline("{}")),
                     enabled: true,
-                    once: false,
                     times: None,
                     chaos: None,
                     source_file: None,
@@ -1069,7 +1067,6 @@ fn times_budget_concurrent_exact_claim_refund_clamp_and_stale_snapshot_safety() 
         id: LeanString::from("limited"),
         priority: 100,
         enabled: true,
-        once: false,
         times: Some(times),
         chaos: None,
         scope: None,
@@ -1116,14 +1113,14 @@ fn times_budget_concurrent_exact_claim_refund_clamp_and_stale_snapshot_safety() 
     assert_eq!(hits, 3, "times: Some(3) must fire strictly 3 times");
     assert_eq!(registry.remaining_uses("limited"), Some(0));
 
-    // 2. Repeated `refund_use` must clamp at `effective_times()` (3), never 4+.
+    // 2. Repeated `refund_use` must clamp at `times` (3), never 4+.
     for _ in 0..10 {
         registry.refund_use("limited");
     }
     assert_eq!(
         registry.remaining_uses("limited"),
         Some(3),
-        "refund_use must clamp to effective_times()"
+        "refund_use must clamp to times"
     );
 
     // 3. Stale-snapshot replacement safety: replacing `limited` mid-flight keeps
@@ -1242,12 +1239,10 @@ world:
     Note: 10
 mocks:
   - id: rest-notes
-    match:
-      url: /
-    serve:
-      protocol: rest
-      schema: notes.openapi.yaml
-      behaviour: {{ {behaviour_yaml} }}
+    serve: rest
+    at: /
+    schema: notes.openapi.yaml
+    behaviour: {{ {behaviour_yaml} }}
 "
         );
         std::fs::write(dir.path().join("notes.yaml"), collection).unwrap();
@@ -1635,35 +1630,30 @@ mod mcp_protocol_proofs {
         let yaml = r#"
 mocks:
   - id: mcp-server
-    match:
-      url: /mcp
-    serve:
-      protocol: mcp
-      behaviour:
-        validate: strict
-      mcp:
-        server_name: test-mcp
-        sessions:
-          required: false
-        tools:
-          - name: create_widget
-            description: Create a widget
-            inputSchema:
-              type: object
-              additionalProperties: false
-              required: [count, code]
-              properties:
-                count:
-                  type: integer
-                  minimum: 1
-                  maximum: 10
-                code:
-                  type: string
-                  pattern: "^[A-Z]{3}$"
-            response:
-              content:
-                - type: text
-                  text: "created"
+    serve: mcp
+    at: /mcp
+    behaviour:
+      validate: strict
+    mcp:
+      server_name: test-mcp
+      sessions:
+        required: false
+      tools:
+        - name: create_widget
+          description: Create a widget
+          input_schema:
+            type: object
+            additionalProperties: false
+            required: [count, code]
+            properties:
+              count:
+                type: integer
+                minimum: 1
+                maximum: 10
+              code:
+                type: string
+                pattern: "^[A-Z]{3}$"
+          text: created
 "#;
         let registry = MockRegistry::isolated();
         registry.load_yaml_str(yaml).await.unwrap();
@@ -1760,7 +1750,7 @@ async fn validation_fixes_all_six_soundness_and_precision_bugs() {
 mocks:
   - id: role-admin
     match:
-      methods: [POST]
+      method: POST
       url: /api/check
       body:
         "$.role": "admin"
@@ -1768,7 +1758,7 @@ mocks:
       status: 200
   - id: tier-pro
     match:
-      methods: [POST]
+      method: POST
       url: /api/check
       body:
         "$.tier": "pro"
@@ -1785,7 +1775,7 @@ mocks:
 mocks:
   - id: role-admin
     match:
-      methods: [POST]
+      method: POST
       url: /api/check
       body:
         "$.role": "admin"
@@ -1793,7 +1783,7 @@ mocks:
       status: 200
   - id: role-user
     match:
-      methods: [POST]
+      method: POST
       url: /api/check
       body:
         "$.role": "user"
@@ -1812,7 +1802,7 @@ mocks:
 mocks:
   - id: mcp-re
     match:
-      methods: [POST]
+      method: POST
       url: /mcp
       mcp:
         tool: deploy
@@ -1822,7 +1812,7 @@ mocks:
       status: 200
   - id: mcp-exact
     match:
-      methods: [POST]
+      method: POST
       url: /mcp
       mcp:
         tool: deploy
@@ -1841,15 +1831,11 @@ mocks:
     let express_disjoint = r"
 mocks:
   - id: get-user
-    match:
-      methods: [GET]
-      url: /users/:id
+    match: GET /users/:id
     response:
       status: 200
   - id: get-post
-    match:
-      methods: [GET]
-      url: /posts/:id
+    match: GET /posts/:id
     response:
       status: 200
 ";
@@ -1864,16 +1850,12 @@ mocks:
   - id: first-two
     priority: 100
     times: 2
-    match:
-      methods: [GET]
-      url: /flaky
+    match: GET /flaky
     response:
       status: 503
   - id: then-ok
     priority: 50
-    match:
-      methods: [GET]
-      url: /flaky
+    match: GET /flaky
     response:
       status: 200
 ";
@@ -1887,17 +1869,13 @@ mocks:
 mocks:
   - id: catch-all
     priority: 100
-    match:
-      methods: [GET]
-      url: /flaky
+    match: GET /flaky
     response:
       status: 200
   - id: dead-once
     priority: 50
-    once: true
-    match:
-      methods: [GET]
-      url: /flaky
+    times: 1
+    match: GET /flaky
     response:
       status: 503
 ";
@@ -1911,14 +1889,14 @@ mocks:
 mocks:
   - id: stripe-wc
     match:
-      methods: [GET]
+      method: GET
       host: "*.stripe.com"
       url: /v1/charges
     response:
       status: 200
   - id: github-exact
     match:
-      methods: [GET]
+      method: GET
       host: "api.github.com"
       url: /v1/charges
     response:
@@ -1933,14 +1911,14 @@ mocks:
 mocks:
   - id: stripe-wc
     match:
-      methods: [GET]
+      method: GET
       host: "*.stripe.com"
       url: /v1/charges
     response:
       status: 200
   - id: github-wc
     match:
-      methods: [GET]
+      method: GET
       host: "*.github.com"
       url: /v1/charges
     response:
@@ -1956,14 +1934,14 @@ mocks:
 mocks:
   - id: github-exact
     match:
-      methods: [GET]
+      method: GET
       host: "api.github.com"
       url: /v1/charges
     response:
       status: 200
   - id: github-wc
     match:
-      methods: [GET]
+      method: GET
       host: "*.github.com"
       url: /v1/charges
     response:
@@ -1979,7 +1957,7 @@ mocks:
 mocks:
   - id: bearer-auth
     match:
-      methods: [GET]
+      method: GET
       url: /secure
       headers:
         authorization: "~^Bearer "
@@ -1987,7 +1965,7 @@ mocks:
       status: 200
   - id: basic-auth
     match:
-      methods: [GET]
+      method: GET
       url: /secure
       headers:
         authorization: "~^Basic "
@@ -1995,7 +1973,7 @@ mocks:
       status: 200
   - id: no-auth
     match:
-      methods: [GET]
+      method: GET
       url: /secure
       headers:
         authorization: "!present"
@@ -2017,9 +1995,7 @@ async fn invariants_yaml_ast_roundtrips_formats_and_loads_into_registry() {
     let yaml = r#"name: order-invariants
 mocks:
   - id: ping
-    match:
-      methods: [GET]
-      url: /ping
+    match: GET /ping
     response:
       status: 200
 invariants:

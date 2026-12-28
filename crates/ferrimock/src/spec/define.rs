@@ -8,28 +8,18 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
-use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-use crate::core::{World, WorldSettings};
-use crate::spec::infer::openapi::document::{KEY, PART_OF};
+use crate::config::parser::{RecordsConfig, WorldConfig};
+use crate::core::World;
+use crate::spec::infer::openapi::document::{ALIASES, KEY, PART_OF};
 
 /// Types by name, as [`World::define_types`] takes them.
 pub type Types = BTreeMap<String, Value>;
 
-/// What there is to say about types besides the types.
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct Options {
-    /// Instances by type.
-    pub counts: BTreeMap<String, usize>,
-    /// Which fields hold another type, for schema libraries that cannot say so:
-    /// `Order.customerId` to `User`, `Order.products` to `Product[]`.
-    pub relations: BTreeMap<String, String>,
-}
-
-const REFERENCE: &str = "#/components/schemas/";
+pub(super) const REFERENCE: &str = "#/components/schemas/";
 
 impl World {
     /// Add the entity types of `origin`, in place of what it had before.
@@ -44,55 +34,88 @@ impl World {
     ///   status: [draft, paid, shipped]
     ///   total: { type: number, minimum: 1 }
     /// ```
-    pub fn define_types(self: &Arc<Self>, origin: &str, types: &Types) -> crate::Result<()> {
+    pub fn define_types(
+        self: &Arc<Self>,
+        origin: &str,
+        types: &Types,
+        relations: &BTreeMap<String, String>,
+    ) -> crate::Result<()> {
+        let types = self.with_relations(types, relations)?;
         self.redefine(|defined| {
             if types.is_empty() {
                 return defined.remove(origin).is_some();
             }
-            defined.insert(origin.to_string(), types.clone());
+            defined.insert(origin.to_string(), types);
             true
         })
     }
 
-    /// Add types from code. A type of the same name is replaced, the others stay.
+    /// What a `world:` block of a mock file does, from code. A type that was
+    /// defined before is replaced, and the others stay.
     ///
-    pub fn add_types(self: &Arc<Self>, mut types: Types, options: Options) -> crate::Result<()> {
-        for (at, target) in &options.relations {
+    /// # Errors
+    ///
+    /// Returns an error where the block is wrong. Nothing changes then.
+    pub fn define(self: &Arc<Self>, block: &WorldConfig) -> crate::Result<()> {
+        let directory = Path::new("");
+        let types = self.with_relations(&block.types, &block.relations)?;
+        self.definitions.fetch_add(1, Ordering::Relaxed);
+        // What a type had goes with it, and what the others have stays.
+        let mut records = self.records_from(&source());
+        records.retain(|name, _| !types.contains_key(name.as_str()));
+        match &block.records {
+            Some(RecordsConfig::Inline(held)) => records.extend(held.clone()),
+            Some(RecordsConfig::File(name)) => {
+                return Err(crate::mp_err!(
+                    "`records` has the records themselves in code: import `{name}`"
+                ));
+            }
+            None => {}
+        }
+        let settings = block.settings(records, directory, None)?;
+        for schema in &block.schemas {
+            let text = std::fs::read_to_string(schema)
+                .map_err(|e| crate::mp_err!("could not read {schema}: {e}"))?;
+            super::source::load_schema(&text, Path::new(schema), self, block.lenient)?;
+        }
+        self.redefine(|defined| {
+            if types.is_empty() {
+                return false;
+            }
+            defined.entry("code".to_string()).or_default().extend(types);
+            true
+        })?;
+        self.configure(&settings, &source())
+    }
+
+    /// The types with what `relations` says of their fields.
+    fn with_relations(
+        &self,
+        types: &Types,
+        relations: &BTreeMap<String, String>,
+    ) -> crate::Result<Types> {
+        let mut types = types.clone();
+        let mut known = self.all_types();
+        known.extend(types.clone());
+        for (at, target) in relations {
             let (name, field) = at
                 .split_once('.')
                 .ok_or_else(|| crate::mp_err!("relation `{at}`: write it as `Type.field`"))?;
             let written = types
                 .get_mut(name)
-                .and_then(Value::as_object_mut)
                 .ok_or_else(|| crate::mp_err!("relation `{at}`: there is no type `{name}`"))?;
-            let fields = if written.get("properties").is_some_and(Value::is_object) {
-                written.get_mut("properties").and_then(Value::as_object_mut)
-            } else {
-                Some(written)
-            };
-            let held = fields
+            // What the field is besides stays as it is, such as whether it may be null.
+            let mut schema = object_schema(name, written, &known)?;
+            let held = schema
+                .get_mut("properties")
                 .and_then(|fields| fields.get_mut(field))
                 .ok_or_else(|| {
                     crate::mp_err!("relation `{at}`: `{name}` has no field `{field}`")
                 })?;
             relate(held, target);
+            *written = schema;
         }
-        self.redefine(|defined| {
-            defined.entry("code".to_string()).or_default().extend(types);
-            true
-        })?;
-        if options.counts.is_empty() {
-            return Ok(());
-        }
-        let settings = WorldSettings {
-            counts: options
-                .counts
-                .into_iter()
-                .map(|(name, count)| (name.as_str().into(), count))
-                .collect(),
-            ..WorldSettings::default()
-        };
-        self.configure(&settings, &source())
+        Ok(types)
     }
 
     /// Change the types, and leave them as they were if that does not work out.
@@ -119,9 +142,25 @@ impl World {
         *defined = next;
         Ok(())
     }
+
+    /// Every type that was defined, from wherever.
+    pub(super) fn all_types(&self) -> Types {
+        let defined = self.defined.read();
+        let all = defined.values().flatten();
+        all.map(|(name, written)| (name.clone(), written.clone()))
+            .collect()
+    }
 }
 
-/// What the types are filed under, and what `serve: { schema: ... }` calls them.
+/// The types as the schemas of a document.
+pub(super) fn schemas_of(types: &Types) -> crate::Result<Map<String, Value>> {
+    types
+        .iter()
+        .map(|(name, written)| Ok((name.clone(), object_schema(name, written, types)?)))
+        .collect()
+}
+
+/// What the types are filed under, and what `schema` calls them.
 #[must_use]
 pub fn source() -> PathBuf {
     Path::new("types.openapi.json").to_path_buf()
@@ -134,21 +173,21 @@ fn relate(held: &mut Value, target: &str) {
         *held = json!({ "type": "array", "items": { "$ref": format!("{REFERENCE}{one}") } });
         return;
     }
-    let is_key = match &*held {
-        Value::String(_) => true,
-        schema => matches!(
-            schema.get("type").and_then(Value::as_str),
-            Some("string" | "integer" | "number")
-        ),
+    let is_plain = |kind: &Value| kind == "string" || kind == "integer" || kind == "number";
+    let is_key = match held.get("type") {
+        Some(Value::Array(kinds)) => kinds.iter().all(|kind| is_plain(kind) || kind == "null"),
+        Some(kind) => is_plain(kind),
+        // Of keys as they are here, and those are strings.
+        None => held.get("enum").is_some(),
     };
     if !is_key {
         *held = json!({ "$ref": format!("{REFERENCE}{target}") });
         return;
     }
-    if held.is_string() {
-        *held = json!({ "type": "string" });
-    }
     if let Some(schema) = held.as_object_mut() {
+        if schema.shift_remove("enum").is_some() {
+            schema.entry("type").or_insert_with(|| "string".into());
+        }
         schema.insert(PART_OF.to_string(), target.into());
     }
 }
@@ -223,9 +262,14 @@ fn document(types: &Types) -> crate::Result<Value> {
 
 /// What a client may send: any part of a record, and for a link either the key
 /// or the record itself, since a client is given both.
-fn request_schema(schema: &Value) -> Value {
+pub(super) fn request_schema(schema: &Value) -> Value {
     fn is_link(field: &Value) -> bool {
-        field.get("$ref").is_some() || field.get("items").is_some_and(is_link)
+        let is_part = field.get(PART_OF).is_some() && field.get("properties").is_some();
+        let or_null = field.get("oneOf").and_then(Value::as_array);
+        field.get("$ref").is_some()
+            || is_part
+            || field.get("items").is_some_and(is_link)
+            || or_null.is_some_and(|either| either.iter().any(is_link))
     }
     let mut schema = schema.clone();
     if let Some(schema) = schema.as_object_mut() {
@@ -267,7 +311,7 @@ fn collection_name(name: &str) -> String {
     words + "s"
 }
 
-fn key_of(name: &str, schema: &Value) -> crate::Result<String> {
+pub(super) fn key_of(name: &str, schema: &Value) -> crate::Result<String> {
     let fields = schema.get("properties").and_then(Value::as_object);
     let has = |field: &str| fields.is_some_and(|fields| fields.contains_key(field));
     match schema.get(KEY).and_then(Value::as_str) {
@@ -303,6 +347,7 @@ fn shorthand(owner: &str, fields: &Map<String, Value>, types: &Types) -> crate::
     let mut properties = Map::new();
     let mut required = Vec::new();
     let mut key = None;
+    let mut aliases = Vec::new();
     for (field, written) in fields {
         let at = format!("{owner}.{field}");
         let (written, optional) = match written.as_str() {
@@ -313,7 +358,13 @@ fn shorthand(owner: &str, fields: &Map<String, Value>, types: &Types) -> crate::
                         key = Some(field.clone());
                         rest.trim()
                     }
-                    None => text,
+                    None => match text.strip_suffix(" alias") {
+                        Some(rest) => {
+                            aliases.push(field.clone());
+                            rest.trim()
+                        }
+                        None => text,
+                    },
                 };
                 let bare = text.strip_suffix('?');
                 (Value::from(bare.unwrap_or(text)), bare.is_some())
@@ -329,10 +380,74 @@ fn shorthand(owner: &str, fields: &Map<String, Value>, types: &Types) -> crate::
     if let (Some(key), Some(schema)) = (key, schema.as_object_mut()) {
         schema.insert(KEY.to_string(), key.into());
     }
+    if !aliases.is_empty()
+        && let Some(schema) = schema.as_object_mut()
+    {
+        schema.insert(ALIASES.to_string(), aliases.into());
+    }
     Ok(schema)
 }
 
-fn field_schema(at: &str, written: &Value, types: &Types) -> crate::Result<Value> {
+/// A value that may also be `null`.
+pub(super) fn or_null(schema: Value) -> Value {
+    match schema.get("type") {
+        Some(Value::String(kind)) if schema.get(PART_OF).is_none() || kind != "object" => {
+            let kinds = json!([kind, "null"]);
+            let mut schema = schema;
+            if let Some(schema) = schema.as_object_mut() {
+                schema.insert("type".to_string(), kinds);
+            }
+            schema
+        }
+        _ => json!({ "oneOf": [schema, { "type": "null" }] }),
+    }
+}
+
+/// `Customer(id, name)`: one of them, with these fields only.
+fn part_of(at: &str, written: &str, types: &Types) -> Option<crate::Result<Value>> {
+    let (name, fields) = written.strip_suffix(')')?.split_once('(')?;
+    let name = name.trim();
+    let whole = types.get(name)?;
+    let shown: Vec<&str> = fields.split(',').map(str::trim).collect();
+    Some((|| {
+        let mut properties = Map::new();
+        let mut required = Vec::new();
+        for field in shown {
+            let held = whole.get("properties").unwrap_or(whole).get(field);
+            let Some(held) = held else {
+                return Err(crate::mp_err!("`{at}`: `{name}` has no field `{field}`"));
+            };
+            // What such a field says of its own type is what it always is, and
+            // only the first level of it matters for what is shown.
+            let is_part = |held: &Value| held.as_str().is_some_and(|text| text.contains('('));
+            let (schema, may_miss) = if at.matches('(').count() > 2 && is_part(held) {
+                (json!({}), true)
+            } else if whole.get("properties").is_some() {
+                let needed = whole.get("required").and_then(Value::as_array);
+                let needed = needed.is_some_and(|names| names.iter().any(|name| name == field));
+                (held.clone(), !needed)
+            } else {
+                let one = Map::from_iter([(field.to_string(), held.clone())]);
+                let one = shorthand(&format!("{at}("), &one, types)?;
+                let schema = one.get("properties").and_then(|held| held.get(field));
+                let needed = one.get("required").and_then(Value::as_array);
+                (
+                    schema.cloned().unwrap_or_else(|| json!({})),
+                    needed.is_none_or(Vec::is_empty),
+                )
+            };
+            if !may_miss {
+                required.push(field);
+            }
+            properties.insert(field.to_string(), schema);
+        }
+        Ok(json!({
+            PART_OF: name, "type": "object", "required": required, "properties": properties,
+        }))
+    })())
+}
+
+pub(super) fn field_schema(at: &str, written: &Value, types: &Types) -> crate::Result<Value> {
     const KEYWORDS: [&str; 8] = [
         "type",
         "$ref",
@@ -345,6 +460,13 @@ fn field_schema(at: &str, written: &Value, types: &Types) -> crate::Result<Value
     ];
     match written {
         Value::String(name) => {
+            let name = name.trim();
+            if let Some(kind) = name.strip_suffix("| null") {
+                return Ok(or_null(field_schema(at, &kind.trim().into(), types)?));
+            }
+            if let Some(part) = part_of(at, name, types) {
+                return part;
+            }
             if let Some(element) = name.strip_suffix("[]") {
                 let items = field_schema(at, &element.into(), types)?;
                 return Ok(json!({ "type": "array", "items": items }));
@@ -352,8 +474,9 @@ fn field_schema(at: &str, written: &Value, types: &Types) -> crate::Result<Value
             if types.contains_key(name) {
                 return Ok(json!({ "$ref": format!("{REFERENCE}{name}") }));
             }
-            Ok(match name.as_str() {
+            Ok(match name {
                 "string" | "boolean" | "integer" | "number" => json!({ "type": name }),
+                "any" => json!({}),
                 "int" => json!({ "type": "integer" }),
                 "bool" => json!({ "type": "boolean" }),
                 "date" | "email" | "uuid" => json!({ "type": "string", "format": name }),
@@ -361,7 +484,7 @@ fn field_schema(at: &str, written: &Value, types: &Types) -> crate::Result<Value
                 "url" | "uri" => json!({ "type": "string", "format": "uri" }),
                 _ => {
                     return Err(crate::mp_err!(
-                        "`{at}`: `{name}` is neither a type of yours ({}) nor one of string, integer, number, boolean, date, datetime, email, url and uuid",
+                        "`{at}`: `{name}` is neither a type of yours ({}) nor one of string, integer, number, boolean, date, datetime, email, url, uuid and any",
                         types.keys().cloned().collect::<Vec<_>>().join(", ")
                     ));
                 }
@@ -457,7 +580,9 @@ mod tests {
     fn world(yaml: &str) -> Arc<World> {
         let world = Arc::new(World::new());
         let types: Types = crate::yaml::from_str(yaml).unwrap();
-        world.define_types("test", &types).unwrap();
+        world
+            .define_types("test", &types, &BTreeMap::new())
+            .unwrap();
         world
     }
 
@@ -482,8 +607,7 @@ Order:
         assert!(order["id"].is_i64(), "{order}");
         assert!(["draft", "paid"].contains(&order["status"].as_str().unwrap()));
         assert!(order["address"]["city"].is_string(), "{order}");
-        let customer = order["customer"].as_str().unwrap();
-        let customer = world.get("User", customer).unwrap();
+        let customer = &order["customer"];
         assert!(customer["email"].as_str().unwrap().contains('@'));
         let product = &world
             .list("Product", &EntityQuery::default())
@@ -497,7 +621,9 @@ Order:
     fn a_reload_replaces_what_its_file_had() {
         let world = world(SHOP);
         let types: Types = crate::yaml::from_str("Pet: { id: string }").unwrap();
-        world.define_types("test", &types).unwrap();
+        world
+            .define_types("test", &types, &BTreeMap::new())
+            .unwrap();
         assert_eq!(world.entities(), ["Pet"]);
     }
 
@@ -512,7 +638,11 @@ Order:
             "$defs": { "Address": { "type": "object", "required": ["city"], "properties": { "city": { "type": "string" } } } },
         });
         world
-            .define_types("test", &Types::from([("User".to_string(), schema)]))
+            .define_types(
+                "test",
+                &Types::from([("User".to_string(), schema)]),
+                &BTreeMap::new(),
+            )
             .unwrap();
         let user = &world.list("User", &EntityQuery::default()).unwrap().records[0];
         assert!(user["home"]["city"].is_string(), "{user}");
@@ -531,14 +661,15 @@ Order:
             },
         });
         let relate = |at: &str, target: &str| {
-            let options = Options {
-                counts: BTreeMap::from([("Order".to_string(), 7)]),
+            world.define(&WorldConfig {
+                types: Types::from([("Order".to_string(), order.clone())]),
+                counts: Some(BTreeMap::from([("Order".to_string(), 7)])),
                 relations: BTreeMap::from([
                     ("Order.buyer".to_string(), "User".to_string()),
                     (at.to_string(), target.to_string()),
                 ]),
-            };
-            world.add_types(Types::from([("Order".to_string(), order.clone())]), options)
+                ..WorldConfig::default()
+            })
         };
         let said = relate("Order.boughtBy", "Nobody").unwrap_err().to_string();
         assert!(said.contains("`Nobody`"), "{said}");
@@ -552,12 +683,14 @@ Order:
             .list("Order", &EntityQuery::default())
             .unwrap()
             .records[0];
-        for field in ["buyer", "boughtBy"] {
-            let user = world.get("User", order[field].as_str().unwrap());
-            assert!(user.is_some(), "{field} of {order}");
+        for user in [&order["buyer"]["id"], &order["boughtBy"]] {
+            let user = world.get("User", user.as_str().unwrap());
+            assert!(user.is_some(), "{order}");
         }
         assert!(
-            world.define_types("test", &Types::new()).is_err(),
+            world
+                .define_types("test", &Types::new(), &BTreeMap::new())
+                .is_err(),
             "an order still refers to a user"
         );
     }
@@ -565,7 +698,9 @@ Order:
     #[test]
     fn types_that_are_gone_take_their_backend_with_them() {
         let world = world(SHOP);
-        world.define_types("test", &Types::new()).unwrap();
+        world
+            .define_types("test", &Types::new(), &BTreeMap::new())
+            .unwrap();
         assert!(world.entities().is_empty());
         assert!(world.schemas().is_empty());
     }
@@ -575,7 +710,7 @@ Order:
         let said = |yaml: &str| {
             let types: Types = crate::yaml::from_str(yaml).unwrap();
             Arc::new(World::new())
-                .define_types("test", &types)
+                .define_types("test", &types, &BTreeMap::new())
                 .unwrap_err()
                 .to_string()
         };

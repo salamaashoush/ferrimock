@@ -84,7 +84,7 @@ async fn registry_with_a_miss() -> MockRegistry {
     let file = tempfile::Builder::new().suffix(".yaml").tempfile().unwrap();
     std::fs::write(
         file.path(),
-        "mocks:\n  - id: never\n    match:\n      GET: /this-path-is-never-requested\n    response:\n      json: { ok: true }\n",
+        "mocks:\n  - id: never\n    match: GET /this-path-is-never-requested\n    response:\n      json: { ok: true }\n",
     )
     .unwrap();
     registry.load_collection_file(file.path()).await.unwrap();
@@ -145,7 +145,7 @@ fn bench_mock_hit(c: &mut Criterion) {
         let file = tempfile::Builder::new().suffix(".yaml").tempfile().unwrap();
         std::fs::write(
             file.path(),
-            "mocks:\n  - id: hit\n    match:\n      GET: /mocked\n    response:\n      json: { ok: true }\n",
+            "mocks:\n  - id: hit\n    match: GET /mocked\n    response:\n      json: { ok: true }\n",
         )
         .unwrap();
         registry.load_collection_file(file.path()).await.unwrap();

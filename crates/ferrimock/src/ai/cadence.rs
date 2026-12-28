@@ -5,7 +5,8 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use crate::config::ai::{CadenceConfig, ChunkByConfig, DurationSpec};
+use crate::config::DurationSpec;
+use crate::config::ai::{CadenceConfig, ChunkByConfig};
 use crate::types::RequestContext;
 
 /// Default deterministic seed when none is configured.

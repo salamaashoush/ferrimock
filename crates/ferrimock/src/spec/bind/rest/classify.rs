@@ -14,7 +14,9 @@ use crate::spec::bind::plan::RootPlan;
 use crate::spec::infer::openapi::document::{
     MERGES, Operation, OperationTable, RECORD, SETS, Segment,
 };
-use crate::spec::infer::openapi::entities::{Target, operation_target, subresource_parent};
+use crate::spec::infer::openapi::entities::{
+    Target, operation_target, owner_by_path, subresource_parent,
+};
 
 /// Classify one operation.
 #[must_use]
@@ -108,6 +110,7 @@ fn creates(operation: &Operation, graph: &EntityGraph, target: &Target) -> bool 
         return true;
     }
     subresource_parent(graph, operation, Some(&target.entity)).is_some()
+        || owner_by_path(graph, operation, &target.entity).is_some()
 }
 
 /// What the key of a path is called that says no key.

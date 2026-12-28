@@ -117,7 +117,7 @@ mocks:
   - id: zero
     match: { method: GET, url: /zero }
     times: 0
-    response: { status: 200, body: "ok" }
+    response: { status: 200, text: "ok" }
 "#;
     let err = MockCollectionConfig::from_yaml(zero_yaml)
         .unwrap()
@@ -129,41 +129,22 @@ mocks:
         "expected times validation error, got: {err}"
     );
 
-    // once: true + times: 3 must fail validation
-    let conflict_yaml = r#"
-mocks:
-  - id: conflict
-    match: { method: GET, url: /conflict }
-    once: true
-    times: 3
-    response: { status: 200, body: "ok" }
-"#;
-    let err = MockCollectionConfig::from_yaml(conflict_yaml)
-        .unwrap()
-        .into_mock_definitions()
-        .await
-        .unwrap_err();
-    assert!(
-        err.to_string().contains("once") && err.to_string().contains("times"),
-        "expected once/times conflict error, got: {err}"
-    );
-
-    // once: true lowers to times: Some(1) and keeps once == true
+    // times: 1 lowers to times: Some(1) and keeps once == true
     // times: 1 sets once == true; times: 3 sets once == false
     let valid_yaml = r#"
 mocks:
   - id: m-once
     match: { method: GET, url: /a }
-    once: true
-    response: { status: 200, body: "a" }
-  - id: m-one
-    match: { method: GET, url: /b }
     times: 1
-    response: { status: 200, body: "b" }
+    response: { status: 200, text: "a" }
+  - id: m-one
+    match: GET /b
+    times: 1
+    response: { status: 200, text: "b" }
   - id: m-three
-    match: { method: GET, url: /c }
+    match: GET /c
     times: 3
-    response: { status: 200, body: "c" }
+    response: { status: 200, text: "c" }
 "#;
     let defs = MockCollectionConfig::from_yaml(valid_yaml)
         .unwrap()
@@ -171,11 +152,11 @@ mocks:
         .await
         .unwrap();
     assert_eq!(defs[0].times, Some(1));
-    assert!(defs[0].once);
+    assert_eq!(defs[0].times, Some(1));
     assert_eq!(defs[1].times, Some(1));
-    assert!(defs[1].once);
+    assert_eq!(defs[1].times, Some(1));
     assert_eq!(defs[2].times, Some(3));
-    assert!(!defs[2].once);
+    assert_ne!(defs[2].times, Some(1));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
@@ -188,13 +169,13 @@ mocks:
     match: { method: GET, url: /api/limited }
     response:
       status: 200
-      body: "limited"
+      text: "limited"
   - id: fallback
     priority: 50
-    match: { method: GET, url: /api/limited }
+    match: GET /api/limited
     response:
       status: 200
-      body: "fallback"
+      text: "fallback"
 "#;
 
     let server = TestServer::start_yaml(yaml).await;
@@ -298,7 +279,7 @@ async fn times_fallthrough_refund_restores_use_and_reenables() {
     limited.id = "limited-refund".into();
     limited.priority = 200;
     limited.times = Some(1);
-    limited.once = true;
+    limited.times = Some(1);
 
     let mut fallback = ferrimock::handler::http::get("/api/refund", |_ctx| async {
         Ok(DynamicResponse::body_only(bytes::Bytes::from_static(
@@ -421,7 +402,7 @@ mocks:
       status: 200
       headers:
         content-type: application/json
-      body: '{"status":"healthy","items":[1,2,3,4,5],"ok":true}'
+      text: '{"status":"healthy","items":[1,2,3,4,5],"ok":true}'
 "#;
 
     let server_a = TestServer::start_yaml(yaml).await;
@@ -500,13 +481,13 @@ async fn zero_chaos_stays_sync_and_active_chaos_hands_off_to_async() {
 mocks:
   - id: clean
     match: { method: GET, url: /clean }
-    response: { status: 200, body: "fast" }
+    response: { status: 200, text: "fast" }
   - id: chaotic
-    match: { method: GET, url: /chaotic }
+    match: GET /chaotic
     chaos:
       seed: 1
       latency: { type: fixed, duration: "1ms" }
-    response: { status: 200, body: "slow" }
+    response: { status: 200, text: "slow" }
 "#;
     let registry = MockRegistry::isolated();
     registry.load_yaml_str(yaml).await.unwrap();
@@ -563,7 +544,7 @@ mocks:
       faults:
         - type: tcp_reset
           rate: 1.0
-    response: { status: 200, body: "never-seen" }
+    response: { status: 200, text: "never-seen" }
 "#;
     let server = TestServer::start_yaml(yaml).await;
     let client = http_client();
@@ -592,7 +573,7 @@ mocks:
           reset_after: true
     response:
       status: 200
-      body: "0123456789abcdefghijklmnopqrstuvwxyz"
+      text: "0123456789abcdefghijklmnopqrstuvwxyz"
 "#;
     let server = TestServer::start_yaml(yaml).await;
     let client = http_client();
@@ -648,9 +629,9 @@ mocks:
     response:
       status: 200
       headers: { content-type: application/json }
-      body: '{"hello":"world","count":42}'
+      text: '{"hello":"world","count":42}'
   - id: corrupt-flip
-    match: { method: GET, url: /corrupt-flip }
+    match: GET /corrupt-flip
     chaos:
       seed: 10
       faults:
@@ -660,7 +641,7 @@ mocks:
             flip_bytes: 4
     response:
       status: 200
-      body: "0123456789abcdef0123456789abcdef"
+      text: "0123456789abcdef0123456789abcdef"
 "#;
     let server = TestServer::start_yaml(yaml).await;
     let client = http_client();
@@ -717,7 +698,7 @@ mocks:
           bytes_per_sec: 4000
     response:
       status: 200
-      body: "{payload}"
+      text: "{payload}"
 "#
     );
     // 1200 bytes at 4000 bytes/sec => ~300ms expected duration.
@@ -764,7 +745,7 @@ mocks:
           duration: "120ms"
     response:
       status: 200
-      body: "eventually"
+      text: "eventually"
 "#;
     let server = TestServer::start_yaml(yaml).await;
     let client = http_client();
@@ -802,13 +783,14 @@ mocks:
           rate: 1.0
           after_events: 2
           error_payload: '{"error":"chaos_sse_abort"}'
-    sse:
-      events:
-        - "evt-1"
-        - "evt-2"
-        - "evt-3"
-        - "evt-4"
-        - "evt-5"
+    response:
+      sse:
+        events:
+          - "evt-1"
+          - "evt-2"
+          - "evt-3"
+          - "evt-4"
+          - "evt-5"
 "#;
     let server = TestServer::start_yaml(yaml).await;
     let client = http_client();
@@ -851,7 +833,7 @@ mocks:
     match: { method: GET, url: /api/ping }
     response:
       status: 200
-      body: "pong"
+      text: "pong"
 "#;
     let server = TestServer::start_yaml(yaml).await;
     let client = http_client();

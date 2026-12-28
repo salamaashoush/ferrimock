@@ -11,18 +11,23 @@
         "headers": {
           "content-type": "application/json"
         },
-        "body": "{\"source\":\"json\",\"products\":[{\"id\":1,\"name\":\"Widget\"}]}"
+        "json": {
+          "source": "json",
+          "products": [
+            {
+              "id": 1,
+              "name": "Widget"
+            }
+          ]
+        }
       }
     },
     {
       "id": "json-status",
-      "match": {
-        "method": "GET",
-        "url": "/api/json/status"
-      },
+      "match": "GET /api/json/status",
       "response": {
         "status": 200,
-        "body": "running"
+        "text": "running"
       }
     }
   ]

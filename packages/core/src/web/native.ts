@@ -14,13 +14,15 @@ type Target = string | RegExp;
 
 interface Spec {
   id: string;
-  kind: "http" | "sse" | "query" | "mutation" | "operation" | "webSocket";
+  kind: "http" | "sse" | "query" | "mutation" | "operation" | "webSocket" | "serve";
   method?: string;
   target?: string;
   regex?: { source: string; flags: string };
   endpoint?: string;
-  once?: boolean;
+  times?: number;
   runtime?: boolean;
+  /** What `serve` was called with. */
+  written?: unknown;
 }
 
 let made = 0;
@@ -45,10 +47,13 @@ function describe(kind: Spec["kind"], target: Target | undefined, rest: Partial<
 
 interface Options {
   once?: boolean;
+  times?: number;
 }
 
+const timesOf = (options?: Options) => options?.times ?? (options?.once ? 1 : undefined);
+
 const httpMethod = (method?: string) => (path: Target, resolver: Resolver, options?: Options) =>
-  new RequestHandler(describe("http", path, { method, once: options?.once }), String(path), resolver);
+  new RequestHandler(describe("http", path, { method, times: timesOf(options) }), String(path), resolver);
 
 export const http = {
   get: httpMethod("GET"),
@@ -64,7 +69,7 @@ export const http = {
 const operation = (kind: "query" | "mutation") =>
   (name: Target, resolver: Resolver, options?: Options, endpoint?: string) =>
     new RequestHandler(
-      describe(kind, name, { endpoint, once: options?.once }),
+      describe(kind, name, { endpoint, times: timesOf(options) }),
       `${kind} ${name} (origin: ${endpoint ?? "*"})`,
       resolver
     );
@@ -74,14 +79,14 @@ export const graphql = {
   mutation: operation("mutation"),
   operation: (resolver: Resolver, options?: Options, endpoint?: string) =>
     new RequestHandler(
-      describe("operation", undefined, { endpoint, once: options?.once }),
+      describe("operation", undefined, { endpoint, times: timesOf(options) }),
       `all (origin: ${endpoint ?? "*"})`,
       resolver
     ),
 };
 
 export const sse = (path: Target, resolver: Resolver, options?: Options) =>
-  new RequestHandler(describe("sse", path, { method: "GET", once: options?.once }), String(path), resolver);
+  new RequestHandler(describe("sse", path, { method: "GET", times: timesOf(options) }), String(path), resolver);
 
 export const ws = {
   handler: (url: Target, dispatch: Resolver) =>
@@ -99,13 +104,38 @@ export const fake: any = new Proxy(
 
 const snake = (name: string) => name.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`);
 
+export const machine = {
+  define: (name: string, states: unknown) => onceLoaded(() => engine().StateMachines.define(name, states)),
+  state: (name: string, key: string) => engine().StateMachines.state(name, key),
+  can: (name: string, event: string, key: string, guard: (name: string) => unknown) =>
+    engine().StateMachines.can(name, event, key, guard),
+  fire: (name: string, event: string, key: string, guard: (name: string) => unknown) =>
+    engine().StateMachines.fire(name, event, key, guard),
+  set: (name: string, key: string, state: string) => engine().StateMachines.set(name, key, state),
+  guard: (name: string, guard: string, expression: string) =>
+    onceLoaded(() => engine().StateMachines.guard(name, guard, expression)),
+  coverage: () => engine().StateMachines.coverage(),
+  reset: () => engine().StateMachines.reset(),
+};
+
+export const presign = (url: string, options: unknown): string => engine().presign(url, options);
+export const presignForm = (url: string, options: unknown) => engine().presignForm(url, options);
+
 export const world = {
   // Types are declared at the top of a file, before there is an engine.
-  defineTypes: (types: unknown, options?: unknown) =>
-    onceLoaded(() => engine().Entities.define(types, options)),
+  define: (block: unknown) => onceLoaded(() => engine().Entities.define(block)),
   types: () => engine().Entities.types(),
   count: (entity: string) => engine().Entities.count(entity),
   get: (entity: string, key: string) => engine().Entities.get(entity, key),
+  // The engine makes the mocks when it is there. Until then this is one handler
+  // for all of them.
+  serve: (what: string, options: { at?: string }) => [
+    new RequestHandler(
+      { id: `handler:serve-${++made}`, kind: "serve", written: { what, options } },
+      options.at ?? "",
+      () => undefined
+    ),
+  ],
   list: (entity: string, options?: unknown) => engine().Entities.list(entity, options),
   related: (entity: string, key: string, field: string, options?: unknown) =>
     engine().Entities.related(entity, key, field, options),

@@ -160,7 +160,7 @@ pub fn register_all_functions(tera: &mut tera::Tera) {
 
     // machine_try_fire(machine, event, key=None) — non-throwing transition result object
     //
-    // NEVER returns Err on NoEdge/Refused so templates and `fire:` bindings can
+    // NEVER returns Err on NoEdge/Refused so templates and mocks that fire an event can
     // branch cleanly into 409 Conflict responses instead of HTTP 500 render errors.
     tera.register_function(
         "machine_try_fire",

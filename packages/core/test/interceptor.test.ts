@@ -37,7 +37,7 @@ describe("FerrimockInterceptor", () => {
       response: {
         status: 200,
         headers: { "content-type": "application/json" },
-        body: '{"message":"hello from interceptor"}',
+        text: '{"message":"hello from interceptor"}',
       },
     });
 
@@ -156,7 +156,7 @@ describe("Interceptor vs MSW vs Server benchmark", () => {
       response: {
         status: 200,
         headers: { "content-type": "application/json" },
-        body: '{"id":"123","name":"John","source":"ferrimock-intercept"}',
+        text: '{"id":"123","name":"John","source":"ferrimock-intercept"}',
       },
     });
     interceptor.apply();

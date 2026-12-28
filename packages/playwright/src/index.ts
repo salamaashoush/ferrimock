@@ -350,10 +350,6 @@ async function handlePlaywrightRoute(
   }
 
   // action.kind === "patch_upstream"
-  if (action.preDelayMs && action.preDelayMs > 0) {
-    await sleep(action.preDelayMs);
-  }
-
   const targetUrl = computeUpstreamUrl(originalUrl, action);
   const fetchOptions: Record<string, unknown> = {};
   if (targetUrl !== originalUrl) {

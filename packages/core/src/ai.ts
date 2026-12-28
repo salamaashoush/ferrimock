@@ -23,17 +23,20 @@ const AI_RESPONSE_MARKER_HEADER = "x-ferrimock-ai-response";
 const AI_RESPONSE_TAG = Symbol.for("ferrimock.aiResponse");
 
 export interface AiCadenceOptions {
-  ttftMs?: number;
-  interTokenMs?: number;
+  /** Until the first token: `"30ms"`. */
+  ttft?: string;
+  /** From one token to the next. */
+  interToken?: string;
   tokensPerSec?: number;
-  jitterMs?: number;
+  /** At most so much more for each, by the seed. */
+  jitter?: string;
   seed?: number;
-  chunkBy?: "word" | "char" | { fixedChars: number };
+  chunkBy?: "word" | "char" | { fixedChars: number } | { explicit: string[] };
 }
 
 export interface AiUsageOptions {
-  promptTokens?: number;
-  completionTokens?: number;
+  inputTokens?: number;
+  outputTokens?: number;
   reasoningTokens?: number;
 }
 
@@ -54,6 +57,8 @@ export interface AiResponseOptions {
   usage?: AiUsageOptions;
   cadence?: AiCadenceOptions;
   rateLimit?: AiRateLimitOptions;
+  /** Of what the model thinks, as Anthropic signs it. */
+  thinkingSignature?: string;
 }
 
 export interface AiToolCallSpec {
@@ -66,10 +71,6 @@ export interface AiToolCallSpec {
 export interface AiToolCallOptions extends AiResponseOptions {
   id?: string;
   argumentChunkChars?: number;
-}
-
-export interface AiThinkingOptions extends AiResponseOptions {
-  signature?: string;
 }
 
 export type AiFaultKind =
@@ -130,154 +131,39 @@ export type AiResolver = (
   | Generator<AiResolverReturn, AiResolverReturn, unknown>
   | AsyncGenerator<AiResolverReturn, AiResolverReturn, unknown>;
 
-function buildCommonConfig(opts?: AiResponseOptions): Record<string, unknown> {
-  const cfg: Record<string, unknown> = {};
-  if (!opts) return cfg;
-  if (opts.model !== undefined) cfg.model = opts.model;
-  if (opts.stream !== undefined) cfg.stream = opts.stream;
-  if (opts.finishReason !== undefined) cfg.finish_reason = opts.finishReason;
-  if (opts.usage) {
-    cfg.usage = {
-      prompt_tokens: opts.usage.promptTokens,
-      completion_tokens: opts.usage.completionTokens,
-      reasoning_tokens: opts.usage.reasoningTokens,
-    };
-  }
-  if (opts.cadence) {
-    const cad: Record<string, unknown> = {};
-    if (opts.cadence.ttftMs !== undefined) cad.ttft = opts.cadence.ttftMs;
-    if (opts.cadence.interTokenMs !== undefined) {
-      cad.inter_token = opts.cadence.interTokenMs;
-    }
-    if (opts.cadence.tokensPerSec !== undefined) {
-      cad.tokens_per_sec = opts.cadence.tokensPerSec;
-    }
-    if (opts.cadence.jitterMs !== undefined) cad.jitter = opts.cadence.jitterMs;
-    if (opts.cadence.seed !== undefined) cad.seed = opts.cadence.seed;
-    if (opts.cadence.chunkBy !== undefined) {
-      if (typeof opts.cadence.chunkBy === "string") {
-        cad.chunk_by = opts.cadence.chunkBy;
-      } else {
-        cad.chunk_by = { fixed_chars: opts.cadence.chunkBy.fixedChars };
-      }
-    }
-    cfg.cadence = cad;
-  }
-  if (opts.rateLimit) {
-    cfg.rate_limit = {
-      limit_requests: opts.rateLimit.limitRequests,
-      remaining_requests: opts.rateLimit.remainingRequests,
-      reset_requests: opts.rateLimit.resetRequests,
-      limit_tokens: opts.rateLimit.limitTokens,
-      remaining_tokens: opts.rateLimit.remainingTokens,
-      reset_tokens: opts.rateLimit.resetTokens,
-      request_id: opts.rateLimit.requestId,
-    };
-  }
-  return cfg;
-}
-
-function makeAiResponse(config: Record<string, unknown>): AiResponseValue {
-  return { [AI_RESPONSE_TAG]: true, config };
-}
+const respond = (made: string, ...args: unknown[]): AiResponseValue => ({
+  [AI_RESPONSE_TAG]: true,
+  // What is `undefined` is not there.
+  config: nativeAi.respond(made, JSON.parse(JSON.stringify(args))),
+});
 
 /**
- * Protocol-agnostic AI / LLM response builders rendered into exact OpenAI Chat,
- * OpenAI Responses, Anthropic Messages, or Google Gemini wire formats (buffered
- * JSON or live SSE streams).
+ * Answers of a model, in the wire format of whichever provider was asked: OpenAI
+ * Chat, OpenAI Responses, Anthropic Messages or Google Gemini, in one piece or as
+ * a stream. The options are those of `response: { ai }` in a mock file.
  */
 export const AiResponse = {
-  /** Assistant text response (auto-streams SSE when request asks for streaming). */
-  text(content: string, options?: AiResponseOptions): AiResponseValue {
-    return makeAiResponse({
-      ...buildCommonConfig(options),
-      content,
-    });
-  },
+  /** Text, streamed when the request asks for that. */
+  text: (content: string, options?: AiResponseOptions) => respond("text", content, options),
 
-  /** Single tool / function call response. */
-  toolCall(
-    name: string,
-    args: Record<string, unknown> | string = {},
-    options?: AiToolCallOptions
-  ): AiResponseValue {
-    return makeAiResponse({
-      ...buildCommonConfig(options),
-      tool_calls: [
-        {
-          id: options?.id,
-          name,
-          arguments: args,
-          argument_chunk_chars: options?.argumentChunkChars,
-        },
-      ],
-    });
-  },
+  /** A call of one tool. */
+  toolCall: (name: string, args: Record<string, unknown> | string = {}, options?: AiToolCallOptions) =>
+    respond("toolCall", name, args, options),
 
-  /** Parallel multi-tool / function call response. */
-  toolCalls(
-    calls: AiToolCallSpec[],
-    options?: AiResponseOptions
-  ): AiResponseValue {
-    return makeAiResponse({
-      ...buildCommonConfig(options),
-      tool_calls: calls.map((c) => ({
-        id: c.id,
-        name: c.name,
-        arguments: c.arguments ?? {},
-        argument_chunk_chars: c.argumentChunkChars,
-      })),
-    });
-  },
+  /** Calls of several tools at once. */
+  toolCalls: (calls: AiToolCallSpec[], options?: AiResponseOptions) =>
+    respond("toolCalls", calls, options),
 
-  /** Assistant response with reasoning / extended thinking plus final text. */
-  thinking(
-    reasoning: string,
-    content: string,
-    options?: AiThinkingOptions
-  ): AiResponseValue {
-    const cfg = buildCommonConfig(options);
-    cfg.reasoning = reasoning;
-    cfg.content = content;
-    if (options?.signature !== undefined) {
-      cfg.thinking_signature = options.signature;
-    }
-    return makeAiResponse(cfg);
-  },
+  /** What the model thinks, and then what it says. */
+  thinking: (reasoning: string, content: string, options?: AiResponseOptions) =>
+    respond("thinking", reasoning, content, options),
 
-  /** Upfront or mid-stream provider error / fault injection. */
-  error(fault: AiFaultOptions): AiResponseValue {
-    const cfg = buildCommonConfig(fault);
-    if (fault.content !== undefined) {
-      cfg.content = fault.content;
-    }
-    cfg.fault = {
-      kind: fault.kind,
-      rate: fault.rate,
-      status: fault.status,
-      message: fault.message,
-      code: fault.code,
-      error_type: fault.errorType,
-      retry_after: fault.retryAfter,
-      after_tokens: fault.afterTokens,
-    };
-    return makeAiResponse(cfg);
-  },
+  /** An error of the provider, at once or in the middle of a stream. */
+  error: (fault: AiFaultOptions) => respond("error", fault),
 
-  /** Force live SSE streaming with explicit tokens or text content. */
-  stream(
-    tokensOrContent: string | string[],
-    options?: AiResponseOptions
-  ): AiResponseValue {
-    const cfg = buildCommonConfig(options);
-    cfg.stream = true;
-    if (Array.isArray(tokensOrContent)) {
-      cfg.tokens = tokensOrContent;
-    } else {
-      cfg.content = tokensOrContent;
-    }
-    return makeAiResponse(cfg);
-  },
+  /** A stream, whatever the request asks for, of a text or of these tokens. */
+  stream: (tokensOrContent: string | string[], options?: AiResponseOptions) =>
+    respond("stream", tokensOrContent, options),
 };
 
 function isAiResponseValue(v: unknown): v is AiResponseValue {

@@ -22,7 +22,7 @@ beforeAll(async () => {
   - { id: folder, match: "GET /site/*", response: { file: ../public } }
   - { id: rest, priority: 50, match: "GET /site/*", response: { status: 404, json: { gone: true } } }
   - id: upload
-    match: { POST: /upload, files: { avatar: { type: "image/*", max_size: 1kB } } }
+    match: { method: POST, url: /upload, files: { avatar: { type: "image/*", max_size: 1kB } } }
     response: { template: "{{ files[0].name }} {{ files[0].size }} {{ form.note }}" }
   - { id: refused, priority: 50, match: POST /upload, response: { status: 415, json: {} } }
 `

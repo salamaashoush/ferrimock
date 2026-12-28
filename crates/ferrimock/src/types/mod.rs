@@ -210,7 +210,10 @@ impl RequestContext {
 
         Self {
             method: method.to_string(),
-            uri: uri.to_string(),
+            uri: match query {
+                Some(query) if !uri.contains('?') => format!("{uri}?{query}"),
+                _ => uri.to_string(),
+            },
             path,
             query: query_params,
             captures: FxHashMap::default(), // Will be populated by matcher
@@ -358,10 +361,8 @@ pub struct MockDefinition {
     pub response: ResponseGenerator,
     /// Enabled flag
     pub enabled: bool,
-    /// One-time handler: auto-disables after first match (MSW's `{ once: true }`)
-    pub once: bool,
     /// Optional exact match budget: auto-disables after `n` matches (wait-free CAS).
-    /// `once: true` lowers to `times: Some(1)` with `once == true` kept synced.
+    /// `{ once: true }` in a script is `Some(1)`.
     pub times: Option<u32>,
     /// Optional deterministic chaos & fault-injection profile (inherited from collection
     /// unless overridden at mock level; overridden at runtime by global registry chaos).
@@ -381,18 +382,6 @@ pub struct MockDefinition {
 }
 
 impl MockDefinition {
-    /// Effective match budget for this mock.
-    ///
-    /// A mock with `once: true` and `times: None` is treated identically to `times: Some(1)`.
-    #[must_use]
-    pub const fn effective_times(&self) -> Option<u32> {
-        match self.times {
-            Some(n) => Some(n),
-            None if self.once => Some(1),
-            None => None,
-        }
-    }
-
     /// Returns `true` when this mock can be served synchronously without awaiting
     /// (no chaos profile, no streaming, no delay, no async file I/O or handler).
     #[must_use]
@@ -573,17 +562,14 @@ impl HostMatcher {
     }
 
     /// Parse a config string into a [`HostMatcher`]:
-    /// - `~<regex>` or `regex:<regex>` -> [`HostMatcher::Regex`]
+    /// - `~<regex>` -> [`HostMatcher::Regex`]
     /// - `http(s)://<authority>` / `ws(s)://<authority>` -> [`HostMatcher::ExactOrigin`]
     /// - `origin:<authority>` -> [`HostMatcher::ExactOrigin`] (scheme-agnostic, port-preserving)
     /// - `*.example.com` -> [`HostMatcher::Wildcard`]
     /// - anything else -> [`HostMatcher::Exact`]
     pub fn parse(pattern: &str) -> Result<Self, regex::Error> {
         let trimmed = pattern.trim();
-        if let Some(re) = trimmed
-            .strip_prefix('~')
-            .or_else(|| trimmed.strip_prefix("regex:"))
-        {
+        if let Some(re) = trimmed.strip_prefix('~') {
             Self::regex(re)
         } else if let Some((scheme, rest)) = trimmed.split_once("://")
             && matches!(
@@ -904,8 +890,8 @@ impl std::fmt::Display for UrlPattern {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Exact(text) => f.write_str(text),
-            Self::Prefix(text) => write!(f, "prefix:{text}"),
-            Self::Suffix(text) => write!(f, "suffix:{text}"),
+            Self::Prefix(text) => write!(f, "{text}*"),
+            Self::Suffix(text) => write!(f, "*{text}"),
             Self::Glob(glob) => f.write_str(glob.glob().glob()),
             Self::HrefRegex(regex) => write!(f, "~{regex}"),
             Self::Regex(regex) => match route_of(regex.as_str()) {
@@ -1798,8 +1784,6 @@ pub struct UpstreamOptions {
 pub struct ResolvedRequestTransforms {
     /// Request patch operations (headers, query, body)
     pub patches: Vec<RequestPatch>,
-    /// Delay before forwarding to upstream
-    pub pre_delay: Option<std::time::Duration>,
     /// Upstream request options (timeout, forward_to)
     pub upstream_options: UpstreamOptions,
     /// Rewrite path template string (rendered at match time with RequestContext)
@@ -1947,8 +1931,14 @@ impl DynamicResponse {
             // Use "body" field if present, otherwise use the whole result
             let body_value = obj.get("body").unwrap_or(json);
 
-            let body_str = serde_json::to_string(body_value)?;
-            let body_bytes = bytes::Bytes::from(body_str);
+            let says_json = headers.iter().flatten().any(|(name, value)| {
+                name.eq_ignore_ascii_case("content-type") && value.contains("json")
+            });
+            // Text is sent as it is, unless it is said to be a JSON string.
+            let body_bytes = match body_value.as_str() {
+                Some(text) if !says_json => bytes::Bytes::from(text.to_string()),
+                _ => bytes::Bytes::from(serde_json::to_string(body_value)?),
+            };
 
             return Ok(DynamicResponse {
                 status,
@@ -2432,7 +2422,7 @@ impl BodySource {
     fn context_needs(&self) -> ContextNeeds {
         match self {
             BodySource::Template { source, .. } => ContextNeeds {
-                headers: source.contains("header"),
+                headers: source.contains("header") || source.contains("presign"),
                 body: ["body", "form", "files"]
                     .iter()
                     .any(|name| source.contains(name)),
@@ -2675,7 +2665,6 @@ mod tests {
             id: "test-mock".into(),
             priority: 100,
             enabled: true,
-            once: false,
             times: None,
             chaos: None,
             scope: None,

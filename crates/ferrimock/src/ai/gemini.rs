@@ -21,14 +21,14 @@ use crate::ai::{
     ResolvedToolCall, ResolvedUsage, build_json_response, resolve_tool_calls, resolve_usage,
     should_fire_fault,
 };
-use crate::config::ai::{AiConfig, AiFaultConfig, AiFaultKind, StreamMode};
+use crate::config::ai::{AiFaultConfig, AiFaultKind, AiResponseConfig, StreamMode};
 use crate::types::{DynamicStreamFn, DynamicStreamOutcome, RequestContext, SseMessage, SseSinkMsg};
 
 const DEFAULT_GEMINI_MODEL: &str = "gemini-2.5-flash";
 
 /// Build a [`DynamicStreamFn`] for `protocol: gemini`.
 #[must_use]
-pub fn build_handler(config: Arc<AiConfig>) -> DynamicStreamFn {
+pub fn build_handler(config: Arc<AiResponseConfig>) -> DynamicStreamFn {
     let counter = Arc::new(AtomicU64::new(1));
     Arc::new(move |ctx: RequestContext| {
         let cfg = Arc::clone(&config);
@@ -60,7 +60,7 @@ fn should_stream(mode: StreamMode, ctx: &RequestContext) -> bool {
     }
 }
 
-fn resolve_gemini_model(config: &AiConfig, ctx: &RequestContext) -> String {
+fn resolve_gemini_model(config: &AiResponseConfig, ctx: &RequestContext) -> String {
     if let Some(ref model_tpl) = config.model {
         return render_template_str(model_tpl, ctx);
     }
@@ -141,7 +141,7 @@ fn usage_metadata(usage: &ResolvedUsage) -> Value {
 }
 
 pub(crate) async fn handle_gemini(
-    config: &AiConfig,
+    config: &AiResponseConfig,
     ctx: &RequestContext,
     active_fault: Option<AiFaultConfig>,
 ) -> DynamicStreamOutcome {

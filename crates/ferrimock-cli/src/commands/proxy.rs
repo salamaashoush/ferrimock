@@ -42,6 +42,8 @@ pub struct ProxyOptions {
     pub ca_cert: bool,
     pub record: Option<String>,
     pub learn: Option<PathBuf>,
+    /// What to write it in.
+    pub learn_as: ferrimock::spec::learn::Language,
     pub record_format: String,
     pub record_secrets: bool,
     pub insecure: bool,
@@ -108,6 +110,10 @@ pub struct ProxyArgs {
     /// `--mocks` names mocks to answer first.
     #[arg(long, value_name = "DIR", conflicts_with_all = ["record", "cassette", "record_format"], value_hint = ValueHint::DirPath, help_heading = "Recording")]
     pub learn: Option<PathBuf>,
+
+    /// What `--learn` writes its files in
+    #[arg(long, value_enum, value_name = "LANGUAGE", default_value_t = super::learn::WrittenAs::Ts, requires = "learn", help_heading = "Recording")]
+    pub learn_as: super::learn::WrittenAs,
 
     /// Format of what is recorded
     #[arg(long, value_enum, value_name = "FORMAT", default_value_t = RecordAs::Json, help_heading = "Recording")]
@@ -258,6 +264,7 @@ impl ProxyArgs {
             ca_cert: self.print_ca,
             record: self.record,
             learn: self.learn,
+            learn_as: self.learn_as.into(),
             record_secrets: self.record_secrets,
             record_format: match self.record_format {
                 RecordAs::Json => "json",
@@ -272,6 +279,27 @@ impl ProxyArgs {
             verbose: self.log,
         })
     }
+}
+
+/// A proxy in front of `url` that learns from what goes through, and is
+/// otherwise as `ferrimock proxy` is.
+pub(crate) fn in_front_of(
+    url: &str,
+    port: u16,
+    learned: PathBuf,
+    written_as: super::learn::WrittenAs,
+) -> Result<ProxyOptions> {
+    #[derive(clap::Parser)]
+    struct Alone {
+        #[command(flatten)]
+        proxy: ProxyArgs,
+    }
+
+    let Alone { mut proxy } = <Alone as clap::Parser>::try_parse_from(["proxy", url])?;
+    proxy.port = port;
+    proxy.learn = Some(learned);
+    proxy.learn_as = written_as;
+    proxy.into_options()
 }
 
 /// Default directory for persisting the local MITM Root CA (`ca-cert.pem` + `ca-key.pem`).
@@ -380,7 +408,7 @@ pub async fn run(options: ProxyOptions) -> Result<()> {
                 );
                 if let Some(directory) = &options.learn {
                     crate::say!();
-                    Box::pin(super::learn::after_recording(directory)).await?;
+                    Box::pin(super::learn::after_recording(directory, options.learn_as)).await?;
                 }
             }
             Ok(None) => {}

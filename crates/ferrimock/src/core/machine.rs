@@ -413,6 +413,8 @@ pub struct Machines {
     /// redeclaration, so a hot reload does not put every order back at the
     /// start.
     declared: RwLock<FxHashMap<LeanString, Arc<Machine>>>,
+    /// Those that code declared, which no file can take back.
+    of_code: RwLock<rustc_hash::FxHashSet<LeanString>>,
     instances: PersistenceStore,
     /// Striped per-`(machine, key)` lock serializing state reads/timer
     /// advances, guard evaluation, and state writes so concurrent events on
@@ -449,6 +451,7 @@ impl Machines {
                     .map(|(name, machine)| (name, Arc::new(machine)))
                     .collect(),
             ),
+            of_code: RwLock::default(),
             instances: PersistenceStore::new(),
             instance_locks: InstanceLockTable::default(),
             seen: RwLock::new(Seen::default()),
@@ -575,18 +578,54 @@ impl Machines {
         event: &str,
         ctx: Option<&RequestContext>,
     ) -> bool {
-        let Some(declared) = self.get(machine) else {
-            return false;
-        };
+        self.can(machine, key, event, |guard| {
+            self.evaluate_guard(machine, guard, key, ctx)
+        })
+    }
+
+    /// Whether [`Self::fire`] would move, without moving.
+    #[must_use]
+    pub fn can(
+        &self,
+        machine: &str,
+        key: &str,
+        event: &str,
+        allows: impl Fn(&str) -> bool,
+    ) -> bool {
         let Some(at) = self.state_of(machine, key) else {
             return false;
         };
-        let Some(edge) = declared.edge(at.as_str(), event) else {
-            return false;
-        };
-        edge.guard
-            .as_deref()
-            .is_none_or(|guard| self.evaluate_guard(machine, guard, key, ctx))
+        self.get(machine)
+            .and_then(|declared| declared.edge(at.as_str(), event).cloned())
+            .is_some_and(|edge| edge.guard.as_deref().is_none_or(allows))
+    }
+
+    /// What `machine.fire()` of a script gives back.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error where there is no such machine.
+    pub fn told(
+        &self,
+        machine: &str,
+        key: &str,
+        fired: &Fired,
+    ) -> crate::Result<serde_json::Value> {
+        Ok(match fired {
+            Fired::Moved { from, to } => serde_json::json!({
+                "ok": true, "status": "moved", "from": from.as_str(), "to": to.as_str(),
+            }),
+            Fired::NoEdge { from } => serde_json::json!({
+                "ok": false, "status": "no_edge", "from": from.as_str(),
+                "allowed": self.allowed_events(machine, key),
+            }),
+            Fired::Refused { from, guard } => serde_json::json!({
+                "ok": false, "status": "refused", "from": from.as_str(), "guard": guard.as_str(),
+            }),
+            Fired::NoSuchMachine => {
+                return Err(crate::mp_err!("no machine `{machine}` is declared"));
+            }
+        })
     }
 
     /// Every event declared out of the instance's current state.
@@ -783,11 +822,21 @@ impl Machines {
         self.declared.write().insert(name.into(), Arc::new(machine));
     }
 
-    /// Drop every declaration, keeping instances. What a reload does before it
+    /// Add one that a file does not have, as `machine.define()` does.
+    pub fn declare_in_code(&self, name: impl Into<LeanString>, machine: Machine) {
+        let name = name.into();
+        self.of_code.write().insert(name.clone());
+        self.declare(name, machine);
+    }
+
+    /// Drop every declaration of a file, keeping instances. What a reload does before it
     /// reads the collections again, so a machine deleted from a file stops
     /// existing.
     pub fn forget_declarations(&self) {
-        self.declared.write().clear();
+        let of_code = self.of_code.read();
+        self.declared
+            .write()
+            .retain(|name, _| of_code.contains(name));
     }
 
     #[must_use]

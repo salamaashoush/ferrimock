@@ -445,8 +445,9 @@ mod tests {
 mocks:
   - id: openai
     match:
+      method: POST
       host: api.nonexistent.invalid
-      POST: /v1/chat/completions
+      url: /v1/chat/completions
     response:
       json: { ok: true }
 ",

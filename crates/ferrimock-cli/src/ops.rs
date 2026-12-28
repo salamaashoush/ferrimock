@@ -104,7 +104,7 @@ pub mod fake {
     use crate::commands::fake::{data, file, image, pdf, preview, server};
     pub use ferrimock::services::fake_data::GeneratorInfo;
     pub use ferrimock::services::fake_file::{FakeFile, FakeFileRequest};
-    pub use ferrimock::services::fake_image::{FakeImageOutput, IMAGE_TYPES};
+    pub use ferrimock::services::fake_image::{FakeImageResult, IMAGE_TYPES};
     pub use ferrimock::services::fake_pdf::FakePdfOutput;
 
     /// What `fake data` needs to print values of one generator.
@@ -216,8 +216,8 @@ pub mod fake {
     /// What `fake image` needs to write one image.
     #[derive(Debug, Clone)]
     pub struct Image {
-        /// `placeholder`, `avatar`, `gradient`, `checkerboard`, `noise`, or `stripes`.
-        pub image_type: String,
+        /// Any of [`IMAGE_TYPES`].
+        pub kind: String,
         pub width: u32,
         pub height: u32,
         /// Hex colour, such as `#FF0000`.
@@ -247,8 +247,6 @@ pub mod fake {
         pub cells: Option<u32>,
         /// Rows, for `heatmap`.
         pub rows: Option<u32>,
-        /// Chart shape, for `chart`: `bar`, `line` or `area`.
-        pub kind: Option<String>,
         /// Data points, for `chart`, and digits, for `barcode`.
         pub points: Option<u32>,
         /// Seed string an `identicon` is derived from.
@@ -270,7 +268,7 @@ pub mod fake {
     impl Default for Image {
         fn default() -> Self {
             Self {
-                image_type: "placeholder".to_string(),
+                kind: "placeholder".to_string(),
                 width: 200,
                 height: 200,
                 bg_color: None,
@@ -289,7 +287,6 @@ pub mod fake {
                 octaves: None,
                 cells: None,
                 rows: None,
-                kind: None,
                 points: None,
                 seed: None,
                 dark: false,
@@ -303,7 +300,7 @@ pub mod fake {
     }
 
     /// Generate `count` images described by `opts` and return their raw bytes & base64.
-    pub fn generate_images(opts: &Image) -> anyhow::Result<Vec<FakeImageOutput>> {
+    pub fn generate_images(opts: &Image) -> anyhow::Result<Vec<FakeImageResult>> {
         let request = image::to_service_request(opts);
         ferrimock::services::fake_image::generate_images(&request).map_err(anyhow::Error::from)
     }
@@ -567,18 +564,18 @@ mod tests {
             "mocks": [
                 {
                     "id": "m1",
-                    "match": { "methods": ["GET"], "urls": ["exact:/v2/orders/90001"] },
-                    "response": { "status": 200, "body": r#"{"code":"a","secret_key":"k1"}"# }
+                    "match": "GET exact:/v2/orders/90001",
+                    "response": { "status": 200, "text": r#"{"code":"a","secret_key":"k1"}"# }
                 },
                 {
                     "id": "m2",
-                    "match": { "methods": ["GET"], "urls": ["exact:/v2/orders/90002"] },
-                    "response": { "status": 200, "body": r#"{"code":"b","secret_key":"k2"}"# }
+                    "match": "GET exact:/v2/orders/90002",
+                    "response": { "status": 200, "text": r#"{"code":"b","secret_key":"k2"}"# }
                 },
                 {
                     "id": "m3",
-                    "match": { "methods": ["GET"], "urls": ["exact:/v2/orders/90003"] },
-                    "response": { "status": 200, "body": r#"{"code":"c","secret_key":"k3"}"# }
+                    "match": "GET exact:/v2/orders/90003",
+                    "response": { "status": 200, "text": r#"{"code":"c","secret_key":"k3"}"# }
                 }
             ]
         });
@@ -644,7 +641,7 @@ redact_fields: ["secret_key"]
         assert!(emails.iter().all(|e| e.contains('@')));
 
         let images = fake::generate_images(&fake::Image {
-            image_type: "identicon".into(),
+            kind: "identicon".into(),
             width: 64,
             height: 64,
             seed: Some("alice".into()),

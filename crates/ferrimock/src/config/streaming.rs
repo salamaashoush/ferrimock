@@ -4,7 +4,8 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::response::parse_duration;
+use super::duration::parse_duration;
+use super::response::PieceConfig;
 use crate::types::{
     SseData, SseEvent, SseRepeat, SseScript, WsAction, WsMessageMatch, WsPayload, WsRule, WsScript,
     template_hash,
@@ -79,9 +80,9 @@ pub struct SseEventFull {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data: Option<Value>,
 
-    /// Tera template rendered per emission (mutually exclusive with `data`).
+    /// Tera template rendered per emission (in place of `data`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub data_template: Option<String>,
+    pub template: Option<String>,
 }
 
 impl SseConfig {
@@ -174,10 +175,10 @@ impl SseEventConfig {
                     .map(parse_duration)
                     .transpose()
                     .map_err(|e| crate::mp_err!("Invalid sse event delay: {e}"))?;
-                let data = match (full.data, full.data_template) {
+                let data = match (full.data, full.template) {
                     (Some(_), Some(_)) => {
                         return Err(crate::mp_err!(
-                            "sse event cannot set both `data` and `data_template`"
+                            "sse event cannot set both `data` and `template`"
                         ));
                     }
                     (Some(value), None) => SseData::Static(value_to_data(&value)),
@@ -188,7 +189,7 @@ impl SseEventConfig {
                     (None, None) => {
                         if full.retry.is_none() {
                             return Err(crate::mp_err!(
-                                "sse event needs `data`, `data_template`, or `retry`"
+                                "sse event needs `data`, `template`, or `retry`"
                             ));
                         }
                         SseData::Static(String::new())
@@ -211,6 +212,83 @@ fn value_to_data(value: &Value) -> String {
         Value::String(s) => s.clone(),
         other => other.to_string(),
     }
+}
+
+/// What has to happen for a piece of a `stream`.
+enum Piece {
+    Wait,
+    Sent(bytes::Bytes),
+    Template { source: String, hash: u64 },
+}
+
+/// A handler that sends the pieces of a `stream`, with time between them.
+pub(super) fn stream_handler(pieces: Vec<PieceConfig>) -> crate::Result<crate::types::HandlerFn> {
+    if pieces.is_empty() {
+        return Err(crate::mp_err!("`stream` has no pieces"));
+    }
+    let pieces = pieces
+        .into_iter()
+        .map(|piece| {
+            let delay = piece.delay.map(|delay| delay.as_duration());
+            let made = [
+                piece.text.map(|text| Ok(Piece::Sent(text.into()))),
+                piece
+                    .json
+                    .map(|value| Ok(Piece::Sent(format!("{value}\n").into()))),
+                piece.template.map(|source| {
+                    let hash = template_hash(&source);
+                    Ok(Piece::Template { source, hash })
+                }),
+                piece.base64.map(|text| {
+                    super::response::decoded_body(&text).map(|bytes| Piece::Sent(bytes.into()))
+                }),
+            ];
+            let mut made = made.into_iter().flatten();
+            let first = made.next().transpose()?;
+            if made.next().is_some() {
+                return Err(crate::mp_err!(
+                    "a piece of a `stream` is one of `text`, `json`, `template` and `base64`"
+                ));
+            }
+            if first.is_none() && delay.is_none() {
+                return Err(crate::mp_err!("a piece of a `stream` is empty"));
+            }
+            Ok((delay, first.unwrap_or(Piece::Wait)))
+        })
+        .collect::<crate::Result<Vec<_>>>()?;
+    let pieces = std::sync::Arc::new(pieces);
+    Ok(std::sync::Arc::new(move |context| {
+        let pieces = std::sync::Arc::clone(&pieces);
+        Box::pin(async move {
+            let (sender, stream) = crate::types::BodyStream::new(None);
+            crate::task::spawn(async move {
+                for (delay, piece) in pieces.iter() {
+                    if let Some(delay) = delay {
+                        crate::task::sleep(*delay).await;
+                    }
+                    let sent = match piece {
+                        Piece::Wait => continue,
+                        Piece::Sent(bytes) => Ok(bytes.clone()),
+                        Piece::Template { source, hash } => {
+                            crate::template::render_template_with_hash(
+                                source, *hash, &context, None,
+                            )
+                            .map(bytes::Bytes::from)
+                            .map_err(std::io::Error::other)
+                        }
+                    };
+                    let is_last = sent.is_err();
+                    if sender.send(sent).await.is_err() || is_last {
+                        return;
+                    }
+                }
+            });
+            Ok(crate::types::DynamicResponse {
+                stream: Some(stream),
+                ..crate::types::DynamicResponse::default()
+            })
+        })
+    }))
 }
 
 /// `ws:` block — connect-time actions plus first-match-wins message rules.
@@ -238,14 +316,14 @@ pub struct WsConfig {
 }
 
 /// A single WS action: `echo` / `forward` words, or one-key objects
-/// (`send`, `send_template`, `send_binary`, `delay`, `close`).
+/// (`send`, `template`, `binary`, `delay`, `close`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum WsActionConfig {
     Word(WsActionWord),
     Send { send: Value },
-    SendTemplate { send_template: String },
-    SendBinary { send_binary: String },
+    Template { template: String },
+    Binary { binary: String },
     Delay { delay: String },
     Close { close: WsCloseConfig },
 }
@@ -348,18 +426,18 @@ impl WsActionConfig {
                 Ok(WsAction::Forward)
             }
             Self::Send { send } => Ok(WsAction::Send(WsPayload::Text(value_to_data(&send)))),
-            Self::SendTemplate { send_template } => {
-                let hash = template_hash(&send_template);
+            Self::Template { template } => {
+                let hash = template_hash(&template);
                 Ok(WsAction::Send(WsPayload::Template {
-                    source: send_template,
+                    source: template,
                     hash,
                 }))
             }
-            Self::SendBinary { send_binary } => {
+            Self::Binary { binary } => {
                 use base64::Engine as _;
                 let bytes = base64::engine::general_purpose::STANDARD
-                    .decode(send_binary.trim())
-                    .map_err(|e| crate::mp_err!("Invalid ws send_binary base64: {e}"))?;
+                    .decode(binary.trim())
+                    .map_err(|e| crate::mp_err!("Invalid ws binary base64: {e}"))?;
                 Ok(WsAction::Send(WsPayload::Binary(bytes.into())))
             }
             Self::Delay { delay } => {
@@ -509,8 +587,8 @@ impl schemars::JsonSchema for WsActionConfig {
             "oneOf": [
                 { "type": "string", "enum": ["echo", "forward"] },
                 { "type": "object", "properties": { "send": { "description": "Payload; objects are JSON-stringified" } }, "required": ["send"], "additionalProperties": false },
-                { "type": "object", "properties": { "send_template": { "type": "string", "description": "Tera template; message available as {{ body }} / {{ body_json }}" } }, "required": ["send_template"], "additionalProperties": false },
-                { "type": "object", "properties": { "send_binary": { "type": "string", "description": "Base64-encoded binary frame" } }, "required": ["send_binary"], "additionalProperties": false },
+                { "type": "object", "properties": { "template": { "type": "string", "description": "Tera template; message available as {{ body }} / {{ body_json }}" } }, "required": ["template"], "additionalProperties": false },
+                { "type": "object", "properties": { "binary": { "type": "string", "description": "Base64-encoded binary frame" } }, "required": ["binary"], "additionalProperties": false },
                 { "type": "object", "properties": { "delay": { "type": "string", "description": "Duration, e.g. 100ms" } }, "required": ["delay"], "additionalProperties": false },
                 { "type": "object", "properties": { "close": { "type": "object", "properties": { "code": { "type": "integer", "minimum": 1000, "maximum": 4999 }, "reason": { "type": "string" } } } }, "required": ["close"], "additionalProperties": false }
             ]

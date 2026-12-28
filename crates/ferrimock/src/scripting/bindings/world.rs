@@ -62,6 +62,11 @@ pub fn release_registry_world(ctx: &Ctx<'_>) {
     }
 }
 
+/// The world that this realm works on.
+pub(super) fn world_of(ctx: &Ctx<'_>) -> Arc<World> {
+    Source::Realm.world(ctx)
+}
+
 fn bound(ctx: &Ctx<'_>) -> Option<Arc<World>> {
     host::with(ctx, |bound: &mut Bound| Arc::clone(&bound.world))
 }
@@ -167,12 +172,7 @@ fn page<'js>(ctx: &Ctx<'js>, page: &crate::core::EntityPage) -> ferrijs::js::Res
 }
 
 #[cfg(not(feature = "spec"))]
-fn define_types(
-    ctx: &Ctx<'_>,
-    _world: &Arc<World>,
-    _types: Value<'_>,
-    _options: Value<'_>,
-) -> ferrijs::js::Result<()> {
+fn define(ctx: &Ctx<'_>, _world: &Arc<World>, _block: Value<'_>) -> ferrijs::js::Result<()> {
     Err(ferrijs::value::error(
         ctx,
         "`world.define` needs ferrimock built with the `spec` feature",
@@ -180,15 +180,10 @@ fn define_types(
 }
 
 #[cfg(feature = "spec")]
-fn define_types(
-    ctx: &Ctx<'_>,
-    world: &Arc<World>,
-    types: Value<'_>,
-    options: Value<'_>,
-) -> ferrijs::js::Result<()> {
-    let types = ferrijs_serde::from_value(types).or_throw(ctx)?;
-    let options = ferrijs_serde::from_value(options).or_throw(ctx)?;
-    world.add_types(types, options).or_throw(ctx)
+fn define(ctx: &Ctx<'_>, world: &Arc<World>, block: Value<'_>) -> ferrijs::js::Result<()> {
+    let block = ferrijs_serde::from_value(block).or_throw(ctx)?;
+    let block = crate::config::from_code(block, &[]).or_throw(ctx)?;
+    world.define(&block).or_throw(ctx)
 }
 
 /// A `world` object over one world, for an embedder that has several in a realm,
@@ -333,14 +328,14 @@ fn object<'js>(ctx: &Ctx<'js>, source: &Source) -> ferrijs::js::Result<Object<'j
     )?;
 
     let from = on();
-    let define_types = Function::new(
+    let define_block = Function::new(
         ctx.clone(),
-        move |ctx: Ctx<'js>, types: Value<'js>, options: Value<'js>| -> ferrijs::js::Result<()> {
-            define_types(&ctx, &from.world(&ctx), types, options)
+        move |ctx: Ctx<'js>, block: Value<'js>| -> ferrijs::js::Result<()> {
+            define(&ctx, &from.world(&ctx), block)
         },
     )?;
     let define: Function<'js> = ctx.eval(include_str!("define.js"))?;
-    let define: Function<'js> = define.call((world.clone(), define_types))?;
+    let define: Function<'js> = define.call((world.clone(), define_block))?;
     world.set("define", define)?;
     Ok(world)
 }

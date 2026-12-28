@@ -3,7 +3,8 @@
 //! Canonical, domain-aware formatter (key ordering + body expansion) shared by
 //! the CLI `mock format` command and the NAPI `services.format` binding.
 
-use crate::config::{MockCollectionConfig, format_body};
+use crate::config::{Body, MockCollectionConfig, format_body};
+use rustc_hash::FxHashMap;
 use std::path::{Path, PathBuf};
 
 /// Input for formatting mock files.
@@ -146,311 +147,77 @@ fn format_single_file(path: &Path, check: bool) -> Result<bool, crate::Ferrimock
     Ok(true)
 }
 
-/// Format a JSON mock file: serde round-trip, format inline body/template strings
-/// (Prettier-style via `format_body`), expand JSON-in-string bodies to objects,
-/// then apply domain-aware key ordering.
+/// Format a JSON mock file.
 fn format_json(content: &str) -> Result<String, crate::FerrimockError> {
     let config: MockCollectionConfig =
         serde_json::from_str(content).map_err(|e| crate::mp_err!("JSON parse error: {e}"))?;
-    let mut output = serde_json::to_string_pretty(&config)
-        .map_err(|e| crate::mp_err!("JSON serialize error: {e}"))?;
-    output.push('\n');
-
-    let mut config_mut: MockCollectionConfig =
-        serde_json::from_str(&output).map_err(|e| crate::mp_err!("JSON re-parse error: {e}"))?;
-    let mut changed = false;
-    for mock in &mut config_mut.mocks {
-        if let Some(ref mut rc) = mock.response_config {
-            if let Some(body) = rc.body().cloned() {
-                let f = format_body(&body);
-                if f != body {
-                    rc.set_body(f);
-                    changed = true;
-                }
-            }
-            if let Some(tmpl) = rc.template().cloned() {
-                let f = format_body(&tmpl);
-                if f != tmpl {
-                    rc.set_template(f);
-                    changed = true;
-                }
-            }
-        }
-    }
-
-    let serialized = if changed {
-        let mut out = serde_json::to_string_pretty(&config_mut)
-            .map_err(|e| crate::mp_err!("JSON re-serialize error: {e}"))?;
-        out.push('\n');
-        out
-    } else {
-        output
-    };
-
-    expand_json_body_strings(&serialized)
-}
-
-/// Format a YAML mock file (comment preservation deferred).
-fn format_yaml(content: &str) -> Result<String, crate::FerrimockError> {
-    let config: MockCollectionConfig =
-        crate::yaml::from_str(content).map_err(|e| crate::mp_err!("YAML parse error: {e}"))?;
-    let structural =
-        crate::yaml::to_string(&config).map_err(|e| crate::mp_err!("YAML serialize error: {e}"))?;
-
-    let mut config_mut: MockCollectionConfig = crate::yaml::from_str(&structural)
-        .map_err(|e| crate::mp_err!("YAML re-parse error: {e}"))?;
-    let mut changed = false;
-    for mock in &mut config_mut.mocks {
-        if let Some(ref mut rc) = mock.response_config {
-            if let Some(body) = rc.body().cloned() {
-                let f = format_body(&body);
-                if f != body {
-                    rc.set_body(f);
-                    changed = true;
-                }
-            }
-            if let Some(tmpl) = rc.template().cloned() {
-                let f = format_body(&tmpl);
-                if f != tmpl {
-                    rc.set_template(f);
-                    changed = true;
-                }
-            }
-        }
-    }
-
-    let serialized = if changed {
-        crate::yaml::to_string(&config_mut)
-            .map_err(|e| crate::mp_err!("YAML re-serialize error: {e}"))?
-    } else {
-        structural
-    };
-
-    expand_yaml_body_strings(&serialized)
-}
-
-fn expand_json_body_strings(json_str: &str) -> Result<String, crate::FerrimockError> {
-    let mut value: serde_json::Value = serde_json::from_str(json_str)
-        .map_err(|e| crate::mp_err!("JSON re-parse for body expansion: {e}"))?;
-    expand_json_body_values(&mut value);
-    sort_json_keys(&mut value);
-    let mut output = serde_json::to_string_pretty(&value)?;
+    let mut output = serde_json::to_string_pretty(&in_order(config)?)?;
     output.push('\n');
     Ok(output)
 }
 
-fn expand_json_body_values(value: &mut serde_json::Value) {
-    match value {
-        serde_json::Value::Object(map) => {
-            if let Some(body_val) = map.get_mut("body")
-                && let Some(body_str) = body_val.as_str()
-                && !body_str.contains("{{")
-                && !body_str.contains("{%")
-                && let Ok(parsed) = serde_json::from_str::<serde_json::Value>(body_str)
-                && (parsed.is_object() || parsed.is_array())
-            {
-                *body_val = parsed;
-            }
-            for val in map.values_mut() {
-                expand_json_body_values(val);
+/// Format a YAML mock file. Its comments are lost.
+fn format_yaml(content: &str) -> Result<String, crate::FerrimockError> {
+    let config: MockCollectionConfig =
+        crate::yaml::from_str(content).map_err(|e| crate::mp_err!("YAML parse error: {e}"))?;
+    crate::config::json_yaml::to_yaml(&in_order(config)?)
+}
+
+/// A collection as one writes it: its fields in their order, templates laid out,
+/// and JSON as JSON.
+fn in_order(mut config: MockCollectionConfig) -> crate::Result<serde_json::Value> {
+    for mock in &mut config.mocks {
+        let responses = mock.responses.iter_mut().flat_map(|all| all.values_mut());
+        let all = mock.response_config.iter_mut().chain(responses);
+        for response in all.chain(&mut mock.refused) {
+            match &mut response.body {
+                Body::Template(text) => *text = format_body(text),
+                Body::Text(text) => {
+                    if let Some(value) = json_in(text, &response.headers) {
+                        response.body = Body::Json(value);
+                    }
+                }
+                _ => {}
             }
         }
-        serde_json::Value::Array(arr) => {
-            for item in arr {
-                expand_json_body_values(item);
-            }
-        }
-        _ => {}
     }
-}
-
-fn expand_yaml_body_strings(yaml_str: &str) -> Result<String, crate::FerrimockError> {
-    // The document is manipulated as JSON (`preserve_order` keeps key order)
-    // and emitted through `json_yaml`, so no YAML DOM type is needed.
-    let mut value: serde_json::Value = crate::yaml::from_str(yaml_str)
-        .map_err(|e| crate::mp_err!("YAML re-parse for body expansion: {e}"))?;
-    expand_yaml_body_values(&mut value);
-    sort_yaml_keys(&mut value);
-    crate::config::json_yaml::to_yaml(&value)
-}
-
-fn expand_yaml_body_values(value: &mut serde_json::Value) {
-    match value {
-        serde_json::Value::Object(map) => {
-            if let Some(body_val) = map.get_mut("body")
-                && let Some(body_str) = body_val.as_str()
-                && !body_str.contains("{{")
-                && !body_str.contains("{%")
-                && let Ok(parsed) = serde_json::from_str::<serde_json::Value>(body_str)
-                && (parsed.is_object() || parsed.is_array())
-            {
-                *body_val = parsed;
-            }
-            for (_, val) in map.iter_mut() {
-                expand_yaml_body_values(val);
-            }
-        }
-        serde_json::Value::Array(seq) => {
-            for item in seq {
-                expand_yaml_body_values(item);
-            }
-        }
-        _ => {}
+    let mut value = serde_json::to_value(&config)?;
+    if let Some(mocks) = value.get_mut("mocks").and_then(|held| held.as_array_mut()) {
+        mocks.iter_mut().for_each(sort_names);
     }
+    Ok(value)
 }
 
-/// JSON sorting context tracks where we are in the mock structure.
-#[derive(Clone, Copy)]
-enum JsonContext {
-    TopLevel,
-    Mock,
-    MatchConfig,
-    ResponseConfig,
-    PatchConfig,
-    RequestConfig,
-    Other,
-}
-
-/// Recursively sort all object keys with domain-aware ordering.
-fn sort_json_keys(value: &mut serde_json::Value) {
-    sort_json_keys_inner(value, JsonContext::TopLevel);
-}
-
-fn sort_json_keys_inner(value: &mut serde_json::Value, ctx: JsonContext) {
-    match value {
-        serde_json::Value::Object(map) => {
-            for (key, val) in map.iter_mut() {
-                let child_ctx = child_context(ctx, key);
-                sort_json_keys_inner(val, child_ctx);
-            }
-            let mut sorted: Vec<_> = std::mem::take(map).into_iter().collect();
-            sorted.sort_by(|a, b| {
-                json_key_order(&a.0, ctx)
-                    .cmp(&json_key_order(&b.0, ctx))
-                    .then_with(|| a.0.cmp(&b.0))
-            });
-            *map = sorted.into_iter().collect();
-        }
-        serde_json::Value::Array(arr) => {
-            let child_ctx = match ctx {
-                JsonContext::TopLevel => JsonContext::Mock,
-                _ => ctx,
-            };
-            for item in arr {
-                sort_json_keys_inner(item, child_ctx);
-            }
-        }
-        _ => {}
+/// The JSON that a text says it is.
+fn json_in(text: &str, headers: &FxHashMap<String, String>) -> Option<serde_json::Value> {
+    let is_json = |(name, value): (&String, &String)| {
+        name.eq_ignore_ascii_case("content-type") && value.contains("json")
+    };
+    if !headers.iter().any(is_json) {
+        return None;
     }
+    serde_json::from_str(text)
+        .ok()
+        .filter(|value: &serde_json::Value| value.is_object() || value.is_array())
 }
 
-fn sort_yaml_keys(value: &mut serde_json::Value) {
-    sort_yaml_keys_inner(value, JsonContext::TopLevel);
-}
+/// Sort what has no order of its own, which is names of headers and the like.
+fn sort_names(value: &mut serde_json::Value) {
+    const UNORDERED: [&str; 5] = ["headers", "query", "body", "add", "jsonpath"];
 
-fn sort_yaml_keys_inner(value: &mut serde_json::Value, ctx: JsonContext) {
-    match value {
-        serde_json::Value::Object(map) => {
-            for (key, val) in map.iter_mut() {
-                let child_ctx = child_context(ctx, key);
-                sort_yaml_keys_inner(val, child_ctx);
-            }
-            let mut sorted: Vec<_> = std::mem::take(map).into_iter().collect();
-            sorted.sort_by(|a, b| {
-                json_key_order(&a.0, ctx)
-                    .cmp(&json_key_order(&b.0, ctx))
-                    .then_with(|| a.0.cmp(&b.0))
-            });
-            *map = sorted.into_iter().collect();
+    let Some(fields) = value.as_object_mut() else {
+        return;
+    };
+    for (name, held) in fields {
+        // What a client is sent is in the order it was written in.
+        if name == "json" || name == "vars" {
+            continue;
         }
-        serde_json::Value::Array(seq) => {
-            let child_ctx = match ctx {
-                JsonContext::TopLevel => JsonContext::Mock,
-                _ => ctx,
-            };
-            for item in seq {
-                sort_yaml_keys_inner(item, child_ctx);
-            }
+        if UNORDERED.contains(&name.as_str())
+            && let Some(names) = held.as_object_mut()
+        {
+            names.sort_keys();
         }
-        _ => {}
-    }
-}
-
-/// Determine the child sorting context from the current context and key name.
-fn child_context(ctx: JsonContext, key: &str) -> JsonContext {
-    match ctx {
-        JsonContext::TopLevel => match key {
-            "mocks" => JsonContext::TopLevel,
-            _ => JsonContext::Other,
-        },
-        JsonContext::Mock => match key {
-            "match" | "match_config" => JsonContext::MatchConfig,
-            "response" | "response_config" => JsonContext::ResponseConfig,
-            "patch" => JsonContext::PatchConfig,
-            "request" | "request_transform" => JsonContext::RequestConfig,
-            _ => JsonContext::Other,
-        },
-        _ => JsonContext::Other,
-    }
-}
-
-/// Canonical key order for mock objects based on context.
-fn json_key_order(key: &str, ctx: JsonContext) -> u32 {
-    match ctx {
-        JsonContext::TopLevel => match key {
-            "name" => 0,
-            "description" => 1,
-            "enabled" => 2,
-            "vars" => 3,
-            "mocks" => 10,
-            "invariants" => 11,
-            _ => 5,
-        },
-        JsonContext::Mock => match key {
-            "id" => 0,
-            "description" => 1,
-            "priority" => 2,
-            "enabled" => 3,
-            "scope" => 4,
-            "vars" => 5,
-            "match" | "match_config" => 10,
-            "request" | "request_transform" => 20,
-            "response" | "response_config" => 30,
-            "patch" => 35,
-            "delay" => 36,
-            _ => 6,
-        },
-        JsonContext::MatchConfig => match key {
-            "methods" | "method" => 0,
-            "url_pattern" | "url" | "urls" => 1,
-            "headers" => 2,
-            "query" => 3,
-            "body" => 4,
-            _ => 5,
-        },
-        JsonContext::ResponseConfig => match key {
-            "status" => 0,
-            "headers" => 1,
-            "body" | "template" | "file" | "template_file" | "json" => 2,
-            _ => 3,
-        },
-        JsonContext::PatchConfig => match key {
-            "jsonpath" => 0,
-            "regex" => 1,
-            "headers" => 2,
-            "operations" => 3,
-            _ => 4,
-        },
-        JsonContext::RequestConfig => match key {
-            "delay" => 0,
-            "timeout" => 1,
-            "forward_to" => 2,
-            "rewrite_path" => 3,
-            "headers" => 4,
-            "query" => 5,
-            "body" => 6,
-            _ => 7,
-        },
-        JsonContext::Other => 0,
+        sort_names(held);
     }
 }

@@ -112,7 +112,7 @@ const RECORDS: &str = r#"{
   ]
 }"#;
 
-const MOCKS: &str = "world: { schemas: [shop.openapi.yaml], records: shop.records.json }\nmocks:\n  - id: shop\n    match: { url: 'https://api.example.com' }\n    serve: rest\n";
+const MOCKS: &str = "world: { schemas: [shop.openapi.yaml], records: shop.records.json }\nmocks:\n  - id: shop\n    serve: rest\n    at: https://api.example.com\n";
 
 fn write(dir: &Path, mocks: &str) {
     std::fs::write(dir.join("shop.openapi.yaml"), DOCUMENT).unwrap();
@@ -391,8 +391,8 @@ world:
       - { id: 1, status: open, seller: 8, buyer: { id: 7 } }
 mocks:
   - id: shop
-    match: { url: 'https://api.example.com' }
     serve: rest
+    at: 'https://api.example.com'
 ";
 
 #[tokio::test]
@@ -460,4 +460,24 @@ async fn who_loses_a_link_that_may_be_missing_stays() {
             assert_eq!(order["buyer"]["name"], "Ada");
         }
     }
+}
+
+/// A mock file says where a state leads as a script does.
+#[tokio::test]
+async fn states_are_written_in_short_in_a_file_too() {
+    let registry = ferrimock::engine::MockRegistry::isolated();
+    let yaml = "
+world:
+  types: { Order: { id: integer, status: [open, paid] } }
+  records: { Order: [{ id: 1, status: open }, { id: 2, status: paid }] }
+  states: { Order.status: { open: { pay: paid }, paid: {} } }
+mocks: []
+";
+    registry.load_yaml_str(yaml).await.unwrap();
+    let world = registry.world();
+    let become_ = |key: &str, status: &str| {
+        world.update("Order", key, serde_json::json!({ "status": status }))
+    };
+    assert!(become_("1", "paid").is_ok());
+    assert!(become_("2", "open").is_err());
 }

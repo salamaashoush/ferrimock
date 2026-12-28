@@ -18,6 +18,7 @@ pub mod fit;
 pub mod infer;
 #[cfg(feature = "consolidator")]
 pub mod learn;
+pub mod serve;
 pub mod source;
 pub mod validate;
 

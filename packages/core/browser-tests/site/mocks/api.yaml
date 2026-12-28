@@ -1,6 +1,6 @@
 mocks:
   - id: from-yaml
-    match: { GET: "/api/greeting/:name" }
+    match: GET /api/greeting/:name
     response:
       template: |
         { "hello": {{ captures.name | json_encode }} }
@@ -13,7 +13,7 @@ mocks:
     response: { json: { slow: true } }
   - id: broken
     match: GET /api/broken
-    network_error: true
+    response: { error: network }
   - id: cookie
     match: GET /api/login
     response: { headers: { set-cookie: "session=yaml" }, json: {} }

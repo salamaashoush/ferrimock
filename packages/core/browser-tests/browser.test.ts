@@ -215,23 +215,67 @@ describe.each(browsers)("%s", (name) => {
 
   test("keeps records that were declared before the engine was there", async () => {
     const got = await page.evaluate(async () => {
-      const { setupWorker, world, http, HttpResponse } = await import("ferrimock");
-      const db = world.define(
-        { Todo: { id: "string", title: "string", list: "List" }, List: { id: "string", name: "string" } },
-        { counts: { Todo: 5 } }
-      );
-      const worker = setupWorker(http.get("/api/size", () => HttpResponse.json(db.Todo.count())));
-      await worker.start({ onUnhandledRequest: "bypass", quiet: true });
-      await worker.addMock({ id: "todos", match: { url: "/todo-api" }, serve: "rest" });
-      const response = await fetch("/todo-api/todos", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ title: "Sleep", list: db.List.list().records[0].id }),
+      const { machine, serve, setupWorker, world, http, HttpResponse } = await import("ferrimock");
+      const db = world.define({
+        types: { Todo: { id: "string", title: "string", list: "List" }, List: { id: "string", name: "string" } },
+        counts: { Todo: 5 },
       });
+      machine.define("door", { open: { shut: "closed" }, closed: {} });
+      const worker = setupWorker(
+        http.get("/api/size", () => HttpResponse.json(db.Todo.count())),
+        http.post("/api/door/:event", ({ params }) => HttpResponse.json(machine.fire("door", params.event as string))),
+        ...serve(db.Todo, { at: "/todos", only: ["list", "create"], list: { answer: { data: "Todo(id)[]", total: "integer" } } })
+      );
+      await worker.start({ onUnhandledRequest: "bypass", quiet: true });
+      await worker.addMock({ id: "todos", serve: "rest", at: "/todo-api" });
+      const json = { "content-type": "application/json" };
+      const send = (path: string) => {
+        const body = JSON.stringify({ title: "Sleep", list: db.List.list().records[0].id });
+        return fetch(path, { method: "POST", headers: json, body });
+      };
+      const response = await send("/todo-api/todos");
       const made = await response.json();
-      return { status: response.status, title: db.Todo.get(made.id)?.title, size: await (await fetch("/api/size")).json() };
+      await send("/todos");
+      const doors = [await fetch("/api/door/shut", { method: "POST" }), await fetch("/api/door/shut", { method: "POST" })];
+      return {
+        status: response.status,
+        title: db.Todo.get(made.id)?.title,
+        size: await (await fetch("/api/size")).json(),
+        total: (await (await fetch("/todos")).json()).total,
+        doors: await Promise.all(doors.map(async (door) => (await door.json()).ok)),
+        door: machine.state("door"),
+      };
     });
-    expect(got).toEqual({ status: 201, title: "Sleep", size: 6 });
+    expect(got).toEqual({ status: 201, title: "Sleep", size: 7, total: 7, doors: [true, false], door: "closed" });
+  }, 60_000);
+
+  test("takes uploads that break off, and signed ones", async () => {
+    const got = await page.evaluate(async () => {
+      const { presign, serve, setupWorker } = await import("ferrimock");
+      const worker = setupWorker(
+        ...serve("uploads", { at: "/files", uploads: { signed: true } }),
+        ...serve("uploads", { at: "/large", uploads: { interrupt: 4 } })
+      );
+      await worker.start({ onUnhandledRequest: "bypass", quiet: true });
+      const at = new URL("/files/a.txt", location.href).href;
+      const put = await fetch(presign(at), { method: "PUT", body: "bytes" });
+      const text = await (await fetch(presign(at, { method: "GET" }))).text();
+      const unsigned = await fetch(at);
+
+      const tus = { "tus-resumable": "1.0.0" };
+      const begun = await fetch("/large", { method: "POST", headers: { ...tus, "upload-length": "6" } });
+      const upload = begun.headers.get("location")!;
+      const send = (offset: number, body: string) =>
+        fetch(upload, {
+          method: "PATCH",
+          headers: { ...tus, "upload-offset": String(offset), "content-type": "application/offset+octet-stream" },
+          body,
+        }).then((response) => response.status, () => "broken off");
+      const first = await send(0, "012345");
+      const offset = Number((await fetch(upload, { method: "HEAD", headers: tus })).headers.get("upload-offset"));
+      return { put: put.status, text, unsigned: unsigned.status, first, offset, last: await send(offset, "45") };
+    });
+    expect(got).toEqual({ put: 200, text: "bytes", unsigned: 403, first: "broken off", offset: 4, last: 204 });
   }, 60_000);
 
   test("streams, and stops when the reader does", async () => {

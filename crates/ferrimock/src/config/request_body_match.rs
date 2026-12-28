@@ -5,7 +5,7 @@
 //! searches become three identical matchers, and no request can ever select the
 //! right one -- the first recording answers all three.
 //!
-//! Sequencing them with `once` (see `har::sequence_repeated_requests`) is the
+//! Sequencing them with `times` (see `har::sequence_repeated_requests`) is the
 //! right answer for a request that genuinely repeated and was answered
 //! differently as a session progressed -- a job that is pending and then done.
 //! It is the wrong answer here: these are distinct requests that merely share a
@@ -251,48 +251,23 @@ fn collect(
 )]
 mod tests {
     use super::*;
-    use crate::config::{MatchConfig, ReturnConfig};
+    use crate::config::{MatchConfig, ResponseConfig};
 
     fn post(id: &str, url: &str, body: &str) -> (MockConfig, Option<String>) {
         (
             MockConfig {
-                recorded_body: None,
                 id: id.into(),
-                description: None,
-                priority: 100,
-                enabled: true,
-                once: false,
-                times: None,
-                chaos: None,
-                scope: None,
-                vars: None,
                 match_config: Some(MatchConfig {
                     methods: vec!["POST".to_string()],
                     urls: vec![format!("exact:{url}")],
                     ..Default::default()
                 }),
-                request: None,
-                response_config: Some(ReturnConfig::Structured {
+                response_config: Some(ResponseConfig {
                     status: Some(200),
                     headers: FxHashMap::default(),
-                    body: Some("{}".to_string()),
-                    template: None,
-                    file: None,
-                    template_file: None,
-                    json: Box::new(JsonValue::Null),
-                    mcp: None,
-                    ai: None,
+                    body: crate::config::Body::Text("{}".to_string()),
                 }),
-                patch: None,
-                delay: None,
-                network_error: None,
-                sse: None,
-                ws: None,
-                serve: None,
-                when: None,
-                states: None,
-                fire: None,
-                on_conflict: None,
+                ..MockConfig::default()
             },
             Some(body.to_string()),
         )

@@ -5,7 +5,7 @@
     clippy::indexing_slicing
 )]
 
-use ferrimock::config::{HarLoadOptions, HarLoader, ReturnConfig};
+use ferrimock::config::{HarLoadOptions, HarLoader};
 use ferrimock::engine::har_export::export_mocks_to_har;
 use ferrimock::engine::{
     BodySource, MockDefinition, RequestMatcher, ResponseGenerator, UrlPattern,
@@ -121,16 +121,14 @@ async fn test_strip_browser_headers() {
     let mocks = loader.convert_har_to_mocks(har).await.unwrap();
 
     // Should only have content-type header
-    let response_config = mocks[0].response_config.as_ref().unwrap();
-    match response_config {
-        ReturnConfig::Structured { headers, .. } => {
-            assert_eq!(headers.len(), 1);
-            assert!(headers.contains_key("content-type"));
-            assert!(!headers.contains_key("user-agent"));
-            assert!(!headers.contains_key("accept-language"));
-        }
-        _ => panic!("Expected Structured return config"),
-    }
+    let mut response_config = mocks[0].response_config.clone().unwrap();
+    response_config.json_to_text();
+    let headers = &response_config.headers;
+
+    assert_eq!(headers.len(), 1);
+    assert!(headers.contains_key("content-type"));
+    assert!(!headers.contains_key("user-agent"));
+    assert!(!headers.contains_key("accept-language"));
 }
 
 #[tokio::test]
@@ -171,15 +169,13 @@ async fn test_keep_all_headers() {
     let mocks = loader.convert_har_to_mocks(har).await.unwrap();
 
     // Should have all headers
-    let response_config = mocks[0].response_config.as_ref().unwrap();
-    match response_config {
-        ReturnConfig::Structured { headers, .. } => {
-            assert_eq!(headers.len(), 2);
-            assert!(headers.contains_key("content-type"));
-            assert!(headers.contains_key("user-agent"));
-        }
-        _ => panic!("Expected Structured return config"),
-    }
+    let mut response_config = mocks[0].response_config.clone().unwrap();
+    response_config.json_to_text();
+    let headers = &response_config.headers;
+
+    assert_eq!(headers.len(), 2);
+    assert!(headers.contains_key("content-type"));
+    assert!(headers.contains_key("user-agent"));
 }
 
 #[tokio::test]
@@ -494,12 +490,9 @@ async fn test_missing_response_body_text() {
 
     assert_eq!(mocks.len(), 1);
     let response_config = mocks[0].response_config.as_ref().unwrap();
-    match response_config {
-        ReturnConfig::Structured { body, .. } => {
-            assert_eq!(body.as_deref(), Some("")); // Should default to empty string
-        }
-        _ => panic!("Expected Structured return config"),
-    }
+    let body = response_config.text();
+
+    assert_eq!(body.map(String::as_str), Some("")); // Should default to empty string
 }
 
 #[tokio::test]
@@ -611,12 +604,9 @@ async fn test_empty_response_headers() {
     let mocks = loader.convert_har_to_mocks(har).await.unwrap();
 
     let response_config = mocks[0].response_config.as_ref().unwrap();
-    match response_config {
-        ReturnConfig::Structured { headers, .. } => {
-            assert_eq!(headers.len(), 0);
-        }
-        _ => panic!("Expected Structured return config"),
-    }
+    let headers = &response_config.headers;
+
+    assert_eq!(headers.len(), 0);
 }
 
 #[tokio::test]
@@ -658,16 +648,14 @@ async fn test_multiple_headers() {
     let loader = HarLoader::new();
     let mocks = loader.convert_har_to_mocks(har).await.unwrap();
 
-    let response_config = mocks[0].response_config.as_ref().unwrap();
-    match response_config {
-        ReturnConfig::Structured { headers, .. } => {
-            assert_eq!(headers.len(), 3);
-            assert_eq!(headers.get("content-type").unwrap(), "application/json");
-            assert_eq!(headers.get("x-request-id").unwrap(), "abc123");
-            assert_eq!(headers.get("x-rate-limit").unwrap(), "100");
-        }
-        _ => panic!("Expected Structured return config"),
-    }
+    let mut response_config = mocks[0].response_config.clone().unwrap();
+    response_config.json_to_text();
+    let headers = &response_config.headers;
+
+    assert_eq!(headers.len(), 3);
+    assert_eq!(headers.get("content-type").unwrap(), "application/json");
+    assert_eq!(headers.get("x-request-id").unwrap(), "abc123");
+    assert_eq!(headers.get("x-rate-limit").unwrap(), "100");
 }
 
 #[tokio::test]
@@ -753,12 +741,9 @@ async fn test_strip_all_browser_headers() {
     let mocks = loader.convert_har_to_mocks(har).await.unwrap();
 
     let response_config = mocks[0].response_config.as_ref().unwrap();
-    match response_config {
-        ReturnConfig::Structured { headers, .. } => {
-            assert_eq!(headers.len(), 0); // All browser headers should be stripped
-        }
-        _ => panic!("Expected Structured return config"),
-    }
+    let headers = &response_config.headers;
+
+    assert_eq!(headers.len(), 0); // All browser headers should be stripped
 }
 
 #[tokio::test]
@@ -808,14 +793,12 @@ async fn test_strip_case_insensitive_headers() {
     });
     let mocks = loader.convert_har_to_mocks(har).await.unwrap();
 
-    let response_config = mocks[0].response_config.as_ref().unwrap();
-    match response_config {
-        ReturnConfig::Structured { headers, .. } => {
-            assert_eq!(headers.len(), 1); // Only content-type should remain
-            assert_eq!(headers.get("content-type").unwrap(), "application/json");
-        }
-        _ => panic!("Expected Structured return config"),
-    }
+    let mut response_config = mocks[0].response_config.clone().unwrap();
+    response_config.json_to_text();
+    let headers = &response_config.headers;
+
+    assert_eq!(headers.len(), 1); // Only content-type should remain
+    assert_eq!(headers.get("content-type").unwrap(), "application/json");
 }
 
 // ============================================================================
@@ -1155,7 +1138,6 @@ async fn test_export_single_mock_to_har() {
         id: "test-mock".into(),
         priority: 100,
         enabled: true,
-        once: false,
         times: None,
         chaos: None,
         source_file: None,
@@ -1205,7 +1187,6 @@ async fn test_export_multiple_mocks_to_har() {
             id: "mock-1".into(),
             priority: 100,
             enabled: true,
-            once: false,
             times: None,
             chaos: None,
             source_file: None,
@@ -1231,7 +1212,6 @@ async fn test_export_multiple_mocks_to_har() {
             id: "mock-2".into(),
             priority: 90,
             enabled: false,
-            once: false,
             times: None,
             chaos: None,
             source_file: None,
@@ -1275,7 +1255,6 @@ async fn test_export_mock_with_delay() {
         id: "delayed-mock".into(),
         priority: 100,
         enabled: true,
-        once: false,
         times: None,
         chaos: None,
         source_file: None,
@@ -1316,7 +1295,6 @@ async fn test_export_mock_with_headers() {
         id: "header-mock".into(),
         priority: 100,
         enabled: true,
-        once: false,
         times: None,
         chaos: None,
         source_file: None,
@@ -1368,7 +1346,6 @@ async fn test_export_mock_with_regex_pattern() {
         id: "regex-mock".into(),
         priority: 100,
         enabled: true,
-        once: false,
         times: None,
         chaos: None,
         source_file: None,
@@ -1409,7 +1386,6 @@ async fn test_export_mock_with_prefix_pattern() {
         id: "prefix-mock".into(),
         priority: 100,
         enabled: true,
-        once: false,
         times: None,
         chaos: None,
         source_file: None,
@@ -1449,7 +1425,6 @@ async fn test_export_mock_with_file_body() {
         id: "file-mock".into(),
         priority: 100,
         enabled: true,
-        once: false,
         times: None,
         chaos: None,
         source_file: None,
@@ -1490,7 +1465,6 @@ async fn test_export_mock_with_template_body() {
         id: "template-mock".into(),
         priority: 100,
         enabled: true,
-        once: false,
         times: None,
         chaos: None,
         source_file: None,
@@ -1531,7 +1505,6 @@ async fn test_export_mock_with_no_methods() {
         id: "no-method-mock".into(),
         priority: 100,
         enabled: true,
-        once: false,
         times: None,
         chaos: None,
         source_file: None,
@@ -1571,7 +1544,6 @@ async fn test_export_mock_with_multiple_methods() {
         id: "multi-method-mock".into(),
         priority: 100,
         enabled: true,
-        once: false,
         times: None,
         chaos: None,
         source_file: None,
@@ -1624,7 +1596,6 @@ async fn test_export_mock_includes_metadata() {
         id: "metadata-mock".into(),
         priority: 75,
         enabled: false,
-        once: false,
         times: None,
         chaos: None,
         source_file: None,
@@ -1735,12 +1706,9 @@ async fn test_all_options_disabled() {
 
     // Check that browser headers are preserved
     let response_config = mocks[2].response_config.as_ref().unwrap();
-    match response_config {
-        ReturnConfig::Structured { headers, .. } => {
-            assert!(headers.contains_key("user-agent"));
-        }
-        _ => panic!("Expected Structured return config"),
-    }
+    let headers = &response_config.headers;
+
+    assert!(headers.contains_key("user-agent"));
 }
 
 // ============================================================================
@@ -1939,7 +1907,11 @@ async fn test_websocket_messages_become_a_ws_mock() {
     assert_eq!(mocks.len(), 1, "{mocks:?}");
     let mock = &mocks[0];
     assert_eq!(mock.id, "har-ws-1");
-    let ws = mock.ws.as_ref().expect("ws config");
+    let ws = mock
+        .response_config
+        .as_ref()
+        .and_then(ferrimock::config::ResponseConfig::ws)
+        .expect("ws config");
 
     // Pre-client server frame replays on connect.
     assert_eq!(ws.on_connect.len(), 1);
@@ -1953,9 +1925,9 @@ async fn test_websocket_messages_become_a_ws_mock() {
     assert!(rules.contains("delay: 120ms"), "{rules}");
     assert!(rules.contains("send: pong"), "{rules}");
 
-    // Binary pairing: binary_base64 match -> send_binary reply.
+    // Binary pairing: binary_base64 match -> binary reply.
     assert!(rules.contains("binary_base64: AAEC"), "{rules}");
-    assert!(rules.contains("send_binary: //79"), "{rules}");
+    assert!(rules.contains("binary: //79"), "{rules}");
     assert!(rules.contains("delay: 200ms"), "{rules}");
 
     // The lowered definition is a real streaming ws mock (GET + upgrade).
@@ -1985,7 +1957,11 @@ async fn test_ambiguous_websocket_pairing_folds_into_connect_sequence() {
     .await;
 
     assert_eq!(mocks.len(), 1);
-    let ws = mocks[0].ws.as_ref().expect("ws config");
+    let ws = mocks[0]
+        .response_config
+        .as_ref()
+        .and_then(ferrimock::config::ResponseConfig::ws)
+        .expect("ws config");
     assert!(
         ws.on_message.is_empty(),
         "ambiguous pairing must not build rules"
@@ -2388,7 +2364,7 @@ async fn identical_repeats_are_not_sequenced() {
         .expect("converts");
 
     assert!(
-        mocks.iter().all(|m| !m.once),
+        mocks.iter().all(|m| m.times.is_none()),
         "nothing to sequence when every answer is the same"
     );
 }

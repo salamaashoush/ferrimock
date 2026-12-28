@@ -128,9 +128,8 @@ describe("@ferrimock/playwright routePage / routeContext", () => {
         method: "POST",
         url: "/api/v1/users/:id",
       },
-      delay: "15ms",
+      delay: "25ms",
       request: {
-        delay: "15ms",
         timeout: "5s",
         forward_to: "https://staging.example.com",
         rewrite_path: "/api/v2/users/{{ captures.id }}",
@@ -186,7 +185,7 @@ describe("@ferrimock/playwright routePage / routeContext", () => {
     await context.dispatch(route);
     const elapsed = Date.now() - start;
 
-    // Pre + post delays respected (15ms + 15ms = 30ms; allow timer jitter)
+    // The delay, but for the jitter of a timer.
     expect(elapsed).toBeGreaterThanOrEqual(20);
 
     // route.fetch called with rewritten URL, patched headers, patched body, timeout

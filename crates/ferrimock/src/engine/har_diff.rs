@@ -12,7 +12,7 @@
 //! - Latency regressions above a configurable percentage threshold
 
 use crate::Result;
-use crate::config::{MockConfig, ResponseConfig, parse_har};
+use crate::config::{Body, MockConfig, parse_har};
 use crate::type_detector::{FieldType, TypeDetector, semantic};
 use crate::types::normalize_host;
 use base64::Engine as _;
@@ -487,16 +487,9 @@ fn snapshots_from_mocks(mocks: &[MockConfig]) -> BTreeMap<EndpointKey, EndpointS
 
 fn endpoint_key_from_mock(mock: &MockConfig) -> Option<EndpointKey> {
     let mc = mock.match_config.as_ref()?;
-    let method = mc
-        .method
-        .as_deref()
-        .or_else(|| mc.methods.first().map(String::as_str))
-        .unwrap_or("GET");
+    let method = mc.methods.first().map_or("GET", String::as_str);
 
-    let raw_url = mc
-        .url
-        .as_deref()
-        .or_else(|| mc.urls.first().map(String::as_str))?;
+    let raw_url = mc.urls.first().map(String::as_str)?;
 
     let stripped = strip_url_pattern_prefix(raw_url);
     let (parsed_host, path) = if let Ok(parsed) = url::Url::parse(stripped)
@@ -523,10 +516,7 @@ fn endpoint_key_from_mock(mock: &MockConfig) -> Option<EndpointKey> {
 
 fn strip_url_pattern_prefix(raw: &str) -> &str {
     raw.strip_prefix("exact:")
-        .or_else(|| raw.strip_prefix("prefix:"))
-        .or_else(|| raw.strip_prefix("suffix:"))
-        .or_else(|| raw.strip_prefix("glob:"))
-        .or_else(|| raw.strip_prefix("regex:"))
+        .or_else(|| raw.strip_prefix('~'))
         .unwrap_or(raw)
 }
 
@@ -542,37 +532,16 @@ fn extract_config_host(raw: &str) -> String {
 }
 
 fn snapshot_from_mock(mock: &MockConfig) -> EndpointSnapshot {
-    let (status, headers, body) = match mock.response_config.as_ref() {
-        Some(ResponseConfig::Structured {
-            status,
-            headers,
-            body,
-            template,
-            json,
-            ..
-        }) => {
-            let hdrs: BTreeMap<String, String> = headers
-                .iter()
-                .map(|(k, v)| (k.to_ascii_lowercase(), v.clone()))
-                .collect();
-            let body_snap = if !json.is_null() {
-                BodySnapshot::Json(json.as_ref().clone())
-            } else if let Some(b) = body {
-                parse_body_string(b)
-            } else if let Some(t) = template {
-                parse_body_string(t)
-            } else {
-                BodySnapshot::Empty
+    let (status, headers, body) = match &mock.response_config {
+        Some(response) => {
+            let headers = response.headers.iter();
+            let headers = headers.map(|(name, value)| (name.to_ascii_lowercase(), value.clone()));
+            let body = match &response.body {
+                Body::Json(value) => BodySnapshot::Json(value.clone()),
+                Body::Text(text) | Body::Template(text) => parse_body_string(text),
+                _ => BodySnapshot::Empty,
             };
-            (status.unwrap_or(200), hdrs, body_snap)
-        }
-        Some(ResponseConfig::Template(text)) => (200, BTreeMap::new(), parse_body_string(text)),
-        Some(ResponseConfig::StatusShortcuts(shortcuts)) => {
-            if let Some((&code, body)) = shortcuts.iter().min_by_key(|(k, _)| *k) {
-                (code, BTreeMap::new(), parse_body_string(body))
-            } else {
-                (200, BTreeMap::new(), BodySnapshot::Empty)
-            }
+            (response.status.unwrap_or(200), headers.collect(), body)
         }
         None => (200, BTreeMap::new(), BodySnapshot::Empty),
     };
@@ -580,7 +549,7 @@ fn snapshot_from_mock(mock: &MockConfig) -> EndpointSnapshot {
     let latency_ms = mock
         .delay
         .as_deref()
-        .and_then(|d| crate::config::response::parse_duration(d).ok())
+        .and_then(|d| crate::config::parse_duration(d).ok())
         .map_or(0.0, |dur| dur.as_secs_f64() * 1000.0);
 
     EndpointSnapshot {
@@ -1520,12 +1489,10 @@ mod tests {
 
     #[test]
     fn diff_mock_configs_and_cross_format_har_vs_mocks() {
-        let left_yaml = r#"
+        let left_yaml = r"
 mocks:
   - id: get-user
-    match:
-      methods: ["GET"]
-      url: "exact:/v1/users"
+    match: GET exact:/v1/users
     response:
       status: 200
       headers:
@@ -1534,13 +1501,11 @@ mocks:
         id: 1
         name: Alice
         email: alice@example.com
-"#;
-        let right_yaml = r#"
+";
+        let right_yaml = r"
 mocks:
   - id: get-user
-    match:
-      methods: ["GET"]
-      url: "exact:/v1/users"
+    match: GET exact:/v1/users
     response:
       status: 200
       headers:
@@ -1548,7 +1513,7 @@ mocks:
       json:
         id: 2
         name: Alice
-"#;
+";
         let left_col = MockCollectionConfig::from_yaml(left_yaml).expect("left yaml");
         let right_col = MockCollectionConfig::from_yaml(right_yaml).expect("right yaml");
 

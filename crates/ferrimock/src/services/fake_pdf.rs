@@ -59,14 +59,12 @@ pub struct FakePdfRequest {
     /// Bulleted lists, by item count.
     pub lists: Vec<usize>,
     /// Label/value blocks, by pair count.
-    #[serde(alias = "key_values")]
     pub key_values: Vec<usize>,
     pub callouts: usize,
     /// Newspaper columns, formatted as `COLUMNSxPARAGRAPHS`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub columns: Option<String>,
     /// Paper size: `a4`, `letter`, `legal`, `a3`, `a5`, or `tabloid`.
-    #[serde(alias = "page_size")]
     pub page_size: String,
     /// `portrait` or `landscape`; unset uses the preset's default.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -87,7 +85,6 @@ pub struct FakePdfRequest {
     /// Running footer; empty string suppresses the preset's footer.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub footer: Option<String>,
-    #[serde(alias = "no_page_numbers")]
     pub no_page_numbers: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub author: Option<String>,

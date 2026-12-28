@@ -13,7 +13,6 @@ use axum::http::{Method, StatusCode, header};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{any, delete, get, post};
 use ferrimock::engine::{MockMatcher, MockRegistry, RequestContext};
-use tower_http::cors::{Any, CorsLayer};
 use tower_http::trace::TraceLayer;
 use tracing::{debug, info};
 
@@ -122,12 +121,9 @@ pub async fn serve_mock_server(config: MockServerConfig) -> anyhow::Result<()> {
 
     // Add CORS if enabled (before state)
     if cors {
-        app = app.layer(
-            CorsLayer::new()
-                .allow_origin(Any)
-                .allow_methods(Any)
-                .allow_headers(Any),
-        );
+        app = app.layer(axum::middleware::from_fn(
+            ferrimock::services::serve::across_origins,
+        ));
     }
 
     // Add logging if verbose (before state)

@@ -61,14 +61,14 @@ world:
 mocks:
   # The whole schema, at an absolute URL a proxy can front.
   - id: filestore-graphql
-    match:
-      POST: https://api.example.com/graphql
     serve: graphql
 
   # One operation forced to fail; the rest of the schema keeps serving.
+    at: https://api.example.com/graphql
   - id: quota-exceeded
     match:
-      POST: https://api.example.com/graphql
+      method: POST
+      url: https://api.example.com/graphql
       graphql:
         mutation: CreateFolder
     response:
@@ -78,8 +78,7 @@ mocks:
 
   # A declarative template reading the same entities the schema serves.
   - id: user-count
-    match:
-      GET: https://api.example.com/2.0/users/count
+    match: GET https://api.example.com/2.0/users/count
     response:
       template: '{"total": {{ entity_count(type="User") }}}'
 "#;
@@ -336,7 +335,7 @@ async fn serving_an_unknown_protocol_names_the_known_ones() {
     std::fs::write(dir.path().join("schema.graphql"), SCHEMA).unwrap();
     std::fs::write(
         dir.path().join("mocks.yaml"),
-        "mocks:\n  - id: soapy\n    match:\n      POST: /soap\n    serve: soap\n",
+        "mocks:\n  - id: soapy\n    serve: soap\n    at: /soap\n",
     )
     .unwrap();
 
@@ -355,8 +354,7 @@ async fn serve_cannot_be_combined_with_a_response_body() {
     std::fs::write(dir.path().join("schema.graphql"), SCHEMA).unwrap();
     std::fs::write(
         dir.path().join("mocks.yaml"),
-        "world:\n  schemas: [schema.graphql]\nmocks:\n  - id: both\n    match:\n      \
-         POST: /graphql\n    serve: graphql\n    response:\n      json: {a: 1}\n",
+        "world:\n  schemas: [schema.graphql]\nmocks:\n  - id: both\n    serve: graphql\n    at: /graphql\n    response:\n      json: { a: 1 }\n",
     )
     .unwrap();
 

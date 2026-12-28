@@ -51,7 +51,7 @@ describe("binary body transport", () => {
     await interceptor.addMock({
       id: "decl-text",
       match: { method: "GET", url: "/decl" },
-      response: { status: 200, body: '{"msg":"héllo ☃"}' },
+      response: { text: '{"msg":"héllo ☃"}' },
     });
     const match = await interceptor.matchRequest("GET", "/decl");
     expect(match).not.toBeNull();

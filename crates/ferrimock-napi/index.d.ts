@@ -208,18 +208,6 @@ export declare class FerrimockServer {
   resetMatchCounts(): void
   /** Coverage report across all registered mocks (served vs unused). */
   coverage(): any
-  /** Current state of a machine instance, or `null` if the machine is not declared. */
-  machineState(machine: string, key?: string | undefined | null): string | null
-  /** Whether `event` can fire from the machine instance's current state. */
-  machineCan(machine: string, event: string, key?: string | undefined | null): boolean
-  /** Fire `event` on a machine instance, returning `{ ok, status, from, to?, guard?, allowed? }`. */
-  machineFire(machine: string, event: string, key?: string | undefined | null): any
-  /** Force-set a machine instance to a declared state (bypasses edges and guards). */
-  machineSet(machine: string, key: string, state: string): void
-  /** State and transition coverage across all declared machines. */
-  machineCoverage(): any
-  /** Reset all machine instances and transition coverage — call between tests. */
-  resetMachines(): void
   /**
    * Reset all per-mock chaos PRNG sequence counters back to 0 so seeded chaos
    * replays identically.
@@ -258,7 +246,7 @@ export declare class FerrimockServer {
   clearCalls(id?: string | undefined | null): void
   /**
    * Explain why a request matched — or failed to match — every registered mock.
-   * Read-only: does not consume `once` mocks, increment match counts, or record calls.
+   * Read-only: does not use up `times`, increment match counts, or record calls.
    */
   explain(method: string, path: string, query?: string | undefined | null, headers?: Record<string, string> | undefined | null, body?: string | Uint8Array | undefined | null): any
   /** Suggest safe widenings for existing mocks that would cover recorded unmatched requests. */
@@ -269,7 +257,7 @@ export declare class FerrimockServer {
    * Every WebSocket mock matching a connection handshake, in
    * precedence order — the interceptor lane dispatches an intercepted
    * connection to ALL matching `ws` handlers (MSW semantics). No side
-   * effects (no `once` consumption, no call tracking).
+   * effects (no `times` consumption, no call tracking).
    *
    * @param url - The connection URL (`wss://host/path`).
    */
@@ -329,12 +317,10 @@ export declare class FerrimockServer {
    *    - Declarative: response already built
    *    - Handler: FunctionRef direct call (~1us)
    *
-   * Returns null if no mock matches. When a handler falls through
-   * (returns null/undefined), resolves with `{ fallthrough: true,
-   * mockId }` — re-call with that ID added to `excludeIds` to try the
-   * next candidate (MSW semantics; the JS interceptor loops).
+   * Returns null if no mock matches. A handler that returns nothing leaves
+   * the request to the next one.
    */
-  matchRequest(method: string, path: string, query?: string | undefined | null, headers?: Record<string, string> | undefined | null, body?: string | Uint8Array | undefined | null, requestId?: string | undefined | null, excludeIds?: Array<string> | undefined | null): Promise<MatchedResponse | null>
+  matchRequest(method: string, path: string, query?: string | undefined | null, headers?: Record<string, string> | undefined | null, body?: string | Uint8Array | undefined | null, requestId?: string | undefined | null): Promise<MatchedResponse | null>
 }
 
 /**
@@ -614,21 +600,15 @@ export interface JsHarLoadOptions {
   stripBrowserHeaders?: boolean
   /**
    * Convert absolute URLs to relative paths (default: true).
-   * Superseded when `urlMatching` / `urlMatchingMode` is set.
+   * Superseded when `urlMatching` is set.
    */
   normalizeUrls?: boolean
   /** Explicit multi-origin URL matching strategy: `"pathOnly"`, `"hostScoped"`, or `"fullOrigin"`. */
   urlMatching?: string
-  /** Alias for `urlMatching`: `"pathOnly"`, `"hostScoped"`, or `"fullOrigin"`. */
-  urlMatchingMode?: string
   /** Restrict loaded entries to matching hostnames (exact host or subdomain match). */
-  domainFilter?: Array<string>
-  /** Alias for `domainFilter` (consistent with `services.convert`). */
-  allowedDomains?: Array<string>
+  domains?: Array<string>
   /** Skip static asset entries like `.js`, `.css`, `.png` (default: true). */
   excludeStaticAssets?: boolean
-  /** Alias for `excludeStaticAssets` (default: true). */
-  skipStaticAssets?: boolean
   /**
    * Shorthand toggle controlling `stripBrowserHeaders`, `stripSensitiveHeaders`,
    * and `stripInfrastructureHeaders` unless overridden individually.
@@ -647,8 +627,6 @@ export interface JsHarLoadOptions {
   stripSensitiveQueryParams?: boolean
   /** Replay repeated requests with differing answers in recorded order (default: true). */
   sequenceRepeatedRequests?: boolean
-  /** Alias for `sequenceRepeatedRequests` (default: true). */
-  sequenceDuplicates?: boolean
   /** Directory for extracted large response body files (default: inline all bodies). */
   bodyOutputDir?: string
   /** Size threshold in bytes for body extraction (default: 102400). */
@@ -682,7 +660,6 @@ export interface JsMatchedAction {
   statusText?: string
   headers?: Record<string, string>
   body?: Uint8Array
-  preDelayMs?: number
   postDelayMs?: number
   statusOverride?: number
   forwardTo?: string
@@ -733,14 +710,6 @@ export interface MatchedResponse {
   body: Uint8Array
   mockId: string
   /**
-   * Set when a handler returned null/undefined: re-match with this
-   * mock's ID excluded (MSW fall-through).
-   * Legacy wire field. The native resolver now walks the whole fall-through
-   * chain itself, so a caller never sees a fall-through marker and this is
-   * always absent.
-   */
-  fallthrough?: boolean
-  /**
    * Live SSE stream handle ID for `StreamingResponse::DynamicStream` SSE outcomes.
    * Consume chunks with `server.readSseChunk(sseStreamId)` and close on cancel with
    * `server.closeSseStream(sseStreamId)`.
@@ -784,10 +753,16 @@ export declare function parseConfigFile(filePath: string | Buffer | URL): any
 /** Parse a ferrimock config from a string with explicit format ("yaml", "json"). */
 export declare function parseConfigString(content: string, format: string): any
 
+export declare function presign(url: string, options: any): string
+
+export declare function presignForm(url: string, options: any): { url: string; fields: Record<string, string> }
+
 /** Handler registration options (MSW's third argument). */
 export interface RequestHandlerOptions {
   /** Deactivate the handler after its first successful response. */
   once?: boolean
+  /** Deactivate it after so many. */
+  times?: number
 }
 
 /**
@@ -827,6 +802,8 @@ export declare namespace ai {
   export function openaiChat(filter: AiMatchFilter | undefined | null, handlerFn: (arg: AiRequestInfo) => Promise<HandlerResponse | undefined | null>, options?: AiHandlerOptions | undefined | null): RequestHandler
   /** Register an OpenAI Responses API (`/v1/responses`) handler. */
   export function openaiResponses(filter: AiMatchFilter | undefined | null, handlerFn: (arg: AiRequestInfo) => Promise<HandlerResponse | undefined | null>, options?: AiHandlerOptions | undefined | null): RequestHandler
+  /** What `AiResponse.text("hi", { … })` and the others make. */
+  export function respond(made: string, args: Array<any>): any
 }
 
 export declare namespace fake {
@@ -1071,6 +1048,23 @@ export declare namespace http {
   export function put(path: unknown, handlerFn: (arg: RequestInfo) => Promise<HandlerResponse | undefined | null>, options?: RequestHandlerOptions | undefined | null): RequestHandler
 }
 
+export declare namespace machine {
+  export function can(name: string, event: string, key: string, guard: Guard): boolean
+  /** States and transitions that were reached, and those that were not. */
+  export function coverage(): any
+  /** Declare a machine, as an entry of `machines:` in a file does. */
+  export function define(name: string, states: any): void
+  export function fire(name: string, event: string, key: string, guard: Guard): any
+  /** A guard that is an expression, as `guards:` in a file has it. */
+  export function guard(name: string, guard: string, expression: string): void
+  /** Put every instance back where it started. */
+  export function reset(): void
+  /** Put an instance in a state, whatever leads there. */
+  export function set(name: string, key: string, state: string): void
+  /** The state that an instance is in. `undefined` where there is no such machine. */
+  export function state(name: string, key: string): string | undefined
+}
+
 export declare namespace mcp {
   /** Register an MCP handler matching a JSON-RPC method pattern (string, `"*"`, or RegExp). */
   export function method(rpcMethod: unknown, handlerFn: (arg: McpRequestInfo) => Promise<HandlerResponse | undefined | null>, options?: McpHandlerOptions | undefined | null, endpoint?: string | undefined | null): RequestHandler
@@ -1105,8 +1099,6 @@ export declare namespace services {
     generalize?: boolean
     /** Inline declarative consolidation profile: JSON string, YAML string, or plain object. */
     profile?: any
-    /** Explicit JSON/YAML string for a declarative consolidation profile (alias for `profile`). */
-    profileJson?: string
     /** Path to a JSON or YAML declarative consolidation profile file. */
     profilePath?: string
   }
@@ -1124,7 +1116,7 @@ export declare namespace services {
     excludeRedirects?: boolean
     stripBrowserHeaders?: boolean
     normalizeUrls?: boolean
-    allowedDomains?: Array<string>
+    domains?: Array<string>
     excludeStaticAssets?: boolean
     stripSensitiveHeaders?: boolean
     stripInfrastructureHeaders?: boolean
@@ -1144,7 +1136,7 @@ export declare namespace services {
     priority?: number
     collection?: string
     format?: string
-    /** Mock kind: "http" (default), "ws", or "sse" */
+    /** What to begin with: "http" (default), "records", "ws", or "sse" */
     kind?: string
   }
   export interface JsCreateResult {
@@ -1210,9 +1202,7 @@ export declare namespace services {
      * Image kind, such as `photo`, `person`, `product`, `logo`, `screenshot`, `chart`,
      * `map`, `qr` or `placeholder`; `ferrimock fake list --category image` has them all.
      */
-    imageType?: string
-    /** Shorthand alias for `imageType`. */
-    type?: string
+    kind?: string
     /** Pixels; what suits the kind if left out. */
     width?: number
     height?: number
@@ -1224,8 +1214,6 @@ export declare namespace services {
     endColor?: string
     direction?: string
     /** Output format: `"png"` (default), `"jpeg"`, `"webp"`, `"gif"`, `"bmp"`, `"ico"` or `"svg"`. */
-    imageFormat?: string
-    /** Shorthand alias for `imageFormat`. */
     format?: string
     quality?: number
     colored?: boolean
@@ -1235,8 +1223,6 @@ export declare namespace services {
     cells?: number
     /** Row count for `heatmap`. */
     rows?: number
-    /** The same as `style`. */
-    kind?: string
     /** Data points for `chart`, digits for `barcode`. */
     points?: number
     /** Seed string for `identicon`. */
@@ -1361,7 +1347,9 @@ export declare namespace services {
     name?: string
     /** Learn the traffic to these hosts and their subdomains only. */
     domains?: Array<string>
-    /** Write over files that were changed since they were learned. */
+    /** `ts` for `records.ts` and `handlers.ts`, or `yaml` for a mock file. */
+    as?: 'ts' | 'yaml'
+    /** Write over what somebody changed. */
     force?: boolean
   }
   export interface JsLearnResult {
@@ -1369,6 +1357,8 @@ export declare namespace services {
     files: Array<services.JsLearnedFile>
     /** Where the files are, when they were written. */
     written: Array<string>
+    /** Places where somebody has changed what was learned otherwise now. */
+    kept: any
   }
   export interface JsListInput {
     mocksDir?: string
@@ -1475,10 +1465,11 @@ export declare namespace world {
    */
   export function create(entity: string, values?: any | undefined | null): any
   /**
-   * Add entity types. `world.define` of the `ferrimock` package is the way in: it
-   * takes the types of a schema library and gives back typed collections.
+   * Add what a `world:` block of a mock file has. `world.define` of the `ferrimock`
+   * package is the way in: it takes the types of a schema library and gives back
+   * typed collections.
    */
-  export function defineTypes(types: Record<string, unknown>, options?: { counts?: Record<string, number>, relations?: Record<string, string> }): void
+  export function define(block: Record<string, unknown>): void
   /**
    * Read one instance by key.
    *
@@ -1505,6 +1496,12 @@ export declare namespace world {
    * tests, or state leaks from one into the next.
    */
   export function reset(): void
+  /**
+   * The handlers of what is served: a type of the world, or `rest`, `graphql` and
+   * `mcp` for a schema. `serve` of the `ferrimock` package is the way in, and has
+   * the types of the options.
+   */
+  export function serve(what: string, options: any): Array<RequestHandler>
   /** Entity types the world knows. */
   export function types(): Array<string>
   /** Merge fields into an existing instance. */

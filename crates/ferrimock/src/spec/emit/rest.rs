@@ -54,7 +54,7 @@ fn base_path(template: &MockDefinition) -> crate::Result<String> {
         }
         [_] => Err(crate::mp_err!(
             "mock `{}`: `serve: rest` needs a plain base URL to mount operations under — \
-             a regex or glob `match.url` has no path to append `/folders/{{id}}` to",
+             a regex or glob has no path to append `/folders/{{id}}` to",
             template.id
         )),
         many => Err(crate::mp_err!(
@@ -297,7 +297,6 @@ components:
             request,
             response: ResponseGenerator::new(StatusCode::OK, BodySource::inline("")),
             enabled: true,
-            once: false,
             scope: None,
             source_file: Some("mocks.yaml".to_string()),
             request_transforms: None,
@@ -388,6 +387,7 @@ components:
             world
                 .get("Folder", key)?
                 .get("parent")?
+                .get("id")?
                 .as_str()
                 .map(str::to_string)
         };

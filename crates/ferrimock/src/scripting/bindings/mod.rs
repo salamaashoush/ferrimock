@@ -16,6 +16,7 @@ pub mod mcp;
 mod register;
 pub mod request;
 pub mod response;
+mod serve;
 pub mod sse;
 pub mod world;
 pub mod ws;
@@ -39,6 +40,7 @@ pub fn install_all(ctx: &Ctx<'_>) -> ferrijs::js::Result<()> {
     fake::install(ctx)?;
     world::install(ctx)?;
     machine::install(ctx)?;
+    serve::install(ctx)?;
     delay::install(ctx)?;
     asset::install(ctx)?;
     mcp::install(ctx)?;

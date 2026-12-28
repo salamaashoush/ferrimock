@@ -8,8 +8,12 @@
       },
       "response": {
         "status": 200,
-        "headers": { "content-type": "application/json" },
-        "body": "{\"source\":\"dir-json\"}"
+        "headers": {
+          "content-type": "application/json"
+        },
+        "json": {
+          "source": "dir-json"
+        }
       }
     }
   ]

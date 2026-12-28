@@ -14,10 +14,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::paging::{self, PageView, Pagination};
-use crate::core::world::algebra::{Mutation, Page, Selection};
-use crate::core::world::model::{
-    Cardinality, Carrier, EntityKey, EntityType, KeySource, Relation, ScalarKind, ValueSpec,
-};
+use crate::core::world::algebra::Mutation;
+use crate::core::world::model::{EntityKey, EntityType, KeySource, ScalarKind, ValueSpec};
+use crate::core::world::show::{Show, key_kind_of, path_ordinal};
 use crate::core::world::store::values::{self, ValueSeed, generate};
 use crate::core::world::store::{ConditionalWrite, EntityStore, Record, Written};
 use crate::core::{EntityQuery, World};
@@ -32,24 +31,6 @@ use crate::types::{DynamicResponse, RequestContext};
 
 /// The window a list answers with when the request asked for none.
 use crate::core::world::algebra::DEFAULT_PAGE_SIZE;
-
-/// How many members of a to-many link are written into a payload.
-///
-/// A schema saying a folder has items means the payload carries some, not all
-/// of them — and a mock that materialised every one would turn a 200-instance
-/// world into a megabyte of JSON per request.
-const EMBEDDED_LIST_LEN: usize = 3;
-
-/// How deep links are followed when writing a payload.
-///
-/// One level is what a real payload does: a folder carries its parent, and the
-/// parent carries a key rather than another folder. Without a cap, `parent`
-/// pointing at `Folder` never stops.
-const MAX_EXPAND_DEPTH: usize = 1;
-
-/// How far past that a chain of links is written out because each schema
-/// requires the next. A schema that requires itself has no finite instance.
-const MAX_REQUIRED_DEPTH: usize = 6;
 
 /// How much of an API is answered from the store, and how much is invented.
 #[derive(Debug, Default)]
@@ -116,8 +97,16 @@ pub struct ParentLink {
     pub entity: LeanString,
     /// The path parameter holding the parent's key.
     pub param: LeanString,
-    /// The relation field on the parent holding the children.
-    pub field: LeanString,
+    pub told: Told,
+}
+
+/// Which side says what belongs together.
+#[derive(Debug, Clone)]
+pub enum Told {
+    /// The relation field on the parent that holds the children.
+    ByParent(LeanString),
+    /// The field on a child that holds the key of its parent.
+    ByChild(LeanString),
 }
 
 /// How many records are on a page that nobody asked a length for.
@@ -527,15 +516,9 @@ impl BoundOperation {
                     && let Some(values) = values.as_object_mut()
                     && !values.contains_key(field.as_str())
                 {
-                    let kind = world
-                        .store()
-                        .graph()
-                        .get(&parent.entity)
-                        .and_then(key_kind_of)
-                        .unwrap_or(ScalarKind::String);
-                    values.insert(field.to_string(), values::key_json(&kind, &key));
+                    values.insert(field.to_string(), self.key_of_parent(parent, &key));
                 }
-                match world.create(entity.as_str(), values) {
+                match world.create_stored(entity.as_str(), values) {
                     Ok(record) => {
                         let made = record
                             .get("id")
@@ -788,8 +771,16 @@ impl BoundOperation {
         }
     }
 
+    /// A key of the path as the records of its entity have it.
+    fn key_of_parent(&self, parent: &ParentLink, key: &str) -> JsonValue {
+        let store = self.world.store();
+        let owner = store.graph().get(&parent.entity);
+        let kind = owner.and_then(key_kind_of).unwrap_or(ScalarKind::String);
+        values::key_json(&kind, key)
+    }
+
     fn answer_list(&self, entity: &LeanString, ctx: &RequestContext) -> DynamicResponse {
-        let query = self.query_of(ctx);
+        let mut query = self.query_of(ctx);
 
         let page = match &self.parent {
             Some(parent) => {
@@ -799,10 +790,21 @@ impl BoundOperation {
                         &format!("`{}` is missing from the path", parent.param),
                     );
                 };
-                self.world
-                    .related(parent.entity.as_str(), &key, parent.field.as_str(), &query)
+                match &parent.told {
+                    Told::ByParent(field) => self.world.related_stored(
+                        parent.entity.as_str(),
+                        &key,
+                        field.as_str(),
+                        &query,
+                    ),
+                    Told::ByChild(field) => {
+                        let key = self.key_of_parent(parent, &key);
+                        query.filter.insert(field.to_string(), key);
+                        self.world.list_stored(entity.as_str(), &query)
+                    }
+                }
             }
-            None => self.world.list(entity.as_str(), &query),
+            None => self.world.list_stored(entity.as_str(), &query),
         };
 
         let mut page = match page {
@@ -1030,8 +1032,7 @@ impl BoundOperation {
 
     /// A record as a payload, with the links the schema declared written out.
     fn expand(&self, entity: &str, record: JsonValue, depth: usize) -> JsonValue {
-        let store = self.world.store();
-        self.expand_object(&store, entity, record, depth)
+        self.expand_object(&self.world.store(), entity, record, depth)
     }
 
     fn expand_with(
@@ -1051,143 +1052,7 @@ impl BoundOperation {
         record: JsonValue,
         depth: usize,
     ) -> JsonValue {
-        let JsonValue::Object(mut fields) = record else {
-            return record;
-        };
-        // The record holds every field the merged entity has; the response
-        // carries what this document declared. Only the answer itself is
-        // narrowed — an expansion below it answers to its own schema, which
-        // this operation never described.
-        let shown = self.projection.as_ref().filter(|_| depth == 0);
-        let is_shown = |name: &str| shown.is_none_or(|shown| shown.contains(name));
-        let graph = store.graph();
-        let definition = graph.get(entity);
-        // Read before the fields are narrowed, which may leave the key out.
-        let key = definition.and_then(|definition| key_of(definition, &fields));
-        fields.retain(|name, _| is_shown(name));
-        let (Some(definition), Some(key)) = (definition, key) else {
-            return JsonValue::Object(fields);
-        };
-
-        for (field, relation) in definition.relations() {
-            if !is_shown(&field.name) {
-                continue;
-            }
-            match &relation.carrier {
-                // The field already holds the target's key, which is what the
-                // schema said it holds. A carrier naming a *different* field is
-                // the other case: the key lives on the sibling, and this field
-                // is the object the document declared.
-                Carrier::ForeignKey(_) if relation.carrier.is_inline_key(&field.name) => continue,
-                // The sub-path serves these; they were never in the payload.
-                Carrier::Subresource(_) => {
-                    fields.remove(field.name.as_str());
-                    continue;
-                }
-                Carrier::ForeignKey(_) | Carrier::Embedded | Carrier::Connection(_) => {}
-            }
-
-            if depth > MAX_EXPAND_DEPTH {
-                if !field.required {
-                    fields.remove(field.name.as_str());
-                    continue;
-                }
-                if field.nullable {
-                    fields.insert(field.name.to_string(), JsonValue::Null);
-                    continue;
-                }
-            }
-            if depth >= MAX_EXPAND_DEPTH {
-                // The schema said this field holds an object, so it holds one
-                // whatever the depth cap decides — carrying only the key, the
-                // way real APIs return a mini representation. Leaving the raw
-                // key here would make the field a string at one depth and an
-                // object at another, which is worse than either.
-                let carrier = relation.carrier.key_field(&field.name);
-                let value = fields
-                    .get(carrier.as_str())
-                    .and_then(key_text)
-                    .map(|key| relation.shown_of(self.brief(store, relation, &key, depth)));
-                match (value, relation.cardinality) {
-                    (Some(value), Cardinality::One) => {
-                        fields.insert(field.name.to_string(), value);
-                    }
-                    (_, Cardinality::Many) => {
-                        fields.insert(field.name.to_string(), JsonValue::Array(Vec::new()));
-                    }
-                    (None, Cardinality::One) => {}
-                }
-                continue;
-            }
-
-            let take = if relation.cardinality == Cardinality::One {
-                1
-            } else {
-                EMBEDDED_LIST_LEN
-            };
-            let selection = Selection {
-                page: Page::Offset { skip: 0, take },
-                ..Selection::new()
-            };
-            let Ok(page) = store.related(entity, &key, field.name.as_str(), &selection) else {
-                continue;
-            };
-
-            let mut linked: Vec<JsonValue> = page
-                .records
-                .into_iter()
-                .map(|record| {
-                    let target = record.entity.clone();
-                    let linked = self.expand_with(store, target.as_str(), record, depth + 1);
-                    relation.shown_of(linked)
-                })
-                .collect();
-
-            let value = if relation.cardinality == Cardinality::One {
-                linked.pop().unwrap_or(JsonValue::Null)
-            } else {
-                JsonValue::Array(linked)
-            };
-            fields.insert(field.name.to_string(), value);
-        }
-
-        let ordinal = path_ordinal(&key.to_string());
-        for field in &definition.fields {
-            if field.relation().is_none()
-                && let Some(value) = fields.get_mut(field.name.as_str())
-            {
-                self.link(store, &field.value, value, ordinal, depth + 1);
-            }
-        }
-        JsonValue::Object(fields)
-    }
-
-    /// A linked record where the expansion stops: its key, and what else its
-    /// schema requires of it.
-    fn brief(
-        &self,
-        store: &Arc<EntityStore>,
-        relation: &Relation,
-        key: &str,
-        depth: usize,
-    ) -> JsonValue {
-        let graph = store.graph();
-        let target = relation.target.as_str();
-        let definition = graph.get(target);
-        let record = definition
-            .filter(|held| depth < MAX_REQUIRED_DEPTH && held.fields.iter().any(|f| f.required))
-            .and_then(|held| {
-                let record = store.get(target, &self.world.entity_key(target, key))?;
-                Some((held, record))
-            });
-        let Some((definition, mut record)) = record else {
-            return mini_representation(graph, relation, key);
-        };
-        record.fields.retain(|name, _| {
-            definition.key.iter().any(|part| part.field == *name)
-                || definition.field(name).is_some_and(|field| field.required)
-        });
-        self.expand_with(store, target, record, depth.max(MAX_EXPAND_DEPTH) + 1)
+        Show(store).record(entity, record, depth, self.projection.as_ref())
     }
 
     fn wrap_one(&self, entity: &LeanString, record: JsonValue) -> JsonValue {
@@ -1221,7 +1086,7 @@ impl BoundOperation {
         let store = self.world.store();
         let seed = ValueSeed::new(store.seed(), self.id.as_str(), 0);
         let mut value = generate(spec, name, seed);
-        self.link(&store, spec, &mut value, 0, 1);
+        Show(&store).link(spec, &mut value, 0, 1);
         value
     }
 
@@ -1237,7 +1102,7 @@ impl BoundOperation {
         let from = |ordinal: u64| {
             let seed = ValueSeed::new(self.world.seed(), self.id.as_str(), ordinal);
             let mut value = generate(declared, self.id.as_str(), seed);
-            self.link(&self.world.store(), declared, &mut value, ordinal, 1);
+            Show(&self.world.store()).link(declared, &mut value, ordinal, 1);
             value
         };
         let mut value = from(ordinal);
@@ -1250,62 +1115,6 @@ impl BoundOperation {
             shorten(&mut value, limit);
         }
         value
-    }
-
-    /// Put records of the world where a generated value links to an entity.
-    fn link(
-        &self,
-        store: &Arc<EntityStore>,
-        spec: &ValueSpec,
-        value: &mut JsonValue,
-        ordinal: u64,
-        depth: usize,
-    ) {
-        match spec {
-            ValueSpec::Relation(relation) => {
-                let keys = store.keys(relation.target.as_str());
-                let count = u64::try_from(keys.len()).unwrap_or(u64::MAX);
-                let key = ordinal
-                    .checked_rem(count)
-                    .and_then(|at| keys.get(usize::try_from(at).ok()?));
-                if depth > MAX_EXPAND_DEPTH {
-                    if let Some(key) = key {
-                        *value = self.brief(store, relation, &key.to_string(), depth);
-                    }
-                } else if let Some(record) =
-                    key.and_then(|key| store.get(relation.target.as_str(), key))
-                {
-                    let entity = record.entity.clone();
-                    *value = self.expand_with(store, entity.as_str(), record, depth);
-                }
-            }
-            ValueSpec::List(inner) => {
-                if let JsonValue::Array(items) = value {
-                    for (at, item) in (ordinal..).zip(items) {
-                        self.link(store, inner, item, at, depth);
-                    }
-                }
-            }
-            ValueSpec::Embedded(fields) => {
-                let JsonValue::Object(object) = value else {
-                    return;
-                };
-                for field in fields {
-                    if let Some(held) = object.get_mut(field.name.as_str()) {
-                        self.link(store, &field.value, held, ordinal, depth);
-                    } else if field.relation().is_some() && field.required {
-                        let mut held = match (field.value.is_list(), depth > MAX_EXPAND_DEPTH) {
-                            (true, true) => JsonValue::Array(Vec::new()),
-                            (true, false) => JsonValue::Array(vec![JsonValue::Null]),
-                            (false, _) => JsonValue::Null,
-                        };
-                        self.link(store, &field.value, &mut held, ordinal, depth);
-                        object.insert(field.name.to_string(), held);
-                    }
-                }
-            }
-            _ => {}
-        }
     }
 
     /// Whether a server gives a record this field rather than its client.
@@ -1527,32 +1336,6 @@ fn explain(value: &mut JsonValue, status: StatusCode, message: &str) {
     }
 }
 
-/// The smallest honest object for a link the expansion stopped at: its key.
-fn mini_representation(
-    graph: &crate::core::world::model::EntityGraph,
-    relation: &crate::core::world::model::Relation,
-    key: &str,
-) -> JsonValue {
-    let target = graph.get(relation.target.as_str());
-    let field = target
-        .and_then(|entity| entity.key.as_single().cloned())
-        .unwrap_or_else(|| LeanString::from("id"));
-    let kind = target.and_then(key_kind_of).unwrap_or(ScalarKind::String);
-
-    let mut object = JsonMap::new();
-    object.insert(field.to_string(), values::key_json(&kind, key));
-    JsonValue::Object(object)
-}
-
-/// The kind an entity's key field was declared as.
-fn key_kind_of(entity: &EntityType) -> Option<ScalarKind> {
-    let field = entity.key.as_single()?;
-    match &entity.field(field.as_str())?.value {
-        ValueSpec::Scalar(scalar) => Some(scalar.kind.clone()),
-        _ => None,
-    }
-}
-
 /// A key as text, however the payload wrote it.
 fn key_text(value: &JsonValue) -> Option<String> {
     values::key_text(value)
@@ -1564,18 +1347,6 @@ fn concrete_or(entity: &LeanString, members: &[LeanString]) -> Vec<LeanString> {
     } else {
         members.to_vec()
     }
-}
-
-fn key_of(entity: &EntityType, fields: &JsonMap<String, JsonValue>) -> Option<EntityKey> {
-    let parts = entity
-        .key
-        .iter()
-        .map(|part| match fields.get(part.field.as_str())? {
-            JsonValue::String(value) => Some(LeanString::from(value.as_str())),
-            other => Some(LeanString::from(other.to_string())),
-        })
-        .collect::<Option<Vec<_>>>()?;
-    Some(EntityKey::from_parts(parts))
 }
 
 fn sort_key(field: &str) -> String {
@@ -1668,15 +1439,6 @@ fn hash_canonical_json(value: &JsonValue, hasher: &mut rustc_hash::FxHasher) {
     }
 }
 
-/// A stable ordinal for a request path, so an unclassified operation answers
-/// the same way for the same path and differently for a different one.
-fn path_ordinal(path: &str) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut hasher = rustc_hash::FxHasher::default();
-    path.hash(&mut hasher);
-    hasher.finish()
-}
-
 /// Whether an entity's field is worth offering as a filter.
 ///
 /// A foreign key is compared against a stored key, so it is read as the kind
@@ -1693,7 +1455,9 @@ pub fn filterable_fields(
         .iter()
         .filter_map(|field| match &field.value {
             ValueSpec::Scalar(scalar) => Some((field.name.clone(), scalar.kind.clone())),
-            ValueSpec::Enum(_) => Some((field.name.clone(), ScalarKind::String)),
+            ValueSpec::Enum(_) | ValueSpec::Lifecycle(_) => {
+                Some((field.name.clone(), ScalarKind::String))
+            }
             ValueSpec::Relation(relation) => {
                 // A link whose key is carried by a sibling is filterable
                 // through that sibling, which is a scalar field in its own

@@ -65,7 +65,7 @@ describe("benchmark: handler vs declarative mocks", () => {
       response: {
         status: 200,
         headers: { "content-type": "application/json" },
-        body: '{"id":"123","name":"John","source":"declarative"}',
+        text: '{"id":"123","name":"John","source":"declarative"}',
       },
     });
 

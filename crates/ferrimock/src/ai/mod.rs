@@ -196,12 +196,12 @@ pub(crate) fn resolve_usage(
     let prompt_tokens = config
         .usage
         .as_ref()
-        .and_then(|u| u.prompt_tokens)
+        .and_then(|u| u.input_tokens)
         .unwrap_or_else(|| estimate_prompt_tokens(ctx.body_json.as_ref()));
     let completion_tokens = config
         .usage
         .as_ref()
-        .and_then(|u| u.completion_tokens)
+        .and_then(|u| u.output_tokens)
         .unwrap_or_else(|| estimate_token_count(content));
     let reasoning_tokens = config
         .usage

@@ -85,7 +85,7 @@ pub(crate) fn described_api(path: &Path) -> Option<ferrimock::config::MockCollec
     }
     let extension = path.extension()?.to_str()?;
     let mount = if matches!(extension, "graphql" | "gql") {
-        serde_json::json!({ "id": "graphql", "match": { "POST": "/graphql" }, "serve": "graphql" })
+        serde_json::json!({ "id": "graphql", "serve": "graphql", "at": "/graphql" })
     } else {
         let text = std::fs::read_to_string(path).ok()?;
         let content: serde_json::Value = match extension {
@@ -94,7 +94,7 @@ pub(crate) fn described_api(path: &Path) -> Option<ferrimock::config::MockCollec
             _ => return None,
         };
         content.get("openapi")?;
-        serde_json::json!({ "id": "api", "match": { "url": "/" }, "serve": "rest" })
+        serde_json::json!({ "id": "api", "serve": "rest", "at": "/" })
     };
     let schema = std::fs::canonicalize(path).ok()?;
     serde_json::from_value(serde_json::json!({

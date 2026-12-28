@@ -11,7 +11,7 @@ pub struct ConvertInput {
     pub exclude_redirects: bool,
     pub strip_browser_headers: bool,
     pub normalize_urls: bool,
-    pub allowed_domains: Vec<String>,
+    pub domains: Vec<String>,
     pub exclude_static_assets: bool,
     pub strip_sensitive_headers: bool,
     pub strip_infrastructure_headers: bool,
@@ -28,7 +28,7 @@ impl Default for ConvertInput {
             exclude_redirects: true,
             strip_browser_headers: true,
             normalize_urls: true,
-            allowed_domains: Vec::new(),
+            domains: Vec::new(),
             exclude_static_assets: true,
             strip_sensitive_headers: true,
             strip_infrastructure_headers: true,
@@ -59,8 +59,8 @@ pub async fn convert(input: ConvertInput) -> Result<ConvertResult, crate::Ferrim
         ..Default::default()
     };
 
-    if !input.allowed_domains.is_empty() {
-        let domains = input.allowed_domains.clone();
+    if !input.domains.is_empty() {
+        let domains = input.domains.clone();
         let filter: std::sync::Arc<dyn crate::config::DomainFilter> =
             std::sync::Arc::new(move |host: &str| {
                 let lower = host.to_lowercase();

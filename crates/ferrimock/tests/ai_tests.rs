@@ -109,8 +109,8 @@ mocks:
           remaining_tokens: 249900
           request_id: req_test_openai_1
         usage:
-          prompt_tokens: 24
-          completion_tokens: 18
+          input_tokens: 24
+          output_tokens: 18
           reasoning_tokens: 9
 "#,
     )
@@ -756,7 +756,7 @@ mocks:
   - id: gemini-endpoint
     match:
       method: POST
-      urls:
+      url:
         - "/v1beta/models/gemini-2.5-pro:streamGenerateContent"
         - "/v1beta/models/gemini-2.5-pro:generateContent"
     response:
@@ -769,8 +769,8 @@ mocks:
             arguments:
               expr: "6 * 7"
         usage:
-          prompt_tokens: 15
-          completion_tokens: 10
+          input_tokens: 15
+          output_tokens: 10
           reasoning_tokens: 5
   - id: gemini-429
     match: "POST /v1beta/models/gemini-2.5-pro:quota"

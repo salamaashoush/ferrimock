@@ -56,6 +56,8 @@ pub mod learn;
 pub mod list;
 #[cfg(feature = "mcp")]
 pub mod mcp;
+#[cfg(all(feature = "spec", feature = "consolidator"))]
+pub mod merge;
 /// Standalone mock HTTP server (requires the `server` feature for axum/tower-http).
 #[cfg(feature = "server")]
 pub mod serve;

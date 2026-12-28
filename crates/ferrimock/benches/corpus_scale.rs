@@ -51,7 +51,6 @@ fn mock(id: usize, url: &str, once: bool, pinned: Option<(&str, &str)>) -> MockD
         id: format!("har-entry-{id}").into(),
         priority: if url.contains('?') { 200 } else { 100 },
         enabled: true,
-        once,
         scope: None,
         source_file: None,
         request_transforms: None,

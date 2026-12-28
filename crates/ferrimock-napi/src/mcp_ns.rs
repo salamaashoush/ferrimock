@@ -128,8 +128,7 @@ fn apply_mcp_options(
         apply_endpoint(mock, ep);
     }
     if let Some(opts) = options {
-        mock.once = opts.once.unwrap_or(false);
-        mock.times = opts.times;
+        mock.times = opts.times.or((opts.once == Some(true)).then_some(1));
         if let Some(custom_id) = opts.id {
             mock.id = custom_id.into();
         }
@@ -472,7 +471,6 @@ pub(crate) fn register_mcp_catalog_and_lifecycle(
         },
         response: ResponseGenerator::new(StatusCode::OK, BodySource::inline("")),
         enabled: true,
-        once: false,
         times: None,
         chaos: None,
         scope: None,

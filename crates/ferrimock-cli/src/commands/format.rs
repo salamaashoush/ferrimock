@@ -165,7 +165,7 @@ fn format_file(path: &Path, check: bool) -> anyhow::Result<FormatResult> {
     Ok(FormatResult::Formatted)
 }
 
-/// Find and format external files referenced via `file` and `template_file` fields.
+/// Find and format external files referenced by `file` and `template: { file }`.
 fn format_external_references(
     content: &str,
     extension: Option<&str>,
@@ -183,7 +183,7 @@ fn format_external_references(
 
     for mock in &config.mocks {
         if let Some(ref response_config) = mock.response_config {
-            if let Some(ref_path) = response_config.template_file_ref()
+            if let Some(ref_path) = response_config.template_file()
                 && let Err(e) = format_external_file(mock_dir, ref_path, true, check)
             {
                 let mock_id = &mock.id;
@@ -194,7 +194,7 @@ fn format_external_references(
                     e
                 );
             }
-            if let Some(ref_path) = response_config.file_ref()
+            if let Some(ref_path) = response_config.file()
                 && !ref_path.starts_with("data:")
                 && let Err(e) = format_external_file(mock_dir, ref_path, false, check)
             {

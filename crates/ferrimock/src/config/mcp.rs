@@ -1,15 +1,15 @@
 //! Declarative MCP (Model Context Protocol) configuration types.
 //!
 //! Covers:
-//! - [`McpServeOptions`]: `serve: { protocol: mcp, mcp: { ... } }`
+//! - [`McpServeOptions`]: `serve: mcp`
 //! - [`McpMatchConfig`]: `match: { mcp: ... }`
-//! - [`McpResponseConfig`]: `response: { mcp: ... }` (and `states: { <state>: { mcp: ... } }`)
+//! - [`McpResponseConfig`]: `response: { mcp: ... }` (and in `responses`)
 
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::ai::DurationSpec;
+use super::duration::DurationSpec;
 use crate::types::{McpMatcher, McpPattern};
 
 // ---------------------------------------------------------------------------
@@ -160,7 +160,7 @@ pub struct McpRpcErrorConfig {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct McpResponseConfig {
     /// Shorthand text returned as tool `content: [{ "type": "text", "text": "..." }]` (supports templates).
-    #[serde(default, alias = "result", skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
 
     /// Explicit MCP content array for `tools/call` (supports templates in string values).
@@ -168,35 +168,23 @@ pub struct McpResponseConfig {
     pub content: Option<Vec<Value>>,
 
     /// Structured tool output (`structuredContent`, MCP 2025-06-18 / 2025-11-25; supports templates).
-    #[serde(
-        default,
-        alias = "structuredContent",
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub structured_content: Option<Value>,
 
     /// Mark tool execution result with `isError: true`.
-    #[serde(default, alias = "isError", skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "is_false")]
     pub is_error: bool,
 
     /// Resource UTF-8 text content for `resources/read` overrides (supports templates).
-    #[serde(
-        default,
-        alias = "resourceText",
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resource_text: Option<String>,
 
     /// Resource base64 binary blob for `resources/read` overrides.
-    #[serde(
-        default,
-        alias = "resourceBlob",
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resource_blob: Option<String>,
 
     /// Resource MIME type for `resources/read` overrides.
-    #[serde(default, alias = "mimeType", skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mime_type: Option<String>,
 
     /// Explicit resource URI (defaults to the requested `params.uri`).
@@ -216,23 +204,15 @@ pub struct McpResponseConfig {
     pub title: Option<String>,
 
     /// Optional `inputSchema` for dynamic `tools/list` catalog contribution & strict validation.
-    #[serde(
-        default,
-        alias = "inputSchema",
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input_schema: Option<Value>,
 
     /// Optional `outputSchema` for dynamic `tools/list` catalog contribution.
-    #[serde(
-        default,
-        alias = "outputSchema",
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_schema: Option<Value>,
 
     /// Raw JSON-RPC `result` object (escape hatch for custom MCP methods).
-    #[serde(default, alias = "rawResult", skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub raw_result: Option<Value>,
 
     /// Explicit JSON-RPC error payload.
@@ -240,11 +220,7 @@ pub struct McpResponseConfig {
     pub error: Option<McpRpcErrorConfig>,
 
     /// Progress notifications emitted when client passes `_meta.progressToken`.
-    #[serde(
-        default,
-        alias = "progress_steps",
-        skip_serializing_if = "Vec::is_empty"
-    )]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub progress: Vec<McpProgressStepConfig>,
 
     /// Log notifications (`notifications/message`) emitted during execution.
@@ -272,7 +248,7 @@ impl McpResponseConfig {
 }
 
 // ---------------------------------------------------------------------------
-// Serve options (`serve: { protocol: mcp, mcp: { ... } }`)
+// Serve options (`serve: mcp`)
 // ---------------------------------------------------------------------------
 
 /// Session lifecycle and resumability settings for an MCP server mount.
@@ -369,11 +345,7 @@ pub struct McpElicitationConfig {
     pub message: String,
 
     /// JSON Schema for the requested client form input (`requestedSchema`).
-    #[serde(
-        default = "default_empty_object",
-        alias = "requestedSchema",
-        alias = "schema"
-    )]
+    #[serde(default = "default_empty_object")]
     pub requested_schema: Value,
 
     /// How long to wait for the client's JSON-RPC POST response (default 5s).
@@ -390,15 +362,11 @@ pub struct McpSamplingConfig {
     pub messages: Vec<Value>,
 
     /// Maximum tokens requested from the client's model (default 128).
-    #[serde(default = "default_sampling_max_tokens", alias = "maxTokens")]
+    #[serde(default = "default_sampling_max_tokens")]
     pub max_tokens: u64,
 
     /// Optional system prompt for sampling.
-    #[serde(
-        default,
-        alias = "systemPrompt",
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub system_prompt: Option<String>,
 
     /// How long to wait for the client's JSON-RPC POST response (default 5s).
@@ -412,29 +380,13 @@ pub struct McpSamplingConfig {
 pub struct McpToolAnnotationsConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
-    #[serde(
-        default,
-        alias = "readOnlyHint",
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub read_only_hint: Option<bool>,
-    #[serde(
-        default,
-        alias = "destructiveHint",
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub destructive_hint: Option<bool>,
-    #[serde(
-        default,
-        alias = "idempotentHint",
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idempotent_hint: Option<bool>,
-    #[serde(
-        default,
-        alias = "openWorldHint",
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub open_world_hint: Option<bool>,
 }
 
@@ -442,15 +394,11 @@ pub struct McpToolAnnotationsConfig {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct McpToolExecutionConfig {
-    #[serde(
-        default,
-        alias = "taskSupport",
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task_support: Option<String>,
 }
 
-/// An inline MCP tool definition exposed via `serve: { protocol: mcp, mcp: { tools: [...] } }`.
+/// An inline MCP tool definition exposed via `serve: mcp`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct McpToolConfig {
@@ -462,14 +410,10 @@ pub struct McpToolConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
 
-    #[serde(default = "default_tool_input_schema", alias = "inputSchema")]
+    #[serde(default = "default_tool_input_schema")]
     pub input_schema: Value,
 
-    #[serde(
-        default,
-        alias = "outputSchema",
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_schema: Option<Value>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -479,28 +423,24 @@ pub struct McpToolConfig {
     pub execution: Option<McpToolExecutionConfig>,
 
     /// Shorthand text returned as `[{ "type": "text", "text": "..." }]` (supports templates).
-    #[serde(default, alias = "text", skip_serializing_if = "Option::is_none")]
-    pub result: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
 
     /// Explicit MCP content array (supports templates in string values).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub content: Option<Vec<Value>>,
 
     /// Structured tool output (`structuredContent`, MCP 2025-06-18 / 2025-11-25; supports templates).
-    #[serde(
-        default,
-        alias = "structuredContent",
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub structured_content: Option<Value>,
 
     /// Mark the tool execution result with `isError: true`.
-    #[serde(default, alias = "isError", skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "is_false")]
     pub is_error: bool,
 
     /// Progress notifications emitted when client passes `_meta.progressToken`.
-    #[serde(default, alias = "progress", skip_serializing_if = "Vec::is_empty")]
-    pub progress_steps: Vec<McpProgressStepConfig>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub progress: Vec<McpProgressStepConfig>,
 
     /// Log notifications emitted during tool execution.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -520,7 +460,7 @@ impl McpToolConfig {
     #[must_use]
     pub fn to_response_config(&self) -> McpResponseConfig {
         McpResponseConfig {
-            text: self.result.clone(),
+            text: self.text.clone(),
             content: self.content.clone(),
             structured_content: self.structured_content.clone(),
             is_error: self.is_error,
@@ -528,7 +468,7 @@ impl McpToolConfig {
             title: self.title.clone(),
             input_schema: Some(self.input_schema.clone()),
             output_schema: self.output_schema.clone(),
-            progress: self.progress_steps.clone(),
+            progress: self.progress.clone(),
             logs: self.logs.clone(),
             elicitation: self.elicitation.clone(),
             sampling: self.sampling.clone(),
@@ -545,7 +485,7 @@ pub struct McpResourceConfig {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
-    #[serde(default, alias = "mimeType", skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mime_type: Option<String>,
     /// UTF-8 text content (supports templates).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -574,12 +514,11 @@ impl McpResourceConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct McpResourceTemplateConfig {
-    #[serde(alias = "uriTemplate")]
     pub uri_template: String,
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
-    #[serde(default, alias = "mimeType", skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mime_type: Option<String>,
 }
 
@@ -620,7 +559,7 @@ impl McpPromptConfig {
     }
 }
 
-/// Protocol-specific options under `serve: { protocol: mcp, mcp: { ... } }`.
+/// Protocol-specific options under `serve: mcp`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct McpServeOptions {

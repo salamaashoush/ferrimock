@@ -388,7 +388,7 @@ describe("Declarative mock via addMock", () => {
       response: {
         status: 200,
         headers: { "content-type": "application/json" },
-        body: '{"source":"declarative"}',
+        text: '{"source":"declarative"}',
       },
     });
 
@@ -405,7 +405,7 @@ describe("Declarative mock via addMock", () => {
     await server.addMock({
       id: "to-remove",
       match: { method: "GET", url: "/api/to-remove" },
-      response: { status: 200, body: "ok" },
+      response: { text: "ok" },
     });
 
     const removed = server.removeMock("to-remove");

@@ -422,36 +422,6 @@ fn split_stdio_command(raw: &str) -> Result<(String, Vec<String>)> {
     Ok((cmd, iter.collect()))
 }
 
-fn accept_rule_with_aliases(mut config: CheckConfig, raw: &str) -> CheckConfig {
-    config = config.accept_rule(raw);
-    match raw.to_ascii_lowercase().as_str() {
-        "dead-mock" => {
-            config = config.accept_rule("shadowed-mock").accept_rule("V002");
-        }
-        "shadowed-mock" => {
-            config = config.accept_rule("V002");
-        }
-        "unsat-matcher" => {
-            config = config
-                .accept_rule("unsatisfiable-matcher")
-                .accept_rule("V001");
-        }
-        "unsatisfiable-matcher" => {
-            config = config.accept_rule("V001");
-        }
-        "priority-tie" => {
-            config = config
-                .accept_rule("equal-priority-ambiguity")
-                .accept_rule("V004");
-        }
-        "equal-priority-ambiguity" => {
-            config = config.accept_rule("V004");
-        }
-        _ => {}
-    }
-    config
-}
-
 fn build_check_config(opts: &CheckOptionsDto) -> Result<CheckConfig> {
     let mut config = CheckConfig::default();
 
@@ -498,7 +468,7 @@ fn build_check_config(opts: &CheckOptionsDto) -> Result<CheckConfig> {
         for entry in accept {
             let trimmed = entry.trim();
             if !trimmed.is_empty() {
-                config = accept_rule_with_aliases(config, trimmed);
+                config = config.accept_rule(trimmed);
             }
         }
     }
@@ -847,7 +817,8 @@ async fn load_directory_collections(dir: &Path) -> Result<Vec<MockCollectionConf
 
     let mut collections = Vec::new();
     for path in files {
-        if let Ok(collection) = MockCollectionConfig::from_file(&path).await
+        if let Ok(collection) =
+            MockCollectionConfig::from_file_telling(&path, &mut Vec::new()).await
             && collection.enabled
         {
             collections.push(collection);
@@ -941,7 +912,7 @@ async fn load_single_file(
             registry.add_mock(mock_def);
         }
     } else {
-        let collection = MockCollectionConfig::from_file(path)
+        let collection = MockCollectionConfig::from_file_telling(path, &mut Vec::new())
             .await
             .map_err(|e| Error::from_reason(format!("Failed to parse mock file: {e}")))?;
         if collection.enabled {
@@ -978,6 +949,7 @@ async fn load_dir_and_file(
                 dir_path,
                 DirLoadOptions {
                     load_scripts: false,
+                    skip_unknown_keys: true,
                 },
             )
             .await

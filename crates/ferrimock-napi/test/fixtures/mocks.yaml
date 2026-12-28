@@ -7,12 +7,14 @@ mocks:
       status: 200
       headers:
         content-type: application/json
-      body: '{"source":"yaml","users":[{"id":1,"name":"Alice"}]}'
+      json:
 
+        source: yaml
+        users:
+          - id: 1
+            name: Alice
   - id: yaml-health
-    match:
-      method: GET
-      url: /api/yaml/health
+    match: GET /api/yaml/health
     response:
       status: 200
-      body: "ok"
+      text: "ok"

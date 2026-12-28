@@ -38,24 +38,16 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct RequestTransformConfig {
-    /// Delay before forwarding to upstream (e.g., "500ms", "2s")
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub delay: Option<String>,
-
     /// Custom timeout for upstream request (e.g., "30s", "5000ms")
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout: Option<String>,
 
     /// Override upstream host/URL (e.g., `https://staging.example.com`)
-    #[serde(default, alias = "forwardTo", skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub forward_to: Option<String>,
 
     /// Rewrite request path (supports Tera templates with captures)
-    #[serde(
-        default,
-        alias = "rewritePath",
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rewrite_path: Option<String>,
 
     /// Header modifications (add/remove)
@@ -74,8 +66,7 @@ pub struct RequestTransformConfig {
 impl RequestTransformConfig {
     /// Returns true if any field is set (non-default)
     pub fn is_empty(&self) -> bool {
-        self.delay.is_none()
-            && self.timeout.is_none()
+        self.timeout.is_none()
             && self.forward_to.is_none()
             && self.rewrite_path.is_none()
             && self.headers.add.is_empty()
@@ -156,7 +147,6 @@ mod tests {
     #[test]
     fn test_parse_request_transform_full() {
         let yaml = r#"
-delay: "500ms"
 timeout: "10s"
 forward_to: "https://staging.example.com"
 rewrite_path: "/v2/users/{{ captures.id }}"
@@ -179,7 +169,6 @@ body:
     "#;
 
         let config: RequestTransformConfig = crate::yaml::from_str(yaml).expect("Failed to parse");
-        assert_eq!(config.delay.as_deref(), Some("500ms"));
         assert_eq!(config.timeout.as_deref(), Some("10s"));
         assert_eq!(
             config.forward_to.as_deref(),
@@ -200,12 +189,12 @@ body:
     #[test]
     fn test_parse_request_transform_minimal() {
         let yaml = r#"
-delay: "100ms"
+timeout: "100ms"
     "#;
 
         let config: RequestTransformConfig = crate::yaml::from_str(yaml).expect("Failed to parse");
-        assert_eq!(config.delay.as_deref(), Some("100ms"));
-        assert!(config.timeout.is_none());
+        assert_eq!(config.timeout.as_deref(), Some("100ms"));
+        assert!(config.rewrite_path.is_none());
         assert!(config.forward_to.is_none());
         assert!(!config.is_empty());
     }

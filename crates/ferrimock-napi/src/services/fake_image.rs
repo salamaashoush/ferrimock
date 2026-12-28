@@ -7,10 +7,7 @@ use napi_derive::napi;
 pub struct JsFakeImageInput {
     /// Image kind, such as `photo`, `person`, `product`, `logo`, `screenshot`, `chart`,
     /// `map`, `qr` or `placeholder`; `ferrimock fake list --category image` has them all.
-    pub image_type: Option<String>,
-    /// Shorthand alias for `imageType`.
-    #[napi(js_name = "type")]
-    pub kind_type: Option<String>,
+    pub kind: Option<String>,
     /// Pixels; what suits the kind if left out.
     pub width: Option<u32>,
     pub height: Option<u32>,
@@ -22,8 +19,6 @@ pub struct JsFakeImageInput {
     pub end_color: Option<String>,
     pub direction: Option<String>,
     /// Output format: `"png"` (default), `"jpeg"`, `"webp"`, `"gif"`, `"bmp"`, `"ico"` or `"svg"`.
-    pub image_format: Option<String>,
-    /// Shorthand alias for `imageFormat`.
     pub format: Option<String>,
     pub quality: Option<u32>,
     pub colored: Option<bool>,
@@ -33,8 +28,6 @@ pub struct JsFakeImageInput {
     pub cells: Option<u32>,
     /// Row count for `heatmap`.
     pub rows: Option<u32>,
-    /// The same as `style`.
-    pub kind: Option<String>,
     /// Data points for `chart`, digits for `barcode`.
     pub points: Option<u32>,
     /// Seed string for `identicon`.
@@ -71,13 +64,10 @@ fn build_request(input: JsFakeImageInput) -> FakeImageRequest {
     let quality = input
         .quality
         .map_or(defaults.quality, |q| q.min(u32::from(u8::MAX)) as u8);
-    let image_type = input
-        .image_type
-        .or(input.kind_type)
-        .unwrap_or(defaults.image_type);
-    let (width, height) = size_of(&image_type, input.width, input.height);
+    let kind = input.kind.unwrap_or(defaults.kind);
+    let (width, height) = size_of(&kind, input.width, input.height);
     FakeImageRequest {
-        image_type,
+        kind,
         width,
         height,
         bg_color: input.bg_color,
@@ -87,16 +77,12 @@ fn build_request(input: JsFakeImageInput) -> FakeImageRequest {
         start_color: input.start_color,
         end_color: input.end_color,
         direction: input.direction.unwrap_or(defaults.direction),
-        image_format: input
-            .image_format
-            .or(input.format)
-            .unwrap_or(defaults.image_format),
+        format: input.format.unwrap_or(defaults.format),
         quality,
         colored: input.colored.unwrap_or(defaults.colored),
         octaves: input.octaves,
         cells: input.cells,
         rows: input.rows,
-        kind: input.kind,
         points: input.points,
         seed: input.seed,
         dark: input.dark.unwrap_or(defaults.dark),

@@ -14,11 +14,14 @@ use ferrijs::value::type_error;
 use super::handler::{Handler, define};
 use crate::scripting::slots::{ScriptGraphQLName, ScriptGraphQLOp, ScriptMockKind, ScriptPath};
 
-pub(super) fn parse_once(options: Option<Object<'_>>) -> ferrijs::js::Result<bool> {
-    match options {
-        Some(obj) => Ok(obj.get::<_, Option<bool>>("once")?.unwrap_or(false)),
-        None => Ok(false),
-    }
+/// How often a handler answers: `times`, or 1 with `once`.
+pub(super) fn parse_times(options: Option<&Object<'_>>) -> ferrijs::js::Result<Option<u32>> {
+    let Some(options) = options else {
+        return Ok(None);
+    };
+    let times = options.get::<_, Option<u32>>("times")?;
+    let once = options.get::<_, Option<bool>>("once")? == Some(true);
+    Ok(times.or(once.then_some(1)))
 }
 
 /// JS RegExp flags filtered to the set the regex crate honors inline.
@@ -71,7 +74,7 @@ fn register_http<'js>(
         method: method.map(str::to_string),
         path: parse_path(path)?,
     };
-    define(ctx, kind, handler, parse_once(options)?)
+    define(ctx, kind, handler, parse_times(options.as_ref())?)
 }
 
 macro_rules! http_method_fn {
@@ -120,7 +123,7 @@ fn register_graphql<'js>(
         operation_name,
         endpoint,
     };
-    define(ctx, kind, handler, parse_once(options)?)
+    define(ctx, kind, handler, parse_times(options.as_ref())?)
 }
 
 fn graphql_query<'js>(

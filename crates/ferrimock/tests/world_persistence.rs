@@ -45,7 +45,7 @@ fn collection(persistence: Option<&str>) -> String {
     let line = persistence.map_or_else(String::new, |name| format!("  persistence: {name}\n"));
     format!(
         "world:\n  schemas:\n    - schema.graphql\n  seed: 1\n  count: 0\n{line}\n\
-         mocks:\n  - id: gql\n    match:\n      POST: /graphql\n    serve: graphql\n"
+         mocks:\n  - id: gql\n    serve: graphql\n    at: /graphql\n"
     )
 }
 

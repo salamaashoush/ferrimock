@@ -15,11 +15,10 @@ use std::sync::{Arc, Weak};
 use ferrijs::host;
 use ferrijs::host::Saved;
 use ferrijs::js::{CatchResultExt, Ctx, Function, Object, Opt, OrThrow, Value};
-use ferrijs::value::error;
 use ferrijs::value::type_error;
 use rustc_hash::FxHashMap;
 
-use crate::core::machine::{Fired, Machines};
+use crate::core::machine::Machines;
 
 /// The [`Machines`] an embedder with an isolated [`crate::engine::MockRegistry`] bound
 /// this realm to.
@@ -185,18 +184,9 @@ fn machine_can(
 ) -> bool {
     let key = key.0.flatten().unwrap_or_default();
     let machines = source.machines(&ctx);
-    let Some(declared) = machines.get(&name) else {
-        return false;
-    };
-    let Some(at) = machines.state_of(&name, &key) else {
-        return false;
-    };
-    let Some(edge) = declared.edge(at.as_str(), &event) else {
-        return false;
-    };
-    edge.guard
-        .as_deref()
-        .is_none_or(|guard| eval_guard_in_ctx(&ctx, source, &machines, &name, guard, &key))
+    machines.can(&name, &key, &event, |guard| {
+        eval_guard_in_ctx(&ctx, source, &machines, &name, guard, &key)
+    })
 }
 
 /// `machine.fire(name, event, key?) -> { ok, status, from, to?, guard?, allowed? }`
@@ -209,32 +199,24 @@ fn machine_fire<'js>(
 ) -> ferrijs::js::Result<Value<'js>> {
     let key = key.0.flatten().unwrap_or_default();
     let machines = source.machines(&ctx);
-    let outcome = match machines.fire(&name, &key, &event, |guard| {
+    let fired = machines.fire(&name, &key, &event, |guard| {
         eval_guard_in_ctx(&ctx, source, &machines, &name, guard, &key)
-    }) {
-        Fired::Moved { from, to } => serde_json::json!({
-            "ok": true,
-            "status": "moved",
-            "from": from.as_str(),
-            "to": to.as_str(),
-        }),
-        Fired::NoEdge { from } => serde_json::json!({
-            "ok": false,
-            "status": "no_edge",
-            "from": from.as_str(),
-            "allowed": machines.allowed_events(&name, &key),
-        }),
-        Fired::Refused { from, guard } => serde_json::json!({
-            "ok": false,
-            "status": "refused",
-            "from": from.as_str(),
-            "guard": guard.as_str(),
-        }),
-        Fired::NoSuchMachine => {
-            return Err(error(&ctx, format!("no machine `{name}` is declared")));
-        }
-    };
+    });
+    let outcome = machines.told(&name, &key, &fired).or_throw(&ctx)?;
     ferrijs::value::json_to_js(&ctx, &outcome)
+}
+
+/// `machine.define(name, states)`: what an entry of `machines:` in a file is.
+fn machine_define<'js>(
+    source: &Source,
+    ctx: Ctx<'js>,
+    name: String,
+    written: Value<'js>,
+) -> ferrijs::js::Result<()> {
+    let written = ferrijs_serde::from_value(written).or_throw(&ctx)?;
+    let machine = crate::config::machine_from_code(written).or_throw(&ctx)?;
+    source.machines(&ctx).declare_in_code(name, machine);
+    Ok(())
 }
 
 /// `machine.set(name, key, state)` or keyless `machine.set(name, state)`
@@ -314,6 +296,11 @@ fn object<'js>(ctx: &Ctx<'js>, source: &Source) -> ferrijs::js::Result<Object<'j
     let machine = Object::new(ctx.clone())?;
     let on = || source.clone();
 
+    let from = on();
+    let define = move |ctx: Ctx<'js>, name: String, written: Value<'js>| {
+        machine_define(&from, ctx, name, written)
+    };
+    machine.set("define", Function::new(ctx.clone(), define)?)?;
     let from = on();
     let state = move |ctx: Ctx<'js>, name: String, key: Opt<Option<String>>| {
         machine_state(&from, ctx, name, key)

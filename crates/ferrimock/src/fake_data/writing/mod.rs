@@ -244,11 +244,11 @@ impl Asked {
         };
         let (width, height) = fake_image::size_of(&kind, self.width, self.height);
         let mut request = FakeImageRequest {
-            image_type: kind,
+            kind,
             style,
             width,
             height,
-            image_format: format.into(),
+            format: format.into(),
             text: self.text.clone(),
             title: self.title.clone(),
             data: self.data.clone(),

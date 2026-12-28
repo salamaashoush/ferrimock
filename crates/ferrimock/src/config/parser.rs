@@ -1,11 +1,10 @@
 //! Mock collection configuration and format parsing
 
+use super::duration::parse_duration;
 use super::matcher::MatchConfig;
 use super::request_transform::RequestTransformConfig;
-use super::response::{
-    ResponseConfig, ResponsePatchesConfig, parse_duration, parse_patches_config,
-};
-use super::serve::Behaviour;
+use super::response::{Body, ResponseConfig, ResponsePatchesConfig, parse_patches_config};
+use super::serve::{Actions, Behaviour, Does, OperationOptions, RouteOptions, ServeConfig};
 use crate::Result;
 use crate::types::MockDefinition;
 use lean_string::LeanString;
@@ -35,10 +34,6 @@ pub struct MockCollectionConfig {
     )]
     pub vars: Option<serde_json::Map<String, serde_json::Value>>,
 
-    /// List of mock definitions
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub mocks: Vec<MockConfig>,
-
     /// The entity world this collection contributes to.
     ///
     /// Declares *entities*, not routes — the way `vars` declares values rather
@@ -60,6 +55,10 @@ pub struct MockCollectionConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chaos: Option<super::chaos::ChaosConfig>,
 
+    /// List of mock definitions
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mocks: Vec<MockConfig>,
+
     /// Declarative formal invariants verified over this collection's machines,
     /// routes, and MCP interactions.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -72,6 +71,8 @@ pub struct MockCollectionConfig {
 }
 
 /// A collection's contribution to the entity world.
+///
+/// `world.define()` of a script takes the same.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct WorldConfig {
@@ -88,6 +89,12 @@ pub struct WorldConfig {
     /// Schema, or each field with its type, as in `User: { id: string, email: email }`.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub types: std::collections::BTreeMap<String, serde_json::Value>,
+
+    /// Which fields of `types` refer to another one, where the type cannot say so:
+    /// `Order.approved_by: Customer` for a key, `Order.products: Product[]` for the
+    /// records themselves. `customer_id` finds a `Customer` without being told.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub relations: std::collections::BTreeMap<String, String>,
 
     /// Seed for the generated world. Defaults to the process seed (`--seed`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -298,6 +305,37 @@ pub struct NumberRange {
 }
 
 impl WorldConfig {
+    /// What the store has to know of it, with these records.
+    pub fn settings(
+        &self,
+        records: crate::core::world::store::Records,
+        directory: &std::path::Path,
+        machines: Option<&std::collections::BTreeMap<String, MachineConfig>>,
+    ) -> crate::Result<crate::core::WorldSettings> {
+        let required = CascadeDelete::Some(CascadeWhere::Required);
+        Ok(crate::core::WorldSettings {
+            records,
+            seed: self.seed,
+            default_count: self.count,
+            scale: self.scale,
+            counts: self
+                .counts
+                .iter()
+                .flatten()
+                .map(|(entity, count)| (LeanString::from(entity.as_str()), *count))
+                .collect(),
+            cascade_delete: self
+                .cascade_delete
+                .map(|cascade| cascade != CascadeDelete::All(false)),
+            keep_loose: self.cascade_delete.map(|cascade| cascade == required),
+            viewer: self.viewer.as_deref().map(LeanString::from),
+            // Relative to the collection that named it, like every other path
+            // a collection carries.
+            persistence: self.persistence.as_ref().map(|name| directory.join(name)),
+            overrides: self.field_rules(machines)?,
+        })
+    }
+
     /// Read the `fields:` and `scalars:` blocks into rules the world applies.
     ///
     /// A name nothing answers to is an error rather than a field that quietly
@@ -331,7 +369,7 @@ impl WorldConfig {
         }
         for (target, stated) in self.states.iter().flatten() {
             let (states, global) = match stated {
-                StatesConfig::Inline(states) => (states.as_slice(), None),
+                StatesConfig::Inline(states) => (&**states, None),
                 StatesConfig::Named(name) => {
                     let declared = machines
                         .and_then(|declared| declared.get(name))
@@ -341,7 +379,7 @@ impl WorldConfig {
                                  declares one"
                             )
                         })?;
-                    (declared.states.as_slice(), declared.on.as_ref())
+                    (&*declared.states, declared.on.as_ref())
                 }
             };
             rules.insert(parse_target(target), lifecycle_of(target, states, global)?);
@@ -371,7 +409,7 @@ pub struct StateConfig {
     /// Naming any of them turns the whole machine from an ordering into a
     /// graph: `paid` reaching both `shipped` and `refunded` has no position to
     /// sort into, and an order can only ever say "not backwards". Naming none
-    /// keeps the ordering, which is what every `states:` block written before
+    /// keeps the ordering, which is what every `states` block written before
     /// this meant.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on: Option<std::collections::BTreeMap<String, EdgeConfig>>,
@@ -431,7 +469,7 @@ impl EdgeConfig {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct MachineConfig {
     /// In order, because a machine that names no edge *is* its order.
-    pub states: Vec<StateConfig>,
+    pub states: States,
 
     /// Moves available from every state unless a state names the same event.
     ///
@@ -447,26 +485,19 @@ pub struct MachineConfig {
     pub guards: Option<std::collections::BTreeMap<String, String>>,
 }
 
-/// Which machine a mock reads, and which instance of it.
+/// The machine that a mock goes by.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-pub struct WhenConfig {
-    pub machine: String,
-    /// Which instance. A Tera expression when written as `{{ captures.id }}`,
-    /// a literal otherwise. Absent is the machine's single instance, which is
-    /// what a rate limiter or a circuit breaker is.
+pub struct MachineUse {
+    pub name: String,
+    /// Which instance: `{{ captures.id }}`, or any text. Without it there is one
+    /// for all requests, which is what a rate limiter or a circuit breaker is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key: Option<String>,
-}
-
-/// A move a route makes.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-pub struct FireConfig {
-    pub machine: String,
-    pub event: String,
+    /// The event to fire before answering. Without it nothing moves: a `GET` that
+    /// advances an order would be lying about being safe.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub key: Option<String>,
+    pub fire: Option<String>,
 }
 
 /// What a `states:` entry says: a machine's name, or the states themselves.
@@ -477,7 +508,117 @@ pub enum StatesConfig {
     /// `Order.status: order`, naming an entry under `machines:`.
     Named(String),
     /// The states written where they are used.
-    Inline(Vec<StateConfig>),
+    Inline(States),
+}
+
+/// The states of a machine, the first of which is where one starts.
+///
+/// They are a list, or only where each leads:
+/// `{ open: { pay: paid }, paid: {} }`.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct States(pub Vec<StateConfig>);
+
+impl std::ops::Deref for States {
+    type Target = [StateConfig];
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl<'de> Deserialize<'de> for States {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        type Moves = std::collections::BTreeMap<String, EdgeConfig>;
+
+        struct Reader;
+
+        impl<'de> serde::de::Visitor<'de> for Reader {
+            type Value = States;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a list of states, or the events that lead out of each: `{ open: { pay: paid }, paid: {} }`")
+            }
+
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut list: A,
+            ) -> Result<States, A::Error> {
+                let mut states = Vec::new();
+                while let Some(state) = list.next_element()? {
+                    states.push(state);
+                }
+                Ok(States(states))
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<States, A::Error> {
+                let mut states = Vec::new();
+                while let Some((name, on)) = map.next_entry::<String, Option<Moves>>()? {
+                    states.push(StateConfig {
+                        name,
+                        weight: one(),
+                        empty: Vec::new(),
+                        on: on.filter(|on| !on.is_empty()),
+                        after: None,
+                    });
+                }
+                Ok(States(states))
+            }
+        }
+
+        deserializer.deserialize_any(Reader)
+    }
+}
+
+#[cfg(feature = "schema")]
+impl schemars::JsonSchema for States {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "States".into()
+    }
+
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        let state = generator.subschema_for::<StateConfig>();
+        let edge = generator.subschema_for::<EdgeConfig>();
+        schemars::json_schema!({
+            "description": "The states of a machine, the first of which is where one starts",
+            "anyOf": [
+                { "type": "array", "items": state },
+                {
+                    "type": "object",
+                    "description": "Only where each leads: `{ open: { pay: paid }, paid: {} }`",
+                    "additionalProperties": {
+                        "type": ["object", "null"],
+                        "additionalProperties": edge,
+                    },
+                },
+            ],
+        })
+    }
+}
+
+/// A machine that code has written, as `machines:` has it or only its states.
+///
+/// # Errors
+///
+/// Returns an error where it is no machine.
+pub fn machine_from_code(
+    written: serde_json::Value,
+) -> crate::Result<crate::core::machine::Machine> {
+    let is_whole = written
+        .get("states")
+        .is_some_and(|held| held.is_array() || held.is_object());
+    let declared = if is_whole {
+        super::from_code(written, &[])?
+    } else {
+        MachineConfig {
+            states: serde_json::from_value(written)?,
+            on: None,
+            guards: None,
+        }
+    };
+    machine_of(&declared)
 }
 
 const fn one() -> f64 {
@@ -560,7 +701,7 @@ fn lifecycle_of(
                         .iter()
                         .flatten()
                         .map(|(delay, target)| {
-                            crate::config::response::parse_duration(delay).map(|after| Timer {
+                            parse_duration(delay).map(|after| Timer {
                                 after,
                                 target: LeanString::from(target.as_str()),
                             })
@@ -667,19 +808,60 @@ const fn is_false(value: &bool) -> bool {
 
 impl MockCollectionConfig {
     /// Parse from JSON string
-    pub fn from_json(content: &str) -> Result<Self, serde_json::Error> {
-        serde_json::from_str(content)
+    pub fn from_json(content: &str) -> crate::Result<Self> {
+        let mut unknown = Vec::new();
+        whole(Self::json_telling(content, &mut unknown)?, &unknown)
     }
 
     /// Parse from YAML string
-    pub fn from_yaml(content: &str) -> Result<Self, crate::yaml::Error> {
-        crate::yaml::from_str(content)
+    pub fn from_yaml(content: &str) -> crate::Result<Self> {
+        let mut unknown = Vec::new();
+        whole(Self::yaml_telling(content, &mut unknown)?, &unknown)
+    }
+
+    fn json_telling(content: &str, unknown: &mut Vec<String>) -> crate::Result<Self> {
+        let mut reader = serde_json::Deserializer::from_str(content);
+        let read = serde_ignored::deserialize(&mut reader, |path| unknown.push(written_at(&path)))?;
+        reader.end()?;
+        Ok(read)
+    }
+
+    fn yaml_telling(content: &str, unknown: &mut Vec<String>) -> crate::Result<Self> {
+        let tell = |path: serde_ignored::Path<'_>| unknown.push(written_at(&path));
+        Ok(crate::yaml::from_str_telling(content, tell)?)
+    }
+
+    /// Whether a document is a mock file, and not one that lies beside them,
+    /// such as a body.
+    #[must_use]
+    pub fn is_one(document: &serde_json::Value) -> bool {
+        const OURS: [&str; 7] = [
+            "mocks",
+            "world",
+            "machines",
+            "vars",
+            "chaos",
+            "invariants",
+            "conformance",
+        ];
+        OURS.iter().any(|key| document.get(key).is_some())
     }
 
     /// Parse from file (supports JSON, YAML, HAR, `.har.gz`, `.har.zip` based on extension)
     ///
     /// HAR files are automatically converted to static mocks with exact URL matching.
-    pub async fn from_file(path: impl Into<PathBuf>) -> Result<Self, crate::FerrimockError> {
+    pub async fn from_file(path: impl Into<PathBuf>) -> crate::Result<Self> {
+        let mut unknown = Vec::new();
+        let read = Self::from_file_telling(path, &mut unknown).await?;
+        whole(read, &unknown)
+    }
+
+    /// [`Self::from_file`], which passes over a key that no mock file has and
+    /// adds where it is to `unknown`, for what reports every mistake at once.
+    pub async fn from_file_telling(
+        path: impl Into<PathBuf>,
+        unknown: &mut Vec<String>,
+    ) -> crate::Result<Self> {
         let path = path.into();
 
         if super::is_har_path(&path) {
@@ -694,24 +876,17 @@ impl MockCollectionConfig {
         }
 
         let content = crate::fs::read_to_string(&path).await?;
-
-        // Determine format from extension
-        let extension = path
-            .extension()
-            .and_then(|s| s.to_str())
-            .ok_or_else(|| crate::mp_err!("File has no extension"))?;
-
-        match extension {
-            "json" => {
-                // Auto-detect HAR files by checking for "log" top-level key
+        match path.extension().and_then(|s| s.to_str()) {
+            Some("json") => {
                 #[cfg(feature = "har")]
-                if content.trim_start().starts_with(r#"{"log":"#) || content.contains(r#""log":"#) {
+                if is_har(&content) {
                     return Self::from_har(&content).await;
                 }
-                Ok(Self::from_json(&content)?)
+                Self::json_telling(&content, unknown)
             }
-            "yaml" | "yml" => Ok(Self::from_yaml(&content)?),
-            _ => Err(crate::mp_err!("Unsupported file format: {extension}")),
+            Some("yaml" | "yml") => Self::yaml_telling(&content, unknown),
+            Some(extension) => Err(crate::mp_err!("Unsupported file format: {extension}")),
+            None => Err(crate::mp_err!("File has no extension")),
         }
     }
 
@@ -818,16 +993,20 @@ impl MockCollectionConfig {
             if let Some(serve) = &serve {
                 config.check_serve_is_alone(serve)?;
                 config.priority = super::serve::priority_for(config.priority);
+                config
+                    .match_config
+                    .get_or_insert_default()
+                    .urls
+                    .push(serve.at.clone());
             }
 
-            let mut def = config
-                .into_mock_definition_with_context(
-                    ctx.config_dir,
-                    #[cfg(feature = "mcp")]
-                    if serve.is_some() { None } else { mcp_sessions },
-                    ctx.template_runtime.clone(),
-                )
-                .await?;
+            let mut def = Box::pin(config.into_mock_definition_with_context(
+                ctx.config_dir,
+                #[cfg(feature = "mcp")]
+                if serve.is_some() { None } else { mcp_sessions },
+                ctx.template_runtime.clone(),
+            ))
+            .await?;
             def.vars.clone_from(&final_vars);
             if def.chaos.is_none()
                 && let Some(ref inherited) = collection_chaos
@@ -873,6 +1052,66 @@ pub struct CollectionLowerContext<'a> {
     pub template_runtime: Option<crate::template::TemplateRuntime>,
 }
 
+/// Whether a JSON document is a recording, whatever its file is called.
+#[cfg(feature = "har")]
+fn is_har(content: &str) -> bool {
+    #[derive(Deserialize)]
+    struct Log {
+        #[serde(rename = "entries")]
+        _entries: Vec<serde::de::IgnoredAny>,
+    }
+    #[derive(Deserialize)]
+    struct Har {
+        #[serde(rename = "log")]
+        _log: Log,
+    }
+    content.contains("\"entries\"") && serde_json::from_str::<Har>(content).is_ok()
+}
+
+/// `read`, unless the file says something that no mock file has.
+///
+/// To leave such a key out would change what a mock matches or answers, and
+/// whatever writes the file again would lose it.
+fn whole<T>(read: T, unknown: &[String]) -> crate::Result<T> {
+    whole_of("a mock file", read, unknown)
+}
+
+fn whole_of<T>(what: &str, read: T, unknown: &[String]) -> crate::Result<T> {
+    if unknown.is_empty() {
+        return Ok(read);
+    }
+    let unknown = unknown.iter().map(|path| format!("`{path}`"));
+    let unknown = unknown.collect::<Vec<_>>().join(", ");
+    Err(crate::mp_err!("{what} has no {unknown}"))
+}
+
+/// Read YAML or JSON that is `what`, such as `a profile`. A key that there is
+/// not is an error.
+pub(crate) fn read_whole<T: serde::de::DeserializeOwned>(
+    what: &str,
+    text: &str,
+) -> crate::Result<T> {
+    let mut unknown = Vec::new();
+    let read = crate::yaml::from_str_telling(text, |path| unknown.push(written_at(&path)))?;
+    whole_of(what, read, &unknown)
+}
+
+/// Where a key is, as `mocks[0].response.body`.
+pub(super) fn written_at(path: &serde_ignored::Path<'_>) -> String {
+    use serde_ignored::Path;
+    match path {
+        Path::Root => String::new(),
+        Path::Seq { parent, index } => format!("{}[{index}]", written_at(parent)),
+        Path::Map { parent, key } => match written_at(parent) {
+            parent if parent.is_empty() => key.clone(),
+            parent => format!("{parent}.{key}"),
+        },
+        Path::Some { parent }
+        | Path::NewtypeStruct { parent }
+        | Path::NewtypeVariant { parent } => written_at(parent),
+    }
+}
+
 /// A `key:` as a Tera expression.
 ///
 /// `{{ captures.id }}` is what a reader writes and what every other key-ish
@@ -893,70 +1132,39 @@ fn key_expression(key: Option<&str>) -> String {
 /// One state's response, as the `{status, headers, body}` a structured
 /// template emits.
 fn fragment_of(id: &str, response: &ResponseConfig, default_status: u16) -> crate::Result<String> {
-    let (status, headers, body) = match response {
-        // A bare string is a body, and it is the author's to make valid JSON in
-        // this position — the same contract the structured-template form has
-        // always had.
-        ResponseConfig::Template(text) => (
-            default_status,
-            rustc_hash::FxHashMap::default(),
-            text.clone(),
-        ),
-        ResponseConfig::Structured {
-            status,
-            headers,
-            body,
-            template,
-            json,
-            file,
-            template_file,
-            mcp,
-            ai,
-        } => {
-            if file.is_some() || template_file.is_some() {
-                return Err(crate::mp_err!(
-                    "mock `{id}`: a per-state response cannot come from a file yet — inline it as \
-                     `body`, `json`, `template`, or `mcp`"
-                ));
-            }
-            if ai.is_some() {
-                return Err(crate::mp_err!(
-                    "mock `{id}`: `response.ai` is not supported inside `states:` yet"
-                ));
-            }
-            if let Some(mcp_cfg) = mcp {
-                let mut hdrs = headers.clone();
-                hdrs.insert("x-ferrimock-mcp-response".to_string(), "1".to_string());
-                let rendered = serde_json::to_string(mcp_cfg)?;
-                (status.unwrap_or(default_status), hdrs, rendered)
-            } else {
-                let rendered = if !json.is_null() {
-                    serde_json::to_string(json)?
-                } else if let Some(text) = template {
-                    text.clone()
-                } else if let Some(text) = body {
-                    serde_json::to_string(text)?
-                } else {
-                    "{}".to_string()
-                };
-                let mut headers = headers.clone();
-                // As `json:` has it in a mock that has no states.
-                if !json.is_null()
-                    && !headers
-                        .keys()
-                        .any(|name| name.eq_ignore_ascii_case("content-type"))
-                {
-                    headers.insert("content-type".into(), "application/json".into());
-                }
-                (status.unwrap_or(default_status), headers, rendered)
-            }
+    let mut headers = response.headers.clone();
+    let mut say = |name: &str, value: &str| {
+        if !headers.keys().any(|held| held.eq_ignore_ascii_case(name)) {
+            headers.insert(name.to_string(), value.to_string());
         }
-        ResponseConfig::StatusShortcuts(_) => {
+    };
+    let body = match &response.body {
+        Body::Text(text) => serde_json::to_string(text)?,
+        Body::Json(value) => {
+            // As it is in a mock without a machine.
+            say("content-type", "application/json");
+            value.to_string()
+        }
+        // The author makes this valid JSON, as in any structured template.
+        Body::Template(text) => text.clone(),
+        Body::Unsaid => "{}".to_string(),
+        Body::Mcp(mcp) => {
+            say("x-ferrimock-mcp-response", "1");
+            serde_json::to_string(mcp)?
+        }
+        Body::TemplateFile(_)
+        | Body::File(_)
+        | Body::Stream(_)
+        | Body::Sse(_)
+        | Body::Ws(_)
+        | Body::Ai(_)
+        | Body::Error(_) => {
             return Err(crate::mp_err!(
-                "mock `{id}`: a per-state response is one response, not a status map"
+                "mock `{id}`: with a machine a response is `json`, `text`, `template` or `mcp`"
             ));
         }
     };
+    let status = response.status.unwrap_or(default_status);
     let headers = serde_json::to_string(&headers)?;
     Ok(format!(
         "{{\"status\": {status}, \"headers\": {headers}, \"body\": {body}}}"
@@ -1019,210 +1227,314 @@ fn merge_vars(
     }
 }
 
-/// Single mock configuration
+/// One mock: what it is for, and what it answers.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(try_from = "MockWritten", into = "MockWritten")]
 pub struct MockConfig {
+    pub id: LeanString,
+    pub description: Option<String>,
+    /// The higher one answers where two could.
+    pub priority: u32,
+    pub enabled: bool,
+    /// Who it is for, where tests share a server.
+    pub scope: Option<LeanString>,
+    pub vars: Option<serde_json::Map<String, serde_json::Value>>,
+    pub match_config: Option<MatchConfig>,
+    pub request: Option<RequestTransformConfig>,
+    pub response_config: Option<ResponseConfig>,
+    pub patch: Option<ResponsePatchesConfig>,
+    pub delay: Option<String>,
+    /// The JSON that the recorded request carried, while a recording is consolidated.
+    /// What answers it may repeat any of it, also what no matcher needed to pin.
+    pub recorded_body: Option<std::sync::Arc<serde_json::Value>>,
+    pub times: Option<u32>,
+    pub chaos: Option<super::chaos::ChaosConfig>,
+    pub machine: Option<MachineUse>,
+    pub responses: Option<std::collections::BTreeMap<String, ResponseConfig>>,
+    pub refused: Option<ResponseConfig>,
+    pub serve: Option<Box<ServeConfig>>,
+}
+
+/// A mock as a file has it.
+#[derive(Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", schemars(rename = "MockConfig"))]
+struct MockWritten {
     /// Unique identifier
     #[cfg_attr(feature = "schema", schemars(with = "String"))]
-    pub id: LeanString,
+    id: LeanString,
 
-    /// Human-readable description of what this mock does
+    /// What this mock is for
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub description: Option<String>,
+    description: Option<String>,
 
     /// Priority for matching (higher = matched first)
     #[serde(
         default = "default_priority",
         skip_serializing_if = "is_default_priority"
     )]
-    pub priority: u32,
+    priority: u32,
 
-    /// Enabled flag
     #[serde(default = "default_enabled", skip_serializing_if = "is_true")]
-    pub enabled: bool,
+    enabled: bool,
 
     /// Optional scope for test isolation
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "schema", schemars(with = "Option<String>"))]
-    pub scope: Option<LeanString>,
+    scope: Option<LeanString>,
 
-    /// Mock-level variables that shadow collection-level and global vars
-    /// Accessible in templates as {{ vars.key }}
+    /// Variables of its templates, as `{{ vars.key }}`. They win over those of the
+    /// collection.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(
         feature = "schema",
         schemars(with = "Option<std::collections::HashMap<String, serde_json::Value>>")
     )]
-    pub vars: Option<serde_json::Map<String, serde_json::Value>>,
+    vars: Option<serde_json::Map<String, serde_json::Value>>,
 
-    /// Flat match configuration (new syntax)
+    /// Which requests it is for: `GET /users/:id`, or all that there is to say
     #[serde(rename = "match", default, skip_serializing_if = "Option::is_none")]
-    pub match_config: Option<MatchConfig>,
+    match_config: Option<MatchConfig>,
 
-    /// Request transformations (implies passthrough/PatchUpstream mode)
+    /// What it answers
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub request: Option<RequestTransformConfig>,
+    response: Option<ResponseConfig>,
 
-    /// Response definition (FullMock)
-    #[serde(
-        rename = "response",
-        alias = "return",
-        default,
-        skip_serializing_if = "Option::is_none"
+    /// How long it takes to answer, such as `100ms` or `2s`. Without a `response`,
+    /// the real server is that much slower.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    delay: Option<String>,
+
+    /// How many requests it answers. After that the next mock does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    times: Option<u32>,
+
+    /// Faults and latency, in place of those of the collection
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    chaos: Option<super::chaos::ChaosConfig>,
+
+    /// The state machine that decides what is answered
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    machine: Option<MachineUse>,
+
+    /// An answer for each state of the `machine`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    responses: Option<std::collections::BTreeMap<String, ResponseConfig>>,
+
+    /// The answer where the machine does not allow the event. It is a `409` with
+    /// the reason, where nothing is said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    refused: Option<ResponseConfig>,
+
+    /// Change the request, and send it to the real server
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    request: Option<RequestTransformConfig>,
+
+    /// Change the answer of the real server
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    patch: Option<ResponsePatchesConfig>,
+
+    /// Serve the records of the world: `rest`, `graphql` or `mcp` for a schema,
+    /// or the name of one of its `types`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    serve: Option<String>,
+
+    /// With `serve`: the path or URL that it is at
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    at: Option<String>,
+
+    /// With `serve`: which schema, where the world has several
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    schema: Option<String>,
+
+    /// With `serve`: what a real server does that a schema does not say
+    #[serde(default, skip_serializing_if = "is_default_behaviour")]
+    behaviour: Behaviour,
+
+    /// With `serve: mcp`: the server, its tools and its resources
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mcp: Option<Box<super::mcp::McpServeOptions>>,
+
+    /// With `serve: uploads`: which files are taken, and what goes wrong
+    #[cfg(feature = "uploads")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    uploads: Option<Box<crate::storage::UploadsConfig>>,
+
+    /// With `serve` of a type: what can be done. Everything, where nothing is said
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    only: Option<Vec<Does>>,
+
+    /// With `serve` of a type: the field that a path has of a record, where that is
+    /// not its key
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    by: Option<String>,
+
+    /// With `serve` of a type: the key of the one record that `at` is about, as
+    /// `/me` is about one user
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    record: Option<serde_json::Value>,
+
+    /// With `serve` of a type: what is done to a record besides, such as
+    /// `POST /orders/7/pay` with `[pay]`
+    #[serde(default, skip_serializing_if = "Actions::is_empty")]
+    actions: Actions,
+
+    /// With `serve` of a type: how a list is asked for and what is around it
+    #[serde(default, skip_serializing_if = "OperationOptions::is_usual")]
+    list: OperationOptions,
+    #[serde(default, skip_serializing_if = "OperationOptions::is_usual")]
+    get: OperationOptions,
+    #[serde(default, skip_serializing_if = "OperationOptions::is_usual")]
+    create: OperationOptions,
+    #[serde(default, skip_serializing_if = "OperationOptions::is_usual")]
+    update: OperationOptions,
+    #[serde(default, skip_serializing_if = "OperationOptions::is_usual")]
+    replace: OperationOptions,
+    #[serde(default, skip_serializing_if = "OperationOptions::is_usual")]
+    delete: OperationOptions,
+
+    /// With `serve` of a type: how errors look, by status
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "std::collections::BTreeMap<String, serde_json::Value>")
     )]
-    pub response_config: Option<ResponseConfig>,
+    errors: std::collections::BTreeMap<String, serde_json::Value>,
+}
 
-    /// Response patches applied to upstream responses (PatchUpstream mode)
-    /// Cannot be combined with a full mock response (body/template/json/file/template_file)
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub patch: Option<ResponsePatchesConfig>,
+impl TryFrom<MockWritten> for MockConfig {
+    type Error = String;
 
-    /// Delay before responding (e.g., "100ms", "2s", "500us")
-    /// Works in all modes: full mock, passthrough, and patch.
-    /// When set alone (no response/patch/request), enables passthrough with delay.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub delay: Option<String>,
+    fn try_from(written: MockWritten) -> Result<Self, String> {
+        let id = written.id;
+        let routes = RouteOptions {
+            only: written.only,
+            by: written.by,
+            record: written.record,
+            actions: written.actions,
+            list: written.list,
+            get: written.get,
+            create: written.create,
+            update: written.update,
+            replace: written.replace,
+            delete: written.delete,
+            errors: written.errors,
+        };
+        #[cfg(feature = "uploads")]
+        let has_uploads = written.uploads.is_some();
+        #[cfg(not(feature = "uploads"))]
+        let has_uploads = false;
+        let serve = match (written.serve, written.at) {
+            (Some(what), Some(at)) => Some(Box::new(ServeConfig {
+                what,
+                at,
+                schema: written.schema,
+                behaviour: written.behaviour,
+                mcp: written.mcp,
+                #[cfg(feature = "uploads")]
+                uploads: written.uploads,
+                routes,
+            })),
+            (Some(what), None) => {
+                return Err(format!(
+                    "mock `{id}`: `serve: {what}` needs to know where: add `at: /path`"
+                ));
+            }
+            (None, None)
+                if written.schema.is_none()
+                    && written.behaviour == Behaviour::default()
+                    && written.mcp.is_none()
+                    && !has_uploads
+                    && routes == RouteOptions::default() =>
+            {
+                None
+            }
+            (None, _) => {
+                return Err(format!(
+                    "mock `{id}`: it says how to serve something, and not what: add `serve`"
+                ));
+            }
+        };
+        Ok(Self {
+            id,
+            description: written.description,
+            priority: written.priority,
+            enabled: written.enabled,
+            scope: written.scope,
+            vars: written.vars,
+            match_config: written.match_config,
+            request: written.request,
+            response_config: written.response,
+            patch: written.patch,
+            delay: written.delay,
+            recorded_body: None,
+            times: written.times,
+            chaos: written.chaos,
+            machine: written.machine,
+            responses: written.responses,
+            refused: written.refused,
+            serve,
+        })
+    }
+}
 
-    /// The JSON that the recorded request carried, while a recording is consolidated.
-    /// What answers it may repeat any of it, also what no matcher needed to pin.
-    #[serde(skip)]
-    #[cfg_attr(feature = "schema", schemars(skip))]
-    pub recorded_body: Option<std::sync::Arc<serde_json::Value>>,
+impl From<MockConfig> for MockWritten {
+    fn from(mock: MockConfig) -> Self {
+        let is_served = mock.serve.is_some();
+        let serve = *mock.serve.unwrap_or_default();
+        Self {
+            id: mock.id,
+            description: mock.description,
+            priority: mock.priority,
+            enabled: mock.enabled,
+            scope: mock.scope,
+            vars: mock.vars,
+            match_config: mock.match_config,
+            request: mock.request,
+            response: mock.response_config,
+            patch: mock.patch,
+            delay: mock.delay,
+            times: mock.times,
+            chaos: mock.chaos,
+            machine: mock.machine,
+            responses: mock.responses,
+            refused: mock.refused,
+            serve: is_served.then_some(serve.what),
+            at: is_served.then_some(serve.at),
+            schema: serve.schema,
+            behaviour: serve.behaviour,
+            mcp: serve.mcp,
+            #[cfg(feature = "uploads")]
+            uploads: serve.uploads,
+            only: serve.routes.only,
+            by: serve.routes.by,
+            record: serve.routes.record,
+            actions: serve.routes.actions,
+            list: serve.routes.list,
+            get: serve.routes.get,
+            create: serve.routes.create,
+            update: serve.routes.update,
+            replace: serve.routes.replace,
+            delete: serve.routes.delete,
+            errors: serve.routes.errors,
+        }
+    }
+}
 
-    /// Retire this mock after it matches once, so the next request for the
-    /// same thing falls through to the mock behind it. Chaining several of
-    /// these replays a recorded sequence in order: the endpoint answers
-    /// differently each time, and the last mock (without `once`) answers from
-    /// then on.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub once: bool,
+#[cfg(feature = "schema")]
+impl schemars::JsonSchema for MockConfig {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "MockConfig".into()
+    }
 
-    /// Retire this mock after it has matched `N` times (`times >= 1`).
-    /// Mutually exclusive with `once: true` unless `times == 1`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub times: Option<u32>,
-
-    /// Mock-level deterministic chaos & fault-injection profile.
-    /// Overrides collection-level `chaos:` when specified.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub chaos: Option<super::chaos::ChaosConfig>,
-
-    /// Simulate a dropped connection instead of answering: the connection
-    /// closes before a status line is written, so the caller sees a transport
-    /// failure (`fetch` raises `TypeError`, curl reports an empty reply).
-    /// Combines with `delay` to fail slowly. Exclusive with `response`,
-    /// `patch`, `sse` and `ws`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub network_error: Option<bool>,
-
-    /// Server-Sent Events playback (streaming mock; `response` may only
-    /// carry extra headers)
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sse: Option<super::streaming::SseConfig>,
-
-    /// WebSocket behavior (streaming mock; `response` may only carry
-    /// extra headers)
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ws: Option<super::streaming::WsConfig>,
-
-    /// Serve the entity world over a protocol at this mock's URL.
-    ///
-    /// The sibling of `sse` and `ws`: not a response body, but a protocol
-    /// behavior bound to a matched URL. `match` says *where* the API answers,
-    /// `serve` says *which schema* answers there — a schema file has no way to
-    /// say either. Exclusive with `response`, `patch`, `sse` and `ws`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub serve: Option<ServeConfig>,
-
-    /// Answer according to where a machine's instance is, without moving it.
-    ///
-    /// Reading and moving are different things and are spelled differently: a
-    /// `GET` that advances a lifecycle is a mock lying about a safe method.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub when: Option<WhenConfig>,
-
-    /// One response per state, chosen by `when:`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub states: Option<std::collections::BTreeMap<String, ResponseConfig>>,
-
-    /// Move a machine's instance before answering.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub fire: Option<FireConfig>,
-
-    /// Custom response emitted when `fire:` is refused (missing edge or failing
-    /// guard). Defaults to an HTTP 409 Conflict JSON envelope.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub on_conflict: Option<Box<ResponseConfig>>,
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        MockWritten::json_schema(generator)
+    }
 }
 
 /// Left out when writing, so that `validate: off` is not.
 fn is_default_behaviour(behaviour: &Behaviour) -> bool {
     *behaviour == Behaviour::default()
-}
-
-/// Which schema serves a mock's URL, and over which protocol.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(untagged)]
-pub enum ServeConfig {
-    /// `serve: graphql` — unambiguous while the world holds one schema of
-    /// that protocol.
-    Protocol(String),
-    /// `serve: { protocol: graphql, schema: schemas/filestore.graphql }` — required
-    /// once the world holds more than one.
-    Explicit {
-        protocol: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        schema: Option<String>,
-        /// Behaviour a real service has that a document does not describe —
-        /// conditional requests, soft deletes, problem details, replica lag.
-        /// Opt-in per mount, and forced off for replay.
-        #[serde(default, skip_serializing_if = "is_default_behaviour")]
-        behaviour: Behaviour,
-        /// Inline MCP protocol options when `protocol: mcp`.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        mcp: Option<Box<super::mcp::McpServeOptions>>,
-    },
-}
-
-impl ServeConfig {
-    #[must_use]
-    pub fn protocol(&self) -> &str {
-        match self {
-            Self::Protocol(protocol) | Self::Explicit { protocol, .. } => protocol,
-        }
-    }
-
-    /// What this mount asked the serve layer to do beyond answering.
-    #[must_use]
-    pub fn behaviour(&self) -> Behaviour {
-        match self {
-            Self::Protocol(_) => Behaviour::default(),
-            Self::Explicit { behaviour, .. } => *behaviour,
-        }
-    }
-
-    #[must_use]
-    pub fn schema(&self) -> Option<&str> {
-        match self {
-            Self::Protocol(_) | Self::Explicit { schema: None, .. } => None,
-            Self::Explicit {
-                schema: Some(schema),
-                ..
-            } => Some(schema),
-        }
-    }
-
-    #[must_use]
-    pub fn mcp(&self) -> Option<&super::mcp::McpServeOptions> {
-        match self {
-            Self::Protocol(_) | Self::Explicit { mcp: None, .. } => None,
-            Self::Explicit {
-                mcp: Some(opts), ..
-            } => Some(opts),
-        }
-    }
 }
 
 /// Written out rather than derived so a constructed mock and a deserialized
@@ -1231,14 +1543,10 @@ impl ServeConfig {
 impl Default for MockConfig {
     fn default() -> Self {
         Self {
-            recorded_body: None,
             id: LeanString::default(),
             description: None,
             priority: default_priority(),
             enabled: default_enabled(),
-            once: false,
-            times: None,
-            chaos: None,
             scope: None,
             vars: None,
             match_config: None,
@@ -1246,23 +1554,19 @@ impl Default for MockConfig {
             response_config: None,
             patch: None,
             delay: None,
-            network_error: None,
-            sse: None,
-            ws: None,
+            recorded_body: None,
+            times: None,
+            chaos: None,
+            machine: None,
+            responses: None,
+            refused: None,
             serve: None,
-            when: None,
-            states: None,
-            fire: None,
-            on_conflict: None,
         }
     }
 }
 
 impl MockConfig {
-    /// `serve` is a mode like `sse` and `ws`, so it excludes the other ways a
-    /// mock can answer. `response` survives for the same reason it does under
-    /// `sse`: extra headers are still the mock's to set.
-    /// Lower `when:`/`states:`/`fire:` into the structured template they mean.
+    /// Lower `machine` and `responses` into the structured template they mean.
     ///
     /// Sugar, deliberately. `machine_state` and `machine_fire` already work and
     /// a structured template already chooses its own status, so this adds no
@@ -1272,76 +1576,81 @@ impl MockConfig {
     fn lower_machine_bindings(&mut self) -> crate::Result<()> {
         use std::fmt::Write as _;
 
-        if self.when.is_none() && self.fire.is_none() {
-            if self.on_conflict.is_some() {
-                return Err(crate::mp_err!(
-                    "mock `{}`: `on_conflict:` requires `fire:`",
+        let Some(machine) = self.machine.take() else {
+            let said = [
+                ("responses", self.responses.is_some()),
+                ("refused", self.refused.is_some()),
+            ];
+            return match said.iter().find(|(_, is_said)| *is_said) {
+                Some((name, _)) => Err(crate::mp_err!(
+                    "mock `{}`: `{name}` is about a state machine: say which with `machine: {{ name }}`",
                     self.id
-                ));
-            }
-            return Ok(());
-        }
-        if self.states.is_some() && self.when.is_none() {
+                )),
+                None => Ok(()),
+            };
+        };
+        if self.responses.is_some() && self.response_config.is_some() {
             return Err(crate::mp_err!(
-                "mock `{}`: `states:` chooses by machine state and needs a `when:` to say which \
-                 machine",
+                "mock `{}`: it has `responses` for the states, so `response` is never used",
+                self.id
+            ));
+        }
+        if self.responses.is_none() && machine.fire.is_none() {
+            return Err(crate::mp_err!(
+                "mock `{}`: the machine changes nothing here: add `responses` for its states, or an \
+                 event to `fire`",
+                self.id
+            ));
+        }
+        if self.refused.is_some() && machine.fire.is_none() {
+            return Err(crate::mp_err!(
+                "mock `{}`: `refused` answers for an event, and none is fired",
                 self.id
             ));
         }
 
         let mut success_body = String::new();
-        match (self.when.clone(), self.states.clone()) {
-            (Some(when), Some(states)) => {
-                let _ = writeln!(
-                    success_body,
-                    "{{%- set _at = machine_state(machine=\"{}\", key={}) -%}}",
-                    when.machine.replace('\\', "\\\\").replace('"', "\\\""),
-                    key_expression(when.key.as_deref())
-                );
-                let mut first = true;
-                for (at, response) in &states {
-                    success_body.push_str(if first { "{%- if " } else { "{%- elif " });
-                    first = false;
-                    let escaped_at = at.replace('\\', "\\\\").replace('"', "\\\"");
-                    let _ = writeln!(success_body, "_at == \"{escaped_at}\" -%}}");
-                    success_body.push_str(&fragment_of(&self.id, response, 200)?);
-                    success_body.push('\n');
-                }
-                // A state with no response is the declaration disagreeing with
-                // itself; saying so beats answering an arbitrary one.
-                let _ = write!(
-                    success_body,
-                    "{{%- else -%}}\n{{\"status\": 501, \"body\": {{\"error\": \"mock `{}` has no \
+        if let Some(responses) = self.responses.take() {
+            let _ = writeln!(
+                success_body,
+                "{{%- set _at = machine_state(machine=\"{}\", key={}) -%}}",
+                machine.name.replace('\\', "\\\\").replace('"', "\\\""),
+                key_expression(machine.key.as_deref())
+            );
+            let mut first = true;
+            for (at, response) in &responses {
+                success_body.push_str(if first { "{%- if " } else { "{%- elif " });
+                first = false;
+                let escaped_at = at.replace('\\', "\\\\").replace('"', "\\\"");
+                let _ = writeln!(success_body, "_at == \"{escaped_at}\" -%}}");
+                success_body.push_str(&fragment_of(&self.id, response, 200)?);
+                success_body.push('\n');
+            }
+            // A state with no response is the declaration disagreeing with
+            // itself; saying so beats answering an arbitrary one.
+            let _ = write!(
+                success_body,
+                "{{%- else -%}}\n{{\"status\": 501, \"body\": {{\"error\": \"mock `{}` has no \
                      response for this state\", \"state\": \"{{{{ _at }}}}\"}}}}\n{{%- endif -%}}",
-                    self.id
-                );
-            }
-            // A bare `fire:` keeps whatever response was already written.
-            (_, None) => {
-                let held = self.response_config.take();
-                success_body.push_str(&match held {
-                    Some(response) => fragment_of(&self.id, &response, 200)?,
-                    None => "{\"status\": 200, \"body\": {}}".to_string(),
-                });
-            }
-            // `states:` without `when:` is refused above, so this is the
-            // compiler asking rather than a case that can happen.
-            (None, Some(_)) => {
-                return Err(crate::mp_err!(
-                    "mock `{}`: `states:` without a `when:`",
-                    self.id
-                ));
-            }
+                self.id
+            );
+        } else {
+            // An event alone keeps the response that is there.
+            let held = self
+                .response_config
+                .take()
+                .unwrap_or_else(|| ResponseConfig::of(Body::Json(serde_json::json!({}))));
+            success_body.push_str(&fragment_of(&self.id, &held, 200)?);
         }
 
-        let body = if let Some(fire) = &self.fire {
-            let escaped_machine = fire.machine.replace('\\', "\\\\").replace('"', "\\\"");
-            let escaped_event = fire.event.replace('\\', "\\\\").replace('"', "\\\"");
-            let machine_json = serde_json::to_string(&fire.machine)?;
-            let event_json = serde_json::to_string(&fire.event)?;
+        let body = if let Some(event) = &machine.fire {
+            let escaped_machine = machine.name.replace('\\', "\\\\").replace('"', "\\\"");
+            let escaped_event = event.replace('\\', "\\\\").replace('"', "\\\"");
+            let machine_json = serde_json::to_string(&machine.name)?;
+            let event_json = serde_json::to_string(event)?;
 
-            let conflict_fragment = match self.on_conflict.as_deref() {
-                Some(conflict_response) => fragment_of(&self.id, conflict_response, 409)?,
+            let conflict_fragment = match self.refused.take() {
+                Some(conflict_response) => fragment_of(&self.id, &conflict_response, 409)?,
                 None => format!(
                     "{{\"status\": 409, \"headers\": {{\"content-type\": \"application/json\"}}, \
                      \"body\": {{\"error\": \"{{%- if _fire_result.status == 'refused' -%}}\
@@ -1363,7 +1672,7 @@ impl MockConfig {
             let _ = writeln!(
                 wrapped,
                 "{{%- set _fire_result = machine_try_fire(machine=\"{escaped_machine}\", key={}, event=\"{escaped_event}\") -%}}",
-                key_expression(fire.key.as_deref()),
+                key_expression(machine.key.as_deref()),
             );
             let _ = writeln!(wrapped, "{{%- if not _fire_result.ok -%}}");
             let _ = writeln!(wrapped, "{{%- set _fired = _fire_result -%}}");
@@ -1379,54 +1688,30 @@ impl MockConfig {
             success_body
         };
 
-        self.when = None;
-        self.fire = None;
-        self.states = None;
-        self.on_conflict = None;
-        // `Structured { template }` rather than the bare-string form: a bare
-        // string is a static body by definition, so the branches would have
-        // been served verbatim instead of chosen between.
-        self.response_config = Some(ResponseConfig::Structured {
-            status: None,
-            headers: rustc_hash::FxHashMap::default(),
-            body: None,
-            template: Some(body),
-            file: None,
-            template_file: None,
-            json: Box::new(serde_json::Value::Null),
-            mcp: None,
-            ai: None,
-        });
+        self.response_config = Some(ResponseConfig::of(Body::Template(body)));
         Ok(())
     }
 
     fn check_serve_is_alone(&self, serve: &ServeConfig) -> crate::Result<()> {
         let conflict = if self.patch.is_some() {
             "patch"
-        } else if self.sse.is_some() {
-            "sse"
-        } else if self.ws.is_some() {
-            "ws"
-        } else if self.network_error == Some(true) {
-            "network_error"
         } else if self.request.is_some() {
-            "request transforms"
+            "request"
         } else if self
             .response_config
             .as_ref()
-            .is_some_and(super::response::ResponseConfig::is_full_mock)
+            .is_some_and(ResponseConfig::has_body)
         {
-            "a full mock response body"
+            "a body in `response`"
         } else {
             return Ok(());
         };
 
         Err(crate::mp_err!(
-            "mock `{}`: cannot combine `serve: {}` with {conflict} — a served schema \
-             produces the response, so there is nothing left to shape. To override part \
-             of it, write a separate mock at a higher priority.",
+            "mock `{}`: cannot combine `serve: {}` with {conflict}: what is served is the answer. \
+             To change a part of it, write another mock for that path, which wins.",
             self.id,
-            serve.protocol()
+            serve.what
         ))
     }
 
@@ -1459,183 +1744,82 @@ impl MockConfig {
     ) -> crate::Result<MockDefinition> {
         let match_config = self
             .match_config
-            .ok_or_else(|| crate::mp_err!("Missing 'match' configuration"))?;
-
-        // Validate `times` / `once` combination and normalize.
+            .ok_or_else(|| crate::mp_err!("mock `{}`: `match` is missing", self.id))?;
         if self.times == Some(0) {
             return Err(crate::mp_err!(
-                "mock `{}`: `times` must be >= 1 (got 0)",
+                "mock `{}`: with `times: 0` it never answers: use `enabled: false`",
                 self.id
             ));
         }
-        if self.once
-            && let Some(n) = self.times
-            && n != 1
-        {
-            return Err(crate::mp_err!(
-                "mock `{}`: cannot combine `once: true` with `times: {n}`",
-                self.id
-            ));
-        }
-        let times = match (self.once, self.times) {
-            (true, None) => Some(1),
-            (_, t) => t,
-        };
-        let once = times == Some(1);
-
         let chaos = self
             .chaos
             .map(super::chaos::ChaosConfig::into_chaos_profile)
             .transpose()?;
-
-        let request_config = match_config.into_request_config();
-
-        // Determine if we have request transforms
         let has_request_transforms = self.request.as_ref().is_some_and(|r| !r.is_empty());
 
-        // Resolve the response config
-        let network_error = self.network_error.unwrap_or(false);
-        let mut response_config = if network_error {
-            if self.response_config.is_some()
-                || self.patch.is_some()
-                || self.sse.is_some()
-                || self.ws.is_some()
-                || has_request_transforms
-            {
-                return Err(crate::mp_err!(
-                    "`network_error` cannot be combined with `response`, `patch`, \
-                     `sse`, `ws`, or request transforms — the connection drops, so \
-                     there is no response to shape"
-                ));
-            }
-            // Desugars to the marker the server and the interceptor already
-            // honour, so no runtime path is special-cased.
-            Some(super::response::ResponseConfig::Structured {
-                status: None,
-                headers: rustc_hash::FxHashMap::default(),
-                body: None,
-                // The marker header is what tears the connection down, so the
-                // status never reaches the wire.
-                template: Some(format!(
-                    r#"{{"headers": {{"{}": "1"}}, "body": ""}}"#,
-                    crate::types::NETWORK_ERROR_HEADER
-                )),
-                file: None,
-                template_file: None,
-                json: Box::new(serde_json::Value::Null),
-                mcp: None,
-                ai: None,
-            })
-        } else {
-            self.response_config
-        };
-
-        // Enforce mutual exclusivity of response body/protocol producers
-        if let Some(ref rc) = response_config {
-            let producers = rc.body_producer_names();
-            if producers.len() > 1 {
-                return Err(crate::mp_err!(
-                    "mock `{}`: cannot combine multiple response body producers ({}); \
-                     use only one of body, template, file, template_file, json, mcp, ai",
-                    self.id,
-                    producers.join(", ")
-                ));
-            }
-        }
-
-        // Lift protocol response configs (`response.ai`, `response.mcp`) while
-        // keeping `response.status` & `response.headers` intact for merging.
-        let response_ai = response_config
-            .as_mut()
-            .and_then(super::response::ResponseConfig::take_ai);
-        let response_mcp = response_config
-            .as_mut()
-            .and_then(super::response::ResponseConfig::take_mcp);
-
-        let is_full_mock = response_config
-            .as_ref()
-            .is_some_and(super::response::ResponseConfig::is_full_mock);
-        let has_protocol_response = response_ai.is_some() || response_mcp.is_some();
-
-        // Streaming / protocol mocks (`sse`, `ws`, `response.ai`, `response.mcp`) are
-        // mutually exclusive with each other and with patching / transforms.
-        let streaming_count = usize::from(self.sse.is_some())
-            + usize::from(self.ws.is_some())
-            + usize::from(response_ai.is_some())
-            + usize::from(response_mcp.is_some());
-        if streaming_count > 1 {
+        let mut response_config = self.response_config.unwrap_or_default();
+        let answers = response_config.has_body();
+        if answers && (has_request_transforms || self.patch.is_some()) {
             return Err(crate::mp_err!(
-                "Cannot combine more than one of `sse`, `ws`, `response.ai`, and `response.mcp` in one mock"
+                "mock `{}`: `request` and `patch` change what a real server is asked and answers, \
+                 and this mock answers by itself",
+                self.id
             ));
         }
-
-        let mut request = request_config.into_request_matcher()?;
-
+        #[cfg(feature = "mcp")]
+        let network_error = matches!(
+            response_config.body,
+            Body::Error(super::response::ErrorConfig::Network)
+        );
+        let body = std::mem::take(&mut response_config.body);
+        let mut handler = None;
+        let mut response_mcp = None;
         #[cfg_attr(not(feature = "mcp"), allow(unused_mut))]
-        let mut streaming = if let Some(sse) = self.sse {
-            Some(crate::types::StreamingResponse::Sse(std::sync::Arc::new(
+        let mut streaming = match body {
+            Body::Sse(sse) => Some(crate::types::StreamingResponse::Sse(std::sync::Arc::new(
                 sse.into_script()?,
-            )))
-        } else if let Some(ws) = self.ws {
-            Some(crate::types::StreamingResponse::Ws(std::sync::Arc::new(
+            ))),
+            Body::Ws(ws) => Some(crate::types::StreamingResponse::Ws(std::sync::Arc::new(
                 ws.into_script()?,
-            )))
-        } else {
-            response_ai.map(|ai_cfg| {
-                crate::types::StreamingResponse::DynamicStream(crate::ai::build_ai_handler(ai_cfg))
-            })
+            ))),
+            Body::Ai(ai) => Some(crate::types::StreamingResponse::DynamicStream(
+                crate::ai::build_ai_handler(*ai),
+            )),
+            Body::Mcp(mcp) => {
+                response_mcp = Some(*mcp);
+                None
+            }
+            Body::Stream(pieces) => {
+                handler = Some(super::streaming::stream_handler(pieces)?);
+                None
+            }
+            body => {
+                response_config.body = body;
+                None
+            }
         };
-
-        if streaming.is_some() || response_mcp.is_some() {
-            if is_full_mock {
-                return Err(crate::mp_err!(
-                    "Cannot combine `sse`/`ws`/`response.ai`/`response.mcp` with a full mock response body; \
-                     `response` may only set extra headers"
-                ));
-            }
-            if self.patch.is_some() {
-                return Err(crate::mp_err!(
-                    "Cannot combine `sse`/`ws`/`response.ai`/`response.mcp` with `patch`"
-                ));
-            }
-            if has_request_transforms {
-                return Err(crate::mp_err!(
-                    "Cannot combine `sse`/`ws`/`response.ai`/`response.mcp` with request transforms"
-                ));
-            }
-            if self.delay.is_some() {
-                return Err(crate::mp_err!(
-                    "Cannot combine `sse`/`ws`/`response.ai`/`response.mcp` with a top-level `delay`; \
-                     use per-event/per-action/cadence/chaos delays instead"
-                ));
-            }
+        if self.delay.is_some() && (streaming.is_some() || response_mcp.is_some()) {
+            return Err(crate::mp_err!(
+                "mock `{}`: `sse`, `ws`, `ai` and `mcp` say when each part comes, so `delay` belongs \
+                 there",
+                self.id
+            ));
         }
-
-        // Validation: conflicting combinations
-        if (is_full_mock || has_protocol_response) && has_request_transforms {
-            return Err(
-                "Cannot combine full mock body (response.body/response.json) with request transforms. \
-                 Use either a full mock OR passthrough with request transforms."
-                    .to_string()
-                    .into(),
-            );
-        }
-
-        // Validation: patch + full mock response is invalid
-        if (is_full_mock || has_protocol_response) && self.patch.is_some() {
-            return Err("Cannot combine top-level `patch` with full mock response. \
-                 Use either `patch` (upstream passthrough) or `response` (full mock), not both."
-                .to_string()
-                .into());
-        }
+        let mut request = match_config.into_request_matcher()?;
 
         // Build the resolved response
-        let resolved_response = response_config.unwrap_or_default().into_resolved_response();
+        let resolved_response = response_config.into_resolved_response();
 
         // Build response generator
         let mut response = resolved_response
             .into_response_generator_with_dir(config_dir)
             .await?;
+        if let Some(handler) = handler {
+            response.set_body(crate::types::BodySource::handler_with_needs(
+                handler,
+                crate::types::ContextNeeds::ALL,
+            ));
+        }
         if let crate::types::BodySource::Folder(folder) = &mut response.body {
             folder.mount(&request.url_patterns);
         }
@@ -1737,12 +1921,7 @@ impl MockConfig {
         // Delay-only passthrough: if top-level delay is set but no full mock body and no patches,
         // enter PatchUpstream mode with empty operations for upstream passthrough
         let entered_patch_mode = matches!(response.mode, crate::types::ResponseMode::Patch { .. });
-        if self.delay.is_some()
-            && !is_full_mock
-            && !has_protocol_response
-            && !entered_patch_mode
-            && !has_request_transforms
-        {
+        if self.delay.is_some() && !answers && !entered_patch_mode && !has_request_transforms {
             response = response.with_mode(crate::types::ResponseMode::Patch { operations: vec![] });
         }
 
@@ -1779,8 +1958,7 @@ impl MockConfig {
             id: self.id,
             priority: self.priority,
             enabled: self.enabled,
-            once,
-            times,
+            times: self.times,
             chaos,
             scope: self.scope,
             source_file: None,
@@ -1850,13 +2028,10 @@ fn build_request_transforms(
     }
 
     // Parse durations
-    let pre_delay = config.delay.map(|d| parse_duration(&d)).transpose()?;
-
     let timeout = config.timeout.map(|t| parse_duration(&t)).transpose()?;
 
     Ok(ResolvedRequestTransforms {
         patches,
-        pre_delay,
         upstream_options: UpstreamOptions {
             timeout,
             forward_to: config.forward_to,
@@ -1982,12 +2157,10 @@ world:
 mocks:
   - id: test-mock
     priority: 100
-    match:
-      methods: ["GET"]
-      url: /api/users
+    match: GET /api/users
     response:
       status: 200
-      body: '{"success": true}'
+      text: '{"success": true}'
 "#;
 
         let config = MockCollectionConfig::from_yaml(yaml).expect("Failed to parse YAML config");
@@ -2002,13 +2175,13 @@ mocks:
 mocks:
   - id: test-mock
     match:
-      methods: ["POST"]
+      method: "POST"
       url: /api/users
       headers:
         content-type: application/json
     response:
       status: 201
-      body: "{}"
+      text: "{}"
 "#;
 
         let config = MockCollectionConfig::from_yaml(yaml).expect("Failed to parse YAML config");
@@ -2031,7 +2204,7 @@ mocks:
     delay: 100ms
     response:
       status: 200
-      body: "{}"
+      text: "{}"
 "#;
 
         let config = MockCollectionConfig::from_yaml(yaml).expect("Failed to parse YAML config");
@@ -2059,7 +2232,7 @@ mocks:
       url: /test
     response:
       status: 200
-      body: "{}"
+      text: "{}"
 "#;
 
         let config = MockCollectionConfig::from_yaml(yaml).expect("Failed to parse YAML config");
@@ -2078,7 +2251,7 @@ id: test
 match:
   url: /test
 response:
-  body: "{}"
+  text: "{}"
 "#;
 
         let config: MockConfig = crate::yaml::from_str(yaml).expect("Failed to parse YAML config");
@@ -2092,7 +2265,7 @@ id: test
 match:
   url: /test
 response:
-  body: "{}"
+  text: "{}"
 "#;
 
         let config: MockConfig = crate::yaml::from_str(yaml).expect("Failed to parse YAML config");
@@ -2106,7 +2279,7 @@ mocks:
   - id: advanced-mock
     priority: 100
     match:
-      methods: ["POST"]
+      method: "POST"
       url: /api/data
       body:
         "@important": true
@@ -2114,7 +2287,7 @@ mocks:
         auth: "true"
     response:
       status: 200
-      body: '{"success": true}'
+      text: '{"success": true}'
 "#;
 
         let collection =
@@ -2142,7 +2315,7 @@ mocks:
     match: "GET /api/users"
     response:
       status: 200
-      body: '{"users": []}'
+      text: '{"users": []}'
 "#;
 
         let collection =
@@ -2164,11 +2337,10 @@ mocks:
         let yaml = r#"
 mocks:
   - id: method-key
-    match:
-      GET: /api/health
+    match: GET /api/health
     response:
       status: 200
-      body: '{"healthy": true}'
+      text: '{"healthy": true}'
 "#;
 
         let collection =
@@ -2191,11 +2363,13 @@ mocks:
 mocks:
   - id: multi-methods
     match:
-      POST: /api/users
-      PUT: /api/users/:id
+      method: [POST, PUT]
+      url:
+        - /api/users
+        - /api/users/:id
     response:
       status: 200
-      body: "{}"
+      text: "{}"
 "#;
 
         let collection =
@@ -2219,7 +2393,8 @@ mocks:
   - id: status-key
     match: "GET /api/simple"
     response:
-      "200": '{"success": true}'
+      status: 200
+      text: '{"success": true}'
 "#;
 
         let collection =
@@ -2241,7 +2416,8 @@ mocks:
   - id: not-found
     match: "GET /api/missing"
     response:
-      "404": '{"error": "not found"}'
+      status: 404
+      text: '{"error": "not found"}'
 "#;
 
         let collection =
@@ -2313,7 +2489,7 @@ mocks:
     match:
       url: /test
     response:
-      body: "{}"
+      text: "{}"
 "#;
 
         let config = MockCollectionConfig::from_yaml(yaml).expect("Failed to parse YAML");
@@ -2338,7 +2514,7 @@ mocks:
     match:
       url: /test
     response:
-      body: "{}"
+      text: "{}"
 "#;
 
         let config = MockCollectionConfig::from_yaml(yaml).expect("Failed to parse YAML");
@@ -2367,7 +2543,7 @@ mocks:
     match:
       url: /test
     response:
-      body: "{}"
+      text: "{}"
 "#;
 
         let config = MockCollectionConfig::from_yaml(yaml).expect("Failed to parse YAML");
@@ -2401,7 +2577,7 @@ mocks:
   - id: invalid
     match: "GET"
     response:
-      body: "{}"
+      text: "{}"
 "#;
 
         let result = crate::yaml::from_str::<MockCollectionConfig>(yaml);
@@ -2415,7 +2591,7 @@ mocks:
   - id: invalid
     match: "INVALID /api/test"
     response:
-      body: "{}"
+      text: "{}"
 "#;
 
         let result = crate::yaml::from_str::<MockCollectionConfig>(yaml);
@@ -2429,7 +2605,8 @@ mocks:
   - id: combined
     match: "POST /api/users/:id"
     response:
-      "201": '{"id": "{{ captures.id }}", "created": true}'
+      status: 201
+      text: '{"id": "{{ captures.id }}", "created": true}'
 "#;
 
         let collection =

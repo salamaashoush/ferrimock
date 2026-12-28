@@ -188,7 +188,7 @@ pub async fn start(input: ServeInput) -> Result<ServeHandle, crate::FerrimockErr
     };
 
     // Build router
-    let app = build_router(
+    let app = router(
         Arc::clone(&registry),
         matcher.clone(),
         input.cors,
@@ -212,15 +212,14 @@ pub async fn start(input: ServeInput) -> Result<ServeHandle, crate::FerrimockErr
     })
 }
 
-/// Build the axum router for the mock server.
-fn build_router(
+/// The router of the mock server, for a host that has one of its own.
+pub fn router(
     registry: Arc<MockRegistry>,
     matcher: MockMatcher,
     cors: bool,
     verbose: bool,
 ) -> axum::Router {
     use axum::routing::any;
-    use tower_http::cors::{Any, CorsLayer};
     use tower_http::trace::TraceLayer;
 
     let state = Arc::new(ServerState { matcher, registry });
@@ -228,12 +227,7 @@ fn build_router(
     let mut app = axum::Router::new().fallback(any(mock_handler));
 
     if cors {
-        app = app.layer(
-            CorsLayer::new()
-                .allow_origin(Any)
-                .allow_methods(Any)
-                .allow_headers(Any),
-        );
+        app = app.layer(axum::middleware::from_fn(across_origins));
     }
 
     if verbose {
@@ -379,6 +373,57 @@ pub async fn handle_request(
     }
 
     buffered_respond(matcher, req).await
+}
+
+/// Let pages of any origin read every answer.
+///
+/// A browser takes `*` for no name of a header where a request has credentials,
+/// nor ever for `Authorization`, so they are all named. Only what it sends ahead
+/// of a request is answered here: an `OPTIONS` of a client goes to the mocks.
+pub async fn across_origins(
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    use http::header::{
+        ACCESS_CONTROL_ALLOW_CREDENTIALS as CREDENTIALS, ACCESS_CONTROL_ALLOW_HEADERS as HEADERS,
+        ACCESS_CONTROL_ALLOW_METHODS as METHODS, ACCESS_CONTROL_ALLOW_ORIGIN as ORIGIN,
+        ACCESS_CONTROL_EXPOSE_HEADERS as EXPOSED, ACCESS_CONTROL_REQUEST_HEADERS,
+        ACCESS_CONTROL_REQUEST_METHOD,
+    };
+
+    let [origin, ahead, wanted] = [
+        http::header::ORIGIN,
+        ACCESS_CONTROL_REQUEST_METHOD,
+        ACCESS_CONTROL_REQUEST_HEADERS,
+    ]
+    .map(|name| request.headers().get(name).cloned());
+    let Some(origin) = origin else {
+        return next.run(request).await;
+    };
+    let ahead = ahead.filter(|_| request.method() == http::Method::OPTIONS);
+    let mut response = if ahead.is_some() {
+        http::Response::default()
+    } else {
+        next.run(request).await
+    };
+    let names = response.headers().keys().map(http::HeaderName::as_str);
+    let names = names.collect::<Vec<_>>().join(", ");
+    let headers = response.headers_mut();
+    // A mock that says one of them itself tests just that.
+    if let Some(method) = ahead {
+        headers.entry(METHODS).or_insert(method);
+        if let Some(wanted) = wanted {
+            headers.entry(HEADERS).or_insert(wanted);
+        }
+    } else if let Ok(names) = http::HeaderValue::from_str(&names) {
+        headers.entry(EXPOSED).or_insert(names);
+    }
+    if !headers.contains_key(&ORIGIN) {
+        headers.insert(ORIGIN, origin);
+        headers.insert(CREDENTIALS, http::HeaderValue::from_static("true"));
+        headers.append(http::header::VARY, http::HeaderValue::from_static("origin"));
+    }
+    response
 }
 
 async fn buffered_respond(
@@ -1017,7 +1062,7 @@ async fn respond_single(
                         .headers()
                         .contains_key(crate::types::FALLTHROUGH_HEADER)
                     {
-                        if mock_def.effective_times().is_some() {
+                        if mock_def.times.is_some() {
                             matcher.refund_use(mock_def.id.as_str());
                         }
                         exclude.push(mock_def.id.to_string());
@@ -1084,7 +1129,7 @@ async fn respond_single(
         return match dynamic {
             Ok(resp) => {
                 if resp.is_fallthrough() {
-                    if mock_def.effective_times().is_some() {
+                    if mock_def.times.is_some() {
                         matcher.refund_use(mock_def.id.as_str());
                     }
                     exclude.push(mock_def.id.to_string());

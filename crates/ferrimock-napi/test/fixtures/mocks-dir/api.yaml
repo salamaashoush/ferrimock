@@ -7,4 +7,5 @@ mocks:
       status: 200
       headers:
         content-type: application/json
-      body: '{"source":"dir-yaml"}'
+      json:
+        source: dir-yaml

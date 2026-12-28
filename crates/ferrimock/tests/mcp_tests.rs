@@ -88,82 +88,80 @@ async fn mcp_streamable_http_full_lifecycle_oauth_elicitation_replay_and_delete(
         r#"
 mocks:
   - id: mcp-prod
-    match:
-      url: /mcp
-    serve:
-      protocol: mcp
-      behaviour:
-        validate: strict
-      mcp:
-        server_name: ferrimock-demo-mcp
-        server_version: "2.0.0"
-        instructions: "Use deploy_service carefully."
-        sessions:
-          enabled: true
-          required: true
-          event_buffer_size: 64
-        auth:
-          resource: "https://mcp.example.test/mcp"
-          authorization_servers:
-            - "https://auth.example.test"
-          scopes_supported:
-            - "mcp:tools"
-            - "mcp:resources"
-          require_bearer: true
-          valid_tokens:
-            - "token-2026-ok"
-        tools:
-          - name: deploy_service
-            title: Deploy Service
-            description: Deploy a service with human approval
-            input_schema:
+    serve: mcp
+    at: /mcp
+    behaviour:
+      validate: strict
+    mcp:
+      server_name: ferrimock-demo-mcp
+      server_version: "2.0.0"
+      instructions: "Use deploy_service carefully."
+      sessions:
+        enabled: true
+        required: true
+        event_buffer_size: 64
+      auth:
+        resource: "https://mcp.example.test/mcp"
+        authorization_servers:
+          - "https://auth.example.test"
+        scopes_supported:
+          - "mcp:tools"
+          - "mcp:resources"
+        require_bearer: true
+        valid_tokens:
+          - "token-2026-ok"
+      tools:
+        - name: deploy_service
+          title: Deploy Service
+          description: Deploy a service with human approval
+          input_schema:
+            type: object
+            properties:
+              target: { type: string }
+            required: [target]
+          logs:
+            - level: info
+              logger: deployer
+              data: "Preparing deployment for {{ args.target }}"
+          progress:
+            - progress: 1
+              total: 2
+              message: "Building artifact for {{ vars.args.target }}"
+            - progress: 2
+              total: 2
+              message: "Awaiting operator confirmation"
+          elicitation:
+            message: "Approve deployment to {{ args.target }}?"
+            requested_schema:
               type: object
               properties:
-                target: { type: string }
-              required: [target]
-            logs:
-              - level: info
-                logger: deployer
-                data: "Preparing deployment for {{ args.target }}"
-            progress_steps:
-              - progress: 1
-                total: 2
-                message: "Building artifact for {{ vars.args.target }}"
-              - progress: 2
-                total: 2
-                message: "Awaiting operator confirmation"
-            elicitation:
-              message: "Approve deployment to {{ args.target }}?"
-              requested_schema:
-                type: object
-                properties:
-                  approved: { type: string }
-              timeout: "5s"
-            result: "Deployed {{ args.target }} (approval={{ vars.elicitation.content.approved }})"
-            structured_content:
-              target: "{{ args.target }}"
-              approval: "{{ vars.elicitation.content.approved }}"
-              status: deployed
-        resources:
-          - uri: "config://cluster/status"
-            name: Cluster Status
-            mime_type: application/json
-            text: '{"cluster":"prod","method":"{{ method }}"}'
-        resource_templates:
-          - uri_template: "logs://service/{name}"
-            name: Service Logs
-            mime_type: text/plain
-        prompts:
-          - name: incident_brief
-            description: Summarize an incident
-            arguments:
-              - name: service
-                required: true
-            messages:
-              - role: user
-                content:
-                  type: text
-                  text: "Investigate alerts on {{ args.service }}"
+                approved: { type: string }
+            timeout: "5s"
+          text: "Deployed {{ args.target }} (approval={{ vars.elicitation.content.approved }})"
+          structured_content:
+            target: "{{ args.target }}"
+            approval: "{{ vars.elicitation.content.approved }}"
+            status: deployed
+      resources:
+        - uri: "config://cluster/status"
+          name: Cluster Status
+          mime_type: application/json
+          text: '{"cluster":"prod","method":"{{ method }}"}'
+      resource_templates:
+        - uri_template: "logs://service/{name}"
+          name: Service Logs
+          mime_type: text/plain
+      prompts:
+        - name: incident_brief
+          description: Summarize an incident
+          arguments:
+            - name: service
+              required: true
+          messages:
+            - role: user
+              content:
+                type: text
+                text: "Investigate alerts on {{ args.service }}"
 "#,
     )
     .await;
@@ -547,23 +545,21 @@ async fn mcp_sampling_create_message_round_trip() {
         r#"
 mocks:
   - id: mcp-sampling
-    match:
-      url: /mcp
-    serve:
-      protocol: mcp
-      mcp:
-        tools:
-          - name: summarize
-            description: Ask client LLM to summarize text
-            sampling:
-              system_prompt: "Be concise."
-              max_tokens: 64
-              messages:
-                - role: user
-                  content:
-                    type: text
-                    text: "Summarize: {{ args.doc }}"
-            result: "Summary from client LLM: {{ vars.sampling.content.text }}"
+    serve: mcp
+    at: /mcp
+    mcp:
+      tools:
+        - name: summarize
+          description: Ask client LLM to summarize text
+          sampling:
+            system_prompt: "Be concise."
+            max_tokens: 64
+            messages:
+              - role: user
+                content:
+                  type: text
+                  text: "Summarize: {{ args.doc }}"
+          text: "Summary from client LLM: {{ vars.sampling.content.text }}"
 "#,
     )
     .await;
@@ -674,25 +670,23 @@ machines:
 mocks:
   # 1) Base `serve: mcp` at SERVED_PRIORITY = 50
   - id: ops
-    match:
-      url: /mcp
-    serve:
-      protocol: mcp
-      mcp:
-        server_name: ops-mcp
-        page_size: 2
-        tools:
-          - name: deploy_service
-            description: Deploy a service
-            input_schema:
-              type: object
-              properties:
-                target: { type: string }
-              required: [target]
-            result: "Base deployed {{ args.target }}"
-          - name: list_clusters
-            description: List clusters
-            result: "prod, staging"
+    serve: mcp
+    at: /mcp
+    mcp:
+      server_name: ops-mcp
+      page_size: 2
+      tools:
+        - name: deploy_service
+          description: Deploy a service
+          input_schema:
+            type: object
+            properties:
+              target: { type: string }
+            required: [target]
+          text: "Base deployed {{ args.target }}"
+        - name: list_clusters
+          description: List clusters
+          text: "prod, staging"
 
   # 2) Higher-priority override (priority 100, times: 1) for `target: prod`
   - id: fail-prod-deploy-once
@@ -733,10 +727,8 @@ mocks:
       url: /mcp
       mcp:
         resource: "logs://service/{name}"
-    when:
-      machine: deploy
-      key: "{{ captures.name }}"
-    states:
+    machine: { name: deploy, key: "{{ captures.name }}" }
+    responses:
       idle:
         mcp:
           resource_text: "{{ captures.name }}: idle"
@@ -748,12 +740,8 @@ mocks:
 
   # 5) Trigger state transition via REST endpoint (proving cross-protocol machine state!)
   - id: start-deploy-transition
-    match:
-      POST: /deploy/:name/start
-    fire:
-      machine: deploy
-      event: start
-      key: "{{ captures.name }}"
+    match: POST /deploy/:name/start
+    machine: { name: deploy, key: "{{ captures.name }}", fire: start }
     response:
       json: { ok: true }
 "#,
@@ -999,20 +987,18 @@ async fn a_foreign_origin_is_refused_unless_it_is_known() {
         r#"
 mocks:
   - id: open
-    match: { url: /mcp }
-    serve:
-      protocol: mcp
-      mcp:
-        allowed_origins: ["https://app.example.com"]
-        sessions: { enabled: true, required: false }
-        tools:
-          - { name: ping_tool, description: d, inputSchema: { type: object } }
+    serve: mcp
+    at: /mcp
+    mcp:
+      allowed_origins: ["https://app.example.com"]
+      sessions: { enabled: true, required: false }
+      tools:
+        - { name: ping_tool, description: d, input_schema: { type: object } }
   - id: pinned
-    match: { url: "https://mcp.example.com/pinned" }
-    serve:
-      protocol: mcp
-      mcp:
-        sessions: { enabled: true, required: false }
+    serve: mcp
+    at: "https://mcp.example.com/pinned"
+    mcp:
+      sessions: { enabled: true, required: false }
 "#,
     )
     .await;

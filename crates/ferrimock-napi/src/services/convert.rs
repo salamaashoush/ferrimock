@@ -9,7 +9,7 @@ pub struct JsConvertInput {
     pub exclude_redirects: Option<bool>,
     pub strip_browser_headers: Option<bool>,
     pub normalize_urls: Option<bool>,
-    pub allowed_domains: Option<Vec<String>>,
+    pub domains: Option<Vec<String>>,
     pub exclude_static_assets: Option<bool>,
     pub strip_sensitive_headers: Option<bool>,
     pub strip_infrastructure_headers: Option<bool>,
@@ -39,7 +39,7 @@ pub async fn convert(input: JsConvertInput) -> Result<JsConvertResult> {
                 .strip_browser_headers
                 .unwrap_or(defaults.strip_browser_headers),
             normalize_urls: input.normalize_urls.unwrap_or(defaults.normalize_urls),
-            allowed_domains: input.allowed_domains.unwrap_or_default(),
+            domains: input.domains.unwrap_or_default(),
             exclude_static_assets: input
                 .exclude_static_assets
                 .unwrap_or(defaults.exclude_static_assets),

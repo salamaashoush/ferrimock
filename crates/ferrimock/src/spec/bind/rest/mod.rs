@@ -16,7 +16,9 @@ use rustc_hash::FxHashSet;
 use std::sync::Arc;
 
 use crate::config::serve::Behaviour;
-use answer::{Acknowledgement, BoundOperation, Coverage, PageSize, ParentLink, filterable_fields};
+use answer::{
+    Acknowledgement, BoundOperation, Coverage, PageSize, ParentLink, Told, filterable_fields,
+};
 use classify::classify;
 use paging::{Pagination, envelope_of};
 
@@ -27,7 +29,9 @@ use crate::spec::bind::plan::RootPlan;
 use crate::spec::infer::openapi::document::{
     Operation, OperationTable, ParamIn, Parameter, SchemaKind, SchemaRef,
 };
-use crate::spec::infer::openapi::entities::{operation_target, subresource_parent, target_of};
+use crate::spec::infer::openapi::entities::{
+    operation_target, owner_by_path, subresource_parent, target_of,
+};
 use crate::spec::infer::openapi::schema::{Lens, answer_spec_of};
 use crate::spec::validate::ContractValidator;
 
@@ -294,11 +298,17 @@ fn parent_link(
     graph: &EntityGraph,
     child: &LeanString,
 ) -> Option<ParentLink> {
-    let (entity, param, field) = subresource_parent(graph, operation, Some(child))?;
+    let (entity, param, told) =
+        if let Some((entity, param, field)) = subresource_parent(graph, operation, Some(child)) {
+            (entity, param, Told::ByParent(field))
+        } else {
+            let (entity, param, field) = owner_by_path(graph, operation, child)?;
+            (entity, param, Told::ByChild(field))
+        };
     Some(ParentLink {
         entity: entity.name.clone(),
         param,
-        field,
+        told,
     })
 }
 

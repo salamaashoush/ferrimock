@@ -316,10 +316,8 @@ world:
 
 mocks:
   - id: ops-mcp
-    match:
-      url: /mcp
-    serve:
-      protocol: mcp
+    serve: mcp
+    at: /mcp
 ",
     )
     .unwrap();
@@ -547,10 +545,8 @@ async fn official_mcp_registry_server_json_autodetects_and_mounts() {
         r"
 mocks:
   - id: registry-mcp
-    match:
-      url: /mcp
-    serve:
-      protocol: mcp
+    serve: mcp
+    at: /mcp
 ",
     )
     .unwrap();
@@ -708,20 +704,15 @@ world:
 
 mocks:
   - id: orders-rest
-    match:
-      url: /
-    serve:
-      protocol: rest
-      schema: orders.openapi.yaml
-
+    serve: rest
+    at: /
+    schema: orders.openapi.yaml
   - id: orders-mcp
-    match:
-      url: /mcp
-    serve:
-      protocol: mcp
-      schema: orders.openapi.yaml
-      behaviour:
-        validate: strict
+    serve: mcp
+    at: /mcp
+    schema: orders.openapi.yaml
+    behaviour:
+      validate: strict
 ",
     )
     .unwrap();
@@ -847,22 +838,18 @@ world:
 
 mocks:
   - id: orders-mcp-strict
-    match:
-      url: /mcp-strict
-    serve:
-      protocol: mcp
-      schema: orders.openapi.yaml
-      behaviour:
-        validate: strict
+    serve: mcp
+    at: /mcp-strict
+    schema: orders.openapi.yaml
+    behaviour:
+      validate: strict
 
   - id: orders-mcp-warn
-    match:
-      url: /mcp-warn
-    serve:
-      protocol: mcp
-      schema: orders.openapi.yaml
-      behaviour:
-        validate: warn
+    serve: mcp
+    at: /mcp-warn
+    schema: orders.openapi.yaml
+    behaviour:
+      validate: warn
 ",
     )
     .unwrap();
@@ -964,12 +951,9 @@ world:
 
 mocks:
   - id: orders-mcp
-    match:
-      url: /mcp
-    serve:
-      protocol: mcp
-      schema: orders.openapi.yaml
-
+    serve: mcp
+    at: /mcp
+    schema: orders.openapi.yaml
   - id: fail-create-order-once
     times: 1
     match:

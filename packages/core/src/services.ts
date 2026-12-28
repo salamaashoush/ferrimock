@@ -71,8 +71,6 @@ export interface ConsolidateOptions {
   generalize?: boolean;
   /** Inline declarative consolidation profile (object, JSON string, or YAML string). */
   profile?: DeclarativeProfile | string;
-  /** Explicit JSON or YAML string for a declarative profile (alias for `profile`). */
-  profileJson?: string;
   /** Path to a JSON or YAML declarative consolidation profile file. */
   profilePath?: string;
 }
@@ -94,7 +92,9 @@ export interface LearnOptions {
   name?: string;
   /** Learn the traffic to these hosts and their subdomains only. */
   domains?: string[];
-  /** Write over files that were changed since they were learned. */
+  /** `"ts"` for `records.ts` and `handlers.ts`, or `"yaml"` for a mock file. */
+  as?: "ts" | "yaml";
+  /** Write over what you changed. Without it a change stays, beside what is new. */
   force?: boolean;
 }
 
@@ -128,6 +128,17 @@ export interface LearnedOperation {
   reason?: string;
 }
 
+/** Where the state of a record may lead, as the traffic showed. */
+export interface LearnedStates {
+  /** `Order.status` */
+  field: string;
+  states: Record<string, Record<string, string>>;
+  /** Events that were refused, as `"pay in paid"`. */
+  refused: string[];
+  /** Events that nobody has tried, and that are refused as well. */
+  guessed: string[];
+}
+
 export interface LearnResult {
   report: {
     apis: {
@@ -135,6 +146,7 @@ export interface LearnResult {
       origin?: string;
       entities: LearnedEntity[];
       operations: LearnedOperation[];
+      machines: LearnedStates[];
     }[];
     /** Requests that were read. */
     requests: number;
@@ -144,6 +156,8 @@ export interface LearnResult {
   files: { name: string; content: Buffer }[];
   /** Where the files are, when they were written. */
   written: string[];
+  /** Places that stayed as you made them, though something else was learned. */
+  kept: { file: string; line: number; learned: string }[];
 }
 
 export interface FakeDataOptions {
@@ -217,9 +231,7 @@ export type FakeImageFormat =
 
 export interface FakeImageOptions {
   /** Image kind (defaults to `"placeholder"`). */
-  imageType?: FakeImageKind;
-  /** Shorthand alias for `imageType`. */
-  type?: FakeImageKind;
+  kind?: FakeImageKind;
   width?: number;
   height?: number;
   bgColor?: string;
@@ -230,8 +242,6 @@ export interface FakeImageOptions {
   endColor?: string;
   direction?: string;
   /** Output format (defaults to `"png"`). */
-  imageFormat?: FakeImageFormat;
-  /** Shorthand alias for `imageFormat`. */
   format?: FakeImageFormat;
   quality?: number;
   colored?: boolean;
@@ -243,8 +253,6 @@ export interface FakeImageOptions {
   rows?: number;
   /** Which one of its kind: `sea` of a photo, `login` of a screenshot, `donut` of a chart. */
   style?: string;
-  /** The same as `style`. */
-  kind?: string;
   /** Heading of a chart, a screen or a card. */
   title?: string;
   /** Numbers of a chart (`[3, 5]`, `{ May: 3 }`), or what a document is about. */
@@ -427,20 +435,12 @@ export const services = {
    * consolidation profile (object, JSON/YAML string, or profile file path).
    */
   async consolidate(input: ConsolidateOptions): Promise<ConsolidateResult> {
-    const { profile, ...rest } = input;
-    const serializedProfile =
-      profile !== undefined && typeof profile === "object" && profile !== null
-        ? JSON.stringify(profile)
-        : profile;
-    return nativeServices.consolidate({
-      ...rest,
-      ...(serializedProfile !== undefined ? { profile: serializedProfile } : {}),
-    });
+    return nativeServices.consolidate(input);
   },
 
   /**
-   * Learn an API from recordings of its traffic: an OpenAPI document, the records
-   * that were seen, and a mock file that serves them and remembers what is changed.
+   * Learn an API from recordings of its traffic: its records, how they belong
+   * together, and what serves them and remembers what a client changes.
    */
   async learn(input: LearnOptions): Promise<LearnResult> {
     return (await nativeServices.learn(input)) as LearnResult;

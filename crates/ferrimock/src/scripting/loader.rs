@@ -39,7 +39,7 @@ const ENTRY_POINTS: [&str; 9] = [
     "ferrimock/utils/is-common-asset-request",
 ];
 
-const MODULE_EXPORTS: [&str; 17] = [
+const MODULE_EXPORTS: [&str; 20] = [
     "http",
     "graphql",
     "mcp",
@@ -49,7 +49,10 @@ const MODULE_EXPORTS: [&str; 17] = [
     "HttpResponse",
     "fake",
     "world",
+    "serve",
     "machine",
+    "presign",
+    "presignForm",
     "delay",
     "passthrough",
     "bypass",

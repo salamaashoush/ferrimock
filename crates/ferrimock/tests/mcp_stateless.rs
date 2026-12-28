@@ -24,35 +24,34 @@ const VERSION: &str = "2026-07-28";
 const SERVER: &str = r#"
 mocks:
   - id: ops
-    match: { url: /mcp }
-    serve:
-      protocol: mcp
-      behaviour: { validate: strict }
-      mcp:
-        server_name: ops
-        server_version: "3.1.0"
-        instructions: Be careful.
-        tools:
-          - name: status
-            input_schema:
-              type: object
-              properties:
-                region: { type: string, x-mcp-header: Region }
-                limit: { type: integer, x-mcp-header: Limit }
-            logs:
-              - { level: debug, data: looking }
-              - { level: warning, data: slow }
-            result: "ok {{ args.region }}"
-          - name: deploy
-            input_schema: { type: object, properties: { target: { type: string } } }
-            elicitation:
-              message: "Deploy {{ args.target }}?"
-              requested_schema: { type: object, properties: { approved: { type: boolean } } }
-            sampling:
-              messages: [{ role: user, content: { type: text, text: "Why {{ args.target }}?" } }]
-            result: "{{ vars.elicitation.content.approved }}: {{ vars.sampling.content.text }}"
-        resources:
-          - { name: runbook, uri: "docs://runbook", text: Stay calm. }
+    serve: mcp
+    at: /mcp
+    behaviour: { validate: strict }
+    mcp:
+      server_name: ops
+      server_version: "3.1.0"
+      instructions: Be careful.
+      tools:
+        - name: status
+          input_schema:
+            type: object
+            properties:
+              region: { type: string, x-mcp-header: Region }
+              limit: { type: integer, x-mcp-header: Limit }
+          logs:
+            - { level: debug, data: looking }
+            - { level: warning, data: slow }
+          text: "ok {{ args.region }}"
+        - name: deploy
+          input_schema: { type: object, properties: { target: { type: string } } }
+          elicitation:
+            message: "Deploy {{ args.target }}?"
+            requested_schema: { type: object, properties: { approved: { type: boolean } } }
+          sampling:
+            messages: [{ role: user, content: { type: text, text: "Why {{ args.target }}?" } }]
+          text: "{{ vars.elicitation.content.approved }}: {{ vars.sampling.content.text }}"
+      resources:
+        - { name: runbook, uri: "docs://runbook", text: Stay calm. }
 "#;
 
 struct Server {
@@ -433,7 +432,7 @@ async fn an_endpoint_can_be_a_mock_of_one_revision() {
     let pinned = |version: &str| {
         SERVER.replace(
             "server_name: ops",
-            &format!("server_name: ops\n        protocol_version: \"{version}\""),
+            &format!("server_name: ops\n      protocol_version: \"{version}\""),
         )
     };
     let initialize = json!({
@@ -565,7 +564,7 @@ async fn introspection_reads_either_kind_of_server() {
             "" => SERVER.to_string(),
             pin => SERVER.replace(
                 "server_name: ops",
-                &format!("server_name: ops\n        protocol_version: \"{pin}\""),
+                &format!("server_name: ops\n      protocol_version: \"{pin}\""),
             ),
         };
         let server = serve(&yaml).await;

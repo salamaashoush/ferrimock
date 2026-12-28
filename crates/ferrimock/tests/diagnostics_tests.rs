@@ -30,7 +30,6 @@ fn mock(
         id: id.into(),
         priority,
         enabled: true,
-        once: false,
         times: None,
         chaos: None,
         source_file: None,
@@ -153,7 +152,7 @@ fn ranks_the_closest_mock_first() {
 fn reports_a_consumed_once_mock_as_disabled() {
     let registry = MockRegistry::new();
     let mut once_mock = simple("get-user", 100, Method::GET, "/api/users/1");
-    once_mock.once = true;
+    once_mock.times = Some(1);
     registry.add_mock(once_mock);
     let matcher = MockMatcher::new(registry);
 
@@ -178,7 +177,7 @@ fn reports_a_consumed_once_mock_as_disabled() {
 fn explaining_does_not_consume_a_once_mock() {
     let registry = MockRegistry::new();
     let mut once_mock = simple("get-user", 100, Method::GET, "/api/users/1");
-    once_mock.once = true;
+    once_mock.times = Some(1);
     registry.add_mock(once_mock);
     let matcher = MockMatcher::new(registry);
 

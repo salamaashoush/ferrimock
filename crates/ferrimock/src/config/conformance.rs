@@ -40,24 +40,16 @@ pub struct ConformanceConfig {
     pub rules: Vec<DataRule>,
 }
 
-/// One request, written as `POST: /orders/{id}/pay`.
+/// One request, written as `POST /orders/{id}/pay`, or as a mapping with that
+/// `request` where there is more to say.
 ///
 /// `{id}` is the instance, `{uuid}` a fresh identifier, and `{ms}` the wait
 /// asked of `clock:`. They work in the path, in headers and in JSON strings.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
 pub struct BoundRequest {
-    #[serde(rename = "GET", default, skip_serializing_if = "Option::is_none")]
-    pub get: Option<String>,
-    #[serde(rename = "POST", default, skip_serializing_if = "Option::is_none")]
-    pub post: Option<String>,
-    #[serde(rename = "PUT", default, skip_serializing_if = "Option::is_none")]
-    pub put: Option<String>,
-    #[serde(rename = "PATCH", default, skip_serializing_if = "Option::is_none")]
-    pub patch: Option<String>,
-    #[serde(rename = "DELETE", default, skip_serializing_if = "Option::is_none")]
-    pub delete: Option<String>,
+    /// `POST /orders/{id}/pay`
+    pub request: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "schema", schemars(with = "Option<serde_json::Value>"))]
     pub json: Option<Value>,
@@ -99,36 +91,86 @@ impl StateNames {
     }
 }
 
+impl<'de> Deserialize<'de> for BoundRequest {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Whole {
+            request: String,
+            json: Option<Value>,
+            #[serde(default)]
+            headers: BTreeMap<String, String>,
+            id: Option<String>,
+            state: Option<String>,
+            #[serde(default)]
+            states: BTreeMap<String, StateNames>,
+            #[serde(default)]
+            vary: Vec<Value>,
+        }
+
+        struct Reader;
+
+        impl<'de> serde::de::Visitor<'de> for Reader {
+            type Value = BoundRequest;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("`POST /orders/{id}/pay`, or a mapping with that `request`")
+            }
+
+            fn visit_str<E: serde::de::Error>(self, line: &str) -> Result<BoundRequest, E> {
+                Ok(BoundRequest {
+                    request: line.to_string(),
+                    ..BoundRequest::default()
+                })
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                map: A,
+            ) -> Result<BoundRequest, A::Error> {
+                let whole = Whole::deserialize(serde::de::value::MapAccessDeserializer::new(map))?;
+                Ok(BoundRequest {
+                    request: whole.request,
+                    json: whole.json,
+                    headers: whole.headers,
+                    id: whole.id,
+                    state: whole.state,
+                    states: whole.states,
+                    vary: whole.vary,
+                })
+            }
+        }
+
+        let read = deserializer.deserialize_any(Reader)?;
+        if read.target().is_none() {
+            return Err(serde::de::Error::custom(format!(
+                "`{}` is no request: write a method and a path, as in `POST /orders/{{id}}/pay`",
+                read.request
+            )));
+        }
+        Ok(read)
+    }
+}
+
 impl BoundRequest {
     #[must_use]
-    pub fn new(method: &str, path: impl Into<String>) -> Option<Self> {
-        let mut request = Self::default();
-        let slot = match method {
-            "GET" => &mut request.get,
-            "POST" => &mut request.post,
-            "PUT" => &mut request.put,
-            "PATCH" => &mut request.patch,
-            "DELETE" => &mut request.delete,
-            _ => return None,
+    pub fn new(method: &str, path: impl AsRef<str>) -> Option<Self> {
+        let request = Self {
+            request: format!("{method} {}", path.as_ref()),
+            ..Self::default()
         };
-        *slot = Some(path.into());
-        Some(request)
+        request.target().is_some().then_some(request)
     }
 
-    /// The one method and path it names, or `None` when there is not exactly one.
+    /// The method and the path that it names.
     #[must_use]
     pub fn target(&self) -> Option<(&'static str, &str)> {
-        let mut named = [
-            ("GET", &self.get),
-            ("POST", &self.post),
-            ("PUT", &self.put),
-            ("PATCH", &self.patch),
-            ("DELETE", &self.delete),
-        ]
-        .into_iter()
-        .filter_map(|(method, path)| Some((method, path.as_deref()?)));
-        let target = named.next()?;
-        named.next().is_none().then_some(target)
+        const METHODS: [&str; 5] = ["GET", "POST", "PUT", "PATCH", "DELETE"];
+
+        let (method, path) = self.request.trim().split_once(' ')?;
+        let method = METHODS.into_iter().find(|known| *known == method)?;
+        let path = path.trim();
+        path.starts_with('/').then_some((method, path))
     }
 }
 

@@ -236,21 +236,20 @@ async fn reverse_proxy_serves_sse_ai_mcp_and_ws_mocks_while_forwarding_unmatched
         r#"
 mocks:
   - id: mock-sse
-    match:
-      GET: /mock/events
-    sse:
-      close_after: true
-      events:
-        - event: tick
-          id: "1"
-          data: first
-        - event: tick
-          id: "2"
-          data: second
+    match: GET /mock/events
+    response:
+      sse:
+        close_after: true
+        events:
+          - event: tick
+            id: "1"
+            data: first
+          - event: tick
+            id: "2"
+            data: second
 
   - id: mock-openai
-    match:
-      POST: /v1/chat/completions
+    match: POST /v1/chat/completions
     response:
       ai:
         protocol: openai_chat
@@ -259,28 +258,26 @@ mocks:
         tokens: ["Hello", " from", " proxy"]
 
   - id: mock-mcp
-    match:
-      url: /mcp
-    serve:
-      protocol: mcp
-      mcp:
-        server_name: proxy-mcp
-        tools:
-          - name: greet
-            description: Say hello
-            result: "hi from mcp"
+    serve: mcp
+    at: /mcp
+    mcp:
+      server_name: proxy-mcp
+      tools:
+        - name: greet
+          description: Say hello
+          text: "hi from mcp"
 
   - id: mock-ws
-    match:
-      GET: /mock/ws
-    ws:
-      on_connect:
-        - send: welcome-from-mock
-      on_message:
-        - match:
-            exact: ping
-          actions:
-            - send: pong-from-mock
+    match: GET /mock/ws
+    response:
+      ws:
+        on_connect:
+          - send: welcome-from-mock
+        on_message:
+          - match:
+              exact: ping
+            actions:
+              - send: pong-from-mock
 "#,
     )
     .await;
@@ -633,8 +630,9 @@ async fn forward_mitm_persisted_ca_dir_reuses_root_cert_across_restarts() {
 mocks:
   - id: persisted-ca-mock
     match:
+      method: GET
       host: persisted.nonexistent.invalid
-      GET: /check
+      url: /check
     response:
       json: { persisted: true }
 ",
@@ -687,8 +685,9 @@ async fn forward_https_connect_mitm_serves_nonexistent_domain_including_streamin
 mocks:
   - id: fake-models
     match:
+      method: GET
       host: api.nonexistent.invalid
-      GET: /v1/models
+      url: /v1/models
     response:
       json:
         object: list
@@ -697,8 +696,9 @@ mocks:
 
   - id: fake-openai-stream
     match:
+      method: POST
       host: api.nonexistent.invalid
-      POST: /v1/chat/completions
+      url: /v1/chat/completions
     response:
       ai:
         protocol: openai_chat
@@ -800,8 +800,9 @@ async fn forward_selective_mitm_blind_tunnels_unmocked_https_server_without_decr
 mocks:
   - id: only-fake-domain
     match:
+      method: GET
       host: api.nonexistent.invalid
-      GET: /v1/ping
+      url: /v1/ping
     response:
       json: { pong: true }
 ",
@@ -852,8 +853,9 @@ async fn forward_plain_http_absolute_form_serves_mocks_and_forwards_misses() {
 mocks:
   - id: mocked-http-host
     match:
+      method: GET
       host: mocked.invalid
-      GET: /hello
+      url: /hello
     response:
       json: { from: forward-http-mock }
 ",
@@ -916,8 +918,7 @@ async fn vcr_replay_strict_never_contacts_upstream_and_returns_501_with_diagnost
         r"
 mocks:
   - id: known-users
-    match:
-      GET: /api/users
+    match: GET /api/users
     response:
       json: { users: [alice] }
 ",
@@ -1047,8 +1048,7 @@ async fn vcr_record_all_bypasses_existing_mocks_and_records_every_interaction() 
         r"
 mocks:
   - id: stale-mock
-    match:
-      GET: /echo
+    match: GET /echo
     response:
       json: { stale: true }
 ",

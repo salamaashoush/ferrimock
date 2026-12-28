@@ -12,7 +12,7 @@ pub struct JsCreateInput {
     pub priority: Option<u32>,
     pub collection: Option<String>,
     pub format: Option<String>,
-    /// Mock kind: "http" (default), "ws", or "sse"
+    /// What to begin with: "http" (default), "records", "ws", or "sse"
     pub kind: Option<String>,
 }
 

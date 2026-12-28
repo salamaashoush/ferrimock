@@ -868,7 +868,7 @@ fn status_code_to_text(code: u16) -> String {
 )]
 mod tests {
     use super::*;
-    use crate::config::{HarLoadOptions, HarLoader, ResponseConfig, UrlMatchingMode, parse_har};
+    use crate::config::{HarLoadOptions, HarLoader, UrlMatchingMode, parse_har};
     use crate::recorder::{RecordedInteraction, RecordedRequest, RecordedResponse};
     use crate::types::{HeaderMatcher, QueryMatcher, RequestMatcher, ResponseGenerator};
     use http::{Method, StatusCode, header::HeaderName};
@@ -886,7 +886,6 @@ mod tests {
             id: id.into(),
             priority: 100,
             enabled: true,
-            once: false,
             times: None,
             chaos: None,
             scope: None,
@@ -1077,46 +1076,44 @@ mod tests {
         assert_eq!(m0.methods, vec!["GET"]);
         assert_eq!(m0.host.as_deref(), Some("api.acme.dev"));
         assert_eq!(m0.urls, vec!["exact:/v1/users?role=admin&page=2"]);
-        match reloaded[0]
-            .response_config
-            .as_ref()
-            .expect("response_config")
         {
-            ResponseConfig::Structured { headers, body, .. } => {
-                assert_eq!(
-                    headers.get("x-service").map(String::as_str),
-                    Some("users-v1")
-                );
-                assert_eq!(
-                    headers.get("content-type").map(String::as_str),
-                    Some("application/json")
-                );
-                let parsed: serde_json::Value =
-                    serde_json::from_str(body.as_deref().unwrap()).expect("valid JSON");
-                assert_eq!(parsed["users"][0]["name"], "Ada");
-            }
-            other => panic!("expected Structured response, got {other:?}"),
+            let mut answer = reloaded[0]
+                .response_config
+                .clone()
+                .expect("response_config");
+            answer.json_to_text();
+            assert_eq!(
+                answer.headers.get("x-service").map(String::as_str),
+                Some("users-v1")
+            );
+            assert_eq!(
+                answer.headers.get("content-type").map(String::as_str),
+                Some("application/json")
+            );
+            let parsed: serde_json::Value =
+                serde_json::from_str(answer.text().unwrap()).expect("valid JSON");
+            assert_eq!(parsed["users"][0]["name"], "Ada");
         }
 
         // Reloaded 1: binary PNG decoded bytes match original byte-for-byte
         let m1 = reloaded[1].match_config.as_ref().expect("match_config");
         assert_eq!(m1.host.as_deref(), Some("cdn.acme.dev"));
         assert_eq!(m1.urls, vec!["exact:/assets/logo.png"]);
-        match reloaded[1]
-            .response_config
-            .as_ref()
-            .expect("response_config")
         {
-            ResponseConfig::Structured { headers, file, .. } => {
-                assert_eq!(headers.get("x-asset").map(String::as_str), Some("logo"));
-                // As a file and not as text, or a client would be given the base64.
-                let content = file.as_deref().and_then(|file| file.split_once(";base64,"));
-                let decoded = base64::engine::general_purpose::STANDARD
-                    .decode(content.unwrap().1)
-                    .expect("decode base64 PNG");
-                assert_eq!(decoded, png_bytes);
-            }
-            other => panic!("expected Structured response, got {other:?}"),
+            let answer = reloaded[1]
+                .response_config
+                .as_ref()
+                .expect("response_config");
+            assert_eq!(
+                answer.headers.get("x-asset").map(String::as_str),
+                Some("logo")
+            );
+            // As a file and not as text, or a client would be given the base64.
+            let content = answer.file().and_then(|file| file.split_once(";base64,"));
+            let decoded = base64::engine::general_purpose::STANDARD
+                .decode(content.unwrap().1)
+                .expect("decode base64 PNG");
+            assert_eq!(decoded, png_bytes);
         }
 
         // Reloaded 2: rendered Tera template JSON intact
@@ -1124,19 +1121,17 @@ mod tests {
         assert_eq!(m2.methods, vec!["POST"]);
         assert_eq!(m2.host.as_deref(), Some("render.acme.dev:8080"));
         assert_eq!(m2.urls, vec!["exact:/v1/greet"]);
-        match reloaded[2]
-            .response_config
-            .as_ref()
-            .expect("response_config")
         {
-            ResponseConfig::Structured { status, body, .. } => {
-                assert_eq!(*status, Some(201));
-                let rendered_json: serde_json::Value =
-                    serde_json::from_str(body.as_deref().unwrap()).expect("rendered JSON");
-                assert_eq!(rendered_json["greeting"], "hello world");
-                assert_eq!(rendered_json["method"], "POST");
-            }
-            other => panic!("expected Structured response, got {other:?}"),
+            let mut answer = reloaded[2]
+                .response_config
+                .clone()
+                .expect("response_config");
+            answer.json_to_text();
+            assert_eq!(answer.status, Some(201));
+            let rendered_json: serde_json::Value =
+                serde_json::from_str(answer.text().unwrap()).expect("rendered JSON");
+            assert_eq!(rendered_json["greeting"], "hello world");
+            assert_eq!(rendered_json["method"], "POST");
         }
     }
 

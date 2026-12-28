@@ -18,7 +18,7 @@ categories = ["development-tools::testing", "web-programming"]
 exclude = ["tests/"]
 
 [features]
-default = ["engine", "consolidator", "fake-media", "mcp"]
+default = ["engine", "consolidator", "fake-media", "mcp", "uploads"]
 
 # Matching, templates, state machines and YAML/JSON collections: what a host
 # needs to answer requests from mocks. Everything else is a feature of its own.
@@ -61,6 +61,9 @@ graphql = ["engine"]
 
 # First-class MCP protocol kernel (Streamable HTTP, sessions, OAuth 2.1, manifests)
 mcp = ["engine"]
+
+# `serve: uploads`: presigned URLs, the uploads of S3, tus, and resumable ones
+uploads = ["engine", "dep:md-5", "dep:sha1"]
 
 # Spec-driven virtual backends: a spec compiles to an entity graph, a seeded
 # store answers queries against it, and protocol bindings serve it.
@@ -114,7 +117,7 @@ schema = ["dep:schemars"]
 # JS/TS-scripted mock handlers on the ferrijs QuickJS runtime, with its
 # oxc + oxc_resolver bundler front-end (TS transpile, node_modules resolution)
 # and bytecode disk cache
-scripting = [
+scripting = ["uploads", 
   "engine",
   "dep:ferrijs",
   "dep:ferrijs-bundle",
@@ -138,6 +141,7 @@ futures-util = { workspace = true }
 # Serialization
 base64 = { workspace = true }
 serde = { workspace = true }
+serde_ignored = "0.1.14"
 serde_json = { workspace = true }
 serde-saphyr = { workspace = true }
 
@@ -162,6 +166,8 @@ regex = { workspace = true }
 regex-syntax = { workspace = true }
 rustc-hash = { workspace = true }
 sha2 = { workspace = true }
+sha1 = { workspace = true, optional = true }
+md-5 = { workspace = true, optional = true }
 smallvec = { workspace = true }
 form_urlencoded = { workspace = true }
 url = { workspace = true, optional = true }
@@ -235,6 +241,7 @@ futures-util = { workspace = true }
 futures-executor = "0.3"
 smallvec = { workspace = true }
 tempfile = { workspace = true }
+tower = { workspace = true }
 serial_test = { workspace = true }
 tera = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }

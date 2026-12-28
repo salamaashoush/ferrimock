@@ -1844,6 +1844,16 @@ impl EntityStore {
         if completion == Completion::Required {
             fields.retain(|name, _| entity.field(name).is_some_and(|field| field.required));
         }
+        if completion == Completion::Whole {
+            // What somebody just made has not been anywhere yet.
+            for field in &entity.fields {
+                if let ValueSpec::Lifecycle(machine) = &field.value
+                    && let Some(first) = machine.initial()
+                {
+                    fields.insert(field.name.to_string(), first.name.as_str().into());
+                }
+            }
+        }
         let stated: Vec<String> = provided.keys().cloned().collect();
         for (name, value) in provided {
             fields.insert(name, value);

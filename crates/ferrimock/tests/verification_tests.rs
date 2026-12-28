@@ -19,7 +19,6 @@ fn mock(id: &str, path: &str) -> MockDefinition {
         id: id.into(),
         priority: 100,
         enabled: true,
-        once: false,
         times: None,
         chaos: None,
         source_file: None,

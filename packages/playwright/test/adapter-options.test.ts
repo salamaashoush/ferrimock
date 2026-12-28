@@ -465,7 +465,7 @@ describe("@ferrimock/playwright createFixtures / ferrimockFixtures", () => {
             response: {
               status: 200,
               headers: { "content-type": "application/json" },
-              body: JSON.stringify({ status: "ok" }),
+              json: { status: "ok" },
             },
           },
         ],
