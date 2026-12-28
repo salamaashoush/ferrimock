@@ -3603,3 +3603,106 @@ async fn recordings_in_one_directory_are_all_loaded() {
     assert!(registry.get_mock("first-day-1").is_some());
     assert!(registry.get_mock("second-1").is_some());
 }
+
+/// Ids are numbered in each recording, and two files may have the same.
+#[tokio::test]
+async fn files_keep_their_mocks_beside_files_with_the_same_ids() {
+    let folder = TempDir::new().unwrap();
+    let write = |name: &str, content: &str| {
+        std::fs::write(folder.path().join(name), content).unwrap();
+    };
+    let mock = |path: &str| {
+        format!("mocks:\n  - id: recorded-1\n    match: GET {path}\n    response: {{ text: ok }}\n")
+    };
+    let har = |path: &str| {
+        serde_json::json!({ "log": {
+            "version": "1.2",
+            "creator": { "name": "test", "version": "1" },
+            "entries": [{
+                "startedDateTime": "2026-01-01T00:00:00.000Z",
+                "time": 1,
+                "request": {
+                    "method": "GET", "url": format!("https://api.example.com{path}"),
+                    "httpVersion": "HTTP/1.1", "headers": [], "queryString": [], "cookies": [],
+                    "headersSize": -1, "bodySize": 0
+                },
+                "response": {
+                    "status": 200, "statusText": "OK", "httpVersion": "HTTP/1.1",
+                    "headers": [], "cookies": [],
+                    "content": { "size": 2, "mimeType": "application/json", "text": "{}" },
+                    "redirectURL": "", "headersSize": -1, "bodySize": 2
+                },
+                "cache": {},
+                "timings": { "send": 0, "wait": 1, "receive": 0 }
+            }]
+        } })
+        .to_string()
+    };
+    write("a.yaml", &mock("/a"));
+    write("b b.yaml", &mock("/b"));
+    write("c.har", &har("/c"));
+    write("d.har", &har("/d"));
+
+    let ids = |registry: &ferrimock::engine::MockRegistry| {
+        let mut ids: Vec<String> = registry
+            .get_all_mocks()
+            .iter()
+            .map(|mock| mock.id.to_string())
+            .collect();
+        ids.sort_unstable();
+        ids
+    };
+    let all = [
+        "b-b-recorded-1",
+        "d-har-entry-1",
+        "har-entry-1",
+        "recorded-1",
+    ];
+    let registry = ferrimock::engine::MockRegistry::isolated();
+    assert_eq!(
+        registry.load_from_directory(folder.path()).await.unwrap(),
+        4
+    );
+    assert_eq!(ids(&registry), all);
+
+    // Read again, by itself or with the others, a file replaces itself and no other.
+    registry.load_from_directory(folder.path()).await.unwrap();
+    assert_eq!(ids(&registry), all);
+    for name in ["b b.yaml", "d.har", "a.yaml"] {
+        let file = folder.path().join(name).canonicalize().unwrap();
+        registry.reload_file(&file).await.unwrap();
+        assert_eq!(ids(&registry), all, "{name}");
+    }
+    let other_way = folder.path().join(".").join("a.yaml");
+    registry.load_collection_file(&other_way).await.unwrap();
+    assert_eq!(ids(&registry), all);
+}
+
+/// A name is given once or more often, and each time it is another file.
+#[tokio::test]
+async fn two_recordings_of_one_name_are_both_loaded() {
+    let folder = TempDir::new().unwrap();
+    for path in ["/a", "/b"] {
+        let recorder = MockRecorder::with_format("check/out", folder.path(), RecordingFormat::Yaml);
+        recorder.init_file().await.unwrap();
+        recorder
+            .record(
+                &Method::GET,
+                path,
+                None,
+                &HeaderMap::new(),
+                None,
+                StatusCode::OK,
+                &HeaderMap::new(),
+                &Bytes::from("ok"),
+                Duration::from_millis(10),
+            )
+            .await
+            .unwrap();
+        recorder.finalize_file().await.unwrap();
+    }
+    let registry = ferrimock::engine::MockRegistry::isolated();
+    registry.load_from_directory(folder.path()).await.unwrap();
+    assert_eq!(registry.get_all_mocks().len(), 2);
+    assert!(registry.get_mock("check-out-1").is_some());
+}

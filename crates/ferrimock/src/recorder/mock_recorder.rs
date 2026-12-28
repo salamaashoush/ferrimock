@@ -166,18 +166,7 @@ impl MockRecorder {
         if let Some((file, _)) = &self.target {
             return file.clone();
         }
-        // A name is one, whatever is in it.
-        let name: String = self
-            .session_name
-            .chars()
-            .map(|c| {
-                if matches!(c, ' ' | '/' | '\\' | ':') {
-                    '-'
-                } else {
-                    c
-                }
-            })
-            .collect();
+        let name = crate::core::as_id(&self.session_name);
         let id = self.session_id.split('-').next().unwrap_or_default();
         self.storage_dir
             .join(format!("{name}-{id}.{}", format.extension()))
@@ -977,7 +966,7 @@ impl MockRecorder {
     /// What the ids of this session begin with. A registry has one mock for an id, so
     /// recordings that are loaded together must not share theirs.
     fn id_prefix(&self) -> String {
-        format!("{}-", self.session_name.replace(' ', "-"))
+        format!("{}-", crate::core::as_id(&self.session_name))
     }
 
     fn empty_collection(&self) -> MockCollectionConfig {

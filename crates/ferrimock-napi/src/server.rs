@@ -319,6 +319,7 @@ impl FerrimockServer {
                     has_non_har = true;
                 }
             }
+            har_files.sort_unstable();
 
             if !has_non_har {
                 let mut total = 0usize;
