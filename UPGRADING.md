@@ -6,8 +6,55 @@ break a working setup.
 
 ## 0.14.0 to 0.15.0
 
+### One format
+
+Mock files, JavaScript and the world now say the same thing with the same words. There was more than one way to write most of it, and one is left. A key that no mock file has is an error now, when the file is loaded and not only in `check`, so nothing that has to be changed goes unnoticed. `ferrimock check` names each of them, with its line.
+
+| Was | Is |
+|---|---|
+| `return: …` | `response: …` |
+| `response: { body: "text" }`, `response: "text"` | `response: { text: "text" }` |
+| `response: { body: { … } }` | `response: { json: { … } }` |
+| `response: { "201": "made" }` | `response: { status: 201, text: made }` |
+| `template_file: a.tera` | `template: { file: a.tera }` |
+| `network_error: true` | `response: { error: network }` |
+| `sse:`, `ws:` beside `match` | `response: { sse: … }`, `response: { ws: … }` |
+| `data_template`, `send_template`, `send_binary` | `template`, `template`, `binary` |
+| `match: { GET: /a }` | `match: GET /a` |
+| `methods: [ … ]`, `urls: [ … ]` | `method: [ … ]`, `url: [ … ]` |
+| `once: true` | `times: 1` |
+| `GET ^/a/\d+$`, `regex:^/a` | `GET ~^/a/\d+$`, `~^/a` |
+| `prefix:/api/`, `glob:/api/**` | `/api/*` |
+| `body: { contains: a, regex: b, json_path: { $.c: 1 } }` | `body: { "@a": true, "~b": true, $.c: 1 }` |
+| `when: { machine, key }` with `states:` | `machine: { name, key }` with `responses:` |
+| `fire: { machine, event, key }` | `machine: { name, key, fire }` |
+| `on_conflict:` | `refused:` |
+| `serve: { protocol: rest, … }` with `match: { url: /api }` | `serve: rest`, `at: /api`, `schema`, `behaviour` |
+| `request: { delay }` | `delay` of the mock |
+| `prompt_tokens`, `completion_tokens` | `input_tokens`, `output_tokens` |
+| `maxSize` and other `camelCase` in a mock file | `max_size` |
+| `max_size` and other `snake_case` in JavaScript | `maxSize` |
+| `delay: 100` | `delay: 100ms`. A time has a unit |
+
+- **`*` in a `url` is everything below**, also beside a parameter, as it is in JavaScript. In `/a/:id/*` it was one segment. A path starts with `/` or `*`, and what looks like a regular expression is one only after `~`, so `/wiki/Rust_(language)` is a path.
+- **`json: "text"` sends a JSON string**, with its quotes. It sent the text without them.
+- **`world.define({ types, records, … })`** takes one block, with the names of `world:` in a mock file. It took the types and then the options.
+- **`world.get()` and the others return linked records**, as `serve` sends them, and not the keys of what a field links to.
+- **A record that a client creates starts in the first state** of its `states`. It started in any of them.
+- **`machine.define`, `fire`, `state` and more, exported by `ferrimock`,** are in place of `server.machineState()`, `machineCan()`, `machineFire()`, `machineSet()`, `machineCoverage()` and `resetMachines()`.
+- **`services.fakeImage` takes `kind`, `style` and `format`**, and neither `type`, `imageType` nor `imageFormat`. Templates take `kind`, `text_color`, `bg_color`, `start_color`, `end_color`, `points` and `cells`, without other names for them.
+- **HAR options have one name each**: `urlMatching`, `domains`, `excludeStaticAssets` and `sequenceRepeatedRequests`.
+- **`check --accept` takes codes and names of rules.** `dead-mock`, `unsat-matcher` and `priority-tie` are `shadowed-mock`, `unsatisfiable-matcher` and `equal-priority-ambiguity`.
+- **`AiResponse.*` takes the options of `response.ai`** of a mock file: `cadence: { ttft: "30ms", interToken, jitter }` and not `ttftMs`, `usage: { inputTokens, outputTokens }` and not `promptTokens`, and `thinkingSignature` for `signature`.
+- **A consolidation profile in a file is written in `snake_case`**, and one in JavaScript in `camelCase`. Either took both.
+- **A handler sees the query in `uri`** in templates and in Rust, as documented. It had the path only, so a GraphQL query sent with `GET` was not found by `serve: graphql`.
+- **`ferrimock serve --cors` answers for each origin**, with credentials and with the headers that it may read, and leaves other `OPTIONS` requests to the mocks.
+- **Rust: `MockConfig` has other fields**, as the table says. `ResponseConfig` has one `body: Body`. `StatesConfig` and `MachineConfig` hold `States`. `FakeImageRequest` has `kind` and `format`, and `FakeImageInput` is gone. `UpstreamOptions` and `MockAction::PatchUpstream` have no `pre_delay`. `MockDefinition` has `times` and no `once`, and `MatchConfig` makes its matcher itself, without a `RequestConfig`.
+
+### Everything else
+
 - **The newest `server.use()` wins**, as in MSW. Of two calls with a handler for the same route, the first one answered. Within one call the order is the one given, as before.
-- **`restoreHandlers()` and `resetHandlers()` refill `times` as well as `once`** in Node.
+- **`restoreHandlers()` and `resetHandlers()` refill `times` as well as `{ once: true }`** in Node.
 - **Templates serve generated files as files.** `{{ fake_png(...) }}`, `{{ fake_pdf(...) }}`, `{{ fake_jpeg(...) }}` and `{{ fake_image_*(...) }}` answered with base64 text. Other output is never decoded any more: a template that gave `pong` or `user1234` was taken for base64 and answered with the bytes it stands for.
 - **A RegExp in `http.*` and `sse` matches the whole URL**, as in MSW, and still the bare path. One that names a host never matched.
 - **Rust: `load_yaml_str` and `load_json_str` apply `world:`**, as loading a file does. It was skipped without a word.
@@ -20,6 +67,7 @@ break a working setup.
 - **Fake data is what it is named for.** Some generators gave what no client would take: a street address without a number, a longitude of 263, a ZIP code of three digits, `io` for a domain, a price with thirteen decimals, a JWT that did not decode, a credit card number of a length no issuer has used for years. They are valid now, a sentence is written as one, and telephone numbers, domains and IPv6 addresses are of those that are kept for examples. A seed gives other values than before for these.
 - **One table of generators for templates, scripts, the command line and Node.** The command line had its own: `ferrimock fake data number` goes to 1000 from 1 and not from 0, `float` to 1 and not to 1000, and `timestamp` is a moment and not a number, which is `unix_timestamp`. `-f json` prints a ZIP code or a card number as the string it is.
 - **A `user` and an `address` agree with themselves**: the email and the username are of the name, and the ZIP code is of the state. `address` has the fields of `fake_address()`.
+- **`ferrimock import` and recordings write `json`** where that sends the same bytes, and consolidation reads both.
 - **`ferrimock consolidate` keeps more of what it saw.** A request body is repeated where the answer repeated it, lists and pages are as many as they were, and money is no longer taken for a latitude. Consolidate a recording again to have it.
 - **Rust: `FieldType` has `Generated` and `Nullable`, `Place` has `towns` instead of `cities`**, and `FakeDataInput` has `args`. `MockConfig` has `recorded_body`, which is `None` for a mock that is not from a recording.
 - **A generator given `min` alone or `max` alone keeps to it.** `fake_number(min=5000)` ended the request, since the usual most is 1000. A size of more than 100,000 items or 10,000,000 characters is an error of the template.
@@ -34,7 +82,7 @@ break a working setup.
 - **`ferrimock serve` answers `HEAD` with the mock for `GET`**, where no mock is for `HEAD`. It answered `404`.
 - **A body of more than 10 MB is read.** A mock that looks at bodies was given none. The most is 512 MB now, and more is answered with `413`.
 - **A `ReadableStream` of a script handler is sent as it is written**, by the server and the proxy. It was read whole first, and could not go on for longer than a handler may run. In Rust, `DynamicResponse` has a `stream`, which `whole()` reads into `body`, and `MockMatcher::try_match_open` is for hosts that send bodies in pieces.
-- **`json:` below `states:` and `fire:` has the type `application/json`**, as elsewhere.
+- **`json` has the type `application/json`** in a mock with a machine as well.
 - **Rust: `BodySource::FileCached` holds a `StoredFile`**, there is a `BodySource::Folder`, and `BodyMatcher` has `Form`. `BodySource::fixed` gives the bytes of either kind that is in memory.
 - **`sse:` mocks work in the browser build**, where they were refused.
 - **Rust: `UrlPattern::Regex` and `HrefRegex` hold a `UrlRegex`**, which `UrlRegex::new` and `Regex::into` make. A route such as `/users/:id` is told by its segments and no longer compiled, which takes a third of the memory. `MockMatcher::explain_closest` is `explain` for the few mocks that came closest.

@@ -60,7 +60,7 @@ const VERIFY_SCENARIOS: VerifyScenario[] = [
     match: "GET /api/users/:id"
     response:
       json:
-        id: "{{ captures.id }}"
+        id: "42"
         role: "member"
 
   - id: export-users
@@ -68,7 +68,7 @@ const VERIFY_SCENARIOS: VerifyScenario[] = [
     match: "GET /api/users/export"
     response:
       headers: { content-type: "text/csv" }
-      body: "id,email\\n1,ada@example.com\\n"`,
+      text: "id,email\\n1,ada@example.com\\n"`,
     brokenHighlightLines: [11],
     fixedCode: `mocks:
   - id: get-user-by-id
@@ -76,7 +76,7 @@ const VERIFY_SCENARIOS: VerifyScenario[] = [
     match: "GET /api/users/:id"
     response:
       json:
-        id: "{{ captures.id }}"
+        id: "42"
         role: "member"
 
   - id: export-users
@@ -84,7 +84,7 @@ const VERIFY_SCENARIOS: VerifyScenario[] = [
     match: "GET /api/users/export"
     response:
       headers: { content-type: "text/csv" }
-      body: "id,email\\n1,ada@example.com\\n"`,
+      text: "id,email\\n1,ada@example.com\\n"`,
     fixedHighlightLines: [11],
     diffCaption: 'priority 50 → 150',
     brokenCurlRepro: `#!/usr/bin/env bash

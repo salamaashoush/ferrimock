@@ -53,7 +53,7 @@ ferrimock new
 | `--id <ID>` | Name of the mock (default: made from the URL) |
 | `--priority <N>` | Higher wins when several mocks match (default: `100`) |
 | `--collection <NAME>` | Collection it belongs to |
-| `--kind <KIND>` | What kind of connection it answers: `http`, `sse`, `ws` (default: `http`) |
+| `--kind <KIND>` | What to begin with: `http`, `records`, `sse`, `ws` (default: `http`) |
 | `-i, --interactive` | Ask, starting from the flags given |
 | `-o, --output <FILE>` | File to write (default: named after the mock, among your mocks) |
 
@@ -325,6 +325,7 @@ ferrimock proxy --forward --mitm all --vcr replay-strict --cassette cassettes/ch
 | `--no-mocks` | Use no mocks, only forward |
 | `--record <DIR>` | Write forwarded traffic into this directory |
 | `--learn <DIR>` | Record, and learn the API into this directory when stopped |
+| `--learn-as <LANGUAGE>` | What `--learn` writes its files in: `ts`, `yaml` (default: `ts`) |
 | `--record-format <FORMAT>` | Format of what is recorded: `json`, `yaml`, `har` (default: `json`) |
 | `--record-secrets` | Write passwords, tokens and cookies as they are, instead of `[REDACTED]` |
 | `--cassette <PATH>` | Recording to answer from, and to add to |
@@ -356,11 +357,13 @@ ferrimock proxy http://localhost:8080 --learn mocks
 
 | | |
 |---|---|
-| `<RECORDING>` | Recordings, or directories with them: sessions and HAR files |
+| `<URL|RECORDING>` | The URL of a server, or recordings: sessions, HAR files, or directories with them |
 | `-o, --output <DIR>` | Directory to write into (default: ./mocks) |
+| `--as <LANGUAGE>` | What to write the files in: `ts`, `yaml` (default: `ts`) |
+| `-p, --port <PORT>` | Port to listen on in front of a server (default: `3010`) |
 | `--name <NAME>` | Name of the files, instead of one made from the host |
 | `--domain <HOST>` | Only requests to this host and its subdomains (repeatable) |
-| `--force` | Write over files that were changed since they were learned |
+| `--force` | Write over what you changed |
 | `--dry-run` | Only say what would be learned |
 | `--fail-under <RATIO>` | Fail when less than this share of the replay is right, such as 0.95 |
 | `-f, --format <FORMAT>` | How to print the report: `text`, `json` (default: `text`) |

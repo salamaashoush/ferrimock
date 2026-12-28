@@ -7,9 +7,9 @@ description: Stand up a mock of an HTTP, GraphQL, MCP or LLM API with ferrimock.
 
 Pick the first source that exists. Each is closer to the real API than the next:
 
-1. **A recording is possible** (the API runs somewhere): `ferrimock proxy URL --learn mocks/`, make the calls you need through it, create, change and delete something, and stop it with Ctrl-C. A HAR file works too: `ferrimock learn session.har -o mocks/`. The result remembers what a client does, and the report says what it only repeats. Put changes into a file of your own beside it. Look through `*.records.yaml` for personal data before it is committed.
+1. **A recording is possible** (the API runs somewhere): `ferrimock learn URL -o mocks/`, make the calls you need through it, create, change and delete something, and stop it with Ctrl-C. A HAR file works too: `ferrimock learn session.har -o mocks/`. The result is `records.ts` and `handlers.ts`, which remember what a client does; `report.md` says what is guessed. Edit them as you like: learning again keeps your changes. Look through `seed.json` and `recordings/` for personal data before they are committed.
 2. **There is a description**: `ferrimock serve api.yaml`, or `schema.graphql`. That is a working backend with linked, repeatable data. `POST` creates a record that `GET` then finds, and requests the description does not allow get a 400.
-3. **The code has types** of the records (Zod, ArkType, Valibot): `world.define({ User, Order })` makes linked records of them, and a mock with `serve: rest` gives them routes. In a mock file, write the types as `world: { types: { User: { id: string, email: email } } }`.
+3. **The code has types** of the records (Zod, ArkType, Valibot): `const { User } = world.define({ types: { User, Order } })` makes linked records of them, and `serve(User, { at: "/users" })` gives them routes. In a mock file: `world: { types: { User: { id: string, email: email } } }`, and a mock with `serve: User` and `at: /users`. Do this too when the API is only described in words: types are a few words each.
 4. **None of these**: write the mocks.
 
 ## Writing mocks
@@ -18,7 +18,7 @@ Pick the first source that exists. Each is closer to the real API than the next:
 # mocks/api.yaml
 mocks:
   - id: get-user
-    match: { GET: "/api/users/:id" }
+    match: GET /api/users/:id
     response:
       template: |
         { "id": {{ captures.id | json_encode }}, "name": {{ fake_name() | json_encode }} }
@@ -26,15 +26,16 @@ mocks:
   - id: checkout-fails-once
     priority: 200
     times: 1
-    match: { POST: /api/checkout }
+    match: POST /api/checkout
     response: { status: 503, json: { error: busy } }
 ```
 
-- `{{ ... }}` is rendered in `template` and `template_file` only. In `json` and `body` it is sent as written.
+- `{{ ... }}` is rendered in `template` only. In `json` and `text` it is sent as written.
 - A higher `priority` wins, and the default is 100. What comes from an API description is at 50, so a mock of your own overrides one operation of it.
-- `delay: 2s`, `network_error: true` and `chaos:` are for testing timeouts, dropped connections and flaky servers.
+- `delay: 2s`, `response: { error: network }` and `chaos:` are for testing timeouts, dropped connections and flaky servers.
 - For an endpoint that answers with a file, use `fake_file(name="invoice.docx", data=body_json)`: PDF, Word, Excel, images, calendars, e-mail, archives and more. `ferrimock fake list --category file` has the formats.
-- To serve a description and override parts of it, name it under `world: { schemas: [api.yaml] }` and mount it with `match: { url: / }` and `serve: rest`.
+- To serve a description and override parts of it, name it under `world: { schemas: [api.yaml] }` and mount it with `serve: rest` and `at: /`.
+- For uploads by presigned URL, in parts, or with tus: `serve: uploads`, `at: /files`.
 
 Every key and value: `ferrimock schema` prints the JSON schema of a mock file.
 

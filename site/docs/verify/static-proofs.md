@@ -32,7 +32,7 @@ Two consequences worth knowing:
 |---|---|---|---|
 | `V001` | `unsatisfiable-matcher` | `error` / `violated` | The mock's predicates contradict each other (classes below) or its URL matches no request path |
 | `V002` | `shadowed-mock` | `error` / `violated` | One or several permanent higher-precedence mocks take every request it matches |
-| `V003` | `conditionally-shadowed-mock` | `info` / `proved` | Reachable only once finite (`times`/`once`), handler or scoped predecessors step aside |
+| `V003` | `conditionally-shadowed-mock` | `info` / `proved` | Reachable only once finite (`times`), handler or scoped predecessors step aside |
 | `V003` | `overridden-operation` | `info` / `proved` | An operation of a `serve:` mount that your own mocks answer instead, which is what their low priority is for |
 | `V004` | `equal-priority-ambiguity` | `warning` / `violated` | Two permanent equal-priority mocks both match a request that was run |
 | `U002` | `witness-verification-mismatch` | `info` / `unchecked` | The model says shadowed, the matcher disagrees or no request could be built |
@@ -42,7 +42,7 @@ Two consequences worth knowing:
 
 ### Contradictions reported as `V001`
 
-1. **MCP method coupling:** Non-wildcard `match.mcp` requires HTTP `POST`, contradicting a mock whose `methods:` excludes `POST` (e.g. `GET`).
+1. **MCP method coupling:** Non-wildcard `match.mcp` requires HTTP `POST`, contradicting a mock whose `method` is another (e.g. `GET`).
 2. **AI protocol coupling:** A URL whose path fixes one provider protocol while `ai.protocol` asks for another, or `has_tool_result: false` next to a `tool_result` pattern.
 3. **Empty host or URL language:** A `HostMatcher` or URL regex/glob whose SFA accepts the empty language.
 4. **Embedded `?query` vs `match.query` clash:** An exact URL carrying an embedded query string (e.g., `/search?status=paid`) contradicting `match.query` (e.g., `status: "draft"` or absent `status: "!"`).
@@ -61,12 +61,12 @@ mocks:
   - id: users-post
     priority: 10
     match: { method: POST, url: "/api/users/:id" }
-    response: { status: 201, body: { created: true } }
+    response: { status: 201, json: { created: true } }
 
   - id: users-fallback   # V002: collectively shadowed by [users-get, users-post]!
     priority: 1
-    match: { methods: [GET, POST], url: "/api/users/42" }
-    response: { status: 200, body: { fallback: true } }
+    match: { method: [GET, POST], url: "/api/users/42" }
+    response: { status: 200, json: { fallback: true } }
 ```
 
 ## Contracts
@@ -128,7 +128,7 @@ A proof means that the language of paths of the operation is contained in the un
 
 ### Response Contracts (`V011`)
 
-A response is compared with the most specific operation its mock can answer, so a `/users/me` mock is not held to `/users/{id}`. Bodies that are the same for every request are proved; `states:` and `on_conflict:` responses are rendered first. The runtime contract validator and an exact evaluator both have to accept a body, and a schema with a keyword neither evaluates is `U011`.
+A response is compared with the most specific operation its mock can answer, so a `/users/me` mock is not held to `/users/{id}`. Bodies that are the same for every request are proved; answers in `responses` and `refused` are rendered first. The runtime contract validator and an exact evaluator both have to accept a body, and a schema with a keyword neither evaluates is `U011`.
 
 Templates are rendered for one request with only the required parameters and one with every parameter the template mentions, plus once per `{% if %}` branch.
 

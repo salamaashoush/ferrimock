@@ -70,7 +70,7 @@ Every `.yaml` and `.json` is a mock file, except for those in folders named `res
 ## A whole backend
 
 ```ts
-import { setupWorker, world } from "ferrimock/browser";
+import { serve, setupWorker, world } from "ferrimock/browser";
 
 const worker = setupWorker();
 await worker.start();
@@ -79,12 +79,10 @@ await worker.start();
 await worker.serve("/schemas/shop.openapi.yaml", "/api");
 
 // Or from types of your own:
-world.define({ Todo: { id: "string", title: "string", done: "boolean" } });
-await worker.addMock({
-  id: "todos",
-  match: { url: "/todo-api" },
-  serve: { protocol: "rest", schema: "types.openapi.json" },
+const { Todo } = world.define({
+  types: { Todo: { id: "string", title: "string", done: "boolean" } },
 });
+worker.use(...serve(Todo, { at: "/todos" }));
 ```
 
 What the page creates with `POST` it finds again with `GET`, until it is reloaded. See [Records](/concepts/records).

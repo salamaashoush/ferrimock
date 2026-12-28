@@ -1,0 +1,85 @@
+name: Answers
+description: Every kind of body, and what goes with it
+vars: { currency: EUR }
+mocks:
+  - id: json
+    match: GET /json
+    response: { json: { id: 1, tags: [a, b] } }
+
+  - id: text
+    match: GET /text
+    response: { text: Hello }
+
+  - id: template
+    match: GET /orders/:id
+    response:
+      headers: { content-type: application/json }
+      template: |
+        {
+          "id": {{ captures.id | json_encode }},
+          "buyer": {{ fake_name() | json_encode }},
+          "total": {{ fake_amount(min=10, max=200) }},
+          "currency": {{ vars.currency | json_encode }}
+        }
+
+  - id: a-list
+    match: GET /orders
+    response:
+      headers: { content-type: application/json }
+      template: |
+        {%- set limit = query.limit | default(value="5") | int -%}
+        [
+          {%- for i in range(end=limit) %}
+          { "id": {{ i + 1 }}, "buyer": {{ fake_name() | json_encode }} }{% if not loop.last %},{% endif %}
+          {%- endfor %}
+        ]
+
+  - id: a-template-in-a-file
+    match: GET /customers
+    response:
+      headers: { content-type: application/json }
+      template: { file: responses/customers.json.tera }
+
+  - id: a-file
+    match: GET /terms
+    response: { file: responses/terms.txt }
+
+  - id: a-made-up-file
+    match: GET /orders/:id/invoice
+    response:
+      template: '{{ fake_file(name="invoice.pdf", data={"id": captures.id}) }}'
+
+  - id: created
+    match: POST /orders
+    response:
+      status: 201
+      headers: { location: /orders/1 }
+      json: { id: 1 }
+
+  - id: slow
+    match: GET /slow
+    delay: 300ms
+    response: { json: { took: long } }
+
+  - id: in-pieces
+    match: GET /report
+    response:
+      headers: { content-type: application/x-ndjson }
+      stream:
+        - json: { row: 1 }
+        - delay: 200ms
+          json: { row: 2 }
+
+  - id: fails-twice
+    match: GET /flaky
+    times: 2
+    priority: 200
+    response: { status: 503, headers: { retry-after: "1" }, json: { error: busy } }
+
+  - id: then-works
+    match: GET /flaky
+    response: { json: { status: ok } }
+
+  - id: no-answer
+    match: GET /broken
+    response: { error: network }

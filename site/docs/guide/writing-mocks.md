@@ -35,7 +35,8 @@ mocks:
 
   - id: create-express-order
     match:
-      POST: /api/orders
+      method: POST
+      url: /api/orders
       body:
         "$.shipping": express  # JSONPath, compared exactly
     response:
@@ -58,7 +59,7 @@ URLs can be:
 |---|---|---|
 | Exact | `/api/orders` | That path |
 | Parameters | `/api/orders/:id` | One segment each, available as `captures.id` |
-| Glob | `/files/**` | Any depth |
+| Wildcard | `/files/*` | Everything below `/files/` |
 | Regular expression | `~^/v[0-9]+/orders$` | Whatever it describes |
 | With a host | `https://api.example.com/orders` | That host only |
 
@@ -75,7 +76,7 @@ mocks:
   - id: export-orders
     priority: 150              # or `:id` would swallow "export"
     match: "GET /api/orders/export"
-    response: { body: "id,status" }
+    response: { text: "id,status" }
 ```
 
 Without the priority, `export-orders` could never answer. `ferrimock check` finds this for you.
@@ -92,7 +93,7 @@ mocks:
     response: { json: { hello: world } }
 ```
 
-`ferrimock check` finds the same mistakes: a key that does not exist fails as `V007`, with the one you probably meant.
+A key that does not exist is an error when the file is loaded, and `ferrimock check` says which one you probably meant (`V007`).
 
 ## Answering
 
@@ -101,13 +102,16 @@ A `response` has a `status` (default `200`), `headers`, and one body:
 | Key | Use it for |
 |---|---|
 | `json` | Fixed JSON. Sets `content-type` |
-| `body` | Fixed text |
+| `text` | Fixed text |
 | `template` | Anything that depends on the request, or fake data |
-| `file` | A fixed body in a file, relative to the YAML |
-| `template_file` | A template in a file |
+| `template: { file: … }` | A template in a file of its own |
+| `file` | [A file](/concepts/files), or one of a folder, relative to the mock file |
+| `stream`, `sse`, `ws` | [Pieces, events and WebSockets](/protocols/http) |
+| `ai`, `mcp` | The answers of [models](/protocols/ai-llm) and [tools](/protocols/mcp) |
+| `error: network` | No answer at all |
 
 :::warning
-`{{ … }}` only works in `template` and `template_file`. In `json` and `body` it is sent to the client as it stands, braces included.
+`{{ … }}` only works in `template`. In `json` and `text` it is sent to the client as it stands, braces included.
 :::
 
 ### Dynamic responses
@@ -141,7 +145,8 @@ You can read `captures`, `query`, `headers`, `body_json`, `body`, `method`, `pat
 mocks:
   - id: payment-declined
     match:
-      POST: /api/payments
+      method: POST
+      url: /api/payments
       body: { "$.card": "4000000000000002" }
     response:
       status: 402
@@ -154,7 +159,7 @@ mocks:
 
   - id: connection-drops
     match: "GET /api/unstable"
-    network_error: true
+    response: { error: network }
 ```
 
 For errors at random but repeatable moments, see [Chaos](/concepts/chaos-and-times).
@@ -180,7 +185,7 @@ mocks:
 
 ### By what happened before
 
-When an answer depends on earlier requests, describe the states once and let requests move between them:
+If what a client creates is to be there afterwards, let [records](/concepts/records) do that. Where only the state of something counts, describe the states once, and let requests move between them:
 
 ```yaml
 machines:
@@ -203,12 +208,12 @@ mocks:
 
   - id: pay-order
     match: "POST /api/orders/:id/pay"
-    fire: { machine: order, key: "{{ captures.id }}", event: pay }
+    machine: { name: order, key: "{{ captures.id }}", fire: pay }
     response: { json: { ok: true } }
 
   - id: ship-order
     match: "POST /api/orders/:id/ship"
-    fire: { machine: order, key: "{{ captures.id }}", event: ship }
+    machine: { name: order, key: "{{ captures.id }}", fire: ship }
     response: { json: { ok: true } }
 ```
 
@@ -216,9 +221,23 @@ mocks:
 
 [State Machines](/concepts/state-machines) adds guards and timers. And because the lifecycle is now written down, you can [prove rules about it](/verify/model-checking) and [test your real API against it](/verify/conformance).
 
-## Starting from an OpenAPI document
+## A backend that remembers
 
-You do not have to write mocks for an API that has a spec:
+You do not have to write a mock for each route. Say what there is, and `serve` has the routes:
+
+```yaml
+world:
+  types:
+    Order: { id: integer, status: [open, paid], total: number }
+  counts: { Order: 25 }
+
+mocks:
+  - { id: orders, serve: Order, at: /api/orders }
+```
+
+What you `POST` you can `GET`, lists are paged and filtered, and what you `DELETE` is gone. [Records](/concepts/records) has all of it, in JavaScript too. If you have no idea what the API looks like, [learn it from its traffic](/concepts/learn).
+
+For an API that has a specification, that is all you need:
 
 ```yaml
 world:
@@ -227,15 +246,15 @@ world:
 
 mocks:
   - id: orders-api
-    match: { url: /v1 }
     serve: rest
+    at: /v1
 
   - id: orders-are-down
     match: "POST /v1/orders"
     response: { status: 503, json: { error: maintenance } }
 ```
 
-`serve: rest` answers every operation with data that fits together: what you `POST` you can `GET`, and lists are paged. It has priority `50`, so any mock you write yourself overrides it. More in [Serve & World](/concepts/serve-and-world).
+`serve` has priority `50`, so any mock you write yourself wins over it. More in [Specifications](/concepts/serve-and-world).
 
 ## Finding out what is wrong
 

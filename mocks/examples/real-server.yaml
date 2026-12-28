@@ -1,0 +1,28 @@
+name: Beside a real server
+description: What is asked of a real server, and what it says, for `ferrimock proxy`
+mocks:
+  - id: a-new-version
+    match: GET /v1/users/:id
+    request:
+      rewrite_path: /v2/users/{{ captures.id }}
+      headers: { add: { x-client: tests }, remove: [cookie] }
+      query: { add: { expand: address } }
+
+  - id: a-feature-that-is-off
+    match: GET /config
+    patch:
+      jsonpath: { "$.features.checkout": true }
+      headers: { add: { x-patched: "yes" } }
+
+  - id: a-change-of-what-is-sent
+    match: POST /orders
+    request:
+      body: { jsonpath: { "$.dry_run": true } }
+
+  - id: another-server
+    match: GET /images/*
+    request: { forward_to: "https://images.example.com", timeout: 5s }
+
+  - id: slow
+    match: GET /search
+    delay: 800ms

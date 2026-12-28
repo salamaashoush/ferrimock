@@ -1,8 +1,8 @@
-# Spec-Driven Serve & Live World
+# OpenAPI, GraphQL & the World
 
 Instead of hand-writing dozens of brittle static stubs, point `world:` at your OpenAPI 3.0/3.1, GraphQL SDL, or MCP manifests and mount them with `serve: rest`, `serve: graphql`, or `serve: mcp`. `ferrimock` compiles your schemas into a deterministic, relational **Entity World** (`EntityStore`) shared across every protocol, template, and script in the process.
 
-No specification yet? [Learn it from traffic](/concepts/learn), or [describe the records yourself](/concepts/records), in YAML or with Zod.
+No specification? [Describe the records](/concepts/records) in a few words or with Zod, or [learn them from traffic](/concepts/learn).
 
 ## One Shared World Across REST, GraphQL & MCP
 
@@ -30,7 +30,7 @@ world:
     User: 25
     Folder: 200
   lenient: false                    # set true to repair malformed schemas instead of rejecting them
-  records: ./filestore.records.yaml # records it starts with, in a file or right here
+  records: ./filestore.records.yaml # records it starts with: see Records
   cascade_delete: true              # true = ON DELETE CASCADE; false = refuse orphan-creating deletes; required = keep what may be without it
   viewer: User                      # entity backing caller-identity roots (`viewer`, `me`, `currentUser`)
   persistence: ./world-delta.json   # persists writes laid over the seed
@@ -43,7 +43,7 @@ world:
     Order.source: { constant: "web" }
     User.handle: "@{{ fake_username() | lower }}"   # Tera template escape hatch
   scalars:
-    Money: { float: { min: 1.0, max: 999.99 } }     # custom GraphQL scalar or OpenAPI format
+    Money: { float: { min: 1.0, max: 999.99 } }         # custom GraphQL scalar or OpenAPI format
   states:
     Order.status: order_lifecycle   # named machine from `machines:` (or inline state list)
 
@@ -55,29 +55,25 @@ machines:
 
 mocks:
   - id: filestore-rest
-    match:
-      url: https://api.example.com/2.0
-    serve:
-      protocol: rest                # alias: openapi
-      behaviour:
-        conditional: true
-        soft_delete: true
-        problem_json: true
-        idempotency: true
-        replica_lag: 0
-        validate: strict
+    serve: rest
+    at: https://api.example.com/2.0
+    behaviour:
+      conditional: true
+      soft_delete: true
+      problem_json: true
+      idempotency: true
+      replica_lag: 0
+      validate: strict
 
   - id: filestore-graphql
-    match:
-      POST: https://api.example.com/graphql
     serve: graphql
+    at: https://api.example.com/graphql
 
   - id: filestore-mcp
-    match:
-      url: https://api.example.com/mcp
     serve: mcp
+    at: https://api.example.com/mcp
 
-  # Hand-written overrides win automatically (default priority 100 > served priority 50)
+  # A mock of your own wins over what is served
   - id: uploads-maintenance
     match: "POST https://api.example.com/2.0/files/content"
     response:
@@ -85,7 +81,7 @@ mocks:
       json: { error: "maintenance" }
 ```
 
-### `world.fields` & `world.scalars` Override Forms
+### How Values Are Made Up
 
 Key `fields:` by `Entity.field` (highest precedence) or `*.field` / bare `field` (all entities). Key `scalars:` by GraphQL custom scalar name (`Money`) or OpenAPI `format` (`date-time`):
 
@@ -98,27 +94,6 @@ Key `fields:` by `Entity.field` (highest precedence) or `*.field` / bare `field`
 | Enum choices | `{ one_of: ["USD", "EUR", "GBP"] }` | Seeded choice from explicit list |
 | Constant value | `{ constant: "ADD_METADATA" }` | Fixed JSON value |
 | Regex pattern | `{ pattern: "^ORD-[0-9]{6}$" }` | Seeded string matching regex pattern |
-
-### Records of your own
-
-`records:` puts records in the world that are answered as you wrote them, before any that are made up. `counts` says how many there are in all, with these among them; without it there are only these. A reset brings them back. They can be in the mock file, or in one whose name ends in `.records.yaml` or `.records.json`:
-
-```yaml
-world:
-  types:
-    Customer: { id: integer, name: string }
-    Order: { id: integer, status: string, customer_id: integer }
-  counts: { Order: 40 }
-  records:
-    Customer:
-      - { id: 7, name: Ada Lovelace }
-    Order:
-      - { id: 1041, status: paid, customer_id: 7 }
-mocks:
-  - id: shop
-    match: { url: / }
-    serve: rest
-```
 
 ### Pages
 
@@ -140,9 +115,9 @@ An error is answered as the document describes it for that status: with its `exa
 | `x-record: 7` | An operation | The record that `/me` is about |
 | `x-merges: true` | A `PUT` | It keeps what the request leaves out |
 
-## Real-Service `behaviour:` Options
+## Behaviour of a Real Service
 
-OpenAPI documents describe payload schemas, not distributed-systems edge cases. Opt into real-world HTTP semantics per `serve:` mount under `behaviour:`:
+A document says what is sent, and not what a server does besides. `behaviour` of a `serve` mock has that:
 
 | Option | Type | Behavior |
 |---|---|---|

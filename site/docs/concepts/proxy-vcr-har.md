@@ -57,26 +57,26 @@ ferrimock proxy --forward --mitm all --vcr replay-strict --cassette ./cassettes/
 - **Playwright `_file` sidecar resolution:** Automatically resolves `_file` references in both `response.content` and `request.postData` from sibling ZIP entries (Stored & Deflate, ZIP64), encoding binary payloads to base64 and keeping UTF-8 payloads inline.
 - **Zip-bomb protection:** Decompression is strictly bounded (128 MiB max per entry, 256 MiB max cumulative per `.har.zip`).
 - **Canonical SHA-256 GraphQL object/list variable matching:** Extracts `operationName` plus **all** GraphQL variables (scalars, nested objects, arrays, and nulls) with recursively sorted object keys and canonical SHA-256 hashing so distinct filter objects stay separate while key-order differences still match.
-- **Automatic JSON request-body discrimination:** When multiple `POST` recordings share the same URL with different request bodies (e.g. `POST /v2/search`), `ferrimock` automatically pins the shallowest discriminating JSON field (`$.query`) instead of collapsing them into fragile call-order sequences. Truly identical repeated calls with changing answers are sequenced with `once: true`.
+- **Automatic JSON request-body discrimination:** When multiple `POST` recordings share the same URL with different request bodies (e.g. `POST /v2/search`), `ferrimock` automatically pins the shallowest discriminating JSON field (`$.query`) instead of collapsing them into fragile call-order sequences. Truly identical repeated calls with changing answers are answered in that order.
 
 ### Full `HarLoadOptions` Reference
 
 Pass options via `HarLoadOptions` in Rust (`snake_case`), JS/TS (`camelCase` in `server.loadMocks` / `server.loadMockFile`), or CLI flags on `ferrimock import`:
 
-| JS/TS Option (Aliases) | Rust Field | Default | Purpose |
+| JS/TS Option | Rust Field | Default | Purpose |
 |---|---|---|---|
 | `preserveLatency` | `preserve_latency` | `true` | Keep recorded response time as `delay:` (`false` / `--no-delays` for fast test suites) |
-| `skipStaticAssets` (`excludeStaticAssets`) | `exclude_static_assets` | `true` | Skip `.js`, `.css`, `.png`, `.woff2`, `.svg`, `.pdf`, etc. |
-| `urlMatchingMode` (`urlMatching`) | `url_matching` | `PathOnly` (via `normalize_urls: true`) | `PathOnly` (relative path), `HostScoped` (`match.host` + path), or `FullOrigin` (exact `scheme://host[:port]` + path) |
-| `normalizeUrls` | `normalize_urls` | `true` | Convert absolute URLs to relative paths when `urlMatchingMode` is unset |
-| `domainFilter` (`allowedDomains`) | `domain_filter` | `None` | Restrict loaded entries to matching hostnames (exact host or subdomains) |
+| `excludeStaticAssets` | `exclude_static_assets` | `true` | Skip `.js`, `.css`, `.png`, `.woff2`, `.svg`, `.pdf`, etc. |
+| `urlMatching` | `url_matching` | `PathOnly` (via `normalize_urls: true`) | `PathOnly` (relative path), `HostScoped` (`match.host` + path), or `FullOrigin` (exact `scheme://host[:port]` + path) |
+| `normalizeUrls` | `normalize_urls` | `true` | Convert absolute URLs to relative paths when `urlMatching` is unset |
+| `domains` | `domain_filter` | `None` | Restrict loaded entries to matching hostnames (exact host or subdomains) |
 | `stripHeaders` | — (JS shorthand) | `true` | Toggle browser, sensitive, and infrastructure header stripping together |
 | `stripBrowserHeaders` | `strip_browser_headers` | `true` | Strip browser-added headers (`sec-ch-*`, `sec-fetch-*`, etc.) |
 | `stripSensitiveHeaders` | `strip_sensitive_headers` | `true` | Remove `Authorization`, `Cookie`, `Set-Cookie` |
 | `stripInfrastructureHeaders` | `strip_infrastructure_headers` | `true` | Remove `date`, `server`, `x-envoy-*`, `x-amz-*`, `x-forwarded-*`, `alt-svc` |
 | `extraInfrastructureHeaders` | `extra_infrastructure_headers` | `None` | Custom deployment gateway headers (exact or trailing-`*` prefix) to strip |
 | `stripSensitiveQueryParams` | `strip_sensitive_query_params` | `true` | Strip `access_token`, `token`, `api_key`, `apikey`, `secret`, `password`, `session_id` |
-| `sequenceDuplicates` (`sequenceRepeatedRequests`) | `sequence_repeated_requests` | `true` | Chain repeated identical requests with differing answers via `once: true` |
+| `sequenceRepeatedRequests` | `sequence_repeated_requests` | `true` | Chain repeated identical requests with differing answers in their order |
 | `excludePreflight` | `exclude_preflight` | `true` | Skip `OPTIONS` CORS preflight requests |
 | `excludeRedirects` | `exclude_redirects` | `true` | Skip `3xx` redirect responses |
 | `bodyOutputDir` / `bodySizeThreshold` | `body_output_dir` / `body_size_threshold` | `None` / `102400` (100 KB) | Extract large or binary response bodies to sidecar files |
@@ -84,11 +84,11 @@ Pass options via `HarLoadOptions` in Rust (`snake_case`), JS/TS (`camelCase` in 
 ```ts
 await server.loadMockFile("./recordings/checkout.har.zip", {
   preserveLatency: false,
-  skipStaticAssets: true,
-  urlMatchingMode: "hostScoped",
-  domainFilter: ["api.example.com"],
+  excludeStaticAssets: true,
+  urlMatching: "hostScoped",
+  domains: ["api.example.com"],
   stripHeaders: true,
-  sequenceDuplicates: true,
+  sequenceRepeatedRequests: true,
 });
 ```
 

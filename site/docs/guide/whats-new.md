@@ -4,15 +4,25 @@ What the last releases add, by topic. [Upgrading](/upgrading) has everything tha
 
 ## New in 0.15
 
-**An API from its traffic.** `ferrimock proxy https://api.example.com --learn mocks` records while you use an application, and writes down the API behind it: entities, how they belong together, what is done to them, and the records that were seen. The mocks remember. What a client creates is in the next list, and what it deletes is gone. The recording is replayed against the result, and what would answer otherwise is repeated as it was recorded. [Learn an API From Its Traffic](/concepts/learn)
+**One format.** A mock file, JavaScript and the records say the same with the same words, and there is one way to write each thing. `serve: Order` in a file is `serve(Order, …)` in code. A misspelled key is an error at once. [The Mock File](/guide/yaml-grammar), and [what to change](/upgrading#one-format)
 
-**Records of your own** in a world with `world: { records: ... }`, beside those that are made up. Lists have pages that end. [Records of your own](/concepts/serve-and-world#records-of-your-own)
+**An API from its traffic.** `ferrimock learn https://api.example.com -o mocks` stands in front of a server while you use an application, and then writes the TypeScript that you would have written: the records, how they belong together, what is done to them, and where their states lead. What a client creates is in the next list. The recording is replayed against the result, and a second time adds what is new to what you have changed since. [Learn an API From Its Traffic](/concepts/learn)
+
+**Records in a few words.** `Order: { id: integer, status: [open, paid], customer: "Customer(id, name)" }` is a backend with lists, filters, pages and links, and with `states` and `actions` one that refuses to pay twice. The answers can be shaped like those of any API. [Records](/concepts/records)
+
+**Uploads that go wrong.** `serve: uploads` takes files as S3 does, presigned, in parts or from a form, with tus, with the resumable uploads of the IETF and those of Google Cloud Storage. It can break each of them off once, so that you see whether your client goes on. [A place for uploads](/concepts/files#a-place-for-uploads)
+
+**Checks that know more.** `ferrimock check` tries out mocks for forms and uploads, and tells you of a template expression under `json` or `text`, which would be sent as it is written. `ferrimock new /orders --kind records` writes a backend to begin with. [Codes](/verify/codes)
+
+**State machines in JavaScript**, the same in Node, in the browser and in mock files: `machine.define("order", { open: { pay: "paid" }, paid: {} })`. [State Machines](/concepts/state-machines#javascript)
+
+**Bodies in pieces** with `stream`, in a mock file and from a `ReadableStream`. [Bodies in pieces](/concepts/files#bodies-in-pieces)
 
 **Fake data that agrees with itself.** An email is of the name beside it, a ZIP code of its state, QR codes scan, and there is one table of [generators](/concepts/generators) for templates, scripts, the command line and Node, in several languages.
 
 **Files of every kind.** `ferrimock fake file invoice.docx`, or `orders.xlsx`, `invoice.eml`, `clip.mp4` and 39 other formats, made of your data if you give it some, and of an exact size to test the limit of an upload. Images are drawn as what they stand for, in 38 kinds and seven formats, and PDFs come in 31 kinds, scanned or with a password. [Images, Documents & Files](/concepts/files)
 
-**Files and uploads, properly.** `file:` serves with types, ranges and `ETag`s, and takes a whole folder. `match.files` and `match.form` tell uploads by their fields, types and sizes, without a script. [Files of your own](/concepts/files#files-of-your-own), [Uploads](/concepts/files#uploads)
+**Files and uploads, properly.** `response: { file }` serves with types, ranges and `ETag`s, and takes a whole folder. `match.files` and `match.form` tell uploads by their fields, types and sizes, without a script. [Files of your own](/concepts/files#files-of-your-own), [Uploads](/concepts/files#uploads)
 
 **Examples you can run.** The [playground](/playground) and many samples in these pages have the engine behind them. Change a mock, send a request, and see the answer, streams and files included.
 
@@ -47,9 +57,9 @@ Both are explained in [Checking an Implementation](/verify/conformance), and bot
 
 **From an API description.** `ferrimock serve api.yaml` or `schema.graphql` needs no mock file, and neither do `list`, `test` and `check`. Requests the description does not allow get a `400`. Answers keep to what it declares: serving the public descriptions of Stripe, Spotify, Asana and Petstore and checking the result used to report 7,673 errors, and now reports 43.
 
-**From your own types.** `world.define({ User: z.object({ ... }) })` makes linked, repeatable, typed records from Zod, ArkType or Valibot schemas. Mock files write them as `world: { types: ... }`. `serve: rest` gives them routes.
+**From your own types**, written in a few words or with Zod, ArkType or Valibot.
 
-[Serve & World](/concepts/serve-and-world), [Records Without a Specification](/concepts/records)
+[Specifications](/concepts/serve-and-world), [Records](/concepts/records)
 
 ## MCP `2026-07-28`
 
@@ -82,7 +92,7 @@ The new version of the protocol has no handshake and no sessions. An endpoint an
 ## Smaller things that matter
 
 - **URLs are decoded.** `/users/a%20b` gives `captures.id == "a b"` in templates, guards and handlers alike.
-- **`match.url` takes `~regex`**, like every other field.
+- **A `url` takes `~regex`**, like every other field.
 - **`query`, `headers` and `captures` always exist** in templates, so `default()` works.
 - **YAML 1.2**, with an error for a key that is given twice.
 - **`proxy --watch` watches, `--record` keeps the first requests**, and stopping with `SIGTERM` finishes the recording.

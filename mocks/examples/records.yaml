@@ -1,0 +1,38 @@
+name: Records
+description: An API over records that clients list, make, change and delete
+world:
+  seed: 7
+  types:
+    Customer: { id: integer, name: string, email: email }
+    Order: { id: integer, status: [open, paid, shipped], total: number, customer: "Customer(id, name)" }
+  counts: { Customer: 5, Order: 40 }
+  states:
+    Order.status:
+      open: { pay: paid }
+      paid: { ship: shipped }
+      shipped: {}
+mocks:
+  - id: customers
+    serve: Customer
+    at: /customers
+
+  - id: orders
+    serve: Order
+    at: /orders
+    only: [list, get, create, update]
+    list:
+      answer: { data: "Order(id, status, total)[]", total: integer, has_more: boolean }
+      query: { status: string, page: integer, limit: { type: integer, default: 20 } }
+    actions: [pay, ship]
+    errors: { 404: { error: not_found }, 409: { error: not_now } }
+
+  - id: orders-of-a-customer
+    serve: Order
+    at: /customers/:customer_id/orders
+    only: [list]
+
+  - id: me
+    serve: Customer
+    at: /me
+    record: 1
+    only: [get, update]

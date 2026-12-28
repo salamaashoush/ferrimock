@@ -1,0 +1,77 @@
+name: Matching requests
+description: Everything that a mock can ask of a request
+mocks:
+  - id: one-path
+    match: GET /api/health
+    response: { json: { status: ok } }
+
+  - id: a-segment
+    match: GET /api/users/:id
+    response:
+      headers: { content-type: application/json }
+      template: '{ "id": {{ captures.id | json_encode }}, "name": {{ fake_name() | json_encode }} }'
+
+  - id: everything-below
+    match: GET /static/*
+    response: { text: a file }
+
+  - id: a-regular-expression
+    match: GET ~^/api/v[0-9]+/status$
+    response: { json: { status: ok } }
+
+  - id: several-methods-and-paths
+    match:
+      method: [PUT, PATCH]
+      url: [/api/users/:id, /api/people/:id]
+    response: { status: 204 }
+
+  - id: one-host
+    match:
+      method: GET
+      url: /orders
+      host: "*.example.com"
+    response: { json: [] }
+
+  - id: with-a-token
+    match:
+      method: GET
+      url: /api/me
+      headers: { authorization: "~^Bearer .+" }
+    response: { json: { id: 7, name: Ada } }
+
+  - id: without-a-token
+    match:
+      method: GET
+      url: /api/me
+      headers: { authorization: "!" }
+    response: { status: 401, json: { error: sign in first } }
+
+  - id: a-query
+    match:
+      method: GET
+      url: /api/search
+      query: { q: "?", status: paid, page: "~^[0-9]+$" }
+    response: { json: { results: [] } }
+
+  - id: a-json-body
+    match:
+      method: POST
+      url: /api/orders
+      body: { "$.items[0].sku": WIDGET-1, "$.express": true }
+    response: { status: 202, json: { queued: true } }
+
+  - id: text-in-a-body
+    match:
+      method: POST
+      url: /api/log
+      body: { "@timeout": true, "~code=[0-9]+": true }
+    response: { status: 204 }
+
+  - id: a-form
+    match:
+      method: POST
+      url: /oauth/token
+      form: { grant_type: client_credentials }
+    response:
+      headers: { cache-control: no-store }
+      json: { access_token: a-token, token_type: Bearer, expires_in: 3600 }

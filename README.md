@@ -5,19 +5,20 @@
 `ferrimock` pairs a wait-free Rust matching engine (`27.6 ns` miss, `101.9 ns` Tier 1 hit) with a drop-in MSW API for Node, Bun and the browser (**4–6× faster than MSW 2** in Bun, 3–5× in Node, and about 20× faster than MSW 3 in Node), native `.har` / `.har.gz` / Playwright `.har.zip` replay, declarative consolidation profiles, a spec-driven relational Entity `World`, timed state machines, deterministic `SplitMix64` chaos injection, unified fake data/image/PDF generators, and **`ferrimock check`** — a 100% pure-Rust formal verification suite with zero C++/Z3 dependencies.
 
 - **Documentation:** **[https://salamaashoush.github.io/ferrimock/](https://salamaashoush.github.io/ferrimock/)**
-  - [Quick Start](https://salamaashoush.github.io/ferrimock/guide/quickstart) · [Writing Mocks](https://salamaashoush.github.io/ferrimock/guide/writing-mocks) · [YAML Grammar](https://salamaashoush.github.io/ferrimock/guide/yaml-grammar) · [Formal Verification](https://salamaashoush.github.io/ferrimock/verify/overview) · [Node/Bun SDK](https://salamaashoush.github.io/ferrimock/sdk/node) · [Playwright Adapter](https://salamaashoush.github.io/ferrimock/sdk/playwright) · [Rust SDK](https://salamaashoush.github.io/ferrimock/sdk/rust) · [CLI Reference](https://salamaashoush.github.io/ferrimock/cli/reference) · [Benchmarks](https://salamaashoush.github.io/ferrimock/comparison/benchmarks)
+  - [Quick Start](https://salamaashoush.github.io/ferrimock/guide/quickstart) · [Writing Mocks](https://salamaashoush.github.io/ferrimock/guide/writing-mocks) · [The Mock File](https://salamaashoush.github.io/ferrimock/guide/yaml-grammar) · [Formal Verification](https://salamaashoush.github.io/ferrimock/verify/overview) · [Node/Bun SDK](https://salamaashoush.github.io/ferrimock/sdk/node) · [Playwright Adapter](https://salamaashoush.github.io/ferrimock/sdk/playwright) · [Rust SDK](https://salamaashoush.github.io/ferrimock/sdk/rust) · [CLI Reference](https://salamaashoush.github.io/ferrimock/cli/reference) · [Benchmarks](https://salamaashoush.github.io/ferrimock/comparison/benchmarks)
 
 ---
 
 ## Highlights
 
-- **Unified 3-Verb Grammar (`match`, `response`, `serve`) across 4 Protocols** — Mock HTTP/SSE/WebSockets, GraphQL (AST-parsed + GET/batching/APQ/subscriptions), first-class **MCP `2026-07-28` and earlier** (Streamable HTTP & `stdio`), and **AI/LLM streaming** (OpenAI Chat, OpenAI Responses, Anthropic Messages, Google Gemini).
-- **Learn an API from its traffic** — `ferrimock proxy URL --learn mocks` or `ferrimock learn session.har` writes an OpenAPI document, the records that were seen, and mocks that remember what a client creates, changes and deletes. Checked by replaying the recording. [Guide](https://salamaashoush.github.io/ferrimock/concepts/learn).
+- **One format (`match`, `response`, `serve`) in YAML and JavaScript, across 4 protocols** — Mock HTTP/SSE/WebSockets, GraphQL (AST-parsed + GET/batching/APQ/subscriptions), first-class **MCP `2026-07-28` and earlier** (Streamable HTTP & `stdio`), and **AI/LLM streaming** (OpenAI Chat, OpenAI Responses, Anthropic Messages, Google Gemini).
+- **Learn an API from its traffic** — `ferrimock learn https://api.example.com -o mocks` writes the TypeScript that you would have written: records, routes and state machines that remember what a client creates, changes and deletes. Checked by replaying the recording, and a second run keeps your changes. [Guide](https://salamaashoush.github.io/ferrimock/concepts/learn).
 - **HAR Archive Replay & Declarative Consolidation Profiles** — Load plain `.har`, gzipped `.har.gz`, and Playwright `.har.zip` archives directly into Rust, Node/Bun, or Playwright (`preserveLatency: false`, `urlMatching: "hostScoped"`). Consolidate large recordings in linear `O(N)` time using YAML/JSON declarative profiles (`literal_segments`, `placeholder_rules`, `field_type_overrides`, `redact_fields`).
 - **Spec-Driven Live `World`** — Point `world.schemas` at OpenAPI 3.0/3.1, GraphQL SDL, or MCP manifests and serve a shared, seeded relational backend (`serve: rest | graphql | mcp`) with optional `ETag` conditionals, soft delete (`410`), RFC 9457 Problem JSON, `Idempotency-Key`, replica lag, and strict OpenAPI contract validation.
 - **In the browser too** — `setupWorker` from `ferrimock/browser` runs the same engine as WebAssembly: handlers, YAML mocks, and whole OpenAPI or GraphQL backends inside the page, 2 to 3 times faster per request than MSW 2. [Guide](https://salamaashoush.github.io/ferrimock/guide/browser).
-- **Records from your own types** — `world.define({ User: z.object(...) })` makes linked, repeatable, typed records from Zod, ArkType or Valibot schemas, and `serve: rest` gives them routes. [Guide](https://salamaashoush.github.io/ferrimock/concepts/records).
-- **Timed State Machines & Deterministic Chaos** — Top-level `machines:` (`when:`, `states:`, `fire:`, declarative Tera `guards:`, `after:` timers, `empty:` invariants), wait-free CAS `once:` / `times:` with fallthrough refund, and seeded `SplitMix64` `chaos:` (`fixed`/`uniform`/`normal`/`log_normal` latency + 7 fault kinds).
+- **Records in a few words** — `world.define({ types: { Order: { id: "integer", status: ["open", "paid"], customer: "Customer" } } })`, or with Zod, ArkType or Valibot, makes linked, repeatable, typed records. `serve(Order, { at: "/orders" })` gives them routes that look like those of your API. [Guide](https://salamaashoush.github.io/ferrimock/concepts/records).
+- **Uploads** — `serve: uploads` takes files as S3 (presigned URLs, multipart, forms), tus, the IETF draft and Google Cloud Storage do, and breaks them off on request. [Guide](https://salamaashoush.github.io/ferrimock/concepts/files#a-place-for-uploads).
+- **Timed State Machines & Deterministic Chaos** — `machines` with guards, timers and answers by state, shared by mock files and `machine.*` in JavaScript; `times` for a number of answers; and seeded `SplitMix64` `chaos:` (`fixed`/`uniform`/`normal`/`log_normal` latency + 7 fault kinds).
 - **Fake data and files** — 150+ generators, 38 kinds of images, 31 kinds of PDF, and `ferrimock fake file invoice.docx` for 43 formats: Word, Excel, slides, e-books, e-mail, calendars, sound, film and archives. Made of your data if you give it some, and the same again with the same seed. [Guide](https://salamaashoush.github.io/ferrimock/concepts/files).
 - **Formal verification (`ferrimock check`)**: proves that every mock can be reached and that your workflows keep their rules, checks responses and spec changes against OpenAPI, GraphQL and MCP documents, and tests recordings and live servers. `check conform` runs a complete test suite against your real API, `check learn` works out its state machine. [What each part can and cannot show](https://salamaashoush.github.io/ferrimock/verify/overview).
 - **Lean & Embeddable** — `ferrimock` (`--no-default-features --features engine`) compiles about 100 crates; `ferrimock-verify` is 100% pure Rust with `unsafe_code = "deny"`. Powers `@ferrimock/playwright`, [`ferridriver`](https://salamaashoush.github.io/ferridriver/) (`MockRouter`, `CanaryOverlay`, `ferridriver-gate`), and [`ferricheck`](https://ferricheck.com/docs) (airgapped `EgressMockLayer`, mock-pack upload gate, native MCP/LLM verification).
@@ -67,7 +68,7 @@ npm install -g @ferrimock/cli              # Prebuilt native binary
 ferrimock serve ./mocks --port 3006 --watch --seed 42
 
 # Learn an API from its traffic, and serve it with a memory
-ferrimock proxy https://api.example.com --learn ./mocks
+ferrimock learn https://api.example.com -o ./mocks
 ferrimock learn session.har -o ./mocks
 
 # Consolidate HAR archives with a declarative YAML/JSON profile
@@ -202,19 +203,16 @@ invariants:
 
 mocks:
   - id: orders-rest
-    match:
-      url: https://api.example.com/v1
-    serve:
-      protocol: rest
-      behaviour:
-        conditional: true
-        idempotency: true
-        validate: strict
+    serve: rest
+    at: https://api.example.com/v1
+    behaviour:
+      conditional: true
+      idempotency: true
+      validate: strict
 
   - id: ops-mcp
-    match:
-      url: /mcp
     serve: mcp
+    at: /mcp
 
   - id: claude-mock
     match:
@@ -233,8 +231,8 @@ mocks:
 
 ```toml
 [dependencies]
-ferrimock = { version = "0.13", default-features = false, features = ["engine", "mcp", "graphql"] }
-ferrimock-verify = "0.13" # Pure Rust, unsafe_code = "deny", zero C++/Z3
+ferrimock = { version = "0.15", default-features = false, features = ["engine", "mcp", "graphql"] }
+ferrimock-verify = "0.15" # Pure Rust, unsafe_code = "deny", zero C++/Z3
 ```
 
 ---

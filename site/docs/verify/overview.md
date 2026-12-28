@@ -39,7 +39,7 @@ mocks:
   - id: export-orders
     match: "GET /orders/export"
     priority: 50
-    response: { body: "id,status" }
+    response: { text: "id,status" }
 ```
 
 This file loads and serves without complaint, and has two mistakes:

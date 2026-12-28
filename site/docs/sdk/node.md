@@ -50,8 +50,9 @@ server.listen({ onUnhandledRequest: "error" });
 - **MCP (`mcp` + `McpResponse`):** `mcp.{tool, resource, prompt, method}` and `mcp.link(url)` + `McpResponse.{text, json, content, error, rpcError, resourceText, resourceBlob, prompt, rawResult, stream}`.
 - **AI / LLM (`ai` + `AiResponse`):** `ai.openai.{chat, responses}`, `ai.anthropic.messages`, `ai.gemini.generate` + `AiResponse.{text, toolCall, toolCalls, thinking, error, stream}`.
 - **Streaming (`ws`, `sse`):** MSW-compatible `ws.link(url)` and `sse(path, resolver)`.
-
-- **Records (`world`):** `world.define(types)` gives typed, seeded and linked collections from Zod, ArkType or Valibot schemas. See [Records](/concepts/records).
+- **Records (`world`, `serve`):** `world.define({ types })` gives typed, linked collections, and `serve(Order, { at: "/orders" })` their routes. See [Records](/concepts/records).
+- **States (`machine`):** `machine.define()`, `machine.fire()` and more, shared with mock files. See [State Machines](/concepts/state-machines#javascript).
+- **Uploads:** `serve("uploads", { at: "/files" })`, with `presign()` and `presignForm()`. See [Files](/concepts/files#a-place-for-uploads).
 
 Every factory also has an entry of its own, as in MSW 3: `ferrimock/http`, `ferrimock/graphql`, `ferrimock/ws`, `ferrimock/sse`, `ferrimock/utils/delay`. In a page, use [`setupWorker`](/guide/browser).
 
@@ -118,7 +119,7 @@ const report = server.check({
   mcpManifest: ["./ops.mcp.json"],
   graphql: ["./schema.graphql"],
   rules: ["routing", "contract", "world", "machine", "invariant", "mcp"],
-  accept: ["dead-mock", "priority-tie"], // accepts aliases & rule codes (e.g. "V002")
+  accept: ["shadowed-mock", "V004"], // names or codes of rules
   lenient: false,
   exportRepro: "vitest",
   includeSarif: true,
@@ -135,7 +136,7 @@ Supported `CheckOptions` fields:
 | Option | Type | Description |
 |---|---|---|
 | `rules` | `CheckCategory[]` | Filter categories (`"routing"`, `"contract"`, `"world"`, `"machine"`, `"invariant"`, `"mcp"`, `"ai"`, `"trace"`, `"differential"`, `"linearizability"`, `"conformance"`, `"all"`). |
-| `accept` | `string[]` | Suppress known rule names, diagnostic codes, or friendly aliases (`"dead-mock"` → `shadowed-mock`/`V002`, `"unsat-matcher"` → `unsatisfiable-matcher`/`V001`, `"priority-tie"` → `equal-priority-ambiguity`/`V004`). |
+| `accept` | `string[]` | Names or codes of rules that are fine as they are: `"shadowed-mock"`, `"V002"`. |
 | `lenient` | `boolean` | When `true`, warnings do not cause `report.ok` to become `false`. |
 | `denyUnchecked` | `boolean` | When `true`, anything that could not be decided makes `report.ok` `false`. |
 | `openapi` / `mcpManifest` / `graphql` | `string[]` | Inline spec strings or file paths for contract & completeness checks. |
@@ -153,9 +154,9 @@ import { FerrimockInterceptor, loadMocksDir } from "ferrimock";
 
 await server.loadMockFile("./recordings/checkout.har.zip", {
   preserveLatency: false,        // instant deterministic replay in tests
-  urlMatchingMode: "hostScoped", // preserve multi-origin hosts
-  skipStaticAssets: true,        // ignore .js, .css, .png, fonts
-  domainFilter: ["api.example.com"],
+  urlMatching: "hostScoped",     // preserve multi-origin hosts
+  excludeStaticAssets: true,     // ignore .js, .css, .png, fonts
+  domains: ["api.example.com"],
 });
 
 // Load both declarative YAML/JSON/HAR files and .ts/.js handler files from one folder
@@ -166,35 +167,28 @@ mocks.apply(); // `mocks.dispose()` undoes it
 
 ### `HarLoadOptions` Reference
 
-| Option | Alias(es) | Type | Default | Description |
-|---|---|---|---|---|
-| `preserveLatency` | — | `boolean` | `true` | Replay recorded HAR timing as mock `delay`. Set `false` for fast test suites. |
-| `excludeStaticAssets` | `skipStaticAssets` | `boolean` | `true` | Skip static assets (`.js`, `.css`, images, fonts, media, archives). |
-| `urlMatching` | `urlMatchingMode` | `"pathOnly" \| "hostScoped" \| "fullOrigin"` | — | Explicit multi-origin matching mode. Supersedes `normalizeUrls`. |
-| `normalizeUrls` | — | `boolean` | `true` | Strip origin to relative path when `urlMatching` is omitted. |
-| `domainFilter` | `allowedDomains` | `string[]` | — | Keep only entries matching these hostnames (exact host or subdomains). |
-| `stripHeaders` | — | `boolean` | — | Shorthand toggle for `stripBrowserHeaders`, `stripSensitiveHeaders`, and `stripInfrastructureHeaders`. |
-| `stripBrowserHeaders` | — | `boolean` | `true` | Remove browser-specific headers (`sec-ch-*`, `sec-fetch-*`, etc.). |
-| `stripSensitiveHeaders` | — | `boolean` | `true` | Remove `Authorization`, `Cookie`, and `Set-Cookie`. |
-| `stripInfrastructureHeaders` | — | `boolean` | `true` | Remove `date`, `server`, `x-envoy-*`, `alt-svc`, etc. |
-| `extraInfrastructureHeaders` | — | `string[]` | — | Extra header names or trailing-`*` prefixes to strip. |
-| `stripSensitiveQueryParams` | — | `boolean` | `true` | Strip `access_token`, `api_key`, `secret`, `password`, `session_id` from queries. |
-| `excludePreflight` | — | `boolean` | `true` | Exclude `OPTIONS` CORS preflight entries. |
-| `excludeRedirects` | — | `boolean` | `true` | Exclude `3xx` redirect responses. |
-| `sequenceRepeatedRequests` | `sequenceDuplicates` | `boolean` | `true` | Chain repeated identical requests with differing responses via `once: true` in recorded order. |
-| `bodyOutputDir` | — | `string` | — | Extract large/binary response bodies to separate files under this directory. |
-| `bodySizeThreshold` | — | `number` | `102400` | Byte size threshold for body extraction (`100 KB`). |
+| Option | Type | Default | Description |
+|---|---|---|---|
+| `preserveLatency` | `boolean` | `true` | Replay recorded HAR timing as mock `delay`. Set `false` for fast test suites. |
+| `excludeStaticAssets` | `boolean` | `true` | Skip static assets (`.js`, `.css`, images, fonts, media, archives). |
+| `urlMatching` | `"pathOnly" \| "hostScoped" \| "fullOrigin"` | — | Explicit multi-origin matching mode. Supersedes `normalizeUrls`. |
+| `normalizeUrls` | `boolean` | `true` | Strip origin to relative path when `urlMatching` is omitted. |
+| `domains` | `string[]` | — | Keep only entries matching these hostnames (exact host or subdomains). |
+| `stripHeaders` | `boolean` | — | Shorthand toggle for `stripBrowserHeaders`, `stripSensitiveHeaders`, and `stripInfrastructureHeaders`. |
+| `stripBrowserHeaders` | `boolean` | `true` | Remove browser-specific headers (`sec-ch-*`, `sec-fetch-*`, etc.). |
+| `stripSensitiveHeaders` | `boolean` | `true` | Remove `Authorization`, `Cookie`, and `Set-Cookie`. |
+| `stripInfrastructureHeaders` | `boolean` | `true` | Remove `date`, `server`, `x-envoy-*`, `alt-svc`, etc. |
+| `extraInfrastructureHeaders` | `string[]` | — | Extra header names or trailing-`*` prefixes to strip. |
+| `stripSensitiveQueryParams` | `boolean` | `true` | Strip `access_token`, `api_key`, `secret`, `password`, `session_id` from queries. |
+| `excludePreflight` | `boolean` | `true` | Exclude `OPTIONS` CORS preflight entries. |
+| `excludeRedirects` | `boolean` | `true` | Exclude `3xx` redirect responses. |
+| `sequenceRepeatedRequests` | `boolean` | `true` | Chain repeated identical requests with differing responses in recorded order. |
+| `bodyOutputDir` | `string` | — | Extract large/binary response bodies to separate files under this directory. |
+| `bodySizeThreshold` | `number` | `102400` | Byte size threshold for body extraction (`100 KB`). |
 
-### State Machines, World & Chaos Controls
+### Records, States & Chaos
 
 ```ts
-// State machine inspection & control
-server.machineState("order", "ord_1");
-server.machineCan("order", "pay", "ord_1");
-server.machineFire("order", "pay", "ord_1");
-server.machineSet("order", "ord_1", "shipped");
-server.machineCoverage();
-server.resetMachines();
 server.resetChaos();
 
 // Reproducible fake seeding & World resets between tests
@@ -323,7 +317,7 @@ import { services } from "ferrimock";
 const emails = services.fakeData({ generator: "email", count: 5 });
 const all = services.listGenerators(); // or "image", "pdf", "file"
 
-const image = services.fakeImage({ type: "screenshot", style: "login", width: 1280, format: "webp" });
+const image = services.fakeImage({ kind: "screenshot", style: "login", width: 1280, format: "webp" });
 // { base64, mimeType, items: Array<{ base64, mimeType }> }
 
 const pdf = services.fakePdf({ preset: "invoice", data: { id: 42 }, watermark: "DRAFT" });

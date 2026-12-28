@@ -1,104 +1,236 @@
-# Records Without a Specification
+# Records
 
-You need not have an OpenAPI or GraphQL file to get a backend that remembers. Describe the records, and Ferrimock makes them up, links them, and serves them: the same store that [`serve:`](/concepts/serve-and-world) fills from a specification.
+A mock that answers the same each time is enough until an application writes something and wants it back. For that, Ferrimock keeps records: they are made up from a description, belong together, and change when a client changes them. [`serve`](/concepts/serve-and-world), templates and handlers all share them.
 
-## With a schema library
+With an OpenAPI or GraphQL file there is nothing to describe. Without one, a few words are enough.
 
-`world.define` takes schemas of any library that implements [Standard Schema](https://standardschema.dev) with JSON Schema: Zod 4.2 and later, ArkType, and Valibot through `toStandardJsonSchema()`. What comes back is typed:
+## Types
+
+Here is a shop, in JavaScript and in a mock file. Both say the same with the same words:
+
+```ts
+import { serve, setupServer, world } from "ferrimock";
+
+export const { Customer, Order } = world.define({
+  types: {
+    Customer: { id: "integer", name: "string", email: "email" },
+    Order: {
+      id: "integer",
+      status: ["open", "paid", "shipped"],
+      total: { type: "number", minimum: 1, maximum: 500 },
+      customer: "Customer(id, name)",
+      note: "string | null",
+    },
+  },
+  counts: { Order: 40 },
+});
+
+export const server = setupServer(
+  ...serve(Customer, { at: "/customers" }),
+  ...serve(Order, { at: "/orders" })
+);
+```
+
+```yaml live
+world:
+  types:
+    Customer: { id: integer, name: string, email: email }
+    Order:
+      id: integer
+      status: [open, paid, shipped]
+      total: { type: number, minimum: 1, maximum: 500 }
+      customer: Customer(id, name)
+      note: string | null
+  counts: { Order: 40 }
+
+mocks:
+  - { id: customers, serve: Customer, at: /customers }
+  - { id: orders, serve: Order, at: /orders }
+```
+
+```http
+### Paid orders, the largest first
+GET /orders?status=paid&sort=-total&limit=3
+
+### Make one
+POST /orders
+
+{ "total": 12.5, "customer": 1 }
+
+### Its customer
+GET /customers/1
+```
+
+| A field | |
+|---|---|
+| `string`, `integer`, `number`, `boolean`, `any` | |
+| `date`, `datetime`, `email`, `url`, `uuid` | A string of that kind |
+| `Customer` | The customer itself |
+| `Customer(id, name)` | It, with these fields only |
+| `Customer[]` | Several |
+| `[open, paid]` | One of these |
+| `string \| null` | It may be `null` |
+| `string?` | It may be missing |
+| `string key` | What identifies a record, if that is not `id` |
+| `string alias` | Another field that a path may have for it: `/tracks/blue-train` |
+| `{ type: number, minimum: 1 }` | JSON Schema, for all the rest |
+
+Names say most about what is made up: `email`, `first_name` or `created_at` look like it, and `created_at` comes before `updated_at`. [`fields`](/concepts/serve-and-world#how-values-are-made-up) says it where a name does not.
+
+### From a schema library
+
+A type may be a schema of any library that implements [Standard Schema](https://standardschema.dev) with JSON Schema: Zod 4.2 and later, ArkType, and Valibot through `toStandardJsonSchema()`. The collections are typed by it:
 
 ```ts
 import { http, HttpResponse, world } from "ferrimock";
 import { z } from "zod";
 
-const db = world.define(
-  {
-    Customer: z.object({ id: z.string(), email: z.email() }),
-    Order: z.object({
+const { Invoice } = world.define({
+  types: {
+    Client: z.object({ id: z.string(), email: z.email() }),
+    Invoice: z.object({
       id: z.number().int(),
-      customerId: z.string(),
+      clientId: z.string(),
       approvedBy: z.string(),
       status: z.enum(["open", "paid"]),
       total: z.number().min(1).max(500),
     }),
   },
-  { counts: { Order: 40 }, relations: { "Order.approvedBy": "Customer" } }
-);
+  relations: { "Invoice.approvedBy": "Client" },
+});
 
-const payOrder = http.post("/orders/:id/pay", ({ params }) => {
-  const order = db.Order.get(params.id as string);
-  if (!order) return new HttpResponse(null, { status: 404 });
-  return HttpResponse.json(db.Order.update(order.id, { status: "paid" }));
+const total = http.get("/invoices/total", () => {
+  const { records } = Invoice.list({ filter: { status: "open" } });
+  return HttpResponse.json({ open: records.reduce((sum, invoice) => sum + invoice.total, 0) });
 });
 ```
-
-| Method | |
-|---|---|
-| `get(key)` | The record, or `undefined` |
-| `list({ filter, sort, skip, limit })` | `{ records, total, hasNext, hasPrevious }`. `filter: { total: { gt: 30 } }`, `sort: "-total"` |
-| `create(values)` | What you leave out is made up |
-| `update(key, values)`, `replace(key, values)`, `delete(key)` | |
-| `related(key, field)` | The records a field refers to |
-| `count()` | |
-
-`world.reset()` undoes every write, which belongs between tests. The records are the same in every run with the same [seed](/concepts/generators).
 
 ### Which record belongs to which
 
-`customerId` or `customer_id` holds the key of a `Customer` without being told. Say the others in `relations`: `"Order.approvedBy": "Customer"` for a field that holds a key, and `"Order.products": "Product[]"` for one that holds the records themselves.
+`customerId` and `customer_id` hold the key of a `Customer` without being told. `relations` says the others: `"Invoice.approvedBy": "Client"` for a field that has a key, and `"Cart.items": "Product[]"` for one that has the records themselves.
 
-## Without a library
+What a field links to is one record, wherever it shows. When a client renames a customer, all their orders have the new name.
 
-A type is also a word. `?` marks a field that may be missing, and ` key` the one that identifies a record when that is not `id`:
+## Records of your own
 
-```ts
-import { world } from "ferrimock";
+`records` are there as you wrote them, before any that are made up. A link is the key of what it refers to. With `counts` there are as many in all, and without it only these:
 
-world.define({
-  Product: { sku: "string key", name: "string", price: { type: "number", minimum: 1 } },
-  Cart: { id: "integer", products: "Product[]", status: ["open", "ordered"], note: "string?" },
-});
+```yaml
+world:
+  types:
+    Customer: { id: integer, name: string }
+    Order: { id: integer, status: string, customer: Customer }
+  counts: { Order: 40 }
+  records:
+    Customer:
+      - { id: 7, name: Ada Lovelace }
+    Order:
+      - { id: 1041, status: paid, customer: 7 }
+
+mocks:
+  - { id: orders, serve: Order, at: /orders }
 ```
 
-The words are `string`, `integer`, `number`, `boolean`, `date`, `datetime`, `email`, `url`, `uuid` and the names of your types. A list is the values a field can have, and a mapping with `type` is JSON Schema.
+In a mock file, `records: shop.records.json` has them in a file of their own, whose name ends in `.records.json` or `.records.yaml`. In JavaScript, import a file and pass what is in it.
 
-The same works in a mock file:
+## States
+
+A field may only change along the ways that `states` names. The first state is where a new record starts:
 
 ```yaml live
 world:
   types:
-    Track: { id: string, title: string, album: Album }
-    Album: { id: string, name: string, released: date }
-  counts: { Track: 200 }
-  fields:
-    Album.name: { one_of: [Blue, Red] }
+    Order: { id: integer, status: string }
+  records:
+    Order: [{ id: 1, status: open }]
+  states:
+    Order.status: { open: { pay: paid, cancel: cancelled }, paid: { ship: shipped }, shipped: {}, cancelled: {} }
 
 mocks:
-  - id: music
-    match: { url: /music }
-    serve: rest
+  - id: orders
+    serve: Order
+    at: /orders
+    actions: [pay, ship, cancel]
+    errors: { 409: { error: not_now } }
 ```
 
 ```http
-### Tracks
-GET /music/tracks
+### Pay it
+POST /orders/1/pay
 
-### Albums
-GET /music/albums
+### A paid order cannot be cancelled
+POST /orders/1/cancel
 
-### Add one
-POST /music/albums
+### Nor by writing to it
+PATCH /orders/1
 
-{ "name": "Green", "released": "2027-01-01" }
+{ "status": "open" }
 ```
 
-## Serve them
+An action is an event of `states`, at a path below the record. One that is none says what it does: `actions: { archive: { set: { archived: true } } }`. [State Machines](/concepts/state-machines) have guards and timers besides.
 
-`serve: rest` gives every type its routes, `/tracks` and `/tracks/{id}` here, with `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, filters and pages. Bodies that do not fit the type are refused with `400`. A handler or a mock for one of those paths wins over it.
+## In handlers
 
-From code, add the same mock to a server:
+What `world.define` returns has a collection for each type:
+
+| | |
+|---|---|
+| `get(key)` | The record, or `undefined` |
+| `list({ filter, sort, skip, limit })` | `{ records, total, hasNext, hasPrevious }`, with `filter: { total: { gt: 30 } }` and `sort: "-total"` |
+| `create(values)` | What you leave out is made up |
+| `update(key, values)`, `replace(key, values)`, `delete(key)` | |
+| `related(key, field)` | The records that a field refers to |
+| `count()` | |
+
+A handler of your own wins over what `serve` has for the same path:
 
 ```ts
-await server.addMock({ id: "music", match: { url: "/music" }, serve: "rest" });
+import { http, HttpResponse, serve, world } from "ferrimock";
+
+const { Order } = world.define({
+  types: { Order: { id: "integer", status: "string", total: "number" } },
+});
+
+export const handlers = [
+  ...serve(Order, { at: "/orders" }),
+  http.post("/orders/:id/refund", ({ params }) => {
+    const order = Order.get(params.id as string);
+    if (!order) return new HttpResponse(null, { status: 404 });
+    if (order.total > 100) return HttpResponse.json({ error: "ask_support" }, { status: 403 });
+    return HttpResponse.json(Order.update(order.id, { status: "refunded" }));
+  }),
+];
 ```
 
-If an OpenAPI file is loaded as well, say which one you mean: `serve: { protocol: rest, schema: types.openapi.json }`.
+`world.reset()` undoes every change, which belongs between tests. The records are the same in every run with the same `seed`.
+
+## How `serve` answers
+
+`serve(Order, …)` has a list at `at` with filters by every field, sorting and pages, and `GET`, `PUT`, `PATCH` and `DELETE` for each record below it. An API that you are to imitate is seldom quite like that, so all of it can be said:
+
+```ts
+import { serve, world } from "ferrimock";
+
+const { Order } = world.define({
+  types: { Order: { id: "integer", status: "string", total: "number", customerId: "integer" } },
+});
+
+export const handlers = [
+  ...serve(Order, {
+    at: "https://api.example.com/v1/orders",
+    only: ["list", "get", "create"],
+    list: {
+      answer: { data: "Order(id, status)[]", meta: { total: "integer", next_cursor: "string | null" } },
+      query: { status: "string", cursor: "string", limit: { type: "integer", default: 20 } },
+    },
+    get: { answer: { data: "Order" } },
+    create: { answer: { data: "Order" }, status: 201 },
+    errors: { 404: { code: "missing" } },
+    behaviour: { conditional: true, idempotency: true },
+  }),
+  // The orders of one customer.
+  ...serve(Order, { at: "https://api.example.com/v1/customers/:customerId/orders", only: ["list"] }),
+];
+```
+
+[The mock file](/guide/yaml-grammar#a-type) has the full list, with the same names in `snake_case`. `serve("rest", { at: "/api" })` serves every type at once, at `/orders` and `/customers`.

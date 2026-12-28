@@ -15,7 +15,7 @@ Monorepo with Cargo workspace (3 Rust crates) + bun workspaces (3 JS packages).
 **ferrimock** (library) -- Core mock engine:
 - `types` - Core types: RequestContext, URL patterns, matchers, body sources, HandlerFn
 - `config` - Mock configuration parsing (YAML/JSON), HAR file loading.
-  `network_error: true` desugars to the marker-header template the server and the
+  `response: { error: network }` desugars to the marker-header template the server and the
   interceptor already honour; `try_match_parts` turns the marker into
   `MockAction::NetworkError` so an embedder never has to read marker headers
 - `engine` - MockRegistry, MockMatcher, validation, scopes, call tracking
@@ -83,6 +83,10 @@ Monorepo with Cargo workspace (3 Rust crates) + bun workspaces (3 JS packages).
   response parsed into a `ParsedSchema`, and SDL written back out. Only reading —
   what a schema *means* is `spec::infer::graphql` and what it *serves* is
   `spec::bind::graphql`.
+- `storage` - `serve: uploads` (feature `uploads`): S3 with signatures of version 4,
+  tus, the draft of the IETF and Google's sessions, over one set of objects that
+  the world holds. Each speaks from its specification; the example signatures of
+  the S3 documentation are a test
 - `server` - HTTP server utilities: hot reload, graceful shutdown
 - `api` - Mock management HTTP API (axum router)
 - `proxy` - Reverse proxy: mocks first, upstream for everything else (feature
@@ -95,10 +99,12 @@ Monorepo with Cargo workspace (3 Rust crates) + bun workspaces (3 JS packages).
   Deliberately holds no state: the world lives in `core`. `define` turns types
   written by hand (`world.types`, `world.define`) into an OpenAPI document, so
   that they go through the same inference. Nothing else may know of them.
-  `learn` goes from a recording to such a document and the records in it. It
-  states what it found in the document, as OpenAPI or one of our `x-`
-  extensions, and has no way of its own to serve anything: what a world cannot
-  do is a gap in `bind`, and what it does wrong shows in the replay.
+  `serve` does the same for `serve: Order`: the options become a document.
+  `learn` goes from recordings to types, `serve` mocks and records. It has no
+  way of its own to serve anything: what a world cannot do is a gap in `bind`,
+  and what it does wrong shows in the replay, where each recording starts from
+  the records that it began with. `config::typescript` writes the same mocks as
+  code, and `services::merge` keeps what somebody changed in them
 
 **ferrimock-napi** (cdylib) -- Node.js NAPI bindings:
 - `http_ns.rs` - `http.get/post/put/delete/patch/head/options/all` with RegExp, absolute URLs, `{ once }`
@@ -370,7 +376,7 @@ that collected the body could not do. That test is what caught the missing
 
 ### MSW API Compatibility
 
-Implemented (MSW and web-standard naming only; no aliases):
+Implemented (MSW and web-standard names):
 - `setupServer(...handlers)` from `ferrimock/node`: listen/close/use/resetHandlers(...next)/restoreHandlers/listHandlers/boundary/events
 - `http.get/post/put/delete/patch/head/options/all` with string, RegExp, and absolute-URL predicates; `{ once: true }`
 - `graphql.query/mutation/operation` (string or RegExp operation names) + `graphql.link(url)`
@@ -396,6 +402,17 @@ In the browser, `ferrimock/browser` has `setupWorker`:
   in `crates/ferrimock-cli/assets`; a test compares them. A change to its messages
   raises `PROTOCOL` in both the script and `browser.ts`
 - `bun test packages/core/browser-tests` runs it in Chromium, Firefox and WebKit
+
+### The format
+
+A mock file, the JavaScript API and the world say the same with the same words,
+and there is one way to write each thing. No aliases, no second spelling, no
+silent leftovers: a key that a file does not have is an error, in a file
+(`parser::whole`) as in code (`config::from_code`). `snake_case` in files,
+`camelCase` in code, and `from_code` is the only place that turns one into the
+other. What a new feature needs to say goes into the block that is there
+already. `site/docs/guide/yaml-grammar.md` is the reference, and
+`tests/mock_format.rs` holds its shape.
 
 ### Spec-derived backends and the entity world (feature `spec`)
 
@@ -441,19 +458,18 @@ world:
 
 mocks:
   - id: filestore-graphql
-    match:
-      POST: https://api.example.com/graphql
     serve: graphql
+    at: https://api.example.com/graphql
 
   - id: filestore-rest
-    match:
-      url: https://api.example.com/2.0       # base; operations supply path + method
     serve: rest
 
-  # An override is an ordinary mock winning on ordinary priority.
+    at: https://api.example.com/2.0
+
   - id: quota-exceeded
     match:
-      POST: https://api.example.com/graphql
+      method: POST
+      url: https://api.example.com/graphql
       graphql: { mutation: CreateFolder }
     response:
       json: { errors: [{ message: Storage quota exceeded }] }
@@ -482,8 +498,8 @@ OpenAPI is the opposite and expands to **one mock per operation**, id
 `{mount-id}#{operationId}` (falling back to `{method}-{path}` when the document
 names none). The mount supplies the base path and Host; the document supplies
 method and path, which go through the ordinary `config::parse_url_pattern`, so
-`{param}` becomes a named capture like any hand-written route. A `match.method`
-on a `serve: rest` mock is a validation error — operations carry their own.
+`{param}` becomes a named capture like any hand-written route. A `match` on a `serve` mock
+is an error — operations carry their own.
 Accepted cost: a 500-operation document becomes 500 `MockDefinition`s. What it
 buys is what a single glob mock cannot give — coverage that names the endpoints,
 `verify("filestore-rest#getFolder", Exactly(1))`, and an override that is an ordinary
@@ -532,7 +548,7 @@ Walking a `Value` meets neither problem, and the 3.0/3.1 divergences (`nullable`
 
 Resolution is explicit: `serve: graphql` binds the single GraphQL schema in the
 world, and refuses with both paths named when there is more than one. Say which
-with `serve: { protocol: graphql, schema: <path> }`. Two mounts of the same
+with `schema: <path>`. Two mounts of the same
 schema serve identical data — that is what sharing the world means, and
 "same schema, two independent datasets" is deliberately not offered.
 
@@ -597,8 +613,8 @@ key: `ordinal` is what a record's values derive from, `index` is where it sits
 among its siblings, and everything pairing two instances works in `index`.
 
 A `serve:` mount can ask for behaviour a document does not describe --
-`serve: { protocol: rest, behaviour: { conditional: true, soft_delete: true,
-problem_json: true, replica_lag: 2, idempotency: true } }`. A representation
+`behaviour: { conditional: true, soft_delete: true, problem_json: true,
+replica_lag: 2, idempotency: true }`. A representation
 carries an `ETag`, `If-None-Match` answers 304 and `If-Match` answers 412
 (checked *before* the write, since the tag names the version the client
 believes it is changing); a removed record answers 410 rather than 404, because
@@ -815,7 +831,7 @@ number was meant.
 
 ### Absolute URLs in a match
 
-A bare absolute `match.url` splits into a path pattern plus a `Host` matcher,
+An absolute URL in `match` splits into a path pattern plus a `Host` matcher,
 the same way `http.get("https://api.example.com/x")` does — a server sees `GET /x`
 with `Host: api.example.com`, never the whole URL, so keeping it as one string would
 never match anything behind a proxy. An `exact:`-prefixed URL is left whole:
@@ -855,7 +871,7 @@ The site is `site/docs`, its landing page `site/theme`. Two tests keep both true
 - `crates/ferrimock-cli/tests/docs.rs` loads every YAML sample, parses every `ferrimock` command and follows every link. Documents that samples refer to are in `tests/fixtures/docs`.
 - `packages/core/test/types.test.ts` compiles every TypeScript sample.
 
-Output shown in a page is copied from a real run. `proved` is only ever said of a proof: a check of traffic or a live server is `sampled_ok`, in prose as well. `{{ ... }}` works in `template` and `template_file` only.
+Output shown in a page is copied from a real run. `proved` is only ever said of a proof: a check of traffic or a live server is `sampled_ok`, in prose as well. `{{ ... }}` works in `template` only.
 
 ## Code Standards
 

@@ -651,12 +651,13 @@ export function EcosystemSection() {
           <div className="fm-bento-tile fm-bento-bot">
             <span className="fm-bento-tag">A backend that remembers</span>
             <h3 className="fm-bento-tile-title">
-              From a specification, or from your types
+              From a specification, a few words, or its traffic
             </h3>
             <p className="fm-bento-tile-desc">
               <code>ferrimock serve api.yaml</code> answers a whole API with
-              linked records. No specification? <code>world.define()</code>{' '}
-              takes your Zod schemas. What <code>POST</code> creates,{' '}
+              linked records. No specification? Describe them in a line each,
+              or let <code>ferrimock learn https://…</code> write the mocks
+              from what goes through. What <code>POST</code> creates,{' '}
               <code>GET</code> finds.
             </p>
             <div className="fm-bento-pills">
@@ -667,7 +668,10 @@ export function EcosystemSection() {
                 OpenAPI and GraphQL →
               </Link>
               <Link href="/concepts/records" className="fm-bento-pill">
-                Zod, ArkType, Valibot →
+                Records →
+              </Link>
+              <Link href="/concepts/learn" className="fm-bento-pill">
+                From traffic →
               </Link>
             </div>
           </div>

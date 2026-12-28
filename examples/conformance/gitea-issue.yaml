@@ -7,11 +7,11 @@ name: gitea-issue
 
 conformance:
   issue:
-    create: { POST: /api/v1/repos/tester/demo/issues, json: { title: probe }, id: $.number }
-    observe: { GET: "/api/v1/repos/tester/demo/issues/{id}", state: $.state }
+    create: { request: POST /api/v1/repos/tester/demo/issues, json: { title: probe }, id: $.number }
+    observe: { request: "GET /api/v1/repos/tester/demo/issues/{id}", state: $.state }
     events:
-      close: { PATCH: "/api/v1/repos/tester/demo/issues/{id}", json: { state: closed } }
-      reopen: { PATCH: "/api/v1/repos/tester/demo/issues/{id}", json: { state: open } }
-      start_timer: { POST: "/api/v1/repos/tester/demo/issues/{id}/stopwatch/start" }
-      stop_timer: { POST: "/api/v1/repos/tester/demo/issues/{id}/stopwatch/stop" }
-    delete: { DELETE: "/api/v1/repos/tester/demo/issues/{id}" }
+      close: { request: "PATCH /api/v1/repos/tester/demo/issues/{id}", json: { state: closed } }
+      reopen: { request: "PATCH /api/v1/repos/tester/demo/issues/{id}", json: { state: open } }
+      start_timer: "POST /api/v1/repos/tester/demo/issues/{id}/stopwatch/start"
+      stop_timer: "POST /api/v1/repos/tester/demo/issues/{id}/stopwatch/stop"
+    delete: "DELETE /api/v1/repos/tester/demo/issues/{id}"

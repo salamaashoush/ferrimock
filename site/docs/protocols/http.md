@@ -46,143 +46,162 @@ Headers and query parameters share one compact inline syntax:
 Body matchers auto-detect mode by key prefix inside `match.body` — and also accept explicit `json_path`, `regex`, and `contains` (string or string array) keys. When multiple keys are present, `ferrimock` combines them into **`BodyMatcher::All`** (every predicate must match):
 
 ```yaml
-- id: create-express-order
-  match:
-    POST: /api/orders
-    headers:
-      x-tenant: "?"
-      x-internal: "!"
-    query:
-      dry_run: "false"
-      region: "~^(us|eu)-"
-    body:
-      "$.shipping.tier": "express"       # $ = JSONPath
-      "$.items[0].qty": 2                # combined with All (logical AND)
-      "~\"priority\":\\s*\"high\"": true # ~ = regex on raw body
-      "@urgent": true                    # @ = substring contains
-  response:
-    status: 201
-    json:
-      accepted: true
+  - id: create-express-order
+    match:
+      method: POST
+      url: /api/orders
+      headers:
+        x-tenant: "?"
+        x-internal: "!"
+      query:
+        dry_run: "false"
+        region: "~^(us|eu)-"
+      body:
+        "$.shipping.tier": "express"     # $ = JSONPath
+        "$.items[0].qty": 2              # combined with All (logical AND)
+        "~\"priority\":\\s*\"high\"": true # ~ = regex on raw body
+        "@urgent": true                  # @ = substring contains
+    response:
+      status: 201
+      json:
+        accepted: true
 ```
 
-## `PatchUpstream` Mode (`request:` & `patch:`)
+## Changing a Real Server
 
 Instead of replacing an upstream response completely, a mock can forward the request to a real upstream (via `ferrimock proxy`, `ferridriver`, `ferricheck`, or `@ferrimock/playwright`) while transforming the outgoing request (`request:`) and/or patching the incoming response (`patch:`):
 
 ```yaml
-- id: canary-feature-flag
-  match: "GET /api/users/:id/config"
-  request:
-    delay: "20ms"
-    timeout: "10s"
-    forward_to: "https://staging.example.com"     # alias: forwardTo
-    rewrite_path: "/v2/users/{{ captures.id }}/config" # alias: rewritePath
-    headers:
-      add:
-        x-preview: "enabled"
-        x-trace-source: "ferrimock"
-      remove:
-        - x-real-ip
-    query:
-      add:
-        debug: "true"
-      remove:
-        - sensitive_key
-    body:
+  - id: canary-feature-flag
+    match: "GET /api/users/:id/config"
+    request:
+      timeout: "10s"
+      forward_to: "https://staging.example.com"
+      rewrite_path: "/v2/users/{{ captures.id }}/config"
+      headers:
+        add:
+          x-preview: "enabled"
+          x-trace-source: "ferrimock"
+        remove:
+          - x-real-ip
+      query:
+        add:
+          debug: "true"
+        remove:
+          - sensitive_key
+      body:
+        jsonpath:
+          "$.metadata.proxied": true
+    patch:
+      operations:                                 # RFC 6902 JSON Patch
+        - op: replace
+          path: /flags/newCheckout
+          value: true
       jsonpath:
-        "$.metadata.proxied": true
-  patch:
-    operations:                                   # RFC 6902 JSON Patch
-      - op: replace
-        path: /flags/newCheckout
-        value: true
-    jsonpath:
-      "$.environment": "staging-override"
-    regex:
-      - pattern: "prod\\.example\\.com"
-        replacement: "staging.example.com"
-    headers:
-      add:
-        x-patched-by: ferrimock
-      remove:
-        - x-powered-by
+        "$.environment": "staging-override"
+      regex:
+        - pattern: "prod\\.example\\.com"
+          replacement: "staging.example.com"
+      headers:
+        add:
+          x-patched-by: ferrimock
+        remove:
+          - x-powered-by
+    delay: "20ms"
 ```
 
 - Patch string values support Tera templates with both request variables (`captures`, `query`, `headers`, `vars`) and upstream response context (`response.status`, `response.headers`, `response.body_json`).
 - Setting `delay:` alone (without `response:`, `patch:`, or `request:`) forwards transparently with injected latency.
 
-## Server-Sent Events (`sse:`)
+## In Pieces
 
-Declare scripted SSE streams with per-event delays, `id:`, `event:`, `retry:`, keep-alive comment pings, repetition (`integer`, `"forever"`, or `true`), and Tera `data_template` rendering — or relay a live SSE endpoint via `upstream:`:
+`stream` sends a body piece by piece, with time between them. A piece has a `delay` and one of `text`, `json`, `template` or `base64`. JSON gets a line break after it, which makes `application/x-ndjson`:
 
 ```yaml
-- id: job-progress-stream
-  match: "GET /api/jobs/:id/events"
-  sse:
-    retry: 3000
-    keep_alive: "15s"
-    repeat: 1
-    close_after: true
-    events:
-      - event: started
-        id: "1"
-        data:
-          jobId: "pending"
-      - event: progress
-        id: "2"
-        delay: "200ms"
-        data_template: '{"jobId":"{{ captures.id }}","pct":50}'
-      - event: done
-        id: "3"
-        delay: "200ms"
-        data_template: '{"jobId":"{{ captures.id }}","pct":100}'
+  - id: export
+    match: GET /export
+    response:
+      headers: { content-type: application/x-ndjson }
+      stream:
+        - json: { row: 1 }
+        - { delay: 250ms, json: { row: 2 } }
+        - { delay: 250ms, template: '{"row":3,"by":"{{ query.by }}"}' }
+```
+
+## Server-Sent Events
+
+Declare scripted SSE streams with per-event delays, `id:`, `event:`, `retry:`, keep-alive comment pings, repetition (`integer`, `"forever"`, or `true`), and a `template` in place of `data` — or relay a live SSE endpoint via `upstream:`:
+
+```yaml
+  - id: job-progress-stream
+    match: "GET /api/jobs/:id/events"
+    response:
+      sse:
+        retry: 3000
+        keep_alive: "15s"
+        repeat: 1
+        close_after: true
+        events:
+          - event: started
+            id: "1"
+            data:
+              jobId: "pending"
+          - event: progress
+            id: "2"
+            delay: "200ms"
+            template: '{"jobId":"{{ captures.id }}","pct":50}'
+          - event: done
+            id: "3"
+            delay: "200ms"
+            template: '{"jobId":"{{ captures.id }}","pct":100}'
 ```
 
 To relay a live upstream stream verbatim:
 
 ```yaml
-- id: relay-live-sse
-  match: "GET /api/live-feed"
-  sse:
-    upstream: "https://events.example.com/feed"
+  - id: relay-live-sse
+    match: "GET /api/live-feed"
+    response:
+      sse:
+        upstream: "https://events.example.com/feed"
 ```
 
-## WebSockets (`ws:`)
+## WebSockets
 
 Define connect-time actions (`on_connect`) and first-match-wins message rules (`on_message`) declaratively with `ws:`:
 
 - **Message selectors (`match:`):** exactly one of `exact`, `regex`, `json_path` (optionally refined by `equals`), `binary_base64`, `binary_prefix_base64`, or `any: true`.
-- **Actions (`actions:` / `on_connect:`):** `"echo"`, `"forward"` (requires `upstream:`), `{ send: ... }`, `{ send_template: "..." }`, `{ send_binary: "<base64>" }`, `{ delay: "20ms" }`, or `{ close: { code: 1000, reason: "done" } }`.
+- **Actions (`actions:` / `on_connect:`):** `"echo"`, `"forward"` (requires `upstream:`), `{ send: ... }`, `{ template: "..." }`, `{ binary: "<base64>" }`, `{ delay: "20ms" }`, or `{ close: { code: 1000, reason: "done" } }`.
 
 ```yaml
-- id: notifications-ws
-  match: "GET /ws/notifications"
-  ws:
-    subprotocol: "v1.notifications"
-    echo: false
-    on_connect:
-      - send:
-          type: welcome
-          version: 1
-    on_message:
-      - match:
-          json_path: "$.type"
-          equals: "ping"
-        actions:
-          - delay: "20ms"
+  - id: notifications-ws
+    match: "GET /ws/notifications"
+    response:
+      ws:
+        subprotocol: "v1.notifications"
+        echo: false
+        on_connect:
           - send:
-              type: pong
-      - match:
-          regex: "subscribe"
-        actions:
-          - send_template: '{"type":"subscribed","ts":"{{ now() }}"}'
-      - match:
-          exact: "bye"
-        actions:
-          - close:
-              code: 1000
-              reason: "client disconnect"
+              type: welcome
+              version: 1
+        on_message:
+          - match:
+              json_path: "$.type"
+              equals: "ping"
+            actions:
+              - delay: "20ms"
+              - send:
+                  type: pong
+          - match:
+              regex: "subscribe"
+            actions:
+              - template: '{"type":"subscribed","ts":"{{ now() }}"}'
+          - match:
+              exact: "bye"
+            actions:
+              - close:
+                  code: 1000
+                  reason: "client disconnect"
 ```
 
 In Node/Bun and Playwright, `ferrimock` also supports MSW's programmatic `ws.link(url)` and `sse(url, resolver)` APIs (see [Node.js & Bun SDK](/sdk/node) and [Playwright Adapter](/sdk/playwright)).

@@ -1,13 +1,8 @@
 [
   {
     "type": "file",
-    "name": "serve-and-world",
-    "label": "Spec-Driven Serve & World"
-  },
-  {
-    "type": "file",
     "name": "records",
-    "label": "Records Without a Specification"
+    "label": "Records"
   },
   {
     "type": "file",
@@ -16,18 +11,23 @@
   },
   {
     "type": "file",
+    "name": "serve-and-world",
+    "label": "OpenAPI, GraphQL & the World"
+  },
+  {
+    "type": "file",
     "name": "state-machines",
     "label": "State Machines"
   },
   {
     "type": "file",
-    "name": "chaos-and-times",
-    "label": "Chaos Injection & Times"
+    "name": "files",
+    "label": "Files & Uploads"
   },
   {
     "type": "file",
-    "name": "proxy-vcr-har",
-    "label": "Proxy, VCR, HAR & Diff"
+    "name": "chaos-and-times",
+    "label": "Chaos Injection & Times"
   },
   {
     "type": "file",
@@ -41,8 +41,8 @@
   },
   {
     "type": "file",
-    "name": "files",
-    "label": "Images, Documents & Files"
+    "name": "proxy-vcr-har",
+    "label": "Proxy, VCR, HAR & Diff"
   },
   {
     "type": "file",

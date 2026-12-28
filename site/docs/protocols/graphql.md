@@ -15,7 +15,8 @@ mocks:
   # Match a specific query + scalar & nested object variables
   - id: get-user-gql
     match:
-      POST: /graphql
+      method: POST
+      url: /graphql
       graphql:
         query: GetUser
         variables:
@@ -33,7 +34,8 @@ mocks:
   # Match mutations by regex operation name
   - id: any-create-mutation
     match:
-      POST: /graphql
+      method: POST
+      url: /graphql
       graphql:
         mutation: "~^Create"
     response:
@@ -48,7 +50,8 @@ mocks:
   - id: gql-introspection
     priority: 110
     match:
-      POST: /graphql
+      method: POST
+      url: /graphql
       graphql:
         introspection: true   # true | "schema" | "type" | "typename" | "*"
     response:
@@ -88,15 +91,16 @@ world:
 
 mocks:
   - id: filestore-graphql
-    match:
-      url: https://api.example.com/graphql
     serve: graphql
 
   # Override a single mutation while everything else runs against the live World
   # (default priority 100 automatically beats serve: priority 50)
+    at: https://api.example.com/graphql
+
   - id: quota-exceeded
     match:
-      POST: https://api.example.com/graphql
+      method: POST
+      url: https://api.example.com/graphql
       graphql:
         mutation: CreateFolder
     response:

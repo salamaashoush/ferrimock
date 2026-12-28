@@ -2,9 +2,9 @@
 
 Test retries, timeouts, partial stream disconnects, corrupted payloads, and backoff logic deterministically — with zero flaky wall-clock randomness.
 
-## Wait-Free `once:` & `times:` Budgets
+## A Number of Answers
 
-Retire a mock automatically after `N` matches using `times: N` (or `once: true`, equivalent to `times: 1`). Chaining mocks with descending or equal priorities models sequential retry scenarios without writing a stateful handler:
+With `times: N` a mock answers `N` requests, and then the next one does. Chaining mocks with descending or equal priorities models sequential retry scenarios without writing a stateful handler:
 
 ```yaml live
 mocks:
@@ -36,8 +36,8 @@ POST /api/checkout
 
 Under the hood, each budgeted mock tracks remaining uses with an atomic compare-and-swap (CAS) counter inside the compiled `RoutingSnapshot`:
 - Concurrent requests never contend on a mutex.
-- If a JS or Rust handler returns `undefined` / fallthrough (`None`) after claiming a slot, `ferrimock` **refunds the CAS budget automatically** so unconsumed fallthroughs never burn a `once:` or `times:` quota.
-- Call `server.restoreHandlers()` (JS/TS) or `registry.restore_handlers()` (Rust) to refill all `once:` / `times:` budgets back to their initial counts without reloading files.
+- If a JS or Rust handler returns `undefined` / fallthrough (`None`) after claiming a slot, `ferrimock` **refunds the CAS budget automatically** so unconsumed fallthroughs never burn a `times:` quota.
+- Call `server.restoreHandlers()` (JS/TS) or `registry.restore_handlers()` (Rust) to refill all of them back to their initial counts without reloading files.
 
 ## Deterministic Seeded Chaos (`chaos:`)
 

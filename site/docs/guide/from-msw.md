@@ -29,11 +29,11 @@ Coming from MSW 3, every import path is the same, so replace `msw/` with `ferrim
 | `onUnhandledRequest`, or `onUnhandledFrame` in MSW 3 | Both | `HttpNetworkFrame` is exported from `ferrimock/experimental` |
 | `ws.link(url)` & `sse(url, resolver)` | Identical (`ws`, `sse`) | Works in Node/Bun and `@ferrimock/playwright` |
 | `HttpResponse.json/text/html/xml/arrayBuffer/formData/redirect` | Identical (`HttpResponse.*`) | Also accepts plain `Response` and live `ReadableStream` bodies |
-| `HttpResponse.error()` | Identical in Node/Bun; maps to `route.abort("failed")` in `@ferrimock/playwright` | Declarative YAML equivalent: `network_error: true` |
+| `HttpResponse.error()` | Identical in Node/Bun; maps to `route.abort("failed")` in `@ferrimock/playwright` | In a mock file: `response: { error: network }` |
 | `{ once: true }` + `server.restoreHandlers()` | Identical (`once: true` / `times: N` + `server.restoreHandlers()`) | Wait-free CAS counter with automatic fallthrough refund |
 | `server.use()`, `server.resetHandlers()`, `server.boundary()`, `server.events` | Identical | Exact MSW lifecycle semantics |
 | `setupWorker(...handlers)` from `msw/browser` | `setupWorker(...handlers)` from `ferrimock/browser` | Run `ferrimock init public` in place of `msw init public`. See [Mocking in the Browser](/guide/browser) |
-| `@msw/data` collections | `world.define({ User: z.object(...) })` | Typed, seeded and linked, and `serve: rest` gives them routes. See [Records](/concepts/records) |
+| `@msw/data` collections | `world.define({ types: { User: z.object(...) } })` | Typed, seeded and linked, and `serve(User, { at: "/users" })` gives them routes. See [Records](/concepts/records) |
 | Manual `vi.fn()` / `jest.fn()` spies | `server.verify(id, expected)` & `server.coverage()` | Built-in call counting, coverage, and unmatched-request reporting |
 | No built-in static analysis | `server.check(options)` | [Formal verification](/verify/overview) of the mocks. Not to be confused with `server.verify`, which counts calls |
 | Static JS-only mocks | `server.loadMocks("./mocks")` & `server.loadMockFile("./session.har.zip", options)` | Mix JS handlers with YAML, JSON, HAR/HAR.zip, and OpenAPI/GraphQL/MCP specs |
@@ -70,13 +70,13 @@ const offlineHandler = http.get("https://api.example.com/health", () =>
 );
 ```
 
-In declarative YAML, express the same dropped-connection fault with `network_error: true`:
+The same in a mock file:
 
 ```yaml
-- id: health-offline
-  match: "GET https://api.example.com/health"
-  delay: "50ms"
-  network_error: true
+  - id: health-offline
+    match: "GET https://api.example.com/health"
+    delay: "50ms"
+    response: { error: network }
 ```
 
 #### One-Shot Retries & `restoreHandlers()`
@@ -124,8 +124,8 @@ await server.loadMocks("./mocks");
 // Or replay a Playwright .har.zip recording with zero recorded latency
 await server.loadMockFile("./recordings/checkout.har.zip", {
   preserveLatency: false,
-  urlMatchingMode: "hostScoped",
-  skipStaticAssets: true,
+  urlMatching: "hostScoped",
+  excludeStaticAssets: true,
 });
 ```
 
@@ -165,14 +165,15 @@ If you are coming from WireMock's JSON stubs and standalone JVM server, `ferrimo
 mocks:
   - id: get-user
     match:
-      GET: "/api/users/:id"
+      method: GET
+      url: "/api/users/:id"
       headers:
         authorization: "~^Bearer .+"
     response:
       status: 200
       headers:
         content-type: application/json
-      template: |
+      template: |-
         { "id": {{ captures.id | json_encode }}, "name": {{ fake_name() | json_encode }} }
 ```
 
@@ -181,7 +182,7 @@ mocks:
 | WireMock Concept | Ferrimock Equivalent |
 |---|---|
 | `mappings/*.json` | `mocks/*.yaml` (or `.json` / `.har` / `.har.zip` / `.ts` QuickJS scripts) |
-| `scenarios` (`requiredScenarioState` / `newScenarioState`) | First-class [`machines:`](/concepts/state-machines) with `when:`, `states:`, `fire:`, Tera `guards:`, `after:` timers, and model checking (`ferrimock check`) |
+| `scenarios` (`requiredScenarioState` / `newScenarioState`) | First-class [`machines:`](/concepts/state-machines) with answers by state, events that move them, `guards`, timers, and model checking (`ferrimock check`) |
 | `fixedDelayMilliseconds` / `delayDistribution` | `delay:` and deterministic seeded [`chaos:`](/concepts/chaos-and-times) (`fixed`, `uniform`, `normal`, `log_normal` + 7 fault kinds) |
 | `proxyBaseUrl` + `--record-mappings` | [`ferrimock proxy`](/concepts/proxy-vcr-har) (streaming reverse & forward `CONNECT` MITM proxy + VCR modes + `O(N)` consolidator) |
 | `__admin/requests` verification | `/__mock/calls`, `/__mock/coverage`, `/__mock/unmatched`, `/__mock/suggestions` |

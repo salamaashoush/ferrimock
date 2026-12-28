@@ -57,7 +57,38 @@ curl http://127.0.0.1:3006/api/users/42
 
 `--watch` reloads the file when you save it. Fake data differs on every request. Add `--seed 42` to get the same sequence on every run.
 
-## 4. When nothing matches
+## 4. Have it remember
+
+A mock answers the same each time. Say what there is instead, and what a client creates is there when it asks for it next:
+
+```yaml live
+world:
+  types:
+    User: { id: integer, name: string, email: email, role: [admin, member] }
+  counts: { User: 30 }
+
+mocks:
+  - { id: users, serve: User, at: /api/users }
+```
+
+```http
+### Some of them
+GET /api/users?role=admin&limit=3
+
+### A new one
+POST /api/users
+
+{ "name": "Ada Lovelace", "role": "admin" }
+
+### Is she there?
+GET /api/users?name=Ada%20Lovelace
+```
+
+`ferrimock new /orders --kind records` writes a file like this one to begin with.
+
+[Records](/concepts/records) has links, states and answers of any shape. If the API is there already, `ferrimock learn https://api.example.com` [writes all of this from its traffic](/concepts/learn).
+
+## 5. When nothing matches
 
 Ask for `/api/user/42`, without the `s`. The `404` names the closest mock and the reason it did not match:
 
@@ -68,7 +99,7 @@ url expected /api/users/:id, got "/api/user/42"
 
 `ferrimock test /api/user/42 --explain` shows the same for every mock, without a server.
 
-## 5. Check your mocks
+## 6. Check your mocks
 
 ```bash
 ferrimock check ./mocks

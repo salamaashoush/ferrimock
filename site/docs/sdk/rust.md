@@ -127,7 +127,7 @@ async fn run() -> ferrimock::Result<()> {
 | `extra_infrastructure_headers` | `None` | Custom `Option<Arc<dyn HeaderFilter>>` closure (`Fn(&str) -> bool`) for gateway-specific headers. |
 | `domain_filter` | `None` | Custom `Option<Arc<dyn DomainFilter>>` closure (`Fn(&str) -> bool`) to whitelist hostnames. |
 | `strip_sensitive_query_params` | `true` | Remove `access_token`, `api_key`, `secret`, `password`, `session_id` from query strings. |
-| `sequence_repeated_requests` | `true` | Chain repeated requests that returned different answers with `once: true` so replays follow recorded order. |
+| `sequence_repeated_requests` | `true` | Chain repeated requests that returned different answers so that replays follow recorded order. |
 | `body_output_dir` / `body_size_threshold` | `None` / `100 KB` | Extract large/binary response bodies to files under `body_output_dir`. |
 
 ## Declarative Consolidation Profiles & Pure Services

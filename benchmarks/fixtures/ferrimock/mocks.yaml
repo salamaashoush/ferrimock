@@ -1,39 +1,34 @@
 mocks:
   - id: static-json
-    match:
-      methods: ["GET"]
-      url: "/api/static"
+    match: GET /api/static
     response:
       status: 200
       headers:
         content-type: "application/json"
-      body: '{"id":1,"name":"John Smith","email":"john@example.com","active":true}'
-
+      json:
+        id: 1
+        name: John Smith
+        email: john@example.com
+        active: true
   - id: path-param
-    match:
-      methods: ["GET"]
-      url: "/api/users/:id"
+    match: GET /api/users/:id
     response:
       status: 200
       headers:
         content-type: "application/json"
-      template: '{"id":"{{ captures.id }}","name":"John Smith","active":true}'
+      template: '{"id":{{ captures.id | json_encode }},"name":"John Smith","active":true}'
 
   - id: dynamic-fake
-    match:
-      methods: ["GET"]
-      url: "/api/users/:id/profile"
+    match: GET /api/users/:id/profile
     response:
       status: 200
       headers:
         content-type: "application/json"
       template: |-
-        {"id":"{{ captures.id }}","name":"{{ fake_name() }}","email":"{{ fake_email() }}","uuid":"{{ fake_uuid() }}","city":"{{ fake_city() }}"}
+        {"id":{{ captures.id | json_encode }},"name":"{{ fake_name() }}","email":"{{ fake_email() }}","uuid":"{{ fake_uuid() }}","city":"{{ fake_city() }}"}
 
   - id: list-20
-    match:
-      methods: ["GET"]
-      url: "/api/list"
+    match: GET /api/list
     response:
       status: 200
       headers:
@@ -42,9 +37,7 @@ mocks:
         {"items":[{% for i in range(end=20) %}{"id":{{ i }},"name":"{{ fake_name() }}","email":"{{ fake_email() }}"}{% if not loop.last %},{% endif %}{% endfor %}]}
 
   - id: post-echo
-    match:
-      methods: ["POST"]
-      url: "/api/echo"
+    match: POST /api/echo
     response:
       status: 201
       headers:
@@ -54,7 +47,7 @@ mocks:
   - id: conditional-admin
     priority: 200
     match:
-      methods: ["GET"]
+      method: "GET"
       url: "/api/whoami"
       headers:
         authorization: "~^Bearer admin-.+"
@@ -62,15 +55,14 @@ mocks:
       status: 200
       headers:
         content-type: "application/json"
-      body: '{"role":"admin"}'
-
+      json:
+        role: admin
   - id: conditional-user
     priority: 100
-    match:
-      methods: ["GET"]
-      url: "/api/whoami"
+    match: GET /api/whoami
     response:
       status: 200
       headers:
         content-type: "application/json"
-      body: '{"role":"user"}'
+      json:
+        role: user

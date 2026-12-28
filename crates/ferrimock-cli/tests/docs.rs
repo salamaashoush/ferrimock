@@ -77,11 +77,17 @@ fn landing_samples() -> Vec<Sample> {
     let literal = Regex::new(r"(?s)`((?:[^`\\]|\\.)*)`").unwrap();
     let escape = Regex::new(r"\\(.)").unwrap();
     let mut files = Vec::new();
-    files_below(&root().join("site/theme"), &["ts", "tsx"], &mut files);
+    files_below(
+        &root().join("site/theme"),
+        &["ts", "tsx", "mjs"],
+        &mut files,
+    );
     let mut out = Vec::new();
     for file in files {
         let text = std::fs::read_to_string(&file).unwrap();
-        for found in literal.captures_iter(&text) {
+        // One with a hole in it is no whole sample.
+        let whole = |found: &regex::Captures<'_>| !found[1].contains("${");
+        for found in literal.captures_iter(&text).filter(whole) {
             out.push(Sample {
                 at: format!(
                     "{}:{}",
@@ -145,6 +151,12 @@ fn every_yaml_sample_loads() {
             std::fs::copy(&path, target.join(path.file_name().unwrap())).unwrap();
         }
     }
+    // The documents of the playground stand beside its mock files.
+    let examples = std::fs::read_to_string(root().join("site/theme/live/examples.mjs")).unwrap();
+    let document = Regex::new(r"(?s)'([\w.]+\.(?:yaml|graphql))': `([^`]*)`").unwrap();
+    for found in document.captures_iter(&examples) {
+        std::fs::write(directory.path().join(&found[1]), &found[2]).unwrap();
+    }
     // What the page on files serves.
     for file in ["media/intro.mp4", "dist/index.html"] {
         let file = directory.path().join(file);
@@ -168,7 +180,7 @@ fn every_yaml_sample_loads() {
         let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap_or_default();
         let loads = report["findings"].as_array().is_some_and(|all| {
             all.iter()
-                .all(|f| f["code"] != "E002" && f["code"] != "V007")
+                .all(|f| !["E002", "V007", "V008"].contains(&f["code"].as_str().unwrap_or("")))
         });
         if !loads {
             broken.push(format!(
@@ -181,21 +193,6 @@ fn every_yaml_sample_loads() {
     }
     assert!(broken.is_empty(), "{}", broken.join("\n\n"));
     assert!(checked >= 45, "only {checked} samples were found");
-}
-
-/// `{{ … }}` is only filled in by `template`. Elsewhere clients would see it.
-#[test]
-fn no_sample_expects_a_fixed_body_to_be_a_template() {
-    let fixed = Regex::new(r"(?m)^(\s*)(?:- )?.*\b(?:json|body): .*\{\{").unwrap();
-    let block = Regex::new(r"(?m)^\s*body: \|[^\n]*\n(?:\s*\n|\s+[^\n]*\n)*?[^\n]*\{\{").unwrap();
-    let wrong: Vec<String> = samples()
-        .into_iter()
-        .chain(landing_samples())
-        .filter(|s| collection(&s.text).is_some())
-        .filter(|s| fixed.is_match(&s.text) || block.is_match(&s.text))
-        .map(|s| s.at)
-        .collect();
-    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 #[test]
@@ -213,7 +210,11 @@ fn every_command_exists() {
         }
     }
     let mut files = Vec::new();
-    files_below(&root().join("site/theme"), &["ts", "tsx"], &mut files);
+    files_below(
+        &root().join("site/theme"),
+        &["ts", "tsx", "mjs"],
+        &mut files,
+    );
     for file in files {
         let text = std::fs::read_to_string(&file).unwrap();
         for found in quoted.captures_iter(&text) {

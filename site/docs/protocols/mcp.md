@@ -34,7 +34,7 @@ mocks:
           env: staging             # dot paths & ~regex supported
     response:
       mcp:
-        structuredContent:
+        structured_content:
           deploymentId: "dep_{{ fake_uuid() }}"
           service: "{{ mcp.arguments.service }}"
           status: "rolled_out"
@@ -58,8 +58,8 @@ mocks:
         resource: "logs://service/{name}"   # RFC 6570 URI template
     response:
       mcp:
-        mimeType: "text/plain"
-        resourceText: "[INFO] service {{ mcp.uri_params.name }} healthy\n"
+        mime_type: "text/plain"
+        resource_text: "[INFO] service {{ mcp.uri_params.name }} healthy\n"
 
   - id: incident-prompt
     match:
@@ -90,15 +90,15 @@ mocks:
 
 ### `response.mcp` Fields
 
-- **Tools:** `text` (alias `result`), `content`, `structuredContent` (alias `structured_content`), `isError` (`is_error`), `title`, `description`, `inputSchema`, `outputSchema`
-- **Resources:** `resourceText` (`resource_text`), `resourceBlob` (`resource_blob`), `mimeType` (`mime_type`), `uri`
+- **Tools:** `text`, `content`, `structured_content`, `is_error`, `title`, `description`, `input_schema`, `output_schema`
+- **Resources:** `resource_text`, `resource_blob`, `mime_type`, `uri`
 - **Prompts:** `messages`, `description`
-- **Errors & Escape Hatch:** `error: { code, message, data }`, `rawResult` (`raw_result`)
-- **Streaming & Bidirectional RPCs:** `progress` (alias `progress_steps`), `logs`, `elicitation: { message, requestedSchema, timeout }`, `sampling: { messages, maxTokens, systemPrompt, timeout }`
+- **Errors, and what else a server says:** `error: { code, message, data }`, `raw_result`
+- **Streams and questions to the client:** `progress`, `logs`, `elicitation`, `sampling`
 
 ## Full Spec-Driven MCP Servers (`serve: mcp`)
 
-`serve: mcp` mounts `POST`, `GET`, and `DELETE` on your endpoint URL (do not pin an HTTP method on `match:` — write `url:` instead):
+`serve: mcp` mounts `POST`, `GET`, and `DELETE` on your endpoint URL :
 
 - **Sessions (up to `2025-11-25`):** `Mcp-Session-Id` lifecycle (issuance on `initialize`, `400`/`404` on missing, unknown, or `DELETE`-terminated sessions), `Accept` negotiation, SSE streaming on `POST` and `GET`, and per-session event ring buffer (`event_buffer_size`) with `Last-Event-ID` resumability.
 - **Async Tasks (`tasks/*`, up to `2025-11-25`):** Supports long-running MCP task execution (`tasks/get`, `tasks/result`, `tasks/list`, `tasks/cancel`) and tool `execution: { taskSupport: "optional" | "required" }`.
@@ -111,67 +111,65 @@ mocks:
 ```yaml
 mocks:
   - id: ops-mcp-server
-    match:
-      url: /mcp
-    serve:
-      protocol: mcp
-      mcp:
-        server_name: ops-mcp
-        server_version: "1.0.0"
-        instructions: "Operations control plane for staging clusters."
-        page_size: 20
+    serve: mcp
+    at: /mcp
+    mcp:
+      server_name: ops-mcp
+      server_version: "1.0.0"
+      instructions: "Operations control plane for staging clusters."
+      page_size: 20
         # Browser origins besides loopback; others get HTTP 403
-        allowed_origins: ["https://app.example.com"]
-        sessions:
-          enabled: true
-          required: true
-          event_buffer_size: 256
-        auth:
-          resource: "https://mcp.example.com/mcp"
-          authorization_servers: ["https://auth.example.com"]
-          scopes_supported: ["ops:read", "ops:write"]
-          require_bearer: true
-          valid_tokens: ["dev-token"]
-        tools:
-          - name: restart_pod
-            description: Restart a Kubernetes pod
-            annotations:
-              destructiveHint: true
-            execution:
-              taskSupport: optional
-            inputSchema:
+      allowed_origins: ["https://app.example.com"]
+      sessions:
+        enabled: true
+        required: true
+        event_buffer_size: 256
+      auth:
+        resource: "https://mcp.example.com/mcp"
+        authorization_servers: ["https://auth.example.com"]
+        scopes_supported: ["ops:read", "ops:write"]
+        require_bearer: true
+        valid_tokens: ["dev-token"]
+      tools:
+        - name: restart_pod
+          description: Restart a Kubernetes pod
+          annotations:
+            destructive_hint: true
+          execution:
+            task_support: optional
+          input_schema:
+            type: object
+            required: [pod]
+            properties:
+              pod: { type: string }
+          elicitation:
+            message: "Confirm restarting pod?"
+            requested_schema:
               type: object
-              required: [pod]
+              required: [confirm]
               properties:
-                pod: { type: string }
-            elicitation:
-              message: "Confirm restarting pod?"
-              requestedSchema:
-                type: object
-                required: [confirm]
-                properties:
-                  confirm: { type: boolean }
-            result: "Restarted {{ mcp.arguments.pod }}"
-        resources:
-          - uri: "status://cluster/health"
-            name: cluster-health
-            mimeType: "application/json"
-            text: '{"healthy":true}'
-        resource_templates:
-          - uriTemplate: "logs://service/{name}"
-            name: service-logs
-            mimeType: "text/plain"
-        prompts:
-          - name: incident_brief
-            description: Summarize an active outage
-            arguments:
-              - name: incident_id
-                required: true
-            messages:
-              - role: user
-                content:
-                  type: text
-                  text: "Summarize incident {{ mcp.arguments.incident_id }}"
+                confirm: { type: boolean }
+          text: "Restarted {{ mcp.arguments.pod }}"
+      resources:
+        - uri: "status://cluster/health"
+          name: cluster-health
+          mime_type: "application/json"
+          text: '{"healthy":true}'
+      resource_templates:
+        - uri_template: "logs://service/{name}"
+          name: service-logs
+          mime_type: "text/plain"
+      prompts:
+        - name: incident_brief
+          description: Summarize an active outage
+          arguments:
+            - name: incident_id
+              required: true
+          messages:
+            - role: user
+              content:
+                type: text
+                text: "Summarize incident {{ mcp.arguments.incident_id }}"
 ```
 
 ### OpenAPI 3.0/3.1 → MCP Projection (Shared Live `World`)
@@ -184,16 +182,13 @@ world:
 
 mocks:
   - id: orders-rest
-    match:
-      url: /v1
     serve: rest
+    at: /v1
 
   - id: orders-mcp
-    match:
-      url: /mcp
-    serve:
-      protocol: mcp
-      schema: orders.openapi.yaml
+    serve: mcp
+    at: /mcp
+    schema: orders.openapi.yaml
 ```
 
 A record created by an agent calling an MCP tool is immediately visible on `GET /v1/orders` (and vice versa). Just like `serve: rest`, `serve: mcp` expands inline and projected capabilities at priority `50`, so any hand-written `match.mcp` mock at priority `100` overrides a single tool cleanly.
@@ -224,7 +219,7 @@ ferrimock mcp list mocks/ops-mcp.yaml -f json
 
 When you record live MCP Streamable HTTP traffic via `ferrimock proxy --record` or import a HAR containing MCP exchanges, `ferrimock consolidate` automatically recognizes MCP endpoints:
 - Partitions `match.mcp` mocks and ephemeral MCP `GET`/`DELETE` session calls per `(host, path)` endpoint.
-- Merges recorded `initialize`, `tools/list`, `resources/list`, `prompts/list`, and parameterized `tools/call` interactions into a single clean `serve: { protocol: mcp, mcp: { ... } }` definition.
+- Merges recorded `initialize`, `tools/list`, `resources/list`, `prompts/list`, and parameterized `tools/call` interactions into one `serve: mcp`.
 
 ```bash
 ferrimock consolidate recordings/mcp-session.json -o mocks/ops-mcp.yaml

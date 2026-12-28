@@ -74,14 +74,15 @@ const PROTOCOL_ITEMS: ProtocolItem[] = [
 mocks:
   # Everything in the OpenAPI file
   - id: orders-rest-world
-    match: { url: "/api" }
     serve: rest
+    at: /api
 
   # One route of your own, by a header and a field of the body
   - id: create-express-order
     priority: 120
     match:
-      POST: /api/orders
+      method: POST
+      url: /api/orders
       headers: { x-tenant: "?" }
       body: { "$.shipping.tier": "express" }
     response:
@@ -189,14 +190,14 @@ pub async fn build_registry() -> ferrimock::Result<MockRegistry> {
 mocks:
   # Everything in the schema
   - id: filestore-graphql
-    match: { url: "/graphql" }
     serve: graphql
+    at: /graphql
 
   # One operation of your own, for one user
   - id: get-vip-user
     priority: 120
     match:
-      POST: /graphql
+      url: /graphql
       graphql:
         query: GetUser
         variables: { id: "u_42" }
@@ -297,9 +298,9 @@ pub fn register_graphql_mocks(registry: &MockRegistry) {
 
 mocks:
   - id: ops-mcp-server
-    match: { url: "/mcp" }
     serve: mcp
 
+    at: "/mcp"
   - id: deploy-tool-override
     priority: 120
     match:
@@ -310,7 +311,7 @@ mocks:
         arguments: { env: staging }
     response:
       mcp:
-        structuredContent:
+        structured_content:
           deploymentId: "dep_{{ fake_uuid() }}"
           service: "{{ mcp.arguments.service }}"
           status: "rolled_out"
@@ -442,7 +443,7 @@ export const server = setupServer(
     AiResponse.thinking(
       "Synthesizing weather tool output...",
       "It is 22°C and sunny in Tokyo.",
-      { cadence: { ttftMs: 40, tokensPerSec: 120, seed: 42 } },
+      { cadence: { ttft: "40ms", tokensPerSec: 120, seed: 42 } },
     ),
   ),
   ai.openai.chat({ prompt: "rate-limit" }, () =>

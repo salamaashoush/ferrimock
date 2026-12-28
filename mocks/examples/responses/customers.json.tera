@@ -1,0 +1,5 @@
+[
+  {%- for i in range(end=3) %}
+  { "id": {{ i + 1 }}, "name": {{ fake_name() | json_encode }}, "email": {{ fake_email() | json_encode }} }{% if not loop.last %},{% endif %}
+  {%- endfor %}
+]

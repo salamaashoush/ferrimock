@@ -1,0 +1,32 @@
+name: Events and WebSockets
+mocks:
+  - id: prices
+    match: GET /prices
+    response:
+      sse:
+        repeat: forever
+        events:
+          - { event: price, delay: 1s, template: '{"eur": {{ fake_amount(min=10, max=20) }}}' }
+
+  - id: progress
+    match: GET /jobs/:id/events
+    response:
+      sse:
+        events:
+          - { event: progress, data: { percent: 0 } }
+          - { event: progress, delay: 200ms, data: { percent: 50 } }
+          - { event: done, delay: 200ms, template: '{"job": {{ captures.id | json_encode }}}' }
+
+  - id: chat
+    match: GET /chat
+    response:
+      ws:
+        on_connect:
+          - send: { type: welcome }
+        on_message:
+          - match: { json_path: "$.type", equals: ping }
+            actions: [{ send: { type: pong } }]
+          - match: { exact: bye }
+            actions: [{ close: { code: 1000, reason: bye } }]
+          - match: { any: true }
+            actions: [echo]

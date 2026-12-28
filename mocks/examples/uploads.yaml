@@ -1,0 +1,37 @@
+name: Uploads
+description: A form, and a place that takes files as S3, tus and a plain PUT send them
+world:
+  types:
+    Photo: { id: integer, name: string, size: integer, type: string, url: string }
+  counts: { Photo: 0 }
+mocks:
+  - id: too-large
+    priority: 120
+    match:
+      method: POST
+      url: /avatar
+      files: { avatar: { min_size: 5MB } }
+    response: { status: 413, json: { error: too large } }
+
+  - id: avatar
+    match:
+      method: POST
+      url: /avatar
+      files: { avatar: { type: "image/*" } }
+    response:
+      status: 201
+      headers: { content-type: application/json }
+      template: '{ "stored": {{ files[0].name | json_encode }}, "size": {{ files[0].size }} }'
+
+  - id: files
+    serve: uploads
+    at: /files
+    uploads:
+      max_size: 50MB
+      types: ["image/*"]
+      record: Photo
+
+  - id: photos
+    serve: Photo
+    at: /photos
+    only: [list, get]

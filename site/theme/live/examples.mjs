@@ -14,8 +14,8 @@ export const EXAMPLES = [
 
 mocks:
   - id: library
-    match: { url: / }
-    serve: rest`,
+    serve: rest
+    at: /`,
       'api.yaml': `openapi: 3.1.0
 info: { title: Library, version: "1" }
 paths:
@@ -93,31 +93,48 @@ POST /books
     group: 'Backends',
     name: 'Your own types',
     about:
-      'Three types, and a REST API for each. An order belongs to a customer who is there.',
+      'Two types, and the routes of an API for each. An order belongs to a customer who is there, and is paid once.',
     files: {
       'mocks.yaml': `world:
   types:
-    Customer: { id: string, name: string, email: email }
-    Order: { id: string, customer: Customer, total: number, placed: date }
+    Customer: { id: integer, name: string, email: email }
+    Order:
+      id: integer
+      status: [open, paid]
+      total: { type: number, minimum: 5, maximum: 400 }
+      customer: "Customer(id, name)"
   counts: { Customer: 3, Order: 8 }
-  fields:
-    Order.total: { float: { min: 5, max: 400 } }
+  states:
+    Order.status: { open: { pay: paid }, paid: {} }
 
 mocks:
-  - id: shop
-    match: { url: /shop }
-    serve: rest`,
+  - id: customers
+    serve: Customer
+    at: /customers
+
+  - id: orders
+    serve: Order
+    at: /orders
+    list:
+      answer: { data: "Order[]", total: integer }
+    actions: [pay]`,
     },
     requests: `### Orders
-GET /shop/orders
-
-### Customers
-GET /shop/customers
+GET /orders?limit=3
 
 ### Order something
-POST /shop/orders
+POST /orders
 
-{ "total": 12.5, "placed": "2027-01-04" }`,
+{ "total": 12.5, "customer": 2 }
+
+### Pay it
+POST /orders/9/pay
+
+### Pay it again
+POST /orders/9/pay
+
+### Of a customer
+GET /customers/2`,
   },
   {
     slug: 'workflow',
@@ -141,20 +158,20 @@ POST /shop/orders
 mocks:
   - id: get-order
     match: "GET /orders/:id"
-    when: { machine: order, key: "{{ captures.id }}" }
-    states:
+    machine: { name: order, key: "{{ captures.id }}" }
+    responses:
       draft: { json: { status: draft } }
       paid: { json: { status: paid } }
       shipped: { json: { status: shipped } }
 
   - id: pay
     match: "POST /orders/:id/pay"
-    fire: { machine: order, event: pay, key: "{{ captures.id }}" }
+    machine: { name: order, key: "{{ captures.id }}", fire: pay }
     response: { json: { status: paid } }
 
   - id: ship
     match: "POST /orders/:id/ship"
-    fire: { machine: order, event: ship, key: "{{ captures.id }}" }
+    machine: { name: order, key: "{{ captures.id }}", fire: ship }
     response: { json: { status: shipped } }`,
     },
     requests: `### Status
@@ -243,13 +260,15 @@ POST /v1/chat/completions
   - id: too-large
     priority: 120
     match:
-      POST: /avatar
+      method: POST
+      url: /avatar
       files: { avatar: { min_size: 5MB } }
     response: { status: 413, json: { error: too large } }
 
   - id: avatar
     match:
-      POST: /avatar
+      method: POST
+      url: /avatar
       files: { avatar: { type: "image/*" } }
     response:
       status: 201
@@ -350,8 +369,8 @@ GET /chart`,
 
 mocks:
   - id: graphql
-    match: { url: /graphql }
-    serve: graphql`,
+    serve: graphql
+    at: /graphql`,
       'shop.graphql': `type Author {
   id: ID!
   name: String!
@@ -382,17 +401,18 @@ type Query {
       'mocks.yaml': `mocks:
   - id: job
     match: "GET /jobs/:id/events"
-    sse:
-      close_after: true
-      events:
-        - event: started
-          data_template: '{ "job": {{ captures.id | json_encode }} }'
-        - event: progress
-          delay: 600ms
-          data: { percent: 50 }
-        - event: done
-          delay: 600ms
-          data: { percent: 100 }`,
+    response:
+      sse:
+        close_after: true
+        events:
+          - event: started
+            template: '{ "job": {{ captures.id | json_encode }} }'
+          - event: progress
+            delay: 600ms
+            data: { percent: 50 }
+          - event: done
+            delay: 600ms
+            data: { percent: 100 }`,
     },
     requests: `GET /jobs/7/events`,
   },

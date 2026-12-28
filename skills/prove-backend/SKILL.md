@@ -29,14 +29,14 @@ invariants:
 
 conformance:
   order:
-    create: { POST: /orders, json: { total: 40 } }
-    observe: { GET: "/orders/{id}", state: $.status }
+    create: { request: POST /orders, json: { total: 40 } }
+    observe: { request: "GET /orders/{id}", state: $.status }
     events:
-      pay: { POST: "/orders/{id}/pay", json: { amount: 40 } }
-      cancel: { POST: "/orders/{id}/cancel" }
-      ship: { POST: "/orders/{id}/ship" }
-      refund: { POST: "/orders/{id}/refund", json: { amount: 40 } }
-    delete: { DELETE: "/orders/{id}" }
+      pay: { request: "POST /orders/{id}/pay", json: { amount: 40 } }
+      cancel: "POST /orders/{id}/cancel"
+      ship: "POST /orders/{id}/ship"
+      refund: { request: "POST /orders/{id}/refund", json: { amount: 40 } }
+    delete: "DELETE /orders/{id}"
 ```
 
 - The first state is where a new record starts. A move that is not listed has to be refused with a 4xx.

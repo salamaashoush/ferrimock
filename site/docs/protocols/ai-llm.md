@@ -97,9 +97,9 @@ mocks:
         content: "It is 22C and sunny in Tokyo."
         finish_reason: end_turn
         usage:
-          input_tokens: 180          # alias: prompt_tokens
-          output_tokens: 12          # alias: completion_tokens
-          reasoning_tokens: 24       # alias: thoughts_tokens
+          input_tokens: 180
+          output_tokens: 12
+          reasoning_tokens: 24
         rate_limit:
           limit_requests: 100
           remaining_requests: 99
@@ -158,7 +158,7 @@ Optional overrides on `fault:`: `status`, `message`, `code`, `error_type`, `retr
 
 ## Stateful OpenAI Responses API
 
-Set `stateful: true` (and optionally `strict_state: true`, alias `strict: true`) on `openai_responses` mocks to track `response.id` and `previous_response_id` chains across turns — returning `404` when an unknown `previous_response_id` is supplied under `strict_state: true`.
+Set `stateful: true` (and optionally `strict_state: true`) on `openai_responses` mocks to track `response.id` and `previous_response_id` chains across turns — returning `404` when an unknown `previous_response_id` is supplied under `strict_state: true`.
 
 ## Programmatic DSLs (JS/TS & Rust)
 
@@ -174,7 +174,7 @@ const server = setupServer(
   ),
   ai.openai.responses({ model: "gpt-4o*" }, () =>
     AiResponse.thinking("Checking cluster health...", "All pods green.", {
-      cadence: { ttftMs: 20, tokensPerSec: 200, seed: 42 },
+      cadence: { ttft: "20ms", tokensPerSec: 200, seed: 42 },
     })
   ),
   ai.anthropic.messages({ prompt: "overload" }, () =>

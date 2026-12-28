@@ -32,19 +32,19 @@ invariants:
 
 conformance:
   order:
-    create: { POST: /orders, json: { total: 40 } }
-    observe: { GET: "/orders/{id}", state: $.status }
+    create: { request: POST /orders, json: { total: 40 } }
+    observe: { request: "GET /orders/{id}", state: $.status }
     events:
-      pay: { POST: "/orders/{id}/pay", json: { amount: 40 } }
-      cancel: { POST: "/orders/{id}/cancel" }
-      ship: { POST: "/orders/{id}/ship" }
-      deliver: { POST: "/orders/{id}/deliver" }
+      pay: { request: "POST /orders/{id}/pay", json: { amount: 40 } }
+      cancel: "POST /orders/{id}/cancel"
+      ship: "POST /orders/{id}/ship"
+      deliver: "POST /orders/{id}/deliver"
       refund:
-        POST: "/orders/{id}/refund"
+        request: "POST /orders/{id}/refund"
         json: { amount: 40 }
         # The server may refuse these. If it accepts one, `rules:` judge it.
         vary: [{ amount: 1 }, { amount: 41 }]
-    delete: { DELETE: "/orders/{id}" }
+    delete: "DELETE /orders/{id}"
     rules:
       - id: total-never-changes
         that: "after.total == created.total"
@@ -54,7 +54,7 @@ conformance:
 
 mocks:
   - id: create-order
-    match: { POST: /orders }
+    match: POST /orders
     response:
       status: 201
       headers: { content-type: application/json }
@@ -63,7 +63,7 @@ mocks:
         {%- set _ = store_set(key="total." ~ id, value=body_json.total) -%}
         {"id": "{{ id }}", "status": "draft", "total": {{ body_json.total | json_encode }}, "amount_paid": 0}
   - id: get-order
-    match: { GET: "/orders/:id" }
+    match: GET /orders/:id
     response:
       headers: { content-type: application/json }
       template: |-
@@ -74,29 +74,29 @@ mocks:
           "amount_paid": {% if machine_state(machine="order", key=captures.id) in ["draft", "cancelled"] %}0{% else %}40{% endif %}
         }
   - id: delete-order
-    match: { DELETE: "/orders/:id" }
+    match: DELETE /orders/:id
     response: { json: { deleted: true } }
   - id: pay-order
-    match: { POST: "/orders/:id/pay" }
-    fire: { machine: order, key: "{{ captures.id }}", event: pay }
+    match: POST /orders/:id/pay
+    machine: { name: order, key: "{{ captures.id }}", fire: pay }
     response: { json: { ok: true } }
   - id: cancel-order
-    match: { POST: "/orders/:id/cancel" }
-    fire: { machine: order, key: "{{ captures.id }}", event: cancel }
+    match: POST /orders/:id/cancel
+    machine: { name: order, key: "{{ captures.id }}", fire: cancel }
     response: { json: { ok: true } }
   - id: ship-order
-    match: { POST: "/orders/:id/ship" }
-    fire: { machine: order, key: "{{ captures.id }}", event: ship }
+    match: POST /orders/:id/ship
+    machine: { name: order, key: "{{ captures.id }}", fire: ship }
     response: { json: { ok: true } }
   - id: deliver-order
-    match: { POST: "/orders/:id/deliver" }
-    fire: { machine: order, key: "{{ captures.id }}", event: deliver }
+    match: POST /orders/:id/deliver
+    machine: { name: order, key: "{{ captures.id }}", fire: deliver }
     response: { json: { ok: true } }
   - id: refund-too-much
     priority: 200
-    match: { POST: "/orders/:id/refund", body: { $.amount: 41 } }
+    match: { method: POST, url: "/orders/:id/refund", body: { $.amount: 41 } }
     response: { status: 422, json: { error: more than was paid } }
   - id: refund-order
-    match: { POST: "/orders/:id/refund" }
-    fire: { machine: order, key: "{{ captures.id }}", event: refund }
+    match: POST /orders/:id/refund
+    machine: { name: order, key: "{{ captures.id }}", fire: refund }
     response: { json: { ok: true } }

@@ -1,0 +1,19 @@
+name: GraphQL
+mocks:
+  - id: get-user
+    match: { url: /graphql, graphql: { query: GetUser } }
+    response:
+      headers: { content-type: application/json }
+      template: '{ "data": { "user": { "id": "1", "name": {{ fake_name() | json_encode }} } } }'
+
+  - id: get-user-that-is-gone
+    priority: 200
+    match: { url: /graphql, graphql: { query: GetUser, variables: { id: "404" } } }
+    response:
+      json:
+        data: { user: null }
+        errors: [{ message: no such user, path: [user] }]
+
+  - id: rename-user
+    match: { url: /graphql, graphql: { mutation: RenameUser } }
+    response: { json: { data: { renameUser: { id: "1", name: Grace } } } }

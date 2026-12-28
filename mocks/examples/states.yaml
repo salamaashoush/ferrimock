@@ -1,0 +1,27 @@
+name: States
+description: Answers that depend on what happened before
+machines:
+  job:
+    states:
+      - name: queued
+        after: { 1s: running }
+      - name: running
+        after: { 2s: done }
+        on: { cancel: cancelled }
+      - { name: done }
+      - { name: cancelled }
+mocks:
+  - id: job
+    match: GET /jobs/:id
+    machine: { name: job, key: "{{ captures.id }}" }
+    responses:
+      queued: { status: 202, json: { status: queued } }
+      running: { status: 202, json: { status: running } }
+      done: { json: { status: done } }
+      cancelled: { status: 410, json: { status: cancelled } }
+
+  - id: cancel-a-job
+    match: POST /jobs/:id/cancel
+    machine: { name: job, key: "{{ captures.id }}", fire: cancel }
+    response: { status: 204 }
+    refused: { status: 409, json: { error: it is not running } }

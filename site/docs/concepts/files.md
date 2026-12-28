@@ -1,4 +1,4 @@
-# Images, Documents & Files
+# Files & Uploads
 
 An endpoint that answers with an invoice, an avatar or an export needs a file. `ferrimock` makes one for each request, without a folder of fixtures: 38 kinds of images, 31 kinds of PDF, and 43 file formats from Word to MP4. They are drawn in the process, need no network, and are the same again with the same `--seed`.
 
@@ -110,13 +110,15 @@ mocks:
   - id: too-large
     priority: 120
     match:
-      POST: /avatar
+      method: POST
+      url: /avatar
       files: { avatar: { min_size: 5MB } }
     response: { status: 413, json: { error: too large } }
 
   - id: avatar
     match:
-      POST: /avatar
+      method: POST
+      url: /avatar
       files: { avatar: { type: "image/*" } }
     response:
       status: 201
@@ -166,13 +168,121 @@ A file is told by the name of its field, or `*` for any, and by any of these:
 | `type` | Its media type, such as `image/png` or `image/*` |
 | `min_size`, `max_size` | How large it is, such as `5MB`, `10KiB` or `2048` |
 
-In a template, `files` is a list of `{ field, name, type, size, text }`, where `text` is there for a text of up to 64 kB. `form` has the other fields, and a field that was sent twice is a list. A form that is not `multipart` has a `form` as well: `match: { POST: /login, form: { user: ada } }`.
+In a template, `files` is a list of `{ field, name, type, size, text }`, where `text` is there for a text of up to 64 kB. `form` has the other fields, and a field that was sent twice is a list. A form that is not `multipart` has a `form` as well: `match: { method: POST, url: /login, form: { user: ada } }`.
 
 In JavaScript, `await request.formData()` is what it is in any handler.
 
+## A place for uploads
+
+Large files are mostly not sent to the application itself. It hands out a URL, and the client sends the file there: at once, in parts, or so that it can go on after the connection broke. `serve: uploads` is that place:
+
+```yaml
+world:
+  types:
+    Photo: { id: integer, name: string, size: integer, type: string, url: string }
+  counts: { Photo: 0 }
+
+mocks:
+  - id: files
+    serve: uploads
+    at: /files
+    uploads:
+      max_size: 50MB
+      types: ["image/*"]
+      record: Photo              # a finished upload is one of these
+
+  - id: photos
+    serve: Photo
+    at: /photos
+
+  # The application, which says where to send a photo.
+  - id: begin
+    match: POST /photos/upload-url
+    response:
+      headers: { content-type: application/json }
+      template: '{ "url": "{{ presign(url="/files/" ~ body_json.name, type="image/png") }}" }'
+```
+
+The same in JavaScript:
+
+```ts
+import { http, HttpResponse, presign, serve, world } from "ferrimock";
+
+world.define({
+  types: { Photo: { id: "integer", name: "string", size: "integer", type: "string", url: "string" } },
+  counts: { Photo: 0 },
+});
+
+export const handlers = [
+  ...serve("uploads", { at: "/files", uploads: { maxSize: "50MB", types: ["image/*"], record: "Photo" } }),
+  http.post("/photos/upload-url", async ({ request }) => {
+    const { name } = (await request.json()) as { name: string };
+    const url = new URL(`/files/${encodeURIComponent(name)}`, request.url).href;
+    return HttpResponse.json({ url: presign(url, { type: "image/png" }) });
+  }),
+];
+```
+
+It speaks what clients speak, and tells by each request which one that is:
+
+| | |
+|---|---|
+| A URL to `PUT` to | Presigned as by S3, with `presign()` or by the AWS SDK of your server |
+| Parts | The multipart uploads of S3, as `Upload` of `@aws-sdk/lib-storage` does them |
+| A form | What `createPresignedPost` gives, with `presignForm()` |
+| [tus](https://tus.io) 1.0 | `tus-js-client`, Uppy, with parallel uploads, checksums and expiry |
+| [Resumable Uploads for HTTP](https://datatracker.ietf.org/doc/draft-ietf-httpbis-resumable-upload/) | The draft of the IETF, revision 16, without interim responses |
+| Sessions | The resumable uploads of Google Cloud Storage and Firebase |
+| `POST` of a file to `at` | Without any protocol. The answer says where it is |
+
+What has arrived is there to `GET`, in ranges too, to list and to delete, until `world.reset()`.
+
+### Uploads that break off
+
+A client that resumes is seldom tested, since connections seldom break when you look. `interrupt` breaks each upload once, after so many bytes. The client has to ask how far it came and go on from there:
+
+```yaml
+mocks:
+  - id: files
+    serve: uploads
+    at: /files
+    uploads: { interrupt: 1MB }
+```
+
+### URLs that are signed
+
+`presign(url, …)` signs for a `PUT` that is good for 15 minutes. `method`, `expires` and `type` say something else. A URL that was changed, is used with another method, or is over gets the error that S3 gives, as XML. `expires: 0s` makes one that is over already.
+
+| `uploads` | |
+|---|---|
+| `max_size`, `min_size` | How large a file may be |
+| `max_part_size`, `min_part_size` | The same for one part. S3 wants at least `5MiB` |
+| `types` | Which media types are taken |
+| `max_age` | How long an upload may take: `1h` |
+| `interrupt` | Break off each upload once, after so much |
+| `signed` | `true` refuses what is not signed |
+| `keys` | `{ AKID: secret }`, to check what your server signs itself. Without it, only signatures of `presign()` are checked |
+| `record` | The type that a finished upload is a record of. Its `name`, `size`, `type`, `url`, `key`, `etag` and what the client says of it go into the fields of these names |
+
+Point the AWS SDK at it with `endpoint: "http://localhost:3000"` and `forcePathStyle: true`. The bucket is the path that it is at.
+
 ## Bodies in pieces
 
-A handler may answer with a `ReadableStream`, and its client gets each piece when it is written. That goes for handlers in Node and for mock files in JavaScript, in `ferrimock serve` and in the proxy:
+`stream` sends a body with time between its pieces, as a report does that is made while you wait, or a log. A piece is `text`, `json` (with a line break after it), `template` or `base64`:
+
+```yaml
+mocks:
+  - id: import
+    match: GET /import/progress
+    response:
+      headers: { content-type: application/x-ndjson }
+      stream:
+        - json: { done: 0 }
+        - { delay: 300ms, json: { done: 50 } }
+        - { delay: 300ms, json: { done: 100 } }
+```
+
+A handler answers with a `ReadableStream`, and its client gets each piece when it is written:
 
 ```ts
 import { delay, http, HttpResponse } from "ferrimock";
@@ -190,7 +300,7 @@ http.get("/report.ndjson", () => {
 });
 ```
 
-A client that hangs up cancels the stream. In YAML, `sse:` sends events with a `delay` between them.
+A client that hangs up cancels the stream. That goes for `ferrimock serve`, the proxy, Node and the browser.
 
 ## Files for testing uploads
 
@@ -272,7 +382,7 @@ const file = services.fakeFile({ name: "orders.xlsx", rows: 200 });
 const { name, mimeType, bytes } = file; // bytes is a Buffer
 
 const pdf = services.fakePdf({ preset: "invoice", data: { id: 42 }, locale: "de-DE" });
-const image = services.fakeImage({ type: "chart", style: "donut", data: { North: 12, South: 30 } });
+const image = services.fakeImage({ kind: "chart", style: "donut", data: { North: 12, South: 30 } });
 ```
 
 In a handler:

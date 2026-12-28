@@ -18,7 +18,7 @@
             "link": "/guide/writing-mocks"
           },
           {
-            "text": "YAML Grammar",
+            "text": "The Mock File",
             "link": "/guide/yaml-grammar"
           },
           {
@@ -43,11 +43,7 @@
         "text": "Core Concepts",
         "items": [
           {
-            "text": "Serve & World",
-            "link": "/concepts/serve-and-world"
-          },
-          {
-            "text": "Records Without a Spec",
+            "text": "Records",
             "link": "/concepts/records"
           },
           {
@@ -55,16 +51,20 @@
             "link": "/concepts/learn"
           },
           {
+            "text": "OpenAPI, GraphQL & the World",
+            "link": "/concepts/serve-and-world"
+          },
+          {
             "text": "State Machines",
             "link": "/concepts/state-machines"
           },
           {
-            "text": "Chaos & times:",
-            "link": "/concepts/chaos-and-times"
+            "text": "Files & Uploads",
+            "link": "/concepts/files"
           },
           {
-            "text": "Proxy, VCR & HAR Recording",
-            "link": "/concepts/proxy-vcr-har"
+            "text": "Chaos & Times",
+            "link": "/concepts/chaos-and-times"
           },
           {
             "text": "Templates",
@@ -75,8 +75,8 @@
             "link": "/concepts/generators"
           },
           {
-            "text": "Images, Documents & Files",
-            "link": "/concepts/files"
+            "text": "Proxy, VCR & HAR Recording",
+            "link": "/concepts/proxy-vcr-har"
           },
           {
             "text": "HTTP Control API",

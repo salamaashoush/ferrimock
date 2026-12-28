@@ -58,7 +58,7 @@ body:
         mocks:
           - id: example
             match: "GET /api/example"
-            response: { status: 200, body: "ok" }
+            response: { text: ok }
         ```
     validations:
       required: true

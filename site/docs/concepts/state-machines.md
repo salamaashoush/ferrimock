@@ -24,8 +24,8 @@ machines:
 mocks:
   - id: get-order
     match: "GET /orders/:id"
-    when: { machine: order, key: "{{ captures.id }}" }
-    states:
+    machine: { name: order, key: "{{ captures.id }}" }
+    responses:
       draft: { json: { status: draft } }
       paid: { json: { status: paid } }
       shipped: { json: { status: shipped } }
@@ -33,12 +33,12 @@ mocks:
 
   - id: pay
     match: "POST /orders/:id/pay"
-    fire: { machine: order, event: pay, key: "{{ captures.id }}" }
+    machine: { name: order, key: "{{ captures.id }}", fire: pay }
     response: { json: { status: paid } }
 
   - id: ship
     match: "POST /orders/:id/ship"
-    fire: { machine: order, event: ship, key: "{{ captures.id }}" }
+    machine: { name: order, key: "{{ captures.id }}", fire: ship }
     response: { json: { status: shipped } }
 ```
 
@@ -104,19 +104,17 @@ stateDiagram-v2
 - **`after:`** — Automatic time-triggered transitions (`{ "5s": done }`). Real job lifecycles advance after elapsed duration rather than brittle poll counts, and timers reset cleanly on state exit.
 - **`weight:`** — Controls the relative share of seeded entities starting in each state when a machine is bound via `world.states` (default `1.0`).
 
-## Binding Routes: `when:`, `states:`, `fire:`, `on_conflict:`
+## Answering by a State
 
-Reading state and mutating state are intentionally distinct verbs so safe `GET` routes never accidentally mutate a lifecycle:
+`machine` names the machine, and `key` which one of them it is. With `responses` a mock has an answer for each state. With `fire` the request is an event, and `refused` is the answer where that is not allowed now. Reading and moving are two things, so that a `GET` never changes anything by accident:
 
 ```yaml
 mocks:
   # Read current state for instance key `{{ captures.id }}`
   - id: get-order-status
     match: "GET /api/orders/:id"
-    when:
-      machine: order
-      key: "{{ captures.id }}"
-    states:
+    machine: { name: order, key: "{{ captures.id }}" }
+    responses:
       draft:
         status: 200
         json: { status: "draft", canPay: true }
@@ -133,29 +131,28 @@ mocks:
         status: 410
         json: { status: "expired" }
 
-  # Fire an event before answering; refused transitions emit 409 Conflict (or custom on_conflict)
+  # An event, before it is answered
   - id: pay-order
     match: "POST /api/orders/:id/pay"
-    fire:
-      machine: order
-      event: pay
-      key: "{{ captures.id }}"
+    machine: { name: order, key: "{{ captures.id }}", fire: pay }
     response:
       status: 200
       template: '{"id":"{{ captures.id }}","status":"paid"}'
-    on_conflict:
+    refused:
       status: 409
       json:
         error: "Order cannot be paid in its current state or amount is invalid"
 ```
 
-- Omitting `key:` targets the machine's singleton instance (ideal for circuit breakers or global rate-limit modes).
-- Per-state `states:` entries support `body`, `json`, `template`, and `mcp` responses.
-- If `fire:` is refused (no matching edge from the current state, or a guard returns `false`), `ferrimock` responds with HTTP `409 Conflict` JSON (or your custom `on_conflict:` response).
+- Without a `key` there is one for all, which is what a circuit breaker or a maintenance mode is.
+- A response in `responses` has `json`, `text`, `template` or `mcp`.
+- Without `refused` the answer is a `409` that says where the machine is and what it allows.
+
+If the states are those of a record, let [the records](/concepts/records#states) have them: `states` in the `world`, and `actions` in `serve`. Then lists, `PATCH` and GraphQL follow the same rules.
 
 ## Runtime Inspection & Control API (`/__ferrimock/machines`)
 
-A Rust server that mounts the management router (`api` feature) lets tests inspect and drive machines over HTTP. `ferrimock serve` does not have these endpoints; there, use the mocks that `fire:` events:
+A Rust server that mounts the management router (`api` feature) lets tests inspect and drive machines over HTTP. `ferrimock serve` does not have these endpoints; there, use mocks with `fire`:
 
 | Method & Path | Purpose |
 |---|---|
@@ -192,26 +189,33 @@ let coverage = machines.coverage();
 machines.reset();
 ```
 
-### Node/Bun (`setupServer` / `FerrimockInterceptor`)
+### JavaScript
+
+`machine` is the same in Node, Bun, the browser, and in mock files that are scripts. It shares its machines with the mock files:
 
 ```ts
-server.machineState("order", "ord_1");           // "draft"
-server.machineCan("order", "pay", "ord_1");      // true
-server.machineFire("order", "pay", "ord_1");     // { moved: true, from: "draft", to: "paid" }
-server.machineSet("order", "ord_1", "shipped");  // direct test setup
-const cov = server.machineCoverage();            // visited states & edges
-server.resetMachines();
+import { http, HttpResponse, machine } from "ferrimock";
+
+machine.define("parcel", { packed: { send: "sent" }, sent: { arrive: "home" }, home: {} });
+
+export const handlers = [
+  http.post("/parcels/:id/:event", ({ params }) => {
+    const moved = machine.fire("parcel", params.event as string, params.id as string);
+    return HttpResponse.json(moved, { status: moved.ok ? 200 : 409 });
+  }),
+];
 ```
 
-### QuickJS Scripted Mocks (`scripting` feature)
-
-The embedded `machine` host global exposes:
-- `machine.state(name, key?)`
-- `machine.can(name, event, key?)`
-- `machine.fire(name, event, key?)` — returns `{ ok, status, from, to?, guard?, allowed? }`
-- `machine.set(name, key, state)` (or keyless `machine.set(name, state)`)
-- `machine.guard(name, guardName, exprOrFn)` — accepts either a Tera expression string or a JS predicate `(key) => boolean`
-- `machine.coverage()` and `machine.reset()`
+| | |
+|---|---|
+| `define(name, states)` | Short as here, or all that a file has: `{ states, on, guards }` |
+| `state(name, key?)` | Where it is, or `undefined` if there is no such machine |
+| `can(name, event, key?)` | Whether `fire` would move it |
+| `fire(name, event, key?)` | `{ ok: true, status: "moved", from, to }`, or `{ ok: false }` with `status: "no_edge"` and what is `allowed`, or with `status: "refused"` and the `guard` |
+| `set(name, key, state)` | Put it there, whatever leads there. For the start of a test |
+| `guard(name, guard, holds)` | An expression, or a function of the key |
+| `coverage()` | States and edges that were reached, and those that were not |
+| `reset()` | All of them back to where they start |
 
 ### Tera Templates
 

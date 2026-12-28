@@ -1,0 +1,14 @@
+name: Faults
+description: What goes wrong now and then, the same way with the same seed
+chaos:
+  seed: 42
+  latency: { type: uniform, min: 20ms, max: 200ms }
+mocks:
+  - id: orders
+    match: GET /orders
+    response: { json: [] }
+
+  - id: a-slow-download
+    match: GET /video
+    chaos: { faults: [{ type: throttle, rate: 1, bytes_per_sec: 100000 }] }
+    response: { text: a long film }

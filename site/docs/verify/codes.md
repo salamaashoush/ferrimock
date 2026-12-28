@@ -2,7 +2,7 @@
 
 Every finding has a code and a rule name. `--accept` takes either. `V` is a violation, `U` something that was not decided, `E` a problem with the run itself.
 
-Short names for `--accept`: `dead-mock` (`V002`), `unsat-matcher` (`V001`), `priority-tie` (`V004`).
+`--accept` takes the code or the name of a rule: `V002` or `shadowed-mock`.
 
 `--only` limits `ferrimock check` to some categories. `routing`, `contract`, `world`, `machine`, `invariant` and `mcp` run by default. `ai`, `trace`, `differential`, `linearizability` and `conformance` need a recording or a server, and have commands of their own.
 
@@ -12,12 +12,13 @@ Short names for `--accept`: `dead-mock` (`V002`), `unsat-matcher` (`V001`), `pri
 |---|---|---|---|
 | `V001` | `unsatisfiable-matcher` | `error` | Mock can never match any request |
 | `V002` | `shadowed-mock` | `error` | Mock is completely shadowed by one or several mocks that take precedence |
-| `V003` | `conditionally-shadowed-mock` | `info` | Mock only answers once `times:`/`once:`, handler or scoped mocks before it step aside |
+| `V003` | `conditionally-shadowed-mock` | `info` | Mock only answers once `times:`, handler or scoped mocks before it step aside |
 | `V003` | `overridden-operation` | `info` | An operation of a `serve:` mount that your own mocks answer instead |
-| `V005` | `duplicate-id` | `warning` | Two mocks of a file have the same `id` |
-| `V007` | `unknown-key` | `error` | A key the format does not have, so it does nothing |
-| `V006` | `empty-mock` | `warning` | A script that registers nothing, or an empty `request:` |
 | `V004` | `equal-priority-ambiguity` | `warning` | Two mocks of equal priority both match a request, so file order decides |
+| `V005` | `duplicate-id` | `warning` | Two mocks of a file have the same `id` |
+| `V006` | `empty-mock` | `warning` | A script that registers nothing, or an empty `request:` |
+| `V007` | `unknown-key` | `error` | A key the format does not have, so it does nothing |
+| `V008` | `unrendered-template` | `warning` | `json` or `text` holds a template expression, which is sent as it is written |
 
 ## Contracts and Templates
 
@@ -36,7 +37,7 @@ Short names for `--accept`: `dead-mock` (`V002`), `unsat-matcher` (`V001`), `pri
 | `V020` | `world-schema-conflict` | `error` | Merged OpenAPI/GraphQL schemas disagree on field type or nullability |
 | `V021` | `world-state-empty-conflict` | `error` | Machine `State.empty` clears a field declared `required: true, nullable: false` |
 | `V022` | `world-field-constraint-conflict` | `error` | Contradictory `world.fields` override (`min > max`, `one_of` outside `enum`, invalid regex, etc.) |
-| `V023` | `world-behaviour-conflict` | `error` | `serve.behaviour` (`soft_delete`, `problem_json`, `conditional`) contradicts `validate: strict` OpenAPI spec |
+| `V023` | `world-behaviour-conflict` | `error` | `behaviour` (`soft_delete`, `problem_json`, `conditional`) contradicts `validate: strict` OpenAPI spec |
 | `V024` | `world-relation-cycle` | `error` / `info` | `error` on non-nullable to-one/self-relation cycle; `info` on nullable `cascade_delete: true` cycle |
 
 ## State Machines and Invariants
@@ -46,7 +47,7 @@ Short names for `--accept`: `dead-mock` (`V002`), `unsat-matcher` (`V001`), `pri
 | `V030` | `unreachable-state`, `undeclared-target` | `error` | No path leads to a state, or a transition names one that is not declared |
 | `V031` | `non-terminal-deadlock` | `error` | Nothing leaves a state that is not meant to be final |
 | `V032` | `shadowed-timer`, `timer-cycle`, `timer-zeno-loop` | `warning` / `error` | Longer `after:` timer shadowed by earlier timer (`warning`), autonomous timer cycle (`error`), or 0ms Zeno loop (`error`) |
-| `V033` | `missing-state-handler` | `error` | Route using `when:`/`states:` omits one or more reachable states of that machine |
+| `V033` | `missing-state-handler` | `error` | A mock with `responses` omits one or more reachable states of that machine |
 | `V034` | `invariant-never`, `invariant-always`, `invariant-precedes`, `invariant-forbid-until`, `invariant-eventually`, `invariant-bounded-response`, `invariant-bounded-ok`, `invalid-invariant` | per invariant (`error` / `warning`) / `info` | Declarative `invariants:` safety/liveness/timed-response violation (or `bounded_ok` notice) |
 | `V035` | `unsatisfiable-guard` | `error` | Tera `guard:` expression can never evaluate to `true` |
 | `V036` | `tautological-guard` | `info` | Tera `guard:` expression always evaluates to `true` |

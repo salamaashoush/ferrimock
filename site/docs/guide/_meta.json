@@ -22,7 +22,7 @@
   {
     "type": "file",
     "name": "yaml-grammar",
-    "label": "YAML Grammar"
+    "label": "The Mock File"
   },
   {
     "type": "file",
@@ -37,6 +37,6 @@
   {
     "type": "file",
     "name": "whats-new",
-    "label": "New in 0.13"
+    "label": "New in 0.15"
   }
 ]

@@ -74,10 +74,9 @@ world:
 
 mocks:
   - id: orders-api
-    match: { url: "/api" }
-    serve:
-      protocol: rest
-      behaviour: { idempotency: true }
+    serve: rest
+    at: "/api"
+    behaviour: { idempotency: true }
 
   - id: get-order-vip
     priority: 100
@@ -88,7 +87,7 @@ mocks:
     times: 3                    # then the API answers again
     response:
       status: 200
-      template: |
+      template: |-
         {
           "id": {{ captures.id | json_encode }},
           "customer": {{ fake_name() | json_encode }},
@@ -180,7 +179,7 @@ mocks:
       - { name: paid, on: { ship: shipped } }
       - { name: shipped }
       - { name: cancelled }
-    on: { cancel: cancelled }     # from anywhere, even shipped
+    on: { cancel: cancelled }       # from anywhere, even shipped
 
 invariants:
   - id: shipped-never-cancelled
@@ -194,7 +193,7 @@ mocks:
   - id: export-orders             # :id takes this request
     priority: 50
     match: "GET /api/orders/export"
-    response: { body: "id,status\\n42,shipped" }`,
+    response: { text: "id,status\\n42,shipped" }`,
   },
   {
     id: 'real-server',
@@ -221,11 +220,11 @@ invariants:
 
 conformance:                      # how to reach the real server
   order:
-    create: { POST: /orders, json: { total: 40 } }
-    observe: { GET: "/orders/{id}", state: $.status }
+    create: { request: POST /orders, json: { total: 40 } }
+    observe: { request: "GET /orders/{id}", state: $.status }
     events:
-      pay: { POST: "/orders/{id}/pay", json: { amount: 40 } }
-      ship: { POST: "/orders/{id}/ship" }
-    delete: { DELETE: "/orders/{id}" }`,
+      pay: { request: "POST /orders/{id}/pay", json: { amount: 40 } }
+      ship: "POST /orders/{id}/ship"
+    delete: "DELETE /orders/{id}"`,
   },
 ];

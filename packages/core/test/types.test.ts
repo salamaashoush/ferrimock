@@ -5,7 +5,7 @@
  */
 import { afterAll, expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -49,6 +49,7 @@ function check(files: string[]): string[] {
     strict: true,
     noEmit: true,
     skipLibCheck: true,
+    resolveJsonModule: true,
     paths: {
       ferrimock: [join(root, "packages/core/src/index.ts")],
       "ferrimock/node": [join(root, "packages/core/src/node.ts")],
@@ -60,6 +61,7 @@ function check(files: string[]): string[] {
       "@playwright/test": [dirname(playwright.resolve("@playwright/test"))],
       // The fixtures file the Playwright page builds first.
       "./fixtures": [join(directory, "fixtures.ts")],
+
     },
   });
   return ts.getPreEmitDiagnostics(program).flatMap((found) => {
@@ -75,7 +77,14 @@ function check(files: string[]): string[] {
 test("every TypeScript sample in the documentation compiles", async () => {
   const files = [join(directory, "prelude.d.ts")];
   await writeFile(files[0]!, PRELUDE);
-  for (const page of [join(root, "README.md"), ...pages(join(root, "site/docs"))]) {
+  // What `ferrimock learn` writes compiles, and the samples about it use that.
+  const learned = join(root, "crates/ferrimock/tests/fixtures/learned");
+  for (const name of readdirSync(learned)) {
+    const path = join(directory, name === "handlers.ts" ? "learned.ts" : name);
+    await copyFile(join(learned, name), path);
+    if (path.endsWith(".ts")) files.push(path);
+  }
+  for (const page of [join(root, "README.md"), ...pages(join(root, "site/docs")), ...pages(join(root, "skills"))]) {
     const text = readFileSync(page, "utf8");
     for (const sample of text.matchAll(/^```(?:ts|typescript)\b[^\n]*\n(.*?)^```/gms)) {
       const code = sample[1]!;

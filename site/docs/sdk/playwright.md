@@ -34,7 +34,7 @@ export const test = base.extend(
     harOptions: {
       preserveLatency: false,
       urlMatching: "hostScoped",
-      skipStaticAssets: true,
+      excludeStaticAssets: true,
     },
     // Only intercept API routes — skips `request.allHeaders()` on JS/CSS/images!
     url: "/api/**",
@@ -166,6 +166,6 @@ Every intercepted request is evaluated by `interceptor.matchRequestAction(...)` 
 
 - **Full Mocks (`kind: "full"`):** Fulfilled immediately via `route.fulfill()` without touching the network. Supports HTTP, GraphQL, MCP Streamable HTTP (`POST /mcp`), and AI/LLM JSON & SSE wire streams (`text/event-stream` payloads rendered natively by Rust protocol drivers).
 - **Network Errors (`kind: "network_error"`):** Triggered by `HttpResponse.error()` or declarative network-fault mocks; immediately aborts the browser request via `route.abort("failed")`.
-- **Upstream Patching (`kind: "patch_upstream"`):** Honors `preDelayMs`, rewrites `forwardTo`, `rewritePath`, request headers, query string, and request body, fetches the real backend via Playwright's `route.fetch()`, applies RFC 6902 JSON Patch / JSONPath / regex / header mutations in Rust via `interceptor.applyUpstreamPatch()`, sleeps `postDelayMs`, and fulfills the browser with the patched response.
+- **Upstream Patching (`kind: "patch_upstream"`):** Rewrites `forwardTo`, `rewritePath`, request headers, query string, and request body, fetches the real backend via Playwright's `route.fetch()`, applies RFC 6902 JSON Patch / JSONPath / regex / header mutations in Rust via `interceptor.applyUpstreamPatch()`, sleeps `postDelayMs`, and fulfills the browser with the patched response.
 - **Unmatched Requests:** Handled by `onUnhandledRequest` (`"bypass"` calls `route.continue()` to the real network).
 - **WebSockets (`ws.link`):** Matched connections receive MSW-shaped `{ client, server, params }` handlers over Playwright's `WebSocketRoute` (Playwright `>= 1.48`), including `server.connect()` passthrough forwarding and `event.preventDefault()` interception; unmatched sockets connect directly to the real server.
