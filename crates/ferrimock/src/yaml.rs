@@ -33,13 +33,51 @@ fn read_options() -> serde_saphyr::Options {
     }
 }
 
+/// Read `T` through one kind of reader, whatever `reader` is.
+///
+/// Serde compiles the code that reads a type once for each reader it is used
+/// with, and that of a mock file is a megabyte. Wrap what looks into the
+/// document, such as `serde_ignored`, before it comes here.
+pub(crate) fn read_erased<'de, T, D>(reader: D) -> Result<T, D::Error>
+where
+    T: DeserializeOwned,
+    D: serde::Deserializer<'de>,
+{
+    let mut reader = <dyn erased_serde::Deserializer<'_>>::erase(reader);
+    erased_serde::deserialize(&mut reader).map_err(serde::de::Error::custom)
+}
+
+/// The message of an error, which says where it is once.
+///
+/// An error that comes through [`read_erased`] is text to the YAML reader, which
+/// adds a place at each level that the error leaves. The first is the innermost.
+fn message(error: &serde_saphyr::Error) -> String {
+    let mut text = error.without_snippet().to_string();
+    while let Some(rest) = without_place(&text)
+        && without_place(rest).is_some()
+    {
+        text.truncate(rest.len());
+    }
+    text
+}
+
+/// `text` without the ` at line 1, column 2` that it ends with.
+fn without_place(text: &str) -> Option<&str> {
+    let is_number = |text: &str| !text.is_empty() && text.bytes().all(|c| c.is_ascii_digit());
+    let (rest, place) = text.rsplit_once(" at line ")?;
+    let (line, column) = place.split_once(", column ")?;
+    (is_number(line) && is_number(column)).then_some(rest)
+}
+
 /// Read YAML.
 ///
 /// # Errors
 /// When the text is not YAML, or not what `T` expects.
 pub fn from_str<T: DeserializeOwned>(text: &str) -> Result<T, Error> {
-    serde_saphyr::from_str_with_options(text, read_options())
-        .map_err(|e| Error(e.without_snippet().to_string()))
+    serde_saphyr::with_deserializer_from_str_with_options(text, read_options(), |reader| {
+        read_erased(reader)
+    })
+    .map_err(|e| Error(message(&e)))
 }
 
 /// Read YAML, and tell `unknown` of each key that `T` has no use for.
@@ -51,9 +89,9 @@ pub fn from_str_telling<T: DeserializeOwned>(
     mut unknown: impl FnMut(serde_ignored::Path<'_>),
 ) -> Result<T, Error> {
     serde_saphyr::with_deserializer_from_str_with_options(text, read_options(), |reader| {
-        serde_ignored::deserialize(reader, &mut unknown)
+        read_erased(serde_ignored::Deserializer::new(reader, &mut unknown))
     })
-    .map_err(|e| Error(e.without_snippet().to_string()))
+    .map_err(|e| Error(message(&e)))
 }
 
 /// Write YAML.

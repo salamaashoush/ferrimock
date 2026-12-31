@@ -81,9 +81,10 @@ pub fn from_code<T: serde::de::DeserializeOwned>(
     };
     let fields = renamed(fields, within);
     let mut unknown = None;
-    let read = serde_ignored::deserialize(fields, |path| {
+    let mut tell = |path: serde_ignored::Path<'_>| {
         unknown.get_or_insert_with(|| written_at(&path));
-    })?;
+    };
+    let read = crate::yaml::read_erased(serde_ignored::Deserializer::new(fields, &mut tell))?;
     match unknown {
         Some(name) => Err(crate::mp_err!("there is no option `{name}`")),
         None => Ok(read),

@@ -807,11 +807,22 @@ const fn is_false(value: &bool) -> bool {
     !*value
 }
 
+fn json_telling(
+    content: &str,
+    unknown: &mut Vec<String>,
+) -> Result<MockCollectionConfig, serde_json::Error> {
+    let mut reader = serde_json::Deserializer::from_str(content);
+    let mut tell = |path: serde_ignored::Path<'_>| unknown.push(written_at(&path));
+    let read = crate::yaml::read_erased(serde_ignored::Deserializer::new(&mut reader, &mut tell))?;
+    reader.end()?;
+    Ok(read)
+}
+
 impl MockCollectionConfig {
     /// Parse from JSON string
     pub fn from_json(content: &str) -> crate::Result<Self> {
         let mut unknown = Vec::new();
-        whole(Self::json_telling(content, &mut unknown)?, &unknown)
+        whole(json_telling(content, &mut unknown)?, &unknown)
     }
 
     /// Parse from YAML string
@@ -820,16 +831,22 @@ impl MockCollectionConfig {
         whole(Self::yaml_telling(content, &mut unknown)?, &unknown)
     }
 
-    fn json_telling(content: &str, unknown: &mut Vec<String>) -> crate::Result<Self> {
-        let mut reader = serde_json::Deserializer::from_str(content);
-        let read = serde_ignored::deserialize(&mut reader, |path| unknown.push(written_at(&path)))?;
-        reader.end()?;
-        Ok(read)
-    }
-
     fn yaml_telling(content: &str, unknown: &mut Vec<String>) -> crate::Result<Self> {
         let tell = |path: serde_ignored::Path<'_>| unknown.push(written_at(&path));
         Ok(crate::yaml::from_str_telling(content, tell)?)
+    }
+
+    /// Parse the text of a file with this `extension`: `json`, `yaml` or `yml`.
+    /// Passes over the keys that no mock file has.
+    pub fn from_text(content: &str, extension: &str) -> crate::Result<Self> {
+        let mut unknown = Vec::new();
+        match extension {
+            "json" => json_telling(content, &mut unknown)
+                .map_err(|e| crate::mp_err!("JSON parse error: {e}")),
+            "yaml" | "yml" => crate::yaml::from_str_telling(content, |_| {})
+                .map_err(|e| crate::mp_err!("YAML parse error: {e}")),
+            _ => Err(crate::mp_err!("Unsupported format: {extension}")),
+        }
     }
 
     /// Whether a document is a mock file, and not one that lies beside them,
@@ -883,7 +900,7 @@ impl MockCollectionConfig {
                 if is_har(&content) {
                     return Self::from_har(&content).await;
                 }
-                Self::json_telling(&content, unknown)
+                Ok(json_telling(&content, unknown)?)
             }
             Some("yaml" | "yml") => Self::yaml_telling(&content, unknown),
             Some(extension) => Err(crate::mp_err!("Unsupported file format: {extension}")),
@@ -2585,5 +2602,102 @@ mocks:
         assert_eq!(mock_def[0].response.status.as_u16(), 201);
         // URL pattern should be parsed as Express-style
         assert_eq!(mock_def[0].request.url_patterns.len(), 1);
+    }
+
+    /// A whole collection, with something of every kind that is read in a way
+    /// of its own: numbers, durations, enums, and what is flattened or untagged.
+    const EVERY_KIND: &str = r#"
+name: orders
+vars: { region: eu, limit: 3 }
+world:
+  seed: 42
+  counts: { Order: 5 }
+  types:
+    Order: { id: integer, status: [open, paid], total: 12.5 }
+mocks:
+  - id: list
+    match: GET /orders
+    priority: 120
+    response: { json: [{ id: 1, total: 1.25 }], headers: { x-a: b } }
+  - id: one
+    match: { method: [GET, HEAD], url: "/orders/:id", query: { full: "true" }, body: { $.a: 1 } }
+    delay: 20ms
+    times: 2
+    response: { status: 201, template: "{{ captures.id }}" }
+  - id: stream
+    match: GET /events
+    response: { sse: { events: [{ data: one }, { data: two, delay: 5ms }] } }
+"#;
+
+    fn directly(yaml: &str) -> Result<MockCollectionConfig, String> {
+        let options = serde_saphyr::options! {
+            strict_booleans: true,
+            null_as_string: true,
+            leading_zero_numbers_as_strings: true,
+            allow_numeric_underscores: false,
+            lowercase_radix_prefixes_only: true,
+        };
+        serde_saphyr::from_str_with_options(yaml, options)
+            .map_err(|e| e.without_snippet().to_string())
+    }
+
+    /// Put something wrong in place of each value, and compare what is said.
+    #[test]
+    fn a_mistake_is_told_as_the_reader_of_the_format_tells_it() {
+        let shown = |read: &Result<MockCollectionConfig, String>| match read {
+            Ok(read) => serde_json::to_string(read).unwrap(),
+            Err(error) => error.clone(),
+        };
+        let mut compared = 0;
+        let lines: Vec<&str> = EVERY_KIND.lines().collect();
+        for (at, line) in lines.iter().enumerate() {
+            let places = line.match_indices(": ").map(|(place, _)| place + 2);
+            for place in places {
+                for wrong in [
+                    "[1, { a: b }]",
+                    "{ no: { such: 70000 } }",
+                    "-70000",
+                    "~",
+                    "x y",
+                ] {
+                    let changed = line.get(..place).unwrap().to_string() + wrong;
+                    let mut all = lines.clone();
+                    all[at] = &changed;
+                    let yaml = all.join("\n");
+                    let read = crate::yaml::from_str::<MockCollectionConfig>(&yaml)
+                        .map_err(|e| e.to_string());
+                    let expected = directly(&yaml);
+                    assert_eq!(shown(&read), shown(&expected), "{yaml}");
+                    let telling =
+                        crate::yaml::from_str_telling(&yaml, |_| {}).map_err(|e| e.to_string());
+                    assert_eq!(shown(&telling), shown(&expected), "{yaml}");
+
+                    if let Ok(value) = crate::yaml::from_str::<serde_json::Value>(&yaml) {
+                        let json = serde_json::to_string_pretty(&value).unwrap();
+                        let read = json_telling(&json, &mut Vec::new()).map_err(|e| e.to_string());
+                        let expected = serde_json::from_str(&json).map_err(|e| e.to_string());
+                        assert_eq!(shown(&read), shown(&expected), "{json}");
+                    }
+                    compared += 1;
+                }
+            }
+        }
+        assert!(compared > 100, "{compared}");
+    }
+
+    #[test]
+    fn a_nested_mistake_has_one_place() {
+        let yaml = "mocks:\n  - id: a\n    match: GET /a\n    response:\n      status: 70000\n";
+        let error = MockCollectionConfig::from_yaml(yaml)
+            .unwrap_err()
+            .to_string();
+        assert!(error.ends_with("at line 5, column 15"), "{error}");
+        assert_eq!(error.matches("at line").count(), 1, "{error}");
+        let json =
+            r#"{ "mocks": [{ "id": "a", "match": "GET /a", "response": { "status": 70000 } }] }"#;
+        let error = MockCollectionConfig::from_json(json)
+            .unwrap_err()
+            .to_string();
+        assert_eq!(error.matches("at line").count(), 1, "{error}");
     }
 }
