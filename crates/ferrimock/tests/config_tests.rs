@@ -1956,6 +1956,41 @@ async fn a_query_matcher_reads_a_plus_as_a_space() {
     assert!(answer(yaml, "/q?name=Ada%2BLovelace").await.is_none());
 }
 
+#[tokio::test]
+async fn a_parameter_without_a_value_is_there() {
+    let yaml = "mocks:
+  - { id: there, match: { method: GET, url: /there, query: { debug: '?' } }, response: { text: ok } }
+  - { id: gone, match: { method: GET, url: /gone, query: { debug: '!' } }, response: { text: ok } }
+  - { id: empty, match: { method: GET, url: /empty, query: { debug: '' } }, response: { text: ok } }
+";
+    for query in ["debug", "debug=", "a=1&debug", "debug&a=1", "debug=1"] {
+        let is_empty = query != "debug=1";
+        assert!(
+            answer(yaml, &format!("/there?{query}")).await.is_some(),
+            "{query}"
+        );
+        assert!(
+            answer(yaml, &format!("/gone?{query}")).await.is_none(),
+            "{query}"
+        );
+        assert_eq!(
+            answer(yaml, &format!("/empty?{query}")).await.is_some(),
+            is_empty,
+            "{query}"
+        );
+    }
+    for query in ["", "&", "a=1", "a=debug"] {
+        assert!(
+            answer(yaml, &format!("/there?{query}")).await.is_none(),
+            "{query}"
+        );
+        assert!(
+            answer(yaml, &format!("/gone?{query}")).await.is_some(),
+            "{query}"
+        );
+    }
+}
+
 #[test]
 fn a_url_template_keeps_what_was_sent() {
     let context = ferrimock::types::RequestContext::new()

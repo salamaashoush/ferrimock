@@ -314,20 +314,7 @@ impl RequestContext {
 
     /// Extract query parameters from a query string
     pub fn extract_query_params(query: Option<&str>) -> FxHashMap<String, String> {
-        let mut params = FxHashMap::default();
-
-        if let Some(q) = query {
-            for pair in q.split('&') {
-                if let Some((key, value)) = pair.split_once('=') {
-                    params.insert(
-                        decode_query_part(key).into_owned(),
-                        decode_query_part(value).into_owned(),
-                    );
-                }
-            }
-        }
-
-        params
+        QueryMatcher::parse_query(query)
     }
 }
 
@@ -1313,23 +1300,21 @@ impl QueryMatcher {
         }
     }
 
-    /// Parse a query string into a hashmap
-    /// Returns an empty map if query is None or empty
+    /// The parameters of a query, each with the last value it has. One without a
+    /// `=`, as `debug` in `?debug`, is there and empty, as in `URLSearchParams`.
     pub fn parse_query(query: Option<&str>) -> FxHashMap<String, String> {
-        if let Some(q) = query {
-            let mut params = FxHashMap::default();
-            for pair in q.split('&') {
-                if let Some((key, value)) = pair.split_once('=') {
-                    params.insert(
-                        decode_query_part(key).into_owned(),
-                        decode_query_part(value).into_owned(),
-                    );
-                }
-            }
-            params
-        } else {
-            FxHashMap::default()
-        }
+        query
+            .unwrap_or_default()
+            .split('&')
+            .filter(|pair| !pair.is_empty())
+            .map(|pair| {
+                let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
+                (
+                    decode_query_part(name).into_owned(),
+                    decode_query_part(value).into_owned(),
+                )
+            })
+            .collect()
     }
 }
 
