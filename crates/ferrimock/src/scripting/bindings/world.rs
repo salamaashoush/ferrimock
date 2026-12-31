@@ -12,7 +12,7 @@
 #![allow(clippy::needless_pass_by_value)]
 
 use ferrijs::host;
-use ferrijs::js::{Ctx, Function, Object, Opt, OrThrow, Value};
+use ferrijs::js::{Coerced, Ctx, Function, Object, Opt, OrThrow, Value};
 use ferrijs::value::type_error;
 use serde_json::Value as JsonValue;
 
@@ -224,7 +224,10 @@ fn object<'js>(ctx: &Ctx<'js>, source: &Source) -> ferrijs::js::Result<Object<'j
         "get",
         Function::new(
             ctx.clone(),
-            move |ctx: Ctx<'js>, entity: String, key: String| -> ferrijs::js::Result<Value<'js>> {
+            move |ctx: Ctx<'js>,
+                  entity: String,
+                  Coerced(key): Coerced<String>|
+                  -> ferrijs::js::Result<Value<'js>> {
                 // `undefined` rather than an error: a miss is an ordinary answer, and a
                 // handler wants `if (!user) return ...`.
                 match from.world(&ctx).get(&entity, &key) {
@@ -256,7 +259,7 @@ fn object<'js>(ctx: &Ctx<'js>, source: &Source) -> ferrijs::js::Result<Object<'j
             ctx.clone(),
             move |ctx: Ctx<'js>,
                   entity: String,
-                  key: String,
+                  Coerced(key): Coerced<String>,
                   field: String,
                   options: Opt<Value<'js>>|
                   -> ferrijs::js::Result<Value<'js>> {
@@ -300,7 +303,7 @@ fn object<'js>(ctx: &Ctx<'js>, source: &Source) -> ferrijs::js::Result<Object<'j
                 ctx.clone(),
                 move |ctx: Ctx<'js>,
                       entity: String,
-                      key: String,
+                      Coerced(key): Coerced<String>,
                       values: Opt<Value<'js>>|
                       -> ferrijs::js::Result<Value<'js>> {
                     let values = from_js(&ctx, values.0, "values")?;
@@ -316,7 +319,10 @@ fn object<'js>(ctx: &Ctx<'js>, source: &Source) -> ferrijs::js::Result<Object<'j
         "delete",
         Function::new(
             ctx.clone(),
-            move |ctx: Ctx<'js>, entity: String, key: String| -> ferrijs::js::Result<()> {
+            move |ctx: Ctx<'js>,
+                  entity: String,
+                  Coerced(key): Coerced<String>|
+                  -> ferrijs::js::Result<()> {
                 from.world(&ctx).delete(&entity, &key).or_throw(&ctx)
             },
         )?,

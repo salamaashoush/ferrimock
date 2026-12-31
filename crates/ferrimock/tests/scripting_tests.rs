@@ -2386,6 +2386,40 @@ mod worlds {
 
     /// Two registries of one process, as two tests or two servers have them.
     #[tokio::test(flavor = "multi_thread")]
+    async fn a_key_may_be_the_number_that_it_is() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        write_mock(
+            dir.path(),
+            "orders.mjs",
+            "
+world.define({ types: { Order: { id: 'integer', total: 'integer' } }, counts: { Order: 2 } });
+http.get('/orders', () => {
+  world.create('Order', { id: 900, total: 1 });
+  world.update('Order', 900, { total: 2 });
+  const changed = world.get('Order', 900).total;
+  world.replace('Order', 900, { total: 3 });
+  const replaced = world.get('Order', '900').total;
+  world.delete('Order', 900);
+  machine.define('order', { states: { open: { pay: 'paid' }, paid: {} } });
+  const states = [machine.can('order', 'pay', 900), machine.fire('order', 'pay', 900).to, machine.state('order', '900')];
+  machine.set('order', 7, 'paid');
+  return HttpResponse.json([changed, replaced, world.get('Order', 900) ?? null, ...states, machine.state('order', 7)]);
+});
+",
+        );
+        let registry = MockRegistry::isolated();
+        registry
+            .load_from_directory(dir.path())
+            .await
+            .expect("load");
+        let matcher = MockMatcher::new(registry);
+        assert_eq!(
+            body(&matcher, Method::GET, "/orders").await,
+            serde_json::json!([2, 3, null, true, "paid", "paid", "paid"])
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn a_script_works_on_the_records_of_its_registry() {
         let dir = tempfile::tempdir().expect("tempdir");
         write_mock(

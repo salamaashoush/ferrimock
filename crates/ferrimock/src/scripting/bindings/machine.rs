@@ -14,7 +14,7 @@ use std::sync::{Arc, Weak};
 
 use ferrijs::host;
 use ferrijs::host::Saved;
-use ferrijs::js::{CatchResultExt, Ctx, Function, Object, Opt, OrThrow, Value};
+use ferrijs::js::{CatchResultExt, Coerced, Ctx, Function, Object, Opt, OrThrow, Value};
 use ferrijs::value::type_error;
 use rustc_hash::FxHashMap;
 
@@ -165,9 +165,9 @@ fn machine_state<'js>(
     source: &Source,
     ctx: Ctx<'js>,
     name: String,
-    key: Opt<Option<String>>,
+    key: Opt<Option<Coerced<String>>>,
 ) -> ferrijs::js::Result<Value<'js>> {
-    let key = key.0.flatten().unwrap_or_default();
+    let key = key.0.flatten().map_or_else(String::new, |key| key.0);
     match source.machines(&ctx).state_of(&name, &key) {
         Some(state) => Ok(ferrijs::js::String::from_str(ctx, state.as_str())?.into_value()),
         None => Ok(Value::new_undefined(ctx)),
@@ -180,9 +180,9 @@ fn machine_can(
     ctx: Ctx<'_>,
     name: String,
     event: String,
-    key: Opt<Option<String>>,
+    key: Opt<Option<Coerced<String>>>,
 ) -> bool {
-    let key = key.0.flatten().unwrap_or_default();
+    let key = key.0.flatten().map_or_else(String::new, |key| key.0);
     let machines = source.machines(&ctx);
     machines.can(&name, &key, &event, |guard| {
         eval_guard_in_ctx(&ctx, source, &machines, &name, guard, &key)
@@ -195,9 +195,9 @@ fn machine_fire<'js>(
     ctx: Ctx<'js>,
     name: String,
     event: String,
-    key: Opt<Option<String>>,
+    key: Opt<Option<Coerced<String>>>,
 ) -> ferrijs::js::Result<Value<'js>> {
-    let key = key.0.flatten().unwrap_or_default();
+    let key = key.0.flatten().map_or_else(String::new, |key| key.0);
     let machines = source.machines(&ctx);
     let fired = machines.fire(&name, &key, &event, |guard| {
         eval_guard_in_ctx(&ctx, source, &machines, &name, guard, &key)
@@ -224,7 +224,7 @@ fn machine_set(
     source: &Source,
     ctx: Ctx<'_>,
     name: String,
-    key_or_state: String,
+    Coerced(key_or_state): Coerced<String>,
     maybe_state: Opt<Option<String>>,
 ) -> ferrijs::js::Result<()> {
     let (key, state) = match maybe_state.0.flatten() {
@@ -302,25 +302,29 @@ fn object<'js>(ctx: &Ctx<'js>, source: &Source) -> ferrijs::js::Result<Object<'j
     };
     machine.set("define", Function::new(ctx.clone(), define)?)?;
     let from = on();
-    let state = move |ctx: Ctx<'js>, name: String, key: Opt<Option<String>>| {
+    let state = move |ctx: Ctx<'js>, name: String, key: Opt<Option<Coerced<String>>>| {
         machine_state(&from, ctx, name, key)
     };
     machine.set("state", Function::new(ctx.clone(), state)?)?;
     let from = on();
-    let can = move |ctx: Ctx<'js>, name: String, event: String, key: Opt<Option<String>>| {
-        machine_can(&from, ctx, name, event, key)
-    };
+    let can =
+        move |ctx: Ctx<'js>, name: String, event: String, key: Opt<Option<Coerced<String>>>| {
+            machine_can(&from, ctx, name, event, key)
+        };
     machine.set("can", Function::new(ctx.clone(), can)?)?;
     let from = on();
-    let fire = move |ctx: Ctx<'js>, name: String, event: String, key: Opt<Option<String>>| {
-        machine_fire(&from, ctx, name, event, key)
-    };
+    let fire =
+        move |ctx: Ctx<'js>, name: String, event: String, key: Opt<Option<Coerced<String>>>| {
+            machine_fire(&from, ctx, name, event, key)
+        };
     machine.set("fire", Function::new(ctx.clone(), fire)?)?;
     let from = on();
-    let set =
-        move |ctx: Ctx<'js>, name: String, key_or_state: String, state: Opt<Option<String>>| {
-            machine_set(&from, ctx, name, key_or_state, state)
-        };
+    let set = move |ctx: Ctx<'js>,
+                    name: String,
+                    key_or_state: Coerced<String>,
+                    state: Opt<Option<String>>| {
+        machine_set(&from, ctx, name, key_or_state, state)
+    };
     machine.set("set", Function::new(ctx.clone(), set)?)?;
     let from = on();
     let guard = move |ctx: Ctx<'js>, name: String, guard_name: String, guard: Value<'js>| {
