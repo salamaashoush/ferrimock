@@ -2,6 +2,14 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.16.1] - 2026-12-31
+
+### Bug Fixes
+
+- *(match)* A parameter without a value is there ([49bc017](https://github.com/ferri-land/ferrimock/commit/49bc0175145ea03ab7a3ace33dce02b3da3e30e1))
+- *(scripting)* The key of a record or a machine may be a number ([004c911](https://github.com/ferri-land/ferrimock/commit/004c911713dc20a5d71180baca22f551334cc2bf))
+- *(serve)* A HEAD request is counted once ([02f2cdf](https://github.com/ferri-land/ferrimock/commit/02f2cdfed06a99b4af02ef3d7bbe89ece3a9792c))
+
 ## [0.16.0] - 2026-12-31
 
 ### Build

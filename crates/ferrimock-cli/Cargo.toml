@@ -43,9 +43,9 @@ fake-media = ["ferrimock/fake-media", "ferrimock-ops/fake-media"]
 verify = ["spec", "graphql", "dep:ferrimock-verify", "ferrimock-ops/verify"]
 
 [dependencies]
-ferrimock = { version = "0.16.0", path = "../ferrimock", default-features = false, features = ["consolidator", "schema", "server", "uploads"] }
-ferrimock-ops = { version = "0.16.0", path = "../ferrimock-ops", default-features = false, features = ["server", "uploads"] }
-ferrimock-verify = { version = "0.16.0", path = "../ferrimock-verify", optional = true }
+ferrimock = { version = "0.16.1", path = "../ferrimock", default-features = false, features = ["consolidator", "schema", "server", "uploads"] }
+ferrimock-ops = { version = "0.16.1", path = "../ferrimock-ops", default-features = false, features = ["server", "uploads"] }
+ferrimock-verify = { version = "0.16.1", path = "../ferrimock-verify", optional = true }
 
 # CLI utilities
 anyhow = { workspace = true }
