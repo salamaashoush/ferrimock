@@ -4,6 +4,11 @@ Behaviour that changed between releases, and what to do about it. The
 [CHANGELOG](CHANGELOG.md) lists every commit; this lists only the ones that can
 break a working setup.
 
+## 0.16.0 to 0.16.1
+
+- **A query parameter without a value is there**, as `debug` in `?debug`. `debug: "?"` matches it now, and `debug: "!"` does not any more. In templates `query.debug` is empty text.
+- **A mock for `HEAD` is used once for each request.** With `times: 2` it answered one.
+
 ## 0.15.1 to 0.16.0
 
 - **The repository is [ferri-land/ferrimock](https://github.com/ferri-land/ferrimock)**, and the site is `https://ferri-land.github.io/ferrimock/`. The address of the site before that no longer answers, so change the `$schema` line of your mock files to `https://ferri-land.github.io/ferrimock/mock.schema.json`.

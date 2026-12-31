@@ -457,8 +457,10 @@ async fn buffered_respond(
 
     let (path, query) = (parts.uri.path(), parts.uri.query());
     if parts.method == http::Method::HEAD
+        // Not `find_match`, which counts as a use of what it finds.
         && matcher
-            .find_match(&parts.method, path, query, &parts.headers, None)
+            .explain(&parts.method, path, query, &parts.headers, None)
+            .matched()
             .is_none()
     {
         // What has an answer to GET has one to HEAD: the same without its body.

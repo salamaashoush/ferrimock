@@ -106,6 +106,23 @@ async fn head_is_get_without_its_body() {
 }
 
 #[tokio::test]
+async fn a_head_mock_answers_as_often_as_it_says() {
+    let site = Site::new(
+        "mocks:
+  - { id: own, match: HEAD /own, times: 2, response: { status: 202 } }
+  - { id: get, match: GET /own, response: { text: body } }
+",
+    )
+    .await;
+    let mut seen = Vec::new();
+    for _ in 0..3 {
+        let request = Request::head("/own").body(Body::empty()).unwrap();
+        seen.push(site.send(request).await.0.as_u16());
+    }
+    assert_eq!(seen, [202, 202, 200]);
+}
+
+#[tokio::test]
 async fn a_folder_leaves_what_it_does_not_have_to_the_next_mock() {
     let site = Site::new(FILES).await;
     for (path, status, body) in [
