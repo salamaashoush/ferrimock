@@ -351,7 +351,7 @@ export function FinalCtaFooter() {
               npm
             </a>
             <a
-              href="https://github.com/salamaashoush/ferrimock"
+              href="https://github.com/ferri-land/ferrimock"
               target="_blank"
               rel="noreferrer"
               className="fm-close-nav-link"

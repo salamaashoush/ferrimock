@@ -56,7 +56,7 @@ const RUNTIME_TARGETS: RuntimeTarget[] = [
     ],
     href: '/sdk/ecosystem',
     cta: 'Integration guide',
-    docsUrl: 'https://salamaashoush.github.io/ferridriver/',
+    docsUrl: 'https://ferri-land.github.io/ferridriver/',
     docsLabel: 'ferridriver docs',
   },
   {
@@ -709,7 +709,7 @@ export function EcosystemSection() {
               <div className="fm-llms-row">
                 <div className="fm-llms-meta">
                   <span className="fm-llms-path">
-                    npx skills add salamaashoush/ferrimock
+                    npx skills add ferri-land/ferrimock
                   </span>
                 </div>
                 <div className="fm-llms-actions">
@@ -719,7 +719,7 @@ export function EcosystemSection() {
                     onClick={() =>
                       handleCopy(
                         'skills',
-                        'npx skills add salamaashoush/ferrimock',
+                        'npx skills add ferri-land/ferrimock',
                       )
                     }
                   >

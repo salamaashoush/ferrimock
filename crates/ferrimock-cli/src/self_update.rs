@@ -2,7 +2,7 @@
 use anyhow::{Context, Result};
 use colored::Colorize;
 
-const REPO: &str = "salamaashoush/ferrimock";
+const REPO: &str = "ferri-land/ferrimock";
 const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[derive(serde::Deserialize)]

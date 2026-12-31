@@ -86,7 +86,7 @@ Without the priority, `export-orders` could never answer. `ferrimock check` find
 Start the file with this line, and editors with a YAML language server (VS Code with the YAML extension, Neovim, Zed, JetBrains) complete keys and mark mistakes:
 
 ```yaml
-# yaml-language-server: $schema=https://salamaashoush.github.io/ferrimock/mock.schema.json
+# yaml-language-server: $schema=https://ferri-land.github.io/ferrimock/mock.schema.json
 mocks:
   - id: hello
     match: "GET /hello"

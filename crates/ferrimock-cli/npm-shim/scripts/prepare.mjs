@@ -85,7 +85,7 @@ for (const [triple, target] of Object.entries(TARGETS)) {
         license: "MIT OR Apache-2.0",
         repository: {
           type: "git",
-          url: "git+https://github.com/salamaashoush/ferrimock.git",
+          url: "git+https://github.com/ferri-land/ferrimock.git",
         },
         os: [target.os],
         cpu: [target.cpu],

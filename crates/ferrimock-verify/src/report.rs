@@ -410,7 +410,7 @@ impl CheckReport {
                         "driver": {
                             "name": "ferrimock-verify",
                             "version": env!("CARGO_PKG_VERSION"),
-                            "informationUri": "https://github.com/salamaashoush/ferrimock",
+                            "informationUri": "https://github.com/ferri-land/ferrimock",
                             "rules": rules_json,
                         }
                     },

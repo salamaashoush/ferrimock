@@ -40,7 +40,7 @@ function ferrimockLivePlugin(): RspressPlugin {
   };
 }
 
-const SITE_URL = 'https://salamaashoush.github.io/ferrimock';
+const SITE_URL = 'https://ferri-land.github.io/ferrimock';
 const OG_IMAGE = `${SITE_URL}/og.png`;
 const SITE_TITLE = 'ferrimock: mock any API from one file, then check it';
 const SITE_DESCRIPTION =
@@ -116,7 +116,7 @@ export default defineConfig({
       {
         icon: 'github',
         mode: 'link',
-        content: 'https://github.com/salamaashoush/ferrimock',
+        content: 'https://github.com/ferri-land/ferrimock',
       },
       {
         icon: 'npm',
@@ -126,7 +126,7 @@ export default defineConfig({
     ],
     editLink: {
       docRepoBaseUrl:
-        'https://github.com/salamaashoush/ferrimock/edit/main/site/docs',
+        'https://github.com/ferri-land/ferrimock/edit/main/site/docs',
     },
     lastUpdated: true,
   },

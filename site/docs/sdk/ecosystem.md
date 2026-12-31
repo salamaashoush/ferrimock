@@ -1,16 +1,16 @@
 # Ecosystem Integrations (`ferridriver` & `ferricheck`)
 
-Because `ferrimock` (about 100 crates with only `engine`) and `ferrimock-verify` (100% pure Rust, `unsafe_code = "deny"`, zero C++/Z3) embed natively with zero Node.js runtime overhead, they serve as the first-class in-process mocking and formal verification backbone inside both **[`ferridriver`](https://salamaashoush.github.io/ferridriver/)** ([GitHub](https://github.com/salamaashoush/ferridriver)) and **[`ferricheck`](https://ferricheck.com/docs)** ([Website](https://ferricheck.com) · [GitHub](https://github.com/salamaashoush/ferricheck)).
+Because `ferrimock` (about 100 crates with only `engine`) and `ferrimock-verify` (100% pure Rust, `unsafe_code = "deny"`, zero C++/Z3) embed natively with zero Node.js runtime overhead, they serve as the first-class in-process mocking and formal verification backbone inside both **[`ferridriver`](https://ferri-land.github.io/ferridriver/)** ([GitHub](https://github.com/ferri-land/ferridriver)) and **[`ferricheck`](https://ferricheck.com/docs)** ([Website](https://ferricheck.com) · [GitHub](https://github.com/ferri-land/ferricheck)).
 
-> For standalone CLI verification of mock suites, HAR traces, live APIs, MCP servers, and LLM streams, use [`ferrimock check`](/cli/reference#ferrimock-check). [`ferridriver`](https://salamaashoush.github.io/ferridriver/) and [`ferricheck`](https://ferricheck.com/docs) embed `ferrimock` and `ferrimock-verify` directly at their native runtime and gate boundaries.
+> For standalone CLI verification of mock suites, HAR traces, live APIs, MCP servers, and LLM streams, use [`ferrimock check`](/cli/reference#ferrimock-check). [`ferridriver`](https://ferri-land.github.io/ferridriver/) and [`ferricheck`](https://ferricheck.com/docs) embed `ferrimock` and `ferrimock-verify` directly at their native runtime and gate boundaries.
 
 ---
 
-## 1. [`ferridriver`](https://salamaashoush.github.io/ferridriver/) (Rust Browser Automation & Release Gates)
+## 1. [`ferridriver`](https://ferri-land.github.io/ferridriver/) (Rust Browser Automation & Release Gates)
 
-- **Documentation:** [https://salamaashoush.github.io/ferridriver/](https://salamaashoush.github.io/ferridriver/) · **Repository:** [github.com/salamaashoush/ferridriver](https://github.com/salamaashoush/ferridriver)
+- **Documentation:** [https://ferri-land.github.io/ferridriver/](https://ferri-land.github.io/ferridriver/) · **Repository:** [github.com/ferri-land/ferridriver](https://github.com/ferri-land/ferridriver)
 
-[`ferridriver`](https://salamaashoush.github.io/ferridriver/) embeds `ferrimock` and `ferrimock-verify` in-process across four layers:
+[`ferridriver`](https://ferri-land.github.io/ferridriver/) embeds `ferrimock` and `ferrimock-verify` in-process across four layers:
 
 ### In-Process Browser Routing (`MockRouter`, `route_mock` & `CanaryOverlay`)
 
@@ -42,7 +42,7 @@ Because `ferrimock` (about 100 crates with only `engine`) and `ferrimock-verify`
 
 ## 2. [`ferricheck`](https://ferricheck.com/docs) (Sandboxed Agent Execution & Verification)
 
-- **Documentation:** [https://ferricheck.com/docs](https://ferricheck.com/docs) · **Website:** [https://ferricheck.com](https://ferricheck.com) · **Repository:** [github.com/salamaashoush/ferricheck](https://github.com/salamaashoush/ferricheck)
+- **Documentation:** [https://ferricheck.com/docs](https://ferricheck.com/docs) · **Website:** [https://ferricheck.com](https://ferricheck.com) · **Repository:** [github.com/ferri-land/ferricheck](https://github.com/ferri-land/ferricheck)
 
 [`ferricheck`](https://ferricheck.com/docs) embeds `ferrimock` and `ferrimock-verify` for deterministic, airgapped agent evaluations and native protocol verification:
 

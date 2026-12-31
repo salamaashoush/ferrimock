@@ -11,7 +11,7 @@ use std::collections::BTreeSet;
 use std::sync::OnceLock;
 
 /// Where the schema of the latest release is published.
-pub const SCHEMA_URL: &str = "https://salamaashoush.github.io/ferrimock/mock.schema.json";
+pub const SCHEMA_URL: &str = "https://ferri-land.github.io/ferrimock/mock.schema.json";
 
 /// The schema of a mock file.
 pub fn mock_schema() -> &'static Value {

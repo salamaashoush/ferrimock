@@ -177,7 +177,7 @@ steps:
   - run: ferrimock check conform http://127.0.0.1:8080 mocks/orders.yaml --strict
 ```
 
-`--strict` fails the run on unbound events and untested timers. The order API in [`examples/conformance`](https://github.com/salamaashoush/ferrimock/tree/main/examples/conformance) takes 259 tests and about 4,200 requests, which is well under a second for a local server.
+`--strict` fails the run on unbound events and untested timers. The order API in [`examples/conformance`](https://github.com/ferri-land/ferrimock/tree/main/examples/conformance) takes 259 tests and about 4,200 requests, which is well under a second for a local server.
 
 If a run against a local server on Linux is slow, look for 40 ms per request: a server that sends the headers and the body in two writes waits for a delayed acknowledgement each time. Set `TCP_NODELAY`; in Python's `http.server` that is `disable_nagle_algorithm = True` on the handler.
 

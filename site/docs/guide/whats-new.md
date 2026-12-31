@@ -32,7 +32,7 @@ What the last releases add, by topic. [Upgrading](/upgrading) has everything tha
 
 ## Prove your backend
 
-**Test a real server against your workflow.** `ferrimock check conform URL orders.yaml` works out, from the state machine in your mock file, the requests that tell a right server from a wrong one, and sends them. It finds transitions the server allows and should not, simultaneous requests that both succeed, fields that change when they must not, and timers that do not fire. When it passes, it says exactly what that covers. The server can be written in anything. The repository has [examples](https://github.com/salamaashoush/ferrimock/tree/main/examples/conformance) in Python, Go and Node, with bugs to switch on.
+**Test a real server against your workflow.** `ferrimock check conform URL orders.yaml` works out, from the state machine in your mock file, the requests that tell a right server from a wrong one, and sends them. It finds transitions the server allows and should not, simultaneous requests that both succeed, fields that change when they must not, and timers that do not fire. When it passes, it says exactly what that covers. The server can be written in anything. The repository has [examples](https://github.com/ferri-land/ferrimock/tree/main/examples/conformance) in Python, Go and Node, with bugs to switch on.
 
 **Get the state machine of a server you already have.** `ferrimock check learn` asks the server and writes the machine down, ready to be read, changed and proved.
 
@@ -79,9 +79,9 @@ The new version of the protocol has no handshake and no sessions. An endpoint an
 
 ## In CI, in your editor, beside an agent
 
-- The `salamaashoush/ferrimock` action, and `--format github` elsewhere, show each finding [at its line in the pull request](/verify/overview#in-ci)
-- `ferrimock schema`, also [published](https://salamaashoush.github.io/ferrimock/mock.schema.json), gives an editor [completion and errors](/guide/writing-mocks#in-your-editor) for mock files
-- `npx skills add salamaashoush/ferrimock` teaches [coding agents](/guide/agents) to mock an API, and to prove the backend they wrote
+- The `ferri-land/ferrimock` action, and `--format github` elsewhere, show each finding [at its line in the pull request](/verify/overview#in-ci)
+- `ferrimock schema`, also [published](https://ferri-land.github.io/ferrimock/mock.schema.json), gives an editor [completion and errors](/guide/writing-mocks#in-your-editor) for mock files
+- `npx skills add ferri-land/ferrimock` teaches [coding agents](/guide/agents) to mock an API, and to prove the backend they wrote
 
 ## A consistent command line
 

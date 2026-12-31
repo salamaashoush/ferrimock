@@ -19,4 +19,4 @@ cargo install ferrimock-cli --locked
 ```
 
 The full documentation lives in the
-[ferrimock repository](https://github.com/salamaashoush/ferrimock).
+[ferrimock repository](https://github.com/ferri-land/ferrimock).

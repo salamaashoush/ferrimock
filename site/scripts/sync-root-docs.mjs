@@ -13,7 +13,7 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const siteRoot = resolve(__dirname, '..');
 const repoRoot = resolve(siteRoot, '..');
 
-const GH = 'https://github.com/salamaashoush/ferrimock/blob/main';
+const GH = 'https://github.com/ferri-land/ferrimock/blob/main';
 
 /** Rewrite known relative links to site routes or absolute GitHub URLs. */
 function rewriteRepoLinks(md) {

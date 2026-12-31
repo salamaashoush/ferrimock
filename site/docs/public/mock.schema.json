@@ -3929,5 +3929,5 @@
       "description": "A Tera expression over what the test saw.\n\nIn scope: `created` (the body that created the instance), `request` and\n`response` (the event's), `before` and `after` (the instance around it),\n`event` and `state`."
     }
   },
-  "$id": "https://salamaashoush.github.io/ferrimock/mock.schema.json"
+  "$id": "https://ferri-land.github.io/ferrimock/mock.schema.json"
 }

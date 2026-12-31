@@ -127,9 +127,9 @@
     "jiti": "^2.6.1"
   },
   "license": "MIT OR Apache-2.0",
-  "homepage": "https://salamaashoush.github.io/ferrimock",
+  "homepage": "https://ferri-land.github.io/ferrimock",
   "bugs": {
-    "url": "https://github.com/salamaashoush/ferrimock/issues"
+    "url": "https://github.com/ferri-land/ferrimock/issues"
   },
   "keywords": [
     "ferrimock",
@@ -156,7 +156,7 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/salamaashoush/ferrimock.git",
+    "url": "git+https://github.com/ferri-land/ferrimock.git",
     "directory": "packages/core"
   }
 }

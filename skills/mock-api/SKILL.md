@@ -54,4 +54,4 @@ With an API description at hand, add `--openapi api.yaml` to `check`. It proves 
 
 JavaScript has the API of MSW: `setupServer` from `ferrimock/node`, `http` and `HttpResponse` from `ferrimock`, and `await server.loadMocks("./mocks")` for the YAML. In a page, for development without a backend: `ferrimock init public`, then `setupWorker` from `ferrimock/browser` in the same way. Playwright: `@ferrimock/playwright`. Anything else: start `ferrimock serve mocks/ --port 3006` in the background and point the base URL there.
 
-`ferrimock` missing: `npm install -g @ferrimock/cli`. MCP servers and LLM streams: https://salamaashoush.github.io/ferrimock/protocols/mcp and https://salamaashoush.github.io/ferrimock/protocols/ai-llm.
+`ferrimock` missing: `npm install -g @ferrimock/cli`. MCP servers and LLM streams: https://ferri-land.github.io/ferrimock/protocols/mcp and https://ferri-land.github.io/ferrimock/protocols/ai-llm.

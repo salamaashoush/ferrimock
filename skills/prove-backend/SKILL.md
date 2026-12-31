@@ -84,4 +84,4 @@ ferrimock check live http://127.0.0.1:8080 api.yaml --sandbox --concurrency 8
 
 Quote the `V105` line: it states the bound under which the server is equal to the model. Everything outside it was sampled. Keep the model in the repository and add the command to CI.
 
-`ferrimock` missing: `npm install -g @ferrimock/cli`. Timers, settling reads, authentication and server clocks: https://salamaashoush.github.io/ferrimock/verify/conformance.
+`ferrimock` missing: `npm install -g @ferrimock/cli`. Timers, settling reads, authentication and server clocks: https://ferri-land.github.io/ferrimock/verify/conformance.

@@ -106,7 +106,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: salamaashoush/ferrimock@v0.13.0
+      - uses: ferri-land/ferrimock@v0.13.0
         with:
           path: mocks
           openapi: api.yaml
@@ -118,7 +118,7 @@ To check your server as well, start it in an earlier step:
 
 ```yaml
       - run: npm start &
-      - uses: salamaashoush/ferrimock@v0.13.0
+      - uses: ferri-land/ferrimock@v0.13.0
         with:
           command: conform
           url: http://127.0.0.1:8080
@@ -197,6 +197,6 @@ These steps are ordinary Rust, and a mistake in one of them could still make a p
 
 The Rust compiler, its standard library, and Verus with its solver are taken as they are.
 
-They are compared with the real engine in every pull request: every URL pattern of up to three parts on every short request line, and generated mocks, machines and schemas. Every night this goes deeper, and [fuzzers](https://github.com/salamaashoush/ferrimock/tree/main/fuzz) run as well. `report.proofs` lists each proof with its evidence and assumptions.
+They are compared with the real engine in every pull request: every URL pattern of up to three parts on every short request line, and generated mocks, machines and schemas. Every night this goes deeper, and [fuzzers](https://github.com/ferri-land/ferrimock/tree/main/fuzz) run as well. `report.proofs` lists each proof with its evidence and assumptions.
 
 There is no SMT solver. What would need one is reported as `unchecked`.

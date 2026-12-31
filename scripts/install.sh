@@ -1,6 +1,6 @@
 #!/bin/sh
 # Ferrimock installer
-# Usage: curl -sSf https://raw.githubusercontent.com/salamaashoush/ferrimock/main/scripts/install.sh | sh
+# Usage: curl -sSf https://raw.githubusercontent.com/ferri-land/ferrimock/main/scripts/install.sh | sh
 #
 # Environment variables:
 #   FERRIMOCK_VERSION  - Version to install (default: latest)
@@ -8,7 +8,7 @@
 
 set -eu
 
-REPO="salamaashoush/ferrimock"
+REPO="ferri-land/ferrimock"
 BINARY="ferrimock"
 
 # Colors (only if terminal supports it)

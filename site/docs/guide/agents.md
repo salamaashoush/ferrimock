@@ -10,11 +10,11 @@ An agent that writes a backend also writes its tests, so both share the same mis
 They use the `ferrimock` command and need no server of their own. Install both into a project with the [`skills`](https://github.com/vercel-labs/skills) command, which knows Claude Code, Cursor, Codex and others:
 
 ```bash
-npx skills add salamaashoush/ferrimock
+npx skills add ferri-land/ferrimock
 npm install -g @ferrimock/cli
 ```
 
-Or copy the folders of [`skills/`](https://github.com/salamaashoush/ferrimock/tree/main/skills) to where your agent looks for them, such as `.claude/skills/`.
+Or copy the folders of [`skills/`](https://github.com/ferri-land/ferrimock/tree/main/skills) to where your agent looks for them, such as `.claude/skills/`.
 
 ## What you get out of it
 

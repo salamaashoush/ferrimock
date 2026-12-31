@@ -13,7 +13,7 @@ release; only the latest released `0.x` version is supported.
 ## Reporting a Vulnerability
 
 Please report security vulnerabilities privately through
-[GitHub Security Advisories](https://github.com/salamaashoush/ferrimock/security/advisories/new)
+[GitHub Security Advisories](https://github.com/ferri-land/ferrimock/security/advisories/new)
 rather than opening a public issue.
 
 Include:

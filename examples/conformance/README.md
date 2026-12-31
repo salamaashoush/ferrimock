@@ -1,7 +1,7 @@
 # Conformance examples
 
 Real servers, checked against the state machine their mocks follow. The guide is
-[Checking an Implementation](https://salamaashoush.github.io/ferrimock/verify/conformance).
+[Checking an Implementation](https://ferri-land.github.io/ferrimock/verify/conformance).
 
 | File | What it is |
 |---|---|
