@@ -1729,7 +1729,7 @@ fn newsletter(facts: &Facts) -> Composition {
         Block::Rule,
         heading(lead.0, 2),
         Block::Image {
-            png_base64: super::files::fake_image_photo(Some(1200), Some(420)),
+            picture: super::files::photo_pixels(1200, 420).into(),
             width: pdf::body_width(),
             align: Align::Center,
             caption: Some(format!("{town} this week. Photograph: {}", facts.person())),
@@ -2079,10 +2079,10 @@ fn certificate(facts: &Facts) -> Composition {
 
 /// A code that a scanner at a door reads.
 fn code(text: &str, width: f64) -> Option<Block> {
-    super::codes::fake_image_qr(Some(420), None, Some(text))
+    super::codes::qr_pixels(Some(420), None, Some(text))
         .ok()
-        .map(|png_base64| Block::Image {
-            png_base64,
+        .map(|picture| Block::Image {
+            picture: picture.into(),
             width,
             align: Align::Center,
             caption: Some(text.to_string()),

@@ -26,22 +26,22 @@ pub fn fake_pdf(text: Option<&str>, pages: Option<u32>) -> String {
     .base64
 }
 
+pub(crate) fn solid_pixels(
+    width: Option<u32>,
+    height: Option<u32>,
+    color: Option<&str>,
+) -> image::RgbImage {
+    let rgb = parse_color_or_random(color);
+    image::RgbImage::from_pixel(width.unwrap_or(800), height.unwrap_or(600), image::Rgb(rgb))
+}
+
 /// Generate a fake PNG image with specified dimensions and optional color
 /// Returns base64-encoded PNG data
 ///
 /// # Panics
 /// Panics if image encoding fails or if dimensions are invalid
 pub fn fake_png(width: Option<u32>, height: Option<u32>, color: Option<&str>) -> String {
-    use image::{ImageBuffer, Rgb};
-
-    let w = width.unwrap_or(800);
-    let h = height.unwrap_or(600);
-
-    // Parse color or use random
-    let rgb = parse_color_or_random(color);
-
-    // Create image buffer with solid color
-    let img = ImageBuffer::from_fn(w, h, |_, _| Rgb(rgb));
+    let img = solid_pixels(width, height, color);
 
     // Encode to PNG and then base64
     let mut png_bytes = Vec::new();
@@ -69,17 +69,9 @@ pub fn fake_jpeg(
     color: Option<&str>,
     quality: Option<u8>,
 ) -> String {
-    use image::{ImageBuffer, Rgb};
-
-    let w = width.unwrap_or(800);
-    let h = height.unwrap_or(600);
     let q = quality.unwrap_or(85);
-
-    // Parse color or use random
-    let rgb = parse_color_or_random(color);
-
-    // Create image buffer with solid color
-    let img = ImageBuffer::from_fn(w, h, |_, _| Rgb(rgb));
+    let img = solid_pixels(width, height, color);
+    let (w, h) = img.dimensions();
 
     // Encode to JPEG with quality setting
     let mut jpeg_bytes = Vec::new();
@@ -139,7 +131,9 @@ pub fn png_to_jpeg(png_base64: &str, quality: Option<u8>) -> String {
     };
 
     // Load image from PNG bytes
-    let Ok(img) = image::load_from_memory(&png_bytes) else {
+    let decoded = image::codecs::png::PngDecoder::new(std::io::Cursor::new(&png_bytes))
+        .and_then(image::DynamicImage::from_decoder);
+    let Ok(img) = decoded else {
         return png_base64.to_string();
     };
 
@@ -165,6 +159,19 @@ pub fn fake_image_with_text(
     text_color: Option<&str>,
     font_size: Option<f32>,
 ) -> String {
+    encode_png(&text_pixels(
+        text, width, height, bg_color, text_color, font_size,
+    ))
+}
+
+pub(crate) fn text_pixels(
+    text: Option<&str>,
+    width: Option<u32>,
+    height: Option<u32>,
+    bg_color: Option<&str>,
+    text_color: Option<&str>,
+    font_size: Option<f32>,
+) -> image::RgbaImage {
     use image::ImageBuffer;
 
     let width = width.unwrap_or(400);
@@ -178,7 +185,7 @@ pub fn fake_image_with_text(
     let mut img = ImageBuffer::from_pixel(width, height, bg_color);
 
     let Some(font) = Font::embedded() else {
-        return String::new();
+        return img;
     };
 
     // Calculate text position (centered)
@@ -189,19 +196,7 @@ pub fn fake_image_with_text(
     // Draw text
     font.draw(&mut img, text_color, x, y, font_size, text);
 
-    // Encode to PNG
-    let mut buffer = Vec::new();
-    if img
-        .write_to(
-            &mut std::io::Cursor::new(&mut buffer),
-            image::ImageFormat::Png,
-        )
-        .is_err()
-    {
-        return String::new();
-    }
-
-    base64::Engine::encode(&base64::engine::general_purpose::STANDARD, buffer)
+    img
 }
 
 /// Generate a PNG image with a gradient pattern
@@ -215,6 +210,22 @@ pub fn fake_image_gradient(
     end_color: Option<&str>,
     direction: Option<&str>,
 ) -> String {
+    encode_png(&gradient_pixels(
+        width,
+        height,
+        start_color,
+        end_color,
+        direction,
+    ))
+}
+
+pub(crate) fn gradient_pixels(
+    width: Option<u32>,
+    height: Option<u32>,
+    start_color: Option<&str>,
+    end_color: Option<&str>,
+    direction: Option<&str>,
+) -> image::RgbaImage {
     use image::ImageBuffer;
 
     let width = width.unwrap_or(400);
@@ -235,7 +246,7 @@ pub fn fake_image_gradient(
         }
     };
 
-    let img = ImageBuffer::from_fn(width, height, |x, y| {
+    ImageBuffer::from_fn(width, height, |x, y| {
         let factor = match direction {
             "vertical" => y as f32 / height as f32,
             "diagonal" => ((x + y) as f32) / ((width + height) as f32),
@@ -248,20 +259,7 @@ pub fn fake_image_gradient(
             interpolate(start[2], end[2], factor),
             255,
         ])
-    });
-
-    let mut buffer = Vec::new();
-    if img
-        .write_to(
-            &mut std::io::Cursor::new(&mut buffer),
-            image::ImageFormat::Png,
-        )
-        .is_err()
-    {
-        return String::new();
-    }
-
-    base64::Engine::encode(&base64::engine::general_purpose::STANDARD, buffer)
+    })
 }
 
 /// Generate an image with a checkerboard pattern
@@ -275,6 +273,22 @@ pub fn fake_image_checkerboard(
     color2: Option<&str>,
     square_size: Option<u32>,
 ) -> String {
+    encode_png(&checkerboard_pixels(
+        width,
+        height,
+        color1,
+        color2,
+        square_size,
+    ))
+}
+
+pub(crate) fn checkerboard_pixels(
+    width: Option<u32>,
+    height: Option<u32>,
+    color1: Option<&str>,
+    color2: Option<&str>,
+    square_size: Option<u32>,
+) -> image::RgbaImage {
     use image::ImageBuffer;
 
     let width = width.unwrap_or(400);
@@ -283,7 +297,7 @@ pub fn fake_image_checkerboard(
     let color2 = parse_color(color2.unwrap_or("#FFFFFF"));
     let square_size = square_size.unwrap_or(20);
 
-    let img = ImageBuffer::from_fn(width, height, |x, y| {
+    ImageBuffer::from_fn(width, height, |x, y| {
         let checker_x = (x / square_size) % 2;
         let checker_y = (y / square_size) % 2;
         if (checker_x + checker_y).is_multiple_of(2) {
@@ -291,20 +305,7 @@ pub fn fake_image_checkerboard(
         } else {
             color2
         }
-    });
-
-    let mut buffer = Vec::new();
-    if img
-        .write_to(
-            &mut std::io::Cursor::new(&mut buffer),
-            image::ImageFormat::Png,
-        )
-        .is_err()
-    {
-        return String::new();
-    }
-
-    base64::Engine::encode(&base64::engine::general_purpose::STANDARD, buffer)
+    })
 }
 
 /// Generate an image with random noise pattern
@@ -312,6 +313,14 @@ pub fn fake_image_checkerboard(
 /// # Panics
 /// Panics if image encoding fails or if dimensions are invalid
 pub fn fake_image_noise(width: Option<u32>, height: Option<u32>, colored: Option<bool>) -> String {
+    encode_png(&noise_pixels(width, height, colored))
+}
+
+pub(crate) fn noise_pixels(
+    width: Option<u32>,
+    height: Option<u32>,
+    colored: Option<bool>,
+) -> image::RgbaImage {
     use image::ImageBuffer;
 
     let width = width.unwrap_or(400);
@@ -319,7 +328,7 @@ pub fn fake_image_noise(width: Option<u32>, height: Option<u32>, colored: Option
     let colored = colored.unwrap_or(false);
     let mut rng = rng();
 
-    let img = ImageBuffer::from_fn(width, height, |_x, _y| {
+    ImageBuffer::from_fn(width, height, |_x, _y| {
         use rand::RngExt;
         if colored {
             Rgba([
@@ -332,20 +341,7 @@ pub fn fake_image_noise(width: Option<u32>, height: Option<u32>, colored: Option
             let gray = rng.random::<u8>();
             Rgba([gray, gray, gray, 255])
         }
-    });
-
-    let mut buffer = Vec::new();
-    if img
-        .write_to(
-            &mut std::io::Cursor::new(&mut buffer),
-            image::ImageFormat::Png,
-        )
-        .is_err()
-    {
-        return String::new();
-    }
-
-    base64::Engine::encode(&base64::engine::general_purpose::STANDARD, buffer)
+    })
 }
 
 /// Generate an image with striped pattern
@@ -360,6 +356,24 @@ pub fn fake_image_stripes(
     stripe_width: Option<u32>,
     direction: Option<&str>,
 ) -> String {
+    encode_png(&stripes_pixels(
+        width,
+        height,
+        color1,
+        color2,
+        stripe_width,
+        direction,
+    ))
+}
+
+pub(crate) fn stripes_pixels(
+    width: Option<u32>,
+    height: Option<u32>,
+    color1: Option<&str>,
+    color2: Option<&str>,
+    stripe_width: Option<u32>,
+    direction: Option<&str>,
+) -> image::RgbaImage {
     use image::ImageBuffer;
 
     let width = width.unwrap_or(400);
@@ -369,7 +383,7 @@ pub fn fake_image_stripes(
     let stripe_width = stripe_width.unwrap_or(20);
     let direction = direction.unwrap_or("horizontal");
 
-    let img = ImageBuffer::from_fn(width, height, |x, y| {
+    ImageBuffer::from_fn(width, height, |x, y| {
         let pos = match direction {
             "vertical" => x,
             _ => y,
@@ -379,20 +393,7 @@ pub fn fake_image_stripes(
         } else {
             color2
         }
-    });
-
-    let mut buffer = Vec::new();
-    if img
-        .write_to(
-            &mut std::io::Cursor::new(&mut buffer),
-            image::ImageFormat::Png,
-        )
-        .is_err()
-    {
-        return String::new();
-    }
-
-    base64::Engine::encode(&base64::engine::general_purpose::STANDARD, buffer)
+    })
 }
 
 /// Generate a placeholder image with centered text
@@ -403,6 +404,18 @@ pub fn fake_placeholder(
     bg_color: Option<&str>,
     text_color: Option<&str>,
 ) -> String {
+    encode_png(&placeholder_pixels(
+        width, height, text, bg_color, text_color,
+    ))
+}
+
+pub(crate) fn placeholder_pixels(
+    width: Option<u32>,
+    height: Option<u32>,
+    text: Option<&str>,
+    bg_color: Option<&str>,
+    text_color: Option<&str>,
+) -> image::RgbaImage {
     let width = width.unwrap_or(400);
     let height = height.unwrap_or(300);
     let text = text.map_or_else(
@@ -410,7 +423,7 @@ pub fn fake_placeholder(
         std::string::ToString::to_string,
     );
 
-    fake_image_with_text(
+    text_pixels(
         Some(&text),
         Some(width),
         Some(height),
@@ -427,6 +440,15 @@ pub fn fake_avatar(
     bg_color: Option<&str>,
     text_color: Option<&str>,
 ) -> String {
+    encode_png(&avatar_pixels(initials, size, bg_color, text_color))
+}
+
+pub(crate) fn avatar_pixels(
+    initials: Option<&str>,
+    size: Option<u32>,
+    bg_color: Option<&str>,
+    text_color: Option<&str>,
+) -> image::RgbaImage {
     let mut rng = rng();
 
     let size = size.unwrap_or(200);
@@ -441,7 +463,7 @@ pub fn fake_avatar(
         colors.choose(&mut rng).copied().unwrap_or("#4ECDC4")
     });
 
-    fake_image_with_text(
+    text_pixels(
         Some(initials),
         Some(size),
         Some(size),
@@ -514,17 +536,15 @@ fn parse_color(hex: &str) -> image::Rgba<u8> {
 
 /// Encode an RGBA buffer as base64 PNG, the shape every generator here returns.
 pub(super) fn encode_png(img: &image::RgbaImage) -> String {
-    let mut buffer = Vec::new();
-    if img
-        .write_to(
-            &mut std::io::Cursor::new(&mut buffer),
-            image::ImageFormat::Png,
-        )
-        .is_err()
-    {
-        return String::new();
-    }
-    base64::Engine::encode(&base64::engine::general_purpose::STANDARD, buffer)
+    png_bytes(img).map_or_else(String::new, |png| {
+        base64::Engine::encode(&base64::engine::general_purpose::STANDARD, png)
+    })
+}
+
+pub(super) fn png_bytes(img: &image::RgbaImage) -> Option<Vec<u8>> {
+    let mut png = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut png, image::ImageFormat::Png).ok()?;
+    Some(png.into_inner())
 }
 
 fn lerp(from: f64, to: f64, at: f64) -> f64 {
@@ -557,6 +577,15 @@ pub fn fake_image_plasma(
     octaves: Option<u32>,
     palette: Option<&str>,
 ) -> String {
+    encode_png(&plasma_pixels(width, height, octaves, palette))
+}
+
+pub(crate) fn plasma_pixels(
+    width: Option<u32>,
+    height: Option<u32>,
+    octaves: Option<u32>,
+    palette: Option<&str>,
+) -> image::RgbaImage {
     let width = width.unwrap_or(640).max(1);
     let height = height.unwrap_or(480).max(1);
     let octaves = octaves.unwrap_or(4).clamp(1, 8);
@@ -603,7 +632,7 @@ pub fn fake_image_plasma(
         f64::midpoint(value / total, 1.0)
     };
 
-    let img = image::RgbaImage::from_fn(width, height, |x, y| {
+    image::RgbaImage::from_fn(width, height, |x, y| {
         let u = f64::from(x) / f64::from(width);
         let v = f64::from(y) / f64::from(height);
         let channel_at = |index: usize| {
@@ -631,14 +660,16 @@ pub fn fake_image_plasma(
             channel(rgb.get(2).copied().unwrap_or(0.5) * 255.0),
             255,
         ])
-    });
-
-    encode_png(&img)
+    })
 }
 
 /// A four-corner gradient mesh, bilinearly interpolated.
 #[must_use]
 pub fn fake_image_mesh(width: Option<u32>, height: Option<u32>) -> String {
+    encode_png(&mesh_pixels(width, height))
+}
+
+pub(crate) fn mesh_pixels(width: Option<u32>, height: Option<u32>) -> image::RgbaImage {
     let width = width.unwrap_or(640).max(1);
     let height = height.unwrap_or(480).max(1);
     let corners = [
@@ -648,7 +679,7 @@ pub fn fake_image_mesh(width: Option<u32>, height: Option<u32>) -> String {
         random_color_rgb(),
     ];
 
-    let img = image::RgbaImage::from_fn(width, height, |x, y| {
+    image::RgbaImage::from_fn(width, height, |x, y| {
         let u = f64::from(x) / f64::from(width.saturating_sub(1).max(1));
         let v = f64::from(y) / f64::from(height.saturating_sub(1).max(1));
         let corner = |index: usize| corners.get(index).copied().unwrap_or([128, 128, 128]);
@@ -659,15 +690,21 @@ pub fn fake_image_mesh(width: Option<u32>, height: Option<u32>) -> String {
             [bottom[0], bottom[1], bottom[2]],
             v,
         )
-    });
-
-    encode_png(&img)
+    })
 }
 
 /// A symmetric block identicon derived from `seed`, the avatar a service shows
 /// before anyone uploads a picture.
 #[must_use]
 pub fn fake_image_identicon(seed: Option<&str>, size: Option<u32>, cells: Option<u32>) -> String {
+    encode_png(&identicon_pixels(seed, size, cells))
+}
+
+pub(crate) fn identicon_pixels(
+    seed: Option<&str>,
+    size: Option<u32>,
+    cells: Option<u32>,
+) -> image::RgbaImage {
     let size = size.unwrap_or(256).max(8);
     let cells = cells.unwrap_or(5).clamp(3, 12);
     let half = cells.div_ceil(2);
@@ -696,7 +733,7 @@ pub fn fake_image_identicon(seed: Option<&str>, size: Option<u32>, cells: Option
     ];
     let scale = f64::from(size) / f64::from(cells);
 
-    let img = image::RgbaImage::from_fn(size, size, |x, y| {
+    image::RgbaImage::from_fn(size, size, |x, y| {
         let cx = ((f64::from(x) / scale).floor() as u32).min(cells - 1);
         let cy = ((f64::from(y) / scale).floor() as u32).min(cells - 1);
         // Mirror the left half onto the right, which is what makes it read as
@@ -708,9 +745,7 @@ pub fn fake_image_identicon(seed: Option<&str>, size: Option<u32>, cells: Option
         } else {
             Rgba([244, 244, 246, 255])
         }
-    });
-
-    encode_png(&img)
+    })
 }
 
 /// Draw `text` centred horizontally with its top at `top`, in the embedded font.
@@ -745,6 +780,11 @@ fn sized(width: Option<u32>, height: Option<u32>, usual: (u32, u32)) -> pictures
 /// A landscape.
 pub fn fake_image_photo(width: Option<u32>, height: Option<u32>) -> String {
     drawn("photo", &sized(width, height, (800, 600)))
+}
+
+pub(crate) fn photo_pixels(width: u32, height: u32) -> image::RgbaImage {
+    pictures::draw("photo", &sized(Some(width), Some(height), (800, 600)))
+        .map_or_else(image::RgbaImage::default, pictures::Picture::pixels)
 }
 
 /// A page of text as a scanner sees it.

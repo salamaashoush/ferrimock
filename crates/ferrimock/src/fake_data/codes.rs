@@ -44,6 +44,14 @@ pub fn fake_image_qr(
     modules: Option<u32>,
     text: Option<&str>,
 ) -> Result<String, FerrimockError> {
+    qr_pixels(size, modules, text).map(|img| encode_png(&img))
+}
+
+pub(crate) fn qr_pixels(
+    size: Option<u32>,
+    modules: Option<u32>,
+    text: Option<&str>,
+) -> Result<image::RgbaImage, FerrimockError> {
     /// What a scanner needs free around the code.
     const QUIET: usize = 4;
     let text = text.map_or_else(super::fake_url, ToOwned::to_owned);
@@ -76,7 +84,7 @@ pub fn fake_image_qr(
             LIGHT
         }
     });
-    Ok(encode_png(&img))
+    Ok(img)
 }
 
 /// The bars and gaps of each symbol of Code 128, in modules.
@@ -138,6 +146,15 @@ pub fn fake_image_barcode(
     digits: Option<u32>,
     text: Option<&str>,
 ) -> Result<String, FerrimockError> {
+    barcode_pixels(width, height, digits, text).map(|img| encode_png(&img))
+}
+
+pub(crate) fn barcode_pixels(
+    width: Option<u32>,
+    height: Option<u32>,
+    digits: Option<u32>,
+    text: Option<&str>,
+) -> Result<image::RgbaImage, FerrimockError> {
     const QUIET: usize = 10;
     let text = text.map_or_else(
         || {
@@ -184,7 +201,7 @@ pub fn fake_image_barcode(
         f64::from(height).mul_add(0.03, bottom),
         label,
     );
-    Ok(encode_png(&img))
+    Ok(img)
 }
 
 #[cfg(test)]

@@ -519,7 +519,7 @@ fn extra_blocks(extras: &Extras, accent: Rgb) -> Vec<Block> {
     }
     for &(width, height) in &extras.images {
         blocks.push(Block::Image {
-            png_base64: super::files::fake_image_photo(Some(width), Some(height)),
+            picture: super::files::photo_pixels(width, height).into(),
             width: pdf::body_width(),
             align: Align::Center,
             caption: Some(prose::fake_label()),

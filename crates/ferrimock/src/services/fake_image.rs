@@ -259,7 +259,7 @@ pub fn request_from(
 }
 
 fn picture_of(request: &FakeImageRequest) -> Result<Picture, crate::FerrimockError> {
-    use crate::fake_data as fake;
+    use crate::fake_data::{self as fake, codes, files};
 
     let kind = request.kind.to_ascii_lowercase();
     if request.width == 0 || request.height == 0 {
@@ -323,8 +323,8 @@ fn picture_of(request: &FakeImageRequest) -> Result<Picture, crate::FerrimockErr
         return Ok(picture);
     }
 
-    let png = match kind.as_str() {
-        "placeholder" => fake::fake_placeholder(
+    let pixels = match kind.as_str() {
+        "placeholder" => files::placeholder_pixels(
             width,
             height,
             Some(text.unwrap_or(&format!("{} x {}", request.width, request.height))),
@@ -337,24 +337,24 @@ fn picture_of(request: &FakeImageRequest) -> Result<Picture, crate::FerrimockErr
                 .clone()
                 .or_else(|| text.map(fake::pictures::initials));
             let initials = initials.unwrap_or_else(|| fake::pictures::initials(&fake::fake_name()));
-            fake::fake_avatar(Some(&initials), side, first, second)
+            files::avatar_pixels(Some(&initials), side, first, second)
         }
-        "gradient" => fake::fake_image_gradient(
+        "gradient" => files::gradient_pixels(
             width,
             height,
             request.start_color.as_deref(),
             request.end_color.as_deref(),
             Some(&request.direction),
         ),
-        "checkerboard" | "checker" => fake::fake_image_checkerboard(
+        "checkerboard" | "checker" => files::checkerboard_pixels(
             width,
             height,
             first.or(Some("#FFFFFF")),
             second.or(Some("#000000")),
             Some(20),
         ),
-        "noise" => fake::fake_image_noise(width, height, Some(request.colored)),
-        "stripes" => fake::fake_image_stripes(
+        "noise" => files::noise_pixels(width, height, Some(request.colored)),
+        "stripes" => files::stripes_pixels(
             width,
             height,
             first.or(Some("#FFFFFF")),
@@ -362,7 +362,7 @@ fn picture_of(request: &FakeImageRequest) -> Result<Picture, crate::FerrimockErr
             Some(20),
             Some(&request.direction),
         ),
-        "text" => fake::fake_image_with_text(
+        "text" => files::text_pixels(
             text.or(Some("Sample Text")),
             width,
             height,
@@ -370,9 +370,11 @@ fn picture_of(request: &FakeImageRequest) -> Result<Picture, crate::FerrimockErr
             second,
             None,
         ),
-        "solid" | "color" => fake::fake_png(width, height, first),
-        "mesh" => fake::fake_image_mesh(width, height),
-        "plasma" => fake::fake_image_plasma(width, height, request.octaves, first),
+        "solid" | "color" => {
+            image::DynamicImage::from(files::solid_pixels(width, height, first)).to_rgba8()
+        }
+        "mesh" => files::mesh_pixels(width, height),
+        "plasma" => files::plasma_pixels(width, height, request.octaves, first),
         "document" | "scan" => {
             let spec = fake::PdfSpec {
                 preset: request
@@ -386,14 +388,12 @@ fn picture_of(request: &FakeImageRequest) -> Result<Picture, crate::FerrimockErr
                 text: request.text.clone(),
                 ..fake::PdfSpec::default()
             };
-            let page =
-                fake::document::first_page(&spec, request.width, request.height, kind == "scan");
-            return Ok(Picture::Pixels(page));
+            fake::document::first_page(&spec, request.width, request.height, kind == "scan")
         }
-        "qr" => fake::fake_image_qr(side, request.cells, text)?,
-        "barcode" => fake::fake_image_barcode(width, height, request.points, text)?,
+        "qr" => codes::qr_pixels(side, request.cells, text)?,
+        "barcode" => codes::barcode_pixels(width, height, request.points, text)?,
         "identicon" => {
-            fake::fake_image_identicon(request.seed.as_deref().or(text), side, request.cells)
+            files::identicon_pixels(request.seed.as_deref().or(text), side, request.cells)
         }
         other => {
             let names: Vec<&str> = IMAGE_TYPES.iter().map(|(name, _)| *name).collect();
@@ -403,11 +403,7 @@ fn picture_of(request: &FakeImageRequest) -> Result<Picture, crate::FerrimockErr
             );
         }
     };
-    let png = base64::engine::general_purpose::STANDARD
-        .decode(&png)
-        .map_err(|e| crate::mp_err!("Failed to decode image: {e}"))?;
-    let image = image::load_from_memory(&png).map_err(|e| crate::mp_err!("{e}"))?;
-    Ok(Picture::Pixels(image.to_rgba8()))
+    Ok(Picture::Pixels(pixels))
 }
 
 /// The styles that a kind of image comes in.

@@ -10,6 +10,7 @@
 //! table broken across a page boundary repeats its header row.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use image::RgbaImage;
 use lopdf::{
@@ -819,9 +820,9 @@ pub enum Block {
     /// Label and value pairs set in two columns, as a form or a summary uses.
     KeyValues(Vec<(String, String)>),
     Table(Table),
-    /// A base64 PNG, scaled to `width` points wide, aspect preserved.
+    /// A picture, scaled to `width` points wide, aspect preserved.
     Image {
-        png_base64: String,
+        picture: Arc<RgbaImage>,
         width: f64,
         align: Align,
         caption: Option<String>,
@@ -954,6 +955,7 @@ enum Atom {
         table: usize,
     },
     Image {
+        picture: Arc<RgbaImage>,
         jpeg: Vec<u8>,
         pixels: (u32, u32),
         draw: (f64, f64),
@@ -1312,12 +1314,12 @@ impl<'a> Flattener<'a> {
                 self.gap(BLOCK_GAP);
             }
             Block::Image {
-                png_base64,
+                picture,
                 width: draw_width,
                 align,
                 caption,
             } => {
-                let Some((jpeg, px_w, px_h)) = jpeg_from_png_base64(png_base64) else {
+                let Some((jpeg, px_w, px_h)) = jpeg_of(picture, 88) else {
                     return;
                 };
                 let draw_width = draw_width.min(width);
@@ -1329,6 +1331,7 @@ impl<'a> Flattener<'a> {
                 };
                 self.apart(6.0);
                 self.atoms.push(Atom::Image {
+                    picture: Arc::clone(picture),
                     jpeg,
                     pixels: (px_w, px_h),
                     draw: (draw_width, draw_height),
@@ -2034,7 +2037,7 @@ enum Mark {
     },
     Fill(Vec<(f64, f64)>, Rgb),
     Line(Vec<(f64, f64)>, Rgb, f64),
-    Image(Vec<u8>, (f64, f64, f64, f64)),
+    Image(Arc<RgbaImage>, (f64, f64, f64, f64)),
 }
 
 /// A field of a form, and where it is.
@@ -2317,6 +2320,7 @@ impl<'a> Painter<'a> {
                 }
             }
             Atom::Image {
+                picture,
                 jpeg,
                 pixels,
                 draw,
@@ -2327,7 +2331,7 @@ impl<'a> Painter<'a> {
                 let name = format!("Im{}", images.len() + 1);
                 self.y -= height;
                 let place = (self.margin() + x, self.y, draw.0, draw.1);
-                self.marks.push(Mark::Image(jpeg.clone(), place));
+                self.marks.push(Mark::Image(Arc::clone(picture), place));
                 self.op("q", vec![]);
                 self.op(
                     "cm",
@@ -2611,17 +2615,8 @@ pub fn compose(pages: &[Vec<Block>]) -> Composed {
     })
 }
 
-/// Re-encode a base64 PNG as JPEG so it can go straight into a `DCTDecode`
-/// image XObject. Returns the bytes and the pixel dimensions.
-fn jpeg_from_png_base64(png_base64: &str) -> Option<(Vec<u8>, u32, u32)> {
-    use base64::Engine as _;
-
-    let png = base64::engine::general_purpose::STANDARD
-        .decode(png_base64)
-        .ok()?;
-    jpeg_of(&image::load_from_memory(&png).ok()?.to_rgba8(), 88)
-}
-
+/// A picture as JPEG, which goes straight into a `DCTDecode` image XObject.
+/// Returns the bytes and the pixel dimensions.
 fn jpeg_of(picture: &RgbaImage, quality: u8) -> Option<(Vec<u8>, u32, u32)> {
     let picture = image::DynamicImage::ImageRgba8(picture.clone()).to_rgb8();
     let (width, height) = picture.dimensions();
@@ -2683,19 +2678,15 @@ impl Painter<'_> {
                         canvas.text(text, x, y, size, ink(*color), Anchor::Start);
                     }
                 }
-                Mark::Image(jpeg, (x, y, across, up)) => {
+                Mark::Image(picture, (x, y, across, up)) => {
                     std::mem::replace(&mut canvas, Canvas::new(page.width(), page.height()))
                         .draw_on(&mut page);
-                    let Ok(picture) = image::load_from_memory(jpeg) else {
-                        continue;
-                    };
-                    let picture = picture
-                        .resize_exact(
-                            ((across * scale) as u32).max(1),
-                            ((up * scale) as u32).max(1),
-                            image::imageops::FilterType::Triangle,
-                        )
-                        .to_rgba8();
+                    let picture = image::imageops::resize(
+                        picture.as_ref(),
+                        ((across * scale) as u32).max(1),
+                        ((up * scale) as u32).max(1),
+                        image::imageops::FilterType::Triangle,
+                    );
                     let (x, y) = at(*x, y + up);
                     image::imageops::overlay(&mut page, &picture, x as i64, y as i64);
                 }

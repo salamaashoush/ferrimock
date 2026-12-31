@@ -4,8 +4,7 @@
 //! A word processor, a browser or a book reader lays out by itself, and knows
 //! fewer things: here a block becomes one or some of those.
 
-use base64::Engine as _;
-
+use crate::fake_data::files::png_bytes;
 use crate::fake_data::pdf::{Align, Block, Chart, ChartKind, Doc, Rgb};
 use crate::fake_data::pictures;
 
@@ -113,10 +112,8 @@ fn drawn(chart: &Chart, width: f64) -> Option<Piece> {
         ..pictures::Wanted::default()
     };
     let picture = pictures::draw("chart", &wanted)?.pixels();
-    let mut png = std::io::Cursor::new(Vec::new());
-    picture.write_to(&mut png, image::ImageFormat::Png).ok()?;
     Some(Piece::Picture {
-        png: png.into_inner(),
+        png: png_bytes(&picture)?,
         size: (width, chart.height + 30.0),
         align: Align::Left,
         caption: None,
@@ -176,16 +173,15 @@ pub(super) fn pieces(doc: &Doc) -> Vec<Piece> {
                 }));
             }
             Block::Image {
-                png_base64,
+                picture,
                 width: wide,
                 align,
                 caption,
             } => {
-                let png = base64::engine::general_purpose::STANDARD.decode(png_base64);
-                let Ok(png) = png else { continue };
-                let Some((across, down)) = pixels(&png) else {
+                let Some(png) = png_bytes(picture) else {
                     continue;
                 };
+                let (across, down) = picture.dimensions();
                 let wide = wide.min(width);
                 out.push(Piece::Picture {
                     size: (wide, wide * f64::from(down) / f64::from(across.max(1))),
@@ -245,12 +241,6 @@ pub(super) fn pieces(doc: &Doc) -> Vec<Piece> {
         }
     }
     out
-}
-
-/// The size of a PNG, which is written at its start.
-pub(super) fn pixels(png: &[u8]) -> Option<(u32, u32)> {
-    let of = |at: usize| Some(u32::from_be_bytes(png.get(at..at + 4)?.try_into().ok()?));
-    Some((of(16)?, of(20)?))
 }
 
 /// Text for XML, without the control characters that it has no place for.
