@@ -4,6 +4,7 @@ members = [
   "crates/ferrimock-cli",
   "crates/ferrimock-ml",
   "crates/ferrimock-napi",
+  "crates/ferrimock-ops",
   "crates/ferrimock-verify",
   "crates/ferrimock-wasm",
 ]
@@ -19,8 +20,8 @@ edition = "2024"
 # the floor.
 rust-version = "1.99"
 license = "MIT OR Apache-2.0"
-repository = "https://github.com/salamaashoush/ferrimock"
-homepage = "https://salamaashoush.github.io/ferrimock"
+repository = "https://github.com/ferri-land/ferrimock"
+homepage = "https://ferri-land.github.io/ferrimock"
 
 [workspace.lints.rust]
 unsafe_code = "deny"
@@ -137,9 +138,9 @@ axum = { version = "0.8", features = ["ws"] }
 axum-server = { version = "0.9", features = ["tls-rustls"] }
 # The version reqwest uses, so that there is one.
 tower = { version = "0.5", features = ["util"] }
-tower-http = { version = "0.6", features = ["trace", "timeout"] }
+tower-http = { version = "0.7", features = ["trace", "timeout"] }
 # The version axum uses, so that there is one.
-tokio-tungstenite = { version = "0.29", features = ["rustls-tls-webpki-roots"] }
+tokio-tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"] }
 
 # Proxy. axum serves the connection; these are the pieces it has no opinion
 # about -- an upstream client, TLS material, and a body combinator for the
@@ -175,6 +176,7 @@ pin-project-lite = "0.2"
 # Serialization
 base64 = "0.23"
 serde = { version = "1.0", features = ["derive"] }
+erased-serde = "0.4"
 serde_json = { version = "1.0", features = ["preserve_order", "raw_value"] }
 serde-saphyr = { version = "3", default-features = false, features = ["deserialize", "serialize"] }
 
@@ -189,7 +191,7 @@ arc-swap = "1.9"
 bytes = "1.12"
 jiff = { version = "1", features = ["serde"] }
 dashmap = "6.2"
-flate2 = "1.1"
+flate2 = "1.2"
 globset = "0.4"
 har = "0.9"
 json-patch = "6.0"
@@ -208,7 +210,7 @@ smallvec = { version = "1.16", features = ["serde", "union", "const_generics"] }
 form_urlencoded = "1"
 url = "2.5"
 urlencoding = "2.1.3"
-uuid = { version = "1.29", features = ["v4", "serde"] }
+uuid = { version = "1.30", features = ["v4", "serde"] }
 
 # CLI
 clap = { version = "4.6", features = ["derive", "env", "wrap_help"] }
@@ -244,11 +246,13 @@ tera = "2.4"
 # QuickJS scripting (scripting feature): the ferrijs runtime owns the VM,
 # its event loop, the resource limits, the standard globals and the
 # oxc + oxc_resolver bundler; ferrimock adds only its MSW-shaped host bindings.
-# `fetch` is compiled in for `Request`, `Response` and `Headers`;
-# the runtime itself is built `without_fetch`.
-ferrijs = { version = "0.15.0", default-features = false, features = ["fetch"] }
-ferrijs-bundle = "0.15.0"
-ferrijs-serde = "0.15.0"
+# `fetch-classes` is `Request`, `Response` and `Headers` without a client, since no
+# script sends anything, and without `node` there are no Node modules. `crypto` and
+# `urlpattern` are the globals of those names, which a handler that also runs in Node
+# expects.
+ferrijs = { version = "0.16.0", default-features = false, features = ["crypto", "fetch-classes", "urlpattern"] }
+ferrijs-bundle = "0.16.0"
+ferrijs-serde = "0.16.0"
 # canonicalize without Windows \\?\ verbatim prefixes (module resolvers can
 # fail to normalize them as entry paths)
 dunce = "1"
@@ -270,6 +274,8 @@ reqwest = { version = "0.13", default-features = false, features = ["json", "rus
 [profile.release]
 lto = "fat"
 codegen-units = 1
+# The names of functions are a sixth of the binary, and only a debugger reads them.
+strip = true
 # `panic = "abort"` is deliberately NOT set: napi-rs turns a Rust panic into a
 # JS exception by unwinding, and aborting would take the host process with it.
 

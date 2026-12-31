@@ -3158,3 +3158,50 @@ export const handlers = [
         (200, r#"{"name":"Ada"}"#.to_string())
     );
 }
+
+/// Each global is there only if ferrijs is built with the feature for it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_handler_has_web_crypto_and_url_patterns() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write_mock(
+        dir.path(),
+        "signed.ts",
+        r"
+const hex = (bytes: ArrayBuffer) =>
+    [...new Uint8Array(bytes)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+const text = (value: string) => new TextEncoder().encode(value);
+
+http.get('/signed', async () => {
+    const algorithm = { name: 'HMAC', hash: 'SHA-256' };
+    const key = await crypto.subtle.importKey('raw', text('key'), algorithm, false, ['sign']);
+    const phrase = 'The quick brown fox jumps over the lazy dog';
+    return HttpResponse.json({
+        uuid: crypto.randomUUID(),
+        random: crypto.getRandomValues(new Uint8Array(4)).length,
+        digest: hex(await crypto.subtle.digest('SHA-256', text('abc'))),
+        signature: hex(await crypto.subtle.sign('HMAC', key, text(phrase))),
+        id: new URLPattern({ pathname: '/orders/:id' })
+            .exec('https://example.com/orders/42')?.pathname.groups.id,
+    });
+});
+",
+    );
+    let host = ScriptHost::new();
+    let mocks = host.load_file(&path, None).await.unwrap();
+    let answer = call_handler(&mocks[0], request("GET", "/signed"))
+        .await
+        .unwrap();
+    let body: serde_json::Value = serde_json::from_slice(&answer.body).unwrap();
+    let uuid = uuid::Uuid::parse_str(body["uuid"].as_str().unwrap()).unwrap();
+    assert_eq!(uuid.get_version_num(), 4);
+    assert_eq!(body["random"], 4);
+    assert_eq!(
+        body["digest"],
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    );
+    assert_eq!(
+        body["signature"],
+        "f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8"
+    );
+    assert_eq!(body["id"], "42");
+}

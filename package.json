@@ -8,7 +8,7 @@
     "build": "bun run --filter 'ferrimock' build && bun run --filter '@ferrimock/playwright' build"
   },
   "devDependencies": {
-    "tsdown": "^0.23.10",
+    "tsdown": "^0.23.13",
     "typescript": "^6.0.3"
   }
 }
