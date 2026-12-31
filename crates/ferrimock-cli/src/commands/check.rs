@@ -518,7 +518,7 @@ pub async fn execute(command: CheckCommand, seed: Option<u64>) -> Result<()> {
         Some(Check::Live(args)) => {
             let shared = args.report.to_ops();
             let report = Box::pin(run_check(&CheckOptions {
-                path: args.path,
+                path: known_path(args.path),
                 openapi: args.specs.openapi,
                 mcp_manifests: args.specs.mcp,
                 graphql: args.specs.graphql,
@@ -544,7 +544,7 @@ pub async fn execute(command: CheckCommand, seed: Option<u64>) -> Result<()> {
         Some(Check::Trace(args)) => {
             let shared = args.report.to_ops();
             let report = Box::pin(run_check(&CheckOptions {
-                path: args.path,
+                path: known_path(args.path),
                 openapi: args.specs.openapi,
                 mcp_manifests: args.specs.mcp,
                 graphql: args.specs.graphql,
@@ -590,6 +590,12 @@ pub async fn execute(command: CheckCommand, seed: Option<u64>) -> Result<()> {
             finish(&report, &shared, Some(&args.url)).await
         }
     }
+}
+
+/// `PATH`, or where the configuration says mocks are if there are any: a
+/// recording or a server can be checked without.
+fn known_path(path: Option<PathBuf>) -> Option<PathBuf> {
+    path.or_else(|| Some(PathBuf::from(crate::config::mocks_dir())).filter(|path| path.exists()))
 }
 
 async fn mocks(args: MocksArgs) -> Result<()> {

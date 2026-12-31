@@ -16,16 +16,20 @@ use std::time::Duration;
 use anyhow::Result;
 use clap::{ArgAction, CommandFactory, Parser, Subcommand, ValueEnum, ValueHint, builder::styling};
 
+#[cfg(feature = "verify")]
 use crate::commands::check::CheckCommand;
 use crate::commands::diff::DiffCommand;
 use crate::commands::fake::FakeCommand;
+#[cfg(feature = "spec")]
 use crate::commands::learn::LearnArgs;
 use crate::commands::mcp::McpCommand;
 use crate::commands::mocks::{
     ConsolidateArgs, ExportArgs, FormatArgs, ImportArgs, ListArgs, NewArgs, ServeArgs, ShowArgs,
     TestArgs,
 };
+#[cfg(feature = "proxy")]
 use crate::commands::proxy::ProxyArgs;
+#[cfg(feature = "spec")]
 use crate::commands::world::WorldCommand;
 
 /// Subcommands have no headings in clap, so the overview is written out.
@@ -70,7 +74,26 @@ const OVERVIEW: &str = "\
 {options}
 
 `ferrimock help <command>` explains one of them.
-https://salamaashoush.github.io/ferrimock";
+https://ferri-land.github.io/ferrimock";
+
+/// [`OVERVIEW`] without the commands that this build has not.
+fn overview() -> String {
+    let off = [
+        ("check", cfg!(feature = "verify")),
+        ("proxy", cfg!(feature = "proxy")),
+        ("learn", cfg!(feature = "spec")),
+        ("world", cfg!(feature = "spec")),
+    ]
+    .map(|(name, is_there)| (!is_there).then(|| format!("  \x1b[1;32m{name}\x1b[0m ")));
+    let mut text: String = OVERVIEW
+        .split_inclusive('\n')
+        .filter(|line| !off.iter().flatten().any(|name| line.starts_with(name)))
+        .collect();
+    if !cfg!(feature = "verify") {
+        text = text.replace("\x1b[1;36mVerification:\x1b[0m\n\n", "");
+    }
+    text
+}
 
 /// Color output mode
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -97,7 +120,7 @@ pub enum LogLevel {
     version = version_string(),
     arg_required_else_help = true,
     styles = styles(),
-    help_template = OVERVIEW,
+    help_template = overview(),
     next_help_heading = "Options"
 )]
 pub struct Cli {
@@ -172,14 +195,18 @@ pub enum Command {
     List(ListArgs),
     Show(ShowArgs),
     Format(FormatArgs),
+    #[cfg(feature = "verify")]
     Check(Box<CheckCommand>),
+    #[cfg(feature = "proxy")]
     Proxy(Box<ProxyArgs>),
+    #[cfg(feature = "spec")]
     Learn(Box<LearnArgs>),
     Import(Box<ImportArgs>),
     Export(ExportArgs),
     Consolidate(Box<ConsolidateArgs>),
     Diff(Box<DiffCommand>),
     Fake(Box<FakeCommand>),
+    #[cfg(feature = "spec")]
     World(Box<WorldCommand>),
     Mcp(Box<McpCommand>),
 
@@ -201,7 +228,7 @@ pub enum Command {
     ///
     /// Editors with a YAML language server complete and check a mock file whose
     /// first line names it, as in `# yaml-language-server: $schema=URL`, with
-    /// <https://salamaashoush.github.io/ferrimock/mock.schema.json> for the URL.
+    /// <https://ferri-land.github.io/ferrimock/mock.schema.json> for the URL.
     #[command(verbatim_doc_comment)]
     Schema,
 
@@ -230,6 +257,8 @@ pub enum Command {
 /// Run a command. `update` belongs to the binary and is not one of them.
 pub async fn execute(command: Command, seed: Option<u64>) -> Result<()> {
     use crate::commands;
+    #[cfg(not(feature = "verify"))]
+    let _ = seed;
     match command {
         Command::New(args) => commands::mocks::new(*args),
         Command::Serve(args) => Box::pin(commands::mocks::serve(*args)).await,
@@ -237,14 +266,18 @@ pub async fn execute(command: Command, seed: Option<u64>) -> Result<()> {
         Command::List(args) => Box::pin(commands::mocks::list(args)).await,
         Command::Show(args) => Box::pin(commands::mocks::show(args)).await,
         Command::Format(args) => commands::mocks::format(&args),
+        #[cfg(feature = "verify")]
         Command::Check(command) => Box::pin(commands::check::execute(*command, seed)).await,
+        #[cfg(feature = "proxy")]
         Command::Proxy(args) => Box::pin(commands::proxy::run(args.into_options()?)).await,
+        #[cfg(feature = "spec")]
         Command::Learn(args) => Box::pin(commands::learn::execute(*args)).await,
         Command::Import(args) => Box::pin(commands::mocks::import(*args)).await,
         Command::Export(args) => Box::pin(commands::mocks::export(args)).await,
         Command::Consolidate(args) => Box::pin(commands::mocks::consolidate(*args)).await,
         Command::Diff(command) => Box::pin(commands::diff::execute(*command)).await,
         Command::Fake(command) => Box::pin(commands::fake::execute(*command)).await,
+        #[cfg(feature = "spec")]
         Command::World(command) => Box::pin(commands::world::execute(*command)).await,
         Command::Mcp(command) => Box::pin(commands::mcp::execute(*command)).await,
         Command::Init { directory } => {
@@ -303,6 +336,7 @@ pub fn duration(raw: &str) -> Result<Duration, String> {
     }
 }
 
+#[cfg(feature = "verify")]
 /// Milliseconds, for the options that take them.
 pub(crate) fn millis(duration: Duration) -> u64 {
     u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)

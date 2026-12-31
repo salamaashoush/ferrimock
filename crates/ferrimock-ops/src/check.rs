@@ -604,7 +604,7 @@ pub async fn file_findings(path: &Path) -> Vec<CheckFinding> {
     };
     let mut findings = Vec::new();
     for result in &results {
-        let described = |f: &Path| is_document(f) || crate::commands::described_api(f).is_some();
+        let described = |f: &Path| is_document(f) || crate::described_api(f).is_some();
         let Some(file) = result.file_path.as_deref().filter(|f| !described(f)) else {
             continue;
         };
@@ -1062,7 +1062,7 @@ async fn load_registry_and_collections(
         }
         p.to_path_buf()
     } else {
-        let candidate = PathBuf::from(crate::config::mocks_dir());
+        let candidate = PathBuf::from(crate::mocks_dir());
         if !candidate.exists() {
             if allow_missing_default {
                 return Ok((registry, collections));
@@ -1072,7 +1072,8 @@ async fn load_registry_and_collections(
         candidate
     };
 
-    if let Some(collection) = crate::commands::described_api(&target_path) {
+    ferrimock::config::ensure_supported(&target_path)?;
+    if let Some(collection) = crate::described_api(&target_path) {
         collections.push(collection.clone());
         registry
             .load_collection(collection, &target_path)

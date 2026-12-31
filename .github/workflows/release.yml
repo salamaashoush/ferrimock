@@ -362,6 +362,19 @@ jobs:
           fi
       - name: Wait for crates.io index (ferrimock-verify)
         run: sleep 30
+      - name: Publish ferrimock-ops crate
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: |
+          output=$(cargo publish -p ferrimock-ops --token "$CARGO_REGISTRY_TOKEN" 2>&1) && exit 0
+          if grep -q "already exists" <<< "$output"; then
+            echo "ferrimock-ops already published, skipping"
+          else
+            echo "$output"
+            exit 1
+          fi
+      - name: Wait for crates.io index (ferrimock-ops)
+        run: sleep 30
       - name: Publish ferrimock-cli crate
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
@@ -434,7 +447,7 @@ jobs:
         run: |
           node -e '
             const fs = require("fs"), path = require("path");
-            const repository = { type: "git", url: "git+https://github.com/salamaashoush/ferrimock.git" };
+            const repository = { type: "git", url: "git+https://github.com/ferri-land/ferrimock.git" };
             for (const dir of fs.readdirSync("npm")) {
               const p = path.join("npm", dir, "package.json");
               const pkg = JSON.parse(fs.readFileSync(p, "utf8"));
@@ -615,7 +628,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           HOMEBREW_TAP_DEPLOY_KEY: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
-          HOMEBREW_TAP_REPO: ${{ vars.HOMEBREW_TAP_REPO || format('{0}/homebrew-tap', github.repository_owner) }}
+          HOMEBREW_TAP_REPO: ${{ vars.HOMEBREW_TAP_REPO || 'salamaashoush/homebrew-tap' }}
           TAG: ${{ github.ref_name }}
           REPO: ${{ github.repository }}
         run: |

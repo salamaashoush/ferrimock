@@ -3,7 +3,7 @@
 use std::io::Write;
 
 use super::ui;
-use anyhow::Context;
+use ferrimock::config::MockConfig;
 
 /// Options for HAR-to-mock conversion, mapped from CLI flags
 pub struct ConvertHarOptions {
@@ -25,259 +25,150 @@ pub struct ConvertHarOptions {
     pub preserve_latency: bool,
 }
 
-/// The serialisation format an output path asks for.
-///
-/// YAML unless the caller named a JSON file. Writing YAML into `mocks.json`
-/// produced a file the loader refused to read back, which is a confusing way to
-/// find out the format was never inferred.
-pub fn format_for(output: &str) -> String {
-    let extension = std::path::Path::new(output)
-        .extension()
-        .and_then(std::ffi::OsStr::to_str)
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-
-    if extension == "json" {
-        "json".to_string()
-    } else {
-        "yaml".to_string()
+impl From<ConvertHarOptions> for ferrimock_ops::ImportHar {
+    fn from(options: ConvertHarOptions) -> Self {
+        Self {
+            input: options.input,
+            output: options.output,
+            format: options.format,
+            exclude_preflight: options.exclude_preflight,
+            exclude_redirects: options.exclude_redirects,
+            strip_browser_headers: options.strip_browser_headers,
+            normalize_urls: options.normalize_urls,
+            allowed_domains: options.allowed_domains,
+            exclude_static_assets: options.exclude_static_assets,
+            strip_sensitive_headers: options.strip_sensitive_headers,
+            strip_infrastructure_headers: options.strip_infrastructure_headers,
+            extract_bodies: options.extract_bodies,
+            body_threshold_kb: options.body_threshold_kb,
+            sequence_repeated_requests: options.sequence_repeated_requests,
+            preserve_latency: options.preserve_latency,
+        }
     }
 }
 
 pub async fn convert_har(opts: ConvertHarOptions) -> anyhow::Result<()> {
-    use ferrimock::config::{HarLoadOptions, HarLoader, MockCollectionConfig};
-
-    // Derive body_output_dir from output file's parent directory if extraction is enabled
-    let body_output_dir = if opts.extract_bodies {
-        std::path::Path::new(&opts.output)
-            .parent()
-            .map(std::path::Path::to_path_buf)
-    } else {
-        None
-    };
-
-    // Create HAR loader with all options
-    // Build domain filter from --domains flag
-    let domain_filter: Option<std::sync::Arc<dyn ferrimock::config::DomainFilter>> =
-        if opts.allowed_domains.is_empty() {
-            None
-        } else {
-            let domains = opts.allowed_domains.clone();
-            Some(std::sync::Arc::new(move |host: &str| {
-                let lower = host.to_lowercase();
-                domains.iter().any(|d| {
-                    let d = d.to_lowercase();
-                    lower == d || lower.ends_with(&format!(".{d}"))
-                })
-            }))
-        };
-
-    let options = HarLoadOptions {
-        exclude_preflight: opts.exclude_preflight,
-        exclude_redirects: opts.exclude_redirects,
-        strip_browser_headers: opts.strip_browser_headers,
-        normalize_urls: opts.normalize_urls,
-        url_matching: None,
-        domain_filter,
-        exclude_static_assets: opts.exclude_static_assets,
-        strip_sensitive_headers: opts.strip_sensitive_headers,
-        strip_infrastructure_headers: opts.strip_infrastructure_headers,
-        extra_infrastructure_headers: None,
-        strip_sensitive_query_params: opts.strip_sensitive_headers,
-        sequence_repeated_requests: opts.sequence_repeated_requests,
-        preserve_latency: opts.preserve_latency,
-        body_output_dir,
-        body_size_threshold: opts.body_threshold_kb * 1024,
-    };
-
-    let loader = HarLoader::with_options(options);
-
-    // Load and convert HAR file
+    let interactive = opts.interactive;
+    let import = ferrimock_ops::ImportHar::from(opts);
     let spinner = ui::spinner("Loading HAR file...");
-    if let Some(folder) = std::path::Path::new(&opts.output).parent() {
-        tokio::fs::create_dir_all(folder)
-            .await
-            .with_context(|| format!("Failed to create {}", folder.display()))?;
+    if !interactive {
+        let collection = ferrimock_ops::import_har(&import).await?;
+        spinner.finish_and_clear();
+        saved(&import.output, collection.mocks.len());
+        return Ok(());
     }
-    let mocks = loader
-        .load_from_file(&opts.input)
-        .await
-        .with_context(|| format!("Failed to import {}", opts.input))?;
+    let mocks = ferrimock_ops::read_har(&import).await?;
     spinner.finish_and_clear();
 
-    // Interactive mode: show each mock and allow editing
-    let final_mocks = if opts.interactive {
-        println!(
-            "{}",
-            ui::info("Interactive mode enabled - Review and edit each mock definition")
-        );
-        crate::say!();
-
-        let mut edited_mocks = Vec::new();
-
-        for (idx, mock) in mocks.iter().enumerate() {
-            ui::divider();
-            crate::say!("{}", ui::step(idx + 1, mocks.len(), "Reviewing mock"));
-            ui::divider();
-            crate::say!();
-            crate::say!("{}", ui::kv("ID", &mock.id));
-            if let Some(ref match_config) = mock.match_config {
-                println!(
-                    "{}",
-                    ui::kv("Method", &format!("{:?}", match_config.methods))
-                );
-                crate::say!("{}", ui::kv("Pattern", &format!("{:?}", match_config.urls)));
-            }
-            if let Some(ref response_config) = mock.response_config
-                && let Some(status) = response_config.status()
-            {
-                crate::say!("{}", ui::kv("Status", &ui::number(status)));
-            }
-            crate::say!();
-
-            // Ask user what to do
-            println!("{}:", ui::emphasis("Options"));
-            crate::say!("{}", ui::list_item("[k]eep   - Include this mock"));
-            crate::say!("{}", ui::list_item("[s]kip   - Exclude this mock"));
-            crate::say!("{}", ui::list_item("[e]dit   - Edit URL pattern"));
-            crate::say!("{}", ui::list_item("[q]uit   - Stop and save what we have"));
-            crate::say!();
-
-            let mut input = String::new();
-            print!("{} ", ui::emphasis("Your choice [k/s/e/q]:"));
-            std::io::stdout().flush()?;
-            std::io::stdin().read_line(&mut input)?;
-            let choice = input.trim().to_lowercase();
-
-            match choice.as_str() {
-                "k" | "keep" | "" => {
-                    edited_mocks.push(mock.clone());
-                    crate::say!("{}", ui::success("Kept"));
-                    crate::say!();
-                }
-                "s" | "skip" => {
-                    crate::say!("{}", ui::warning("Skipped"));
-                    crate::say!();
-                }
-                "e" | "edit" => {
-                    crate::say!();
-                    if let Some(ref match_config) = mock.match_config
-                        && let Some(first_url) = match_config.urls.first()
-                    {
-                        crate::say!("{}", ui::kv("Current pattern", &format!("{first_url:?}")));
-                    }
-                    crate::say!();
-                    print!("{} ", ui::emphasis("New pattern:"));
-                    std::io::stdout().flush()?;
-
-                    let mut new_pattern = String::new();
-                    std::io::stdin().read_line(&mut new_pattern)?;
-                    let new_pattern = new_pattern.trim();
-
-                    if new_pattern.is_empty() {
-                        edited_mocks.push(mock.clone());
-                        crate::say!("{}", ui::info("Kept original pattern"));
-                        crate::say!();
-                    } else {
-                        let mut edited_mock = mock.clone();
-                        if let Some(ref mut match_config) = edited_mock.match_config {
-                            match_config.urls = vec![new_pattern.to_string()];
-                        }
-                        edited_mocks.push(edited_mock);
-                        crate::say!("{}", ui::success("Updated pattern"));
-                        crate::say!();
-                    }
-                }
-                "q" | "quit" => {
-                    crate::say!("{}", ui::info("Stopping..."));
-                    crate::say!();
-                    break;
-                }
-                _ => {
-                    crate::say!("{}", ui::warning("Invalid choice, keeping mock"));
-                    crate::say!();
-                    edited_mocks.push(mock.clone());
-                }
-            }
-        }
-
-        edited_mocks
-    } else {
-        mocks
-    };
-
-    if final_mocks.is_empty() {
-        anyhow::ensure!(
-            opts.interactive,
-            "{} has no request to import, or all of them were left out",
-            opts.input
-        );
+    let kept = review(&mocks)?;
+    if kept.is_empty() {
         crate::say!("{}", ui::warning("No mocks to save (all were skipped)"));
         return Ok(());
     }
-
-    // Create mock collection
-    let collection = MockCollectionConfig {
-        name: Some(format!(
-            "Converted from {}",
-            std::path::Path::new(&opts.input)
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("HAR file")
-        )),
-        description: Some(format!(
-            "Auto-converted from HAR file on {}. Static mocks with exact URL matching.",
-            jiff::Timestamp::now().strftime("%Y-%m-%d %H:%M:%S UTC")
-        )),
-        enabled: true,
-        vars: None,
-        mocks: final_mocks,
-        world: None,
-        machines: None,
-        chaos: None,
-        invariants: Vec::new(),
-        conformance: std::collections::BTreeMap::new(),
-    };
-
-    // Write to output file based on format
-    let spinner = ui::spinner("Saving mock collection...");
-
-    let content = match opts.format.to_lowercase().as_str() {
-        "json" => serde_json::to_string_pretty(&collection)?,
-        "yaml" | "yml" => {
-            ferrimock::yaml::to_string(&collection).context("YAML serialization error")?
-        }
-        _ => {
-            anyhow::bail!("Invalid format: {}. Use 'json' or 'yaml'", opts.format);
-        }
-    };
-
-    tokio::fs::write(&opts.output, content).await?;
-    spinner.finish_and_clear();
-
-    crate::say!(
-        "{}  {}",
-        ui::success(&opts.output),
-        ui::count(collection.mocks.len(), "mock")
-    );
-
+    let collection = ferrimock_ops::write_collection(&import, kept).await?;
+    saved(&import.output, collection.mocks.len());
     Ok(())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::format_for;
+fn saved(output: &str, mocks: usize) {
+    crate::say!("{}  {}", ui::success(output), ui::count(mocks, "mock"));
+}
 
-    #[test]
-    fn the_output_extension_decides_the_format() {
-        // Writing YAML into a file called `.json` produced something the mock
-        // loader refused to read back, which is a confusing way to discover the
-        // format was never inferred.
-        assert_eq!(format_for("mocks.json"), "json");
-        assert_eq!(format_for("mocks.JSON"), "json");
-        assert_eq!(format_for("mocks.yaml"), "yaml");
-        assert_eq!(format_for("mocks.yml"), "yaml");
-        assert_eq!(format_for("mocks"), "yaml");
-        assert_eq!(format_for("/tmp/a.b/mocks.json"), "json");
+/// Show each mock, and ask what to do with it.
+fn review(mocks: &[MockConfig]) -> anyhow::Result<Vec<MockConfig>> {
+    println!(
+        "{}",
+        ui::info("Interactive mode enabled - Review and edit each mock definition")
+    );
+    crate::say!();
+
+    let mut edited_mocks = Vec::new();
+
+    for (idx, mock) in mocks.iter().enumerate() {
+        ui::divider();
+        crate::say!("{}", ui::step(idx + 1, mocks.len(), "Reviewing mock"));
+        ui::divider();
+        crate::say!();
+        crate::say!("{}", ui::kv("ID", &mock.id));
+        if let Some(ref match_config) = mock.match_config {
+            println!(
+                "{}",
+                ui::kv("Method", &format!("{:?}", match_config.methods))
+            );
+            crate::say!("{}", ui::kv("Pattern", &format!("{:?}", match_config.urls)));
+        }
+        if let Some(ref response_config) = mock.response_config
+            && let Some(status) = response_config.status()
+        {
+            crate::say!("{}", ui::kv("Status", &ui::number(status)));
+        }
+        crate::say!();
+
+        // Ask user what to do
+        println!("{}:", ui::emphasis("Options"));
+        crate::say!("{}", ui::list_item("[k]eep   - Include this mock"));
+        crate::say!("{}", ui::list_item("[s]kip   - Exclude this mock"));
+        crate::say!("{}", ui::list_item("[e]dit   - Edit URL pattern"));
+        crate::say!("{}", ui::list_item("[q]uit   - Stop and save what we have"));
+        crate::say!();
+
+        let mut input = String::new();
+        print!("{} ", ui::emphasis("Your choice [k/s/e/q]:"));
+        std::io::stdout().flush()?;
+        std::io::stdin().read_line(&mut input)?;
+        let choice = input.trim().to_lowercase();
+
+        match choice.as_str() {
+            "k" | "keep" | "" => {
+                edited_mocks.push(mock.clone());
+                crate::say!("{}", ui::success("Kept"));
+                crate::say!();
+            }
+            "s" | "skip" => {
+                crate::say!("{}", ui::warning("Skipped"));
+                crate::say!();
+            }
+            "e" | "edit" => {
+                crate::say!();
+                if let Some(ref match_config) = mock.match_config
+                    && let Some(first_url) = match_config.urls.first()
+                {
+                    crate::say!("{}", ui::kv("Current pattern", &format!("{first_url:?}")));
+                }
+                crate::say!();
+                print!("{} ", ui::emphasis("New pattern:"));
+                std::io::stdout().flush()?;
+
+                let mut new_pattern = String::new();
+                std::io::stdin().read_line(&mut new_pattern)?;
+                let new_pattern = new_pattern.trim();
+
+                if new_pattern.is_empty() {
+                    edited_mocks.push(mock.clone());
+                    crate::say!("{}", ui::info("Kept original pattern"));
+                    crate::say!();
+                } else {
+                    let mut edited_mock = mock.clone();
+                    if let Some(ref mut match_config) = edited_mock.match_config {
+                        match_config.urls = vec![new_pattern.to_string()];
+                    }
+                    edited_mocks.push(edited_mock);
+                    crate::say!("{}", ui::success("Updated pattern"));
+                    crate::say!();
+                }
+            }
+            "q" | "quit" => {
+                crate::say!("{}", ui::info("Stopping..."));
+                crate::say!();
+                break;
+            }
+            _ => {
+                crate::say!("{}", ui::warning("Invalid choice, keeping mock"));
+                crate::say!();
+                edited_mocks.push(mock.clone());
+            }
+        }
     }
+
+    Ok(edited_mocks)
 }

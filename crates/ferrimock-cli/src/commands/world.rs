@@ -77,7 +77,7 @@ pub enum WorldAction {
 async fn load(path: Option<PathBuf>) -> anyhow::Result<(MockRegistry, PathBuf, usize)> {
     let path = crate::cli::mocks_path(path.as_deref())?;
     let registry = MockRegistry::new();
-    let mocks = super::load_path(&registry, &path).await?;
+    let mocks = ferrimock_ops::load_path(&registry, &path).await?;
     Ok((registry, path, mocks))
 }
 

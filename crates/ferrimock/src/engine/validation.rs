@@ -70,10 +70,9 @@ impl MockValidator {
         // Determine format from extension
         let extension = path.extension().and_then(|e| e.to_str());
         let config_result = match extension {
-            Some("json") => serde_json::from_str::<MockCollectionConfig>(&content)
-                .map_err(|e| crate::mp_err!("JSON parse error: {e}")),
-            Some("yaml" | "yml") => crate::yaml::from_str::<MockCollectionConfig>(&content)
-                .map_err(|e| crate::mp_err!("YAML parse error: {e}")),
+            Some(extension @ ("json" | "yaml" | "yml")) => {
+                MockCollectionConfig::from_text(&content, extension)
+            }
             Some("js" | "mjs" | "ts" | "mts") => {
                 return self.validate_script_file(path).await;
             }
@@ -211,10 +210,7 @@ impl MockValidator {
     /// `extension` should be "json", "yaml", or "yml".
     pub async fn validate_content(&self, content: &str, extension: &str) -> ValidationResult {
         let config_result = match extension {
-            "json" => serde_json::from_str::<MockCollectionConfig>(content)
-                .map_err(|e| crate::mp_err!("JSON parse error: {e}")),
-            "yaml" | "yml" => crate::yaml::from_str::<MockCollectionConfig>(content)
-                .map_err(|e| crate::mp_err!("YAML parse error: {e}")),
+            "json" | "yaml" | "yml" => MockCollectionConfig::from_text(content, extension),
             _ => {
                 return ValidationResult {
                     file_path: None,

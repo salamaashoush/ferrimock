@@ -61,6 +61,16 @@ fn is_mcp_document(path: &std::path::Path) -> bool {
         })
 }
 
+/// Whether the name of a file says that it describes an API.
+pub(crate) fn is_api_document(path: &std::path::Path) -> bool {
+    is_openapi_document(path)
+        || is_mcp_document(path)
+        || path
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .is_some_and(|extension| matches!(extension, "graphql" | "gql"))
+}
+
 /// An input the registry was asked to load and could not.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoadIssue {
@@ -961,6 +971,10 @@ impl MockRegistry {
         #[cfg(feature = "scripting")]
         if crate::config::is_script_path(path) {
             return Box::pin(self.load_script_file(path, None)).await;
+        }
+        #[cfg(not(feature = "scripting"))]
+        if crate::config::is_script_path(path) {
+            crate::config::ensure_supported(path)?;
         }
 
         let collection = MockCollectionConfig::from_file(path)

@@ -4,9 +4,7 @@ use super::ui;
 use std::path::PathBuf;
 
 pub fn list_recordings(dir: Option<String>) -> anyhow::Result<()> {
-    let recordings_dir = dir.unwrap_or_else(|| {
-        std::env::var("RECORDINGS_DIR").unwrap_or_else(|_| "mocks/recordings".to_string())
-    });
+    let recordings_dir = dir.unwrap_or_else(ferrimock_ops::recordings_dir);
 
     println!(
         "{}",
@@ -23,29 +21,11 @@ pub fn list_recordings(dir: Option<String>) -> anyhow::Result<()> {
         return Ok(());
     }
 
-    let read_dir_entries = std::fs::read_dir(&path)?;
-
-    let mut entries = read_dir_entries
-        .filter_map(Result::ok)
-        .filter(|e| {
-            e.file_type().is_ok_and(|ft| ft.is_file())
-                && e.path()
-                    .extension()
-                    .and_then(|ext| ext.to_str())
-                    .is_some_and(|ext| ext == "json" || ext == "yaml" || ext == "yml")
-        })
-        .collect::<Vec<_>>();
-
+    let entries = ferrimock_ops::list_recordings(&path)?;
     if entries.is_empty() {
         crate::say!("{}", ui::info("No recordings found"));
         return Ok(());
     }
-
-    entries.sort_by(|a, b| {
-        let a_time = a.metadata().ok().and_then(|m| m.modified().ok());
-        let b_time = b.metadata().ok().and_then(|m| m.modified().ok());
-        b_time.cmp(&a_time) // Reverse order (newest first)
-    });
 
     println!(
         "{}",
@@ -53,20 +33,17 @@ pub fn list_recordings(dir: Option<String>) -> anyhow::Result<()> {
     );
 
     for entry in &entries {
-        let path = entry.path();
-        let name = path
+        let name = entry
+            .path
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("unknown");
-        let size = entry.metadata().ok().map_or(0, |m| m.len());
 
         crate::say!();
         crate::say!("{}", ui::list_item(&ui::emphasis(name)));
-        crate::say!("{}", ui::kv("  Size", &ui::format_bytes(size)));
+        crate::say!("{}", ui::kv("  Size", &ui::format_bytes(entry.size)));
 
-        if let Ok(modified) = entry.metadata().and_then(|m| m.modified())
-            && let Ok(modified) = jiff::Timestamp::try_from(modified)
-        {
+        if let Some(modified) = entry.modified {
             println!(
                 "{}",
                 ui::kv(

@@ -24,7 +24,8 @@ fn setup_logging(cli: &Cli) {
 
     // `--log` asks for these lines whatever else is logged.
     let requests = ferrimock::REQUEST_LOG;
-    let filter = format!("ferrimock={level},ferrimock_cli={level},{requests}=info");
+    let filter =
+        format!("ferrimock={level},ferrimock_cli={level},ferrimock_ops={level},{requests}=info");
 
     tracing_subscriber::fmt()
         .with_env_filter(

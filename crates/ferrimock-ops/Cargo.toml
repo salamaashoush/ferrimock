@@ -1,0 +1,60 @@
+[package]
+name = "ferrimock-ops"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+documentation = "https://docs.rs/ferrimock-ops"
+description = "The operations of the ferrimock command line as a library, for tools with a command line of their own"
+readme = "../../README.md"
+keywords = ["mock", "http", "testing", "mcp", "openapi"]
+categories = ["development-tools::testing", "web-programming"]
+
+[features]
+default = ["scripting", "server", "spec", "graphql", "fake-media", "uploads", "verify"]
+
+# Mocks in .js and .ts files
+scripting = ["ferrimock/scripting"]
+
+# `serve` and `fake::server`
+server = ["ferrimock/server", "dep:axum", "dep:tower-http"]
+
+# `serve: rest`, `serve: graphql` and `serve: mcp`, and the world behind them
+spec = ["ferrimock/spec"]
+
+graphql = ["ferrimock/graphql"]
+
+# Fake images, PDFs and files
+fake-media = ["ferrimock/fake-media"]
+
+# `serve: uploads`
+uploads = ["ferrimock/uploads"]
+
+# `check`
+verify = ["spec", "graphql", "dep:ferrimock-verify"]
+
+[dependencies]
+ferrimock = { version = "0.15.1", path = "../ferrimock", default-features = false, features = ["consolidator", "schema"] }
+ferrimock-verify = { version = "0.15.1", path = "../ferrimock-verify", optional = true }
+
+anyhow = { workspace = true }
+axum = { workspace = true, optional = true }
+base64 = { workspace = true }
+har = { workspace = true }
+http = { workspace = true }
+jiff = { workspace = true }
+lean_string = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+tower-http = { workspace = true, optional = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

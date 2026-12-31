@@ -3,10 +3,10 @@
 //! Enhanced mock testing with header/body support and response rendering.
 
 use super::ui;
-use axum::http::{HeaderMap, HeaderName, HeaderValue, Method};
 use base64::Engine;
 use colored::Colorize;
-use ferrimock::engine::{MockMatcher, MockRegistry, ResponseGeneratorExt};
+use ferrimock::engine::MatchReport;
+use ferrimock_ops::{Probe, Probed, Rendered};
 use serde_json::json;
 
 // Icons for debug output
@@ -60,119 +60,56 @@ pub struct TestMockParams {
 /// Test mock matching with enhanced options
 #[allow(clippy::large_futures)]
 pub async fn test_mock_match(params: TestMockParams) -> anyhow::Result<()> {
-    let TestMockParams {
-        ref method_str,
-        ref path,
-        ref query,
-        ref headers,
-        ref body,
-        render,
-        debug,
-        ref mock_file,
-        json,
-    } = params;
-
-    // Smart URL parsing: extract query from path if not provided explicitly
-    let (clean_path, final_query) = if query.is_none() && path.contains('?') {
-        if let Some((before, after)) = path.split_once('?') {
-            (before.to_string(), Some(after.to_string()))
-        } else {
-            (path.clone(), query.clone())
-        }
-    } else {
-        (path.clone(), query.clone())
-    };
-
-    // JSON output path - early return with clean JSON
-    if json {
-        return test_mock_match_json(
-            method_str,
-            &clean_path,
-            &final_query,
-            headers,
-            body,
-            render,
-            mock_file,
-        )
-        .await;
+    let probed = ferrimock_ops::probe(&Probe {
+        mocks: Some(
+            params
+                .mock_file
+                .unwrap_or_else(crate::config::mocks_dir)
+                .into(),
+        ),
+        method: params.method_str,
+        path: params.path.clone(),
+        query: params.query,
+        headers: params.headers,
+        body: params.body,
+        render: params.render,
+        explain: params.debug && !params.json,
+    })
+    .await?;
+    if params.json {
+        return print_json(&probed, &params.path);
     }
 
-    let header_map = parse_headers(headers)?;
-    let body_bytes = read_body(body.as_deref())?;
-    let registry = MockRegistry::new();
-    let default_path = crate::config::mocks_dir();
-    let mocks = std::path::Path::new(mock_file.as_deref().unwrap_or(&default_path));
-    super::load_path(&registry, mocks)
-        .await
-        .map_err(|e| anyhow::anyhow!("Failed to load mocks: {e}"))?;
-    let method = method_str
-        .to_uppercase()
-        .parse::<Method>()
-        .map_err(|_| anyhow::anyhow!("Invalid HTTP method: {method_str}"))?;
-    let matcher = MockMatcher::new(registry);
-    if debug {
-        show_debug_matching(
-            &matcher,
-            &method,
-            &clean_path,
-            final_query.as_deref(),
-            &header_map,
-            body_bytes.as_deref(),
-        );
+    if let Some(report) = &probed.report {
+        show_debug_matching(report);
         crate::say!();
     }
-
-    let Some(matched) = matcher.find_match(
-        &method,
-        &clean_path,
-        final_query.as_deref(),
-        &header_map,
-        body_bytes.as_deref(),
-    ) else {
-        let hint = if debug {
+    let Some(mock) = &probed.mock else {
+        let hint = if params.debug {
             ""
         } else {
             ". `--explain` says what each one failed on"
         };
-        anyhow::bail!("no mock answers {method} {path}{hint}");
+        anyhow::bail!("no mock answers {} {}{hint}", probed.method, params.path);
     };
-
-    let mock = &matched.mock;
     println!(
         "{}  {}  {}",
         ui::success(&mock.id),
         ui::number(mock.response.status.as_u16()),
         ui::dim(mock.source_file.as_deref().unwrap_or_default())
     );
-    let mut request = ferrimock::types::RequestContext::new();
-    request.captures.clone_from(&matched.captures);
-    for (name, value) in &request.decoded_captures() {
+    for (name, value) in &probed.captures {
         crate::say!("{}", ui::kv(name, value));
     }
-    if !render {
+    let Some(response) = probed.response else {
         return Ok(());
-    }
+    };
 
-    let answer = mock
-        .response
-        .generate_dynamic(
-            method.as_str(),
-            &clean_path,
-            final_query.as_deref(),
-            &header_map,
-            body_bytes.as_deref(),
-            matched.captures.clone(),
-            mock.vars.as_ref(),
-        )
-        .await
-        .map_err(|e| anyhow::anyhow!("the response does not render: {e}"))?;
+    let answer = response.map_err(|e| anyhow::anyhow!("the response does not render: {e}"))?;
     crate::say!();
-    let status = answer.status.unwrap_or(mock.response.status);
-    crate::say!("{}", ui::emphasis(&format!("HTTP {status}")));
-    for (name, value) in &mock.response.headers {
-        crate::say!("{name}: {value}");
-    }
-    for (name, value) in answer.headers.iter().flatten() {
+    crate::say!("{}", ui::emphasis(&format!("HTTP {}", answer.status)));
+    let rendered = answer.rendered_headers.iter().flatten();
+    for (name, value) in answer.headers.iter().chain(rendered) {
         crate::say!("{name}: {value}");
     }
     crate::say!();
@@ -184,169 +121,69 @@ pub async fn test_mock_match(params: TestMockParams) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// `Name: Value`, as curl takes them.
-fn parse_headers(headers: &[String]) -> anyhow::Result<HeaderMap> {
-    let mut map = HeaderMap::new();
-    for header in headers {
-        let (name, value) = header
-            .split_once(':')
-            .ok_or_else(|| anyhow::anyhow!("{header:?} is no header: write `Name: Value`"))?;
-        map.append(
-            HeaderName::try_from(name.trim())?,
-            HeaderValue::from_str(value.trim())?,
-        );
-    }
-    Ok(map)
-}
-
-/// A body, or the content of `@FILE`.
-fn read_body(body: Option<&str>) -> anyhow::Result<Option<Vec<u8>>> {
-    let Some(body) = body else {
-        return Ok(None);
-    };
-    let Some(file) = body.strip_prefix('@') else {
-        return Ok(Some(body.as_bytes().to_vec()));
-    };
-    std::fs::read(file)
-        .map(Some)
-        .map_err(|e| anyhow::anyhow!("could not read {file}: {e}"))
-}
-
-/// JSON output path - clean and separate from UI code
-#[allow(clippy::ref_option, clippy::large_futures)]
-async fn test_mock_match_json(
-    method_str: &str,
-    path: &str,
-    query: &Option<String>,
-    headers: &[String],
-    body: &Option<String>,
-    render: bool,
-    mock_file: &Option<String>,
-) -> anyhow::Result<()> {
-    let method = method_str
-        .to_uppercase()
-        .parse::<Method>()
-        .map_err(|_| anyhow::anyhow!("Invalid HTTP method: {method_str}"))?;
-
-    let header_map = parse_headers(headers)?;
-    let body_bytes = read_body(body.as_deref())?;
-
-    let registry = MockRegistry::new();
-    let default_path = crate::config::mocks_dir();
-    let mocks = std::path::Path::new(mock_file.as_deref().unwrap_or(&default_path));
-    super::load_path(&registry, mocks)
-        .await
-        .map_err(|e| anyhow::anyhow!("Failed to load mocks: {e}"))?;
-
-    let matcher = MockMatcher::new(registry.clone());
-
-    // Find match
-    let mock_result = matcher.find_match(
-        &method,
-        path,
-        query.as_deref(),
-        &header_map,
-        body_bytes.as_deref(),
-    );
-
-    // Build JSON output
-    let captures = mock_result.as_ref().map_or_else(Default::default, |m| {
-        let mut request = ferrimock::types::RequestContext::new();
-        request.captures.clone_from(&m.captures);
-        request.decoded_captures()
-    });
-
-    let mut output = json!({
-      "matched": mock_result.is_some(),
-      "mock_id": mock_result.as_ref().map(|m| &m.mock.id),
-      "priority": mock_result.as_ref().map(|m| m.mock.priority),
-      "response_status": mock_result.as_ref().map(|m| m.mock.response.status.as_u16()),
-      "captures": captures,
-    });
-
-    // Render response if requested
-    if render && let Some(mock_match) = &mock_result {
-        let response_generator = &mock_match.mock.response;
-
-        match response_generator
-            .generate_dynamic(
-                method.as_str(),
-                path,
-                query.as_deref(),
-                &header_map,
-                body_bytes.as_deref(),
-                mock_match.captures.clone(),
-                mock_match.mock.vars.as_ref(),
-            )
-            .await
-        {
-            Ok(dynamic_response) => {
-                // Detect content type from headers
-                let headers = dynamic_response
-                    .headers
-                    .clone()
-                    .unwrap_or_else(|| response_generator.headers.clone());
-
-                let content_type = headers
-                    .iter()
-                    .find(|(k, _)| k.eq_ignore_ascii_case("content-type"))
-                    .map_or("text/plain", |(_, v)| v.as_str());
-
-                // Determine if content is binary based on content-type
-                let is_binary = is_binary_content_type(content_type);
-
-                let (body_value, is_base64) = if is_binary {
-                    // Binary content: base64 encode
-                    (
-                        json!(
-                            base64::engine::general_purpose::STANDARD
-                                .encode(&dynamic_response.body)
-                        ),
-                        true,
-                    )
-                } else {
-                    // Text content: try to parse as JSON, otherwise use string
-                    let body_str = String::from_utf8_lossy(&dynamic_response.body);
-                    let body_val = serde_json::from_str::<serde_json::Value>(&body_str)
-                        .unwrap_or_else(|_| serde_json::Value::String(body_str.to_string()));
-                    (body_val, false)
-                };
-
-                #[allow(clippy::indexing_slicing)]
-                {
-                    output["rendered"] = json!({
-                      "status": dynamic_response.status.map(|s| s.as_u16()).or(Some(mock_match.mock.response.status.as_u16())),
-                      "headers": headers,
-                      "body": body_value,
-                      "body_base64": is_base64,
-                    });
-                }
-            }
-            Err(e) => {
-                #[allow(clippy::indexing_slicing)]
-                {
-                    output["render_error"] = json!(e.to_string());
-                }
-            }
+fn print_json(probed: &Probed, path: &str) -> anyhow::Result<()> {
+    let mock = probed.mock.as_deref();
+    let captures: serde_json::Map<String, serde_json::Value> = probed
+        .captures
+        .iter()
+        .map(|(name, value)| (name.clone(), json!(value)))
+        .collect();
+    let mut output = serde_json::Map::from_iter([
+        ("matched".to_string(), json!(mock.is_some())),
+        ("mock_id".to_string(), json!(mock.map(|m| &m.id))),
+        ("priority".to_string(), json!(mock.map(|m| m.priority))),
+        (
+            "response_status".to_string(),
+            json!(mock.map(|m| m.response.status.as_u16())),
+        ),
+        ("captures".to_string(), captures.into()),
+    ]);
+    match &probed.response {
+        Some(Ok(answer)) => {
+            output.insert("rendered".to_string(), rendered_json(answer));
         }
+        Some(Err(error)) => {
+            output.insert("render_error".to_string(), json!(error));
+        }
+        None => {}
     }
-
     println!("{}", serde_json::to_string_pretty(&output)?);
-    anyhow::ensure!(mock_result.is_some(), "no mock answers {method} {path}");
+    anyhow::ensure!(
+        mock.is_some(),
+        "no mock answers {} {}",
+        probed.method,
+        path.split('?').next().unwrap_or(path)
+    );
     Ok(())
 }
 
-/// Render the engine's match report: every mock, criterion by criterion.
-fn show_debug_matching(
-    matcher: &MockMatcher,
-    method: &Method,
-    path: &str,
-    query: Option<&str>,
-    headers: &HeaderMap,
-    body: Option<&[u8]>,
-) {
-    let report = matcher.explain(method, path, query, headers, body);
+fn rendered_json(answer: &Rendered) -> serde_json::Value {
+    let headers = answer.rendered_headers.as_ref().unwrap_or(&answer.headers);
+    let content_type = headers
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("content-type"))
+        .map_or("text/plain", |(_, value)| value.as_str());
+    let is_binary = is_binary_content_type(content_type);
+    let body = if is_binary {
+        json!(base64::engine::general_purpose::STANDARD.encode(&answer.body))
+    } else {
+        let text = String::from_utf8_lossy(&answer.body);
+        serde_json::from_str(&text).unwrap_or_else(|_| json!(text))
+    };
+    let headers: serde_json::Map<String, serde_json::Value> = headers
+        .iter()
+        .map(|(name, value)| (name.clone(), json!(value)))
+        .collect();
+    json!({
+        "status": answer.status.as_u16(),
+        "headers": headers,
+        "body": body,
+        "body_base64": is_binary,
+    })
+}
 
+/// Render the engine's match report: every mock, criterion by criterion.
+fn show_debug_matching(report: &MatchReport) {
     if report.attempts.is_empty() {
         crate::say!("{}", ui::warning("No mocks loaded"));
         return;

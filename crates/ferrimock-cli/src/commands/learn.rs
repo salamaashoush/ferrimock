@@ -4,7 +4,9 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 use clap::{Args, ValueEnum, ValueHint};
-use ferrimock::services::learn::{LearnRequest, LearnResult, RECORDINGS, learn_from};
+#[cfg(feature = "proxy")]
+use ferrimock::services::learn::RECORDINGS;
+use ferrimock::services::learn::{LearnRequest, LearnResult, learn_from};
 use ferrimock::spec::learn::{AnsweredBy, Language, LearnedOperation, Report};
 
 use super::ui;
@@ -103,8 +105,13 @@ pub async fn execute(args: LearnArgs) -> Result<()> {
             "a server is learned by itself and not with --dry-run: give recordings another time, \
              and they are added"
         );
-        let options = super::proxy::in_front_of(url, args.port, output, args.written_as)?;
-        return Box::pin(super::proxy::run(options)).await;
+        #[cfg(feature = "proxy")]
+        {
+            let options = super::proxy::in_front_of(url, args.port, output, args.written_as)?;
+            return Box::pin(super::proxy::run(options)).await;
+        }
+        #[cfg(not(feature = "proxy"))]
+        anyhow::bail!("this build has no proxy to learn {url} with: give it recordings");
     }
     let request = LearnRequest {
         recordings: args.recordings,
@@ -133,6 +140,7 @@ pub async fn execute(args: LearnArgs) -> Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "proxy")]
 /// Learn from the traffic a proxy recorded in `directory`, this time and before.
 pub(crate) async fn after_recording(directory: &Path, language: Language) -> Result<()> {
     let request = LearnRequest {

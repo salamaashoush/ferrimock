@@ -41,8 +41,10 @@ pub struct ProxyOptions {
     pub cassette: Option<PathBuf>,
     pub ca_cert: bool,
     pub record: Option<String>,
+    #[cfg(feature = "spec")]
     pub learn: Option<PathBuf>,
     /// What to write it in.
+    #[cfg(feature = "spec")]
     pub learn_as: ferrimock::spec::learn::Language,
     pub record_format: String,
     pub record_secrets: bool,
@@ -103,6 +105,7 @@ pub struct ProxyArgs {
     #[arg(long, value_name = "DIR", value_hint = ValueHint::DirPath, help_heading = "Recording")]
     pub record: Option<String>,
 
+    #[cfg(feature = "spec")]
     /// Record, and learn the API into this directory when stopped
     ///
     /// The traffic stays in `DIR/recordings`, and what is learned next time is
@@ -111,6 +114,7 @@ pub struct ProxyArgs {
     #[arg(long, value_name = "DIR", conflicts_with_all = ["record", "cassette", "record_format"], value_hint = ValueHint::DirPath, help_heading = "Recording")]
     pub learn: Option<PathBuf>,
 
+    #[cfg(feature = "spec")]
     /// What `--learn` writes its files in
     #[arg(long, value_enum, value_name = "LANGUAGE", default_value_t = super::learn::WrittenAs::Ts, requires = "learn", help_heading = "Recording")]
     pub learn_as: super::learn::WrittenAs,
@@ -227,6 +231,10 @@ impl ProxyArgs {
             Some(path) => split_path(Some(path))?,
             None => (Some(crate::config::mocks_dir()), None),
         };
+        #[cfg(feature = "spec")]
+        let is_learning = self.learn.is_some();
+        #[cfg(not(feature = "spec"))]
+        let is_learning = false;
         // With a cassette, the usual mocks only join in when asked for.
         let from_cassette = self.cassette.is_some() && self.mocks.is_none();
         Ok(ProxyOptions {
@@ -239,7 +247,7 @@ impl ProxyArgs {
             watch: self.watch,
             strip_prefix: self.strip_prefix,
             preserve_host: self.preserve_host,
-            no_mocks: self.no_mocks || (self.learn.is_some() && self.mocks.is_none()),
+            no_mocks: self.no_mocks || (is_learning && self.mocks.is_none()),
             tls: self.tls,
             tls_cert: self.tls_cert,
             tls_key: self.tls_key,
@@ -263,7 +271,9 @@ impl ProxyArgs {
             cassette: self.cassette,
             ca_cert: self.print_ca,
             record: self.record,
+            #[cfg(feature = "spec")]
             learn: self.learn,
+            #[cfg(feature = "spec")]
             learn_as: self.learn_as.into(),
             record_secrets: self.record_secrets,
             record_format: match self.record_format {
@@ -281,6 +291,7 @@ impl ProxyArgs {
     }
 }
 
+#[cfg(feature = "spec")]
 /// A proxy in front of `url` that learns from what goes through, and is
 /// otherwise as `ferrimock proxy` is.
 pub(crate) fn in_front_of(
@@ -406,6 +417,7 @@ pub async fn run(options: ProxyOptions) -> Result<()> {
                         ui::path(&path.display().to_string())
                     ))
                 );
+                #[cfg(feature = "spec")]
                 if let Some(directory) = &options.learn {
                     crate::say!();
                     Box::pin(super::learn::after_recording(directory, options.learn_as)).await?;
@@ -438,6 +450,7 @@ fn record_into(options: &ProxyOptions, vcr: VcrMode) -> Result<Option<RecordInto
         file: None,
         filters,
     };
+    #[cfg(feature = "spec")]
     if let Some(directory) = &options.learn {
         return Ok(Some(RecordInto {
             // It has what was asked, and not only what a mock would answer.
@@ -551,7 +564,7 @@ async fn load_mocks(options: &ProxyOptions) -> Result<MockMatcher> {
     if options.watch
         && let Some(directory) = options.mocks.clone().or_else(|| options.mock_file.clone())
     {
-        super::serve::init_hot_reload(&directory, Arc::clone(&registry))?;
+        ferrimock_ops::watch(Path::new(&directory), Arc::clone(&registry))?;
         crate::say!(
             "{}",
             ui::info(&format!("watching {}", ui::path(&directory)))

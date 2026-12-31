@@ -1,11 +1,7 @@
 //! Consolidate and optimize mock collections
 
 use super::ui;
-use anyhow::Context;
-use ferrimock::config::MockCollectionConfig;
-use ferrimock::consolidator::{
-    ConsolidatorOptions, DeclarativeProfile, FidelityOptions, FidelityReport, MockConsolidator,
-};
+use ferrimock::consolidator::{ConsolidationStats, DeclarativeProfile, FidelityReport};
 use std::path::PathBuf;
 
 #[derive(Debug, Clone)]
@@ -42,111 +38,38 @@ impl Default for ConsolidateArgs {
 }
 
 pub async fn consolidate_mocks(args: ConsolidateArgs) -> anyhow::Result<()> {
-    let ConsolidateArgs {
-        input,
-        output,
-        format,
-        min_pattern,
-        enable_templates,
-        generalize,
-        verify,
-        fail_under,
-        profile,
-        profile_path,
-        verbose,
-    } = args;
-
-    let resolved_profile = if let Some(inline) = profile {
-        inline
-            .validate()
-            .context("Invalid declarative consolidation profile")?;
-        inline.into_profile()
-    } else if let Some(ref path) = profile_path {
-        DeclarativeProfile::from_file(path)
-            .await
-            .with_context(|| format!("Failed to load consolidation profile {}", path.display()))?
-            .into_profile()
-    } else {
-        ferrimock::profile::default_profile()
-    };
-
-    let options = ConsolidatorOptions {
-        enable_consolidation: true,
-        enable_templates,
-        min_pattern_threshold: min_pattern,
-        generalize,
-        enable_stateful_pagination: true,
-        profile: resolved_profile,
-        ..ConsolidatorOptions::default()
-    };
-
-    let mut consolidator = MockConsolidator::with_options(options);
-
-    let spinner = ui::spinner("Loading and analyzing mocks...");
-    let collection = MockCollectionConfig::from_file(std::path::PathBuf::from(&input))
-        .await
-        .context("Failed to load mock collection")?;
-
-    let (consolidated, report) = match verify.as_ref() {
-        None => (
-            consolidator
-                .consolidate(collection)
-                .context("Failed to consolidate mocks")?,
-            None,
-        ),
-        Some(recording) => {
-            let interactions = ferrimock::recorder::load_interactions(recording)
-                .await
-                .with_context(|| format!("Failed to load recording {recording}"))?;
-            let fidelity = FidelityOptions {
-                base_dir: std::path::Path::new(&input)
-                    .parent()
-                    .map(std::path::Path::to_path_buf),
-                // Nothing else is serving mocks in this process, so pagination
-                // counters left over from a previous run would only skew the
-                // comparison.
-                reset_persistence: true,
-                ..FidelityOptions::default()
-            };
-            let (consolidated, report) = consolidator
-                .consolidate_verified(&interactions, collection, &fidelity)
-                .await
-                .context("Failed to consolidate and verify mocks")?;
-            (consolidated, Some(report))
-        }
-    };
+    let spinner = ui::spinner("Consolidating mocks...");
+    let done = Box::pin(ferrimock_ops::consolidate(ferrimock_ops::Consolidate {
+        input: args.input,
+        output: args.output.clone(),
+        format: args.format,
+        min_pattern: args.min_pattern,
+        enable_templates: args.enable_templates,
+        generalize: args.generalize,
+        verify: args.verify,
+        profile: args.profile,
+        profile_path: args.profile_path,
+    }))
+    .await?;
     spinner.finish_and_clear();
 
-    let spinner = ui::spinner("Saving consolidated mocks...");
-    let content = match format.to_lowercase().as_str() {
-        "json" => serde_json::to_string_pretty(&consolidated)?,
-        "yaml" | "yml" => {
-            ferrimock::yaml::to_string(&consolidated).context("YAML serialization error")?
-        }
-        _ => {
-            anyhow::bail!("Invalid format: {format}. Use 'json' or 'yaml'");
-        }
-    };
-    tokio::fs::write(&output, content).await?;
-    spinner.finish_and_clear();
-
-    let stats = consolidator.stats();
+    let stats = &done.stats;
     crate::say!(
         "{}  {} from {}, {:.0}% fewer",
-        ui::success(&output),
+        ui::success(&args.output),
         ui::count(stats.consolidated_count, "mock"),
         stats.original_count,
         stats.reduction_ratio * 100.0
     );
-    if verbose {
-        print_stats(&consolidator);
+    if args.verbose {
+        print_stats(stats);
     }
 
-    if let Some(report) = report {
+    if let Some(report) = &done.fidelity {
         crate::say!();
-        print_fidelity(&report, verbose);
+        print_fidelity(report, args.verbose);
 
-        if let Some(threshold) = fail_under
+        if let Some(threshold) = args.fail_under
             && !report.passes(threshold)
         {
             anyhow::bail!(
@@ -160,8 +83,7 @@ pub async fn consolidate_mocks(args: ConsolidateArgs) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn print_stats(consolidator: &MockConsolidator) {
-    let stats = consolidator.stats();
+fn print_stats(stats: &ConsolidationStats) {
     for (name, value) in [
         ("patterns", stats.patterns_detected),
         ("duplicates", stats.duplicates_removed),

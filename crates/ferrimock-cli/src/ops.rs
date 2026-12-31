@@ -1,16 +1,19 @@
 //! The operations behind the `mock` and `fake` subcommands, for a host that
 //! defines its own command line.
 //!
-//! ferrimock's own binary and any tool that embeds it both call these. The
-//! types here are plain data with public fields, so a host builds them from
+//! These print what comes out, as the `ferrimock` command does. A host that wants
+//! the results, or that has no use for clap, depends on [`ferrimock_ops`], which
+//! does the work.
+//!
+//! The types here are plain data with public fields, so a host builds them from
 //! whatever argument parser it uses and keeps its own flag names, help text,
-//! and aliases. Nothing in this module depends on clap, and the clap types in
-//! [`crate::commands`] are one caller among others.
+//! and aliases.
 
-pub mod check;
+#[cfg(feature = "verify")]
+pub use ferrimock_ops::check;
 
 pub use crate::commands::consolidate::{ConsolidateArgs, consolidate_mocks};
-pub use crate::commands::convert::{ConvertHarOptions, convert_har, format_for};
+pub use crate::commands::convert::{ConvertHarOptions, convert_har};
 pub use crate::commands::export::{export_to_har, export_to_har_from};
 pub use crate::commands::format::format_mocks;
 pub use crate::commands::list::{list_mocks, list_mocks_in};
@@ -19,8 +22,10 @@ pub use crate::commands::reload::reload_mocks;
 pub use crate::commands::serve::{MockServerConfig, serve_mock_server};
 pub use crate::commands::show::{show_mock, show_mock_in};
 pub use crate::commands::test::{TestMockParams, test_mock_match};
+use crate::commands::ui;
 pub use crate::commands::validate::validate_mocks;
 pub use ferrimock::profile::{DeclarativeProfile, PlaceholderRule};
+pub use ferrimock_ops::format_for;
 
 /// What `new` needs to write one mock.
 ///
@@ -82,29 +87,43 @@ pub fn create_mock(opts: CreateMock) -> anyhow::Result<()> {
         (true, url) | (false, url @ None) => crate::commands::wizard::run_wizard(
             url, output, &method, status, body, template, id, priority, collection, &kind,
         ),
-        (false, Some(url)) => crate::commands::create::create_mock(
-            output,
-            &method,
-            &url,
-            status,
-            body,
-            template,
-            id,
-            priority,
-            collection.as_deref(),
-            &kind,
-            false,
-        ),
+        (false, Some(url)) => {
+            let made = ferrimock_ops::create_mock(ferrimock_ops::CreateMock {
+                url: url.clone(),
+                output: output.map(Into::into),
+                directory: Some(crate::config::mocks_dir().into()),
+                method: method.clone(),
+                status,
+                body,
+                template,
+                id,
+                priority,
+                collection,
+                kind,
+            })?;
+            crate::say!(
+                "{}  {} {url}",
+                ui::success(&made.path.display().to_string()),
+                method.to_uppercase()
+            );
+            Ok(())
+        }
     }
 }
 
 /// The operations behind the `fake` subcommand.
 pub mod fake {
+    #[cfg(feature = "fake-media")]
     pub use crate::commands::fake::file::Target;
-    use crate::commands::fake::{data, file, image, pdf, preview, server};
+    use crate::commands::fake::{data, preview, server};
+    #[cfg(feature = "fake-media")]
+    use crate::commands::fake::{file, image, pdf};
     pub use ferrimock::services::fake_data::GeneratorInfo;
+    #[cfg(feature = "fake-media")]
     pub use ferrimock::services::fake_file::{FakeFile, FakeFileRequest};
+    #[cfg(feature = "fake-media")]
     pub use ferrimock::services::fake_image::{FakeImageResult, IMAGE_TYPES};
+    #[cfg(feature = "fake-media")]
     pub use ferrimock::services::fake_pdf::FakePdfOutput;
 
     /// What `fake data` needs to print values of one generator.
@@ -213,6 +232,7 @@ pub mod fake {
         )
     }
 
+    #[cfg(feature = "fake-media")]
     /// What `fake image` needs to write one image.
     #[derive(Debug, Clone)]
     pub struct Image {
@@ -265,6 +285,7 @@ pub mod fake {
         pub open: bool,
     }
 
+    #[cfg(feature = "fake-media")]
     impl Default for Image {
         fn default() -> Self {
             Self {
@@ -299,17 +320,20 @@ pub mod fake {
         }
     }
 
+    #[cfg(feature = "fake-media")]
     /// Generate `count` images described by `opts` and return their raw bytes & base64.
     pub fn generate_images(opts: &Image) -> anyhow::Result<Vec<FakeImageResult>> {
         let request = image::to_service_request(opts);
         ferrimock::services::fake_image::generate_images(&request).map_err(anyhow::Error::from)
     }
 
+    #[cfg(feature = "fake-media")]
     /// Write, print, or open the image `opts` describes.
     pub fn image(opts: &Image) -> anyhow::Result<()> {
         image::generate_fake_image(opts)
     }
 
+    #[cfg(feature = "fake-media")]
     /// What `fake pdf` needs to write one document.
     #[derive(Debug, Clone)]
     pub struct Pdf {
@@ -369,6 +393,7 @@ pub mod fake {
         pub open: bool,
     }
 
+    #[cfg(feature = "fake-media")]
     impl Default for Pdf {
         fn default() -> Self {
             Self {
@@ -410,23 +435,27 @@ pub mod fake {
         }
     }
 
+    #[cfg(feature = "fake-media")]
     /// Generate a single PDF document described by `opts` and return its structured output.
     pub fn generate_pdf(opts: &Pdf) -> anyhow::Result<FakePdfOutput> {
         let request = pdf::to_service_request(opts);
         ferrimock::services::fake_pdf::generate_pdf(&request).map_err(anyhow::Error::from)
     }
 
+    #[cfg(feature = "fake-media")]
     /// Generate `count` PDF documents described by `opts` and return each structured output.
     pub fn generate_pdfs(opts: &Pdf) -> anyhow::Result<Vec<FakePdfOutput>> {
         let request = pdf::to_service_request(opts);
         ferrimock::services::fake_pdf::generate_pdfs(&request).map_err(anyhow::Error::from)
     }
 
+    #[cfg(feature = "fake-media")]
     /// Write or print the file `request` describes.
     pub fn file(request: &FakeFileRequest, target: &Target) -> anyhow::Result<()> {
         file::write(request, target)
     }
 
+    #[cfg(feature = "fake-media")]
     /// Write, print, or open the PDF `opts` describes.
     pub fn pdf(opts: &Pdf) -> anyhow::Result<()> {
         pdf::generate_fake_pdf(opts)
@@ -640,6 +669,22 @@ redact_fields: ["secret_key"]
         assert_eq!(emails.len(), 3);
         assert!(emails.iter().all(|e| e.contains('@')));
 
+        let rendered = fake::preview_template(&fake::Preview {
+            template: Some("hello {{ captures.name }}".into()),
+            context: Some(r#"{"captures":{"name":"ferrimock"}}"#.into()),
+            count: 2,
+            ..fake::Preview::default()
+        })
+        .await
+        .expect("preview_template");
+        assert_eq!(rendered, vec!["hello ferrimock", "hello ferrimock"]);
+    }
+
+    #[cfg(feature = "fake-media")]
+    #[test]
+    fn ops_fake_media_returns_bytes() {
+        use super::fake;
+
         let images = fake::generate_images(&fake::Image {
             kind: "identicon".into(),
             width: 64,
@@ -666,15 +711,5 @@ redact_fields: ["secret_key"]
         })
         .expect("generate_pdf");
         assert!(pdf.bytes.starts_with(b"%PDF-"));
-
-        let rendered = fake::preview_template(&fake::Preview {
-            template: Some("hello {{ captures.name }}".into()),
-            context: Some(r#"{"captures":{"name":"ferrimock"}}"#.into()),
-            count: 2,
-            ..fake::Preview::default()
-        })
-        .await
-        .expect("preview_template");
-        assert_eq!(rendered, vec!["hello ferrimock", "hello ferrimock"]);
     }
 }

@@ -27,6 +27,7 @@ target_version = os.environ.get("TARGET_VERSION", "").strip()
 INTERNAL_CRATES = (
     "ferrimock",
     "ferrimock-verify",
+    "ferrimock-ops",
     "ferrimock-cli",
     "ferrimock-ml",
     "ferrimock-napi",
@@ -38,7 +39,8 @@ INTERNAL_CRATES = (
 # verified against the workspace version.
 CARGO_MANIFESTS = {
     "crates/ferrimock-verify/Cargo.toml": ("ferrimock",),
-    "crates/ferrimock-cli/Cargo.toml": ("ferrimock", "ferrimock-verify"),
+    "crates/ferrimock-ops/Cargo.toml": ("ferrimock", "ferrimock-verify"),
+    "crates/ferrimock-cli/Cargo.toml": ("ferrimock", "ferrimock-ops", "ferrimock-verify"),
     "crates/ferrimock-ml/Cargo.toml": ("ferrimock",),
     "crates/ferrimock-napi/Cargo.toml": ("ferrimock-verify",),
 }
@@ -363,6 +365,7 @@ STAGE_FILES=(
     Cargo.lock
     bun.lock
     crates/ferrimock-verify/Cargo.toml
+    crates/ferrimock-ops/Cargo.toml
     crates/ferrimock-cli/Cargo.toml
     crates/ferrimock-ml/Cargo.toml
     crates/ferrimock-napi/Cargo.toml

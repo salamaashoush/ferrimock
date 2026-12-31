@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Result, bail};
 use clap::{Args, ValueEnum, ValueHint};
 
 use crate::cli::{mocks_path, split_path};
@@ -502,6 +502,7 @@ pub async fn export(args: ExportArgs) -> Result<()> {
         Some("har") => {
             ops::export_to_har_from(&path, &args.output.to_string_lossy(), args.id).await
         }
+        #[cfg(feature = "verify")]
         Some("qnt") => {
             anyhow::ensure!(
                 args.id.is_none(),
@@ -510,7 +511,7 @@ pub async fn export(args: ExportArgs) -> Result<()> {
             let module = Box::pin(ops::check::export_quint(Some(&path))).await?;
             tokio::fs::write(&args.output, module)
                 .await
-                .with_context(|| format!("could not write {}", args.output.display()))
+                .map_err(|e| anyhow::anyhow!("could not write {}: {e}", args.output.display()))
         }
         _ => bail!(
             "{} says neither HAR nor Quint: name the output `.har` or `.qnt`",

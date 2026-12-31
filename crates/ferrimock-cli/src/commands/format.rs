@@ -1,8 +1,7 @@
 //! Mock file formatting
 
 use super::ui;
-use ferrimock::config::{MockCollectionConfig, format_body};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 pub fn format_mocks(
     path: Option<String>,
@@ -16,60 +15,56 @@ pub fn format_mocks(
     }
 
     let input_path = path.unwrap_or_else(crate::config::mocks_dir);
-
-    let path = PathBuf::from(&input_path);
-    if !path.exists() {
-        anyhow::bail!("Path does not exist: {input_path}");
-    }
-
-    let files = collect_mock_files(&path)?;
+    let files = ferrimock_ops::format_mocks(Path::new(&input_path), check)?;
     if files.is_empty() {
         crate::say!("{}", ui::warning("No mock files found"));
         return Ok(());
     }
 
-    let mut unformatted_count = 0;
-    let mut formatted_count = 0;
-    let mut error_count = 0;
-    let mut changed = 0;
-
-    for file_path in &files {
-        let filename = file_path
+    let (mut changed, mut already, mut unformatted, mut failed) = (0, 0, 0, 0);
+    for file in &files {
+        for reference in &file.changed_references {
+            let name = reference
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("unknown");
+            println!("  {} {}", ui::success("formatted external"), ui::path(name));
+        }
+        for (mock_id, error) in &file.failed_references {
+            println!(
+                "  {} formatting a file of mock {mock_id}: {error}",
+                ui::warning("warn")
+            );
+        }
+        let name = file
+            .path
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("unknown");
-
-        match format_file(file_path, check) {
-            Ok(FormatResult::AlreadyFormatted) => {
-                formatted_count += 1;
-            }
-            Ok(FormatResult::Formatted) => {
-                println!("{}", ui::success(filename));
-                changed += 1;
-                formatted_count += 1;
-            }
-            Ok(FormatResult::WouldChange) => {
-                println!("{}", ui::warning(filename));
-                unformatted_count += 1;
-            }
-            Err(e) => {
-                println!("{} {e}", ui::error(filename));
-                error_count += 1;
-            }
+        if let Some(error) = &file.error {
+            println!("{} {error}", ui::error(name));
+            failed += 1;
+        } else if !file.changed {
+            already += 1;
+        } else if check {
+            println!("{}", ui::warning(name));
+            unformatted += 1;
+        } else {
+            println!("{}", ui::success(name));
+            changed += 1;
         }
     }
 
     anyhow::ensure!(
-        unformatted_count == 0,
+        unformatted == 0,
         "{} not in the canonical layout: run `ferrimock format`",
-        ui::count(unformatted_count, "file")
+        ui::count(unformatted, "file")
     );
     anyhow::ensure!(
-        error_count == 0,
+        failed == 0,
         "{} could not be read",
-        ui::count(error_count, "file")
+        ui::count(failed, "file")
     );
-    let already = formatted_count - changed;
     crate::say!(
         "{}",
         ui::dim(&format!("{changed} changed, {already} in order already"))
@@ -81,7 +76,7 @@ pub fn format_mocks(
 pub fn format_stdin(check: bool) -> anyhow::Result<()> {
     let content = std::io::read_to_string(std::io::stdin())?;
     let is_json = content.trim_start().starts_with(['{', '[']);
-    let formatted = format_str(&content, if is_json { "json" } else { "yaml" })?;
+    let formatted = ferrimock_ops::format_text(&content, if is_json { "json" } else { "yaml" })?;
     if check {
         anyhow::ensure!(formatted == content, "stdin is not in the canonical layout");
         return Ok(());
@@ -95,174 +90,6 @@ fn format_stdin_as(file_format: Option<&str>) -> anyhow::Result<()> {
         anyhow::bail!("Cannot determine format: use --file-format with json, yaml, or yml");
     };
     let content = std::io::read_to_string(std::io::stdin())?;
-    print!("{}", format_str(&content, fmt)?);
+    print!("{}", ferrimock_ops::format_text(&content, fmt)?);
     Ok(())
-}
-
-/// Format mock content via the canonical service formatter.
-fn format_str(content: &str, file_format: &str) -> anyhow::Result<String> {
-    Ok(ferrimock::services::format::format_content(
-        ferrimock::services::format::FormatContentInput {
-            content: content.to_string(),
-            file_format: file_format.to_string(),
-        },
-    )?)
-}
-
-enum FormatResult {
-    AlreadyFormatted,
-    Formatted,
-    WouldChange,
-}
-
-fn collect_mock_files(path: &Path) -> anyhow::Result<Vec<PathBuf>> {
-    if path.is_file() {
-        return Ok(vec![path.to_path_buf()]);
-    }
-
-    let mut files = Vec::new();
-    let read_dir = std::fs::read_dir(path)?;
-
-    for entry in read_dir.filter_map(Result::ok) {
-        let entry_path = entry.path();
-        if !entry_path.is_file() || ferrimock::config::is_records_path(&entry_path) {
-            continue;
-        }
-        let ext = entry_path.extension().and_then(|e| e.to_str());
-        if matches!(ext, Some("json" | "yaml" | "yml")) {
-            files.push(entry_path);
-        }
-    }
-
-    files.sort();
-    Ok(files)
-}
-
-fn format_file(path: &Path, check: bool) -> anyhow::Result<FormatResult> {
-    let original = std::fs::read_to_string(path)?;
-    let extension = path.extension().and_then(|e| e.to_str());
-
-    let formatted = match extension {
-        Some(f @ ("json" | "yaml" | "yml")) => format_str(&original, f)?,
-        _ => return Err(anyhow::anyhow!("Unsupported file format")),
-    };
-
-    // Collect and format external file references
-    let mock_dir = path.parent();
-    if let Some(dir) = mock_dir {
-        format_external_references(&original, extension, dir, check)?;
-    }
-
-    if original == formatted {
-        return Ok(FormatResult::AlreadyFormatted);
-    }
-
-    if check {
-        return Ok(FormatResult::WouldChange);
-    }
-
-    std::fs::write(path, &formatted)?;
-    Ok(FormatResult::Formatted)
-}
-
-/// Find and format external files referenced by `file` and `template: { file }`.
-fn format_external_references(
-    content: &str,
-    extension: Option<&str>,
-    mock_dir: &Path,
-    check: bool,
-) -> anyhow::Result<()> {
-    let config: MockCollectionConfig = match extension {
-        Some("json") => {
-            serde_json::from_str(content).map_err(|e| anyhow::anyhow!("JSON parse error: {e}"))?
-        }
-        Some("yaml" | "yml") => ferrimock::yaml::from_str(content)
-            .map_err(|e| anyhow::anyhow!("YAML parse error: {e}"))?,
-        _ => return Ok(()),
-    };
-
-    for mock in &config.mocks {
-        if let Some(ref response_config) = mock.response_config {
-            if let Some(ref_path) = response_config.template_file()
-                && let Err(e) = format_external_file(mock_dir, ref_path, true, check)
-            {
-                let mock_id = &mock.id;
-                println!(
-                    "  {} formatting template for mock {}: {}",
-                    ui::warning("warn"),
-                    mock_id,
-                    e
-                );
-            }
-            if let Some(ref_path) = response_config.file()
-                && !ref_path.starts_with("data:")
-                && let Err(e) = format_external_file(mock_dir, ref_path, false, check)
-            {
-                let mock_id = &mock.id;
-                println!(
-                    "  {} formatting file for mock {}: {}",
-                    ui::warning("warn"),
-                    mock_id,
-                    e
-                );
-            }
-        }
-    }
-
-    Ok(())
-}
-
-/// Format an external file referenced from a mock body.
-/// - Templates (is_template=true): format with `format_body()`
-/// - JSON files (is_template=false, .json extension): pretty-print with serde_json
-fn format_external_file(
-    mock_dir: &Path,
-    ref_path: &str,
-    is_template: bool,
-    check: bool,
-) -> anyhow::Result<bool> {
-    let full_path = mock_dir.join(ref_path);
-    if !full_path.exists() {
-        return Ok(false); // File doesn't exist -- validation catches this separately
-    }
-
-    let original = std::fs::read_to_string(&full_path)?;
-
-    let formatted = if is_template {
-        format_body(&original)
-    } else {
-        // For file: references, only format JSON files
-        let ext = full_path.extension().and_then(|e| e.to_str());
-        match ext {
-            Some("json") => {
-                if let Ok(value) = serde_json::from_str::<serde_json::Value>(&original) {
-                    let mut pretty = serde_json::to_string_pretty(&value)?;
-                    pretty.push('\n');
-                    pretty
-                } else {
-                    return Ok(false); // Invalid JSON -- skip
-                }
-            }
-            _ => return Ok(false), // Non-JSON file references -- skip
-        }
-    };
-
-    if original == formatted {
-        return Ok(false);
-    }
-
-    if !check {
-        std::fs::write(&full_path, &formatted)?;
-        let filename = full_path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("unknown");
-        println!(
-            "  {} {}",
-            ui::success("formatted external"),
-            ui::path(filename)
-        );
-    }
-
-    Ok(true)
 }

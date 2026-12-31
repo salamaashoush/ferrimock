@@ -12,6 +12,7 @@ changes, please open an issue first so we can align on the design.
   protocols, proxy, and QuickJS scripting
 - `crates/ferrimock-verify` — 100% pure-Rust formal verification suite
   (`ferrimock check`, zero C++/Z3 dependencies)
+- `crates/ferrimock-ops` — The operations of the CLI, for tools that embed them
 - `crates/ferrimock-cli` — Standalone CLI binary (`ferrimock`) and npm shim
 - `crates/ferrimock-napi` — NAPI-RS bindings (`@ferrimock/node`)
 - `crates/ferrimock-ml` — Learned field-type classifier for consolidation

@@ -72,11 +72,12 @@ Workspace crates published under `ferrimock`:
 |---|---|
 | `ferrimock` | Core mocking engine, templates, fake data/media, GraphQL, MCP, AI, spec-driven `World`, HTTP server, management API, proxy, QuickJS scripting |
 | `ferrimock-verify` | Pure-Rust formal verification, routing proofs, timed EFSM model checker, contract/HAR runtime verification, MCP & AI oracles, live differential checker |
-| `ferrimock-cli` | The `ferrimock` command, and its operations as a library |
+| `ferrimock-ops` | What the `ferrimock` command does, [as a library](/sdk/rust#embedding-the-commands-ferrimock-ops) |
+| `ferrimock-cli` | The `ferrimock` command |
 
 ### Lean Embedder Setup
 
-When embedding `ferrimock` inside a browser engine, test runner, or airgapped egress proxy without procedural image/PDF generation or the embedded 2 MB NotoSans font, disable default features and select only `engine`:
+When embedding `ferrimock` inside a browser engine, test runner, or airgapped egress proxy without procedural image/PDF generation or the embedded NotoSans font, disable default features and select only `engine`:
 
 ```toml
 [dependencies]

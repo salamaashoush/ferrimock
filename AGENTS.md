@@ -8,7 +8,7 @@ Ferrimock is a high-performance HTTP mocking engine for Node.js, powered by Rust
 
 ## Workspace Structure
 
-Monorepo with Cargo workspace (3 Rust crates) + bun workspaces (3 JS packages).
+Monorepo with Cargo workspace (7 Rust crates) + bun workspaces (3 JS packages).
 
 ### Rust Crates
 
@@ -150,16 +150,18 @@ Monorepo with Cargo workspace (3 Rust crates) + bun workspaces (3 JS packages).
   in `examples/conformance` are its end-to-end tests
   (`packages/core/test/conformance.test.ts`)
 
-**ferrimock-cli** (binary and library) -- CLI for mock management and fake data
-generation. `ferrimock_cli::ops` is the embedding surface: every
-operation on mocks and fake data as a function over a plain option struct (`CreateMock`,
-`TestMockParams`, `ops::fake::Image`, and so on), with no clap in sight. A
-host that ships these commands under its own name defines its own clap types,
-flags, and help, and converts into those structs; the clap types in `cli` and
-`commands` are ferrimock's own binary and one caller among others.
-Changing a flag there does not reach embedders; changing a field in `ops` does,
-so a field added to an `ops` struct is a minor-version change and a removed one
-is major.
+**ferrimock-ops** (library) -- What the commands do, for hosts with a command line of
+their own. Plain data in, results out: nothing here prints, asks or exits, and there is
+no clap. Each feature can be off (`scripting`, `server`, `spec`, `graphql`, `fake-media`,
+`uploads`, `verify`), and `config::ensure_supported` turns a file that needs one that is
+off into an error, so a mock never goes missing. Whatever `ferrimock::services` has a
+clean request for already, such as fake data, is re-exported and not written again. A
+field added to one of its structs is a minor-version change and a removed one is major.
+
+**ferrimock-cli** (binary and library) -- Arguments in, printed results out, on top of
+`ferrimock-ops`. Its features are on by default and switch commands off. The functions of
+`ferrimock_cli::ops` print as the command does and keep their signatures for hosts that
+embed them already; a new operation goes into `ferrimock-ops`.
 
 Rules of the command line, held by `tests/command_line.rs`: everyday commands are
 top level; the mocks are the positional `[PATH]`, and `-m, --mocks` only where a
@@ -172,7 +174,9 @@ Dependencies: `engine` is what a host pays for that only answers from mocks, so
 nothing goes into it that a feature can hold (`cargo tree -p ferrimock
 --no-default-features --features engine`, about 100 crates). YAML goes through
 `ferrimock::yaml`, never through a YAML crate directly: it holds the options that
-make `on:` a key and `0755` text.
+make `on:` a key and `0755` text. The types of a mock file are read through
+`yaml::read_erased` only, also from JSON (`MockCollectionConfig::from_text`): serde
+compiles them again for each reader they are used with, a megabyte a time.
 
 ### JavaScript Packages
 
@@ -293,7 +297,7 @@ MSW-shaped host bindings. Architecture:
 - Web-standard globals are ferrijs's, WHATWG-complete: `Request`, `Response`,
   `Headers`, `URL`, `URLSearchParams`, `FormData`, `File`, `Blob`,
   `ReadableStream`, the events, `console` (forwarded to `tracing` under `ferrimock::script` through a `ConsoleSink`),
-  the timers, `TextEncoder`, `crypto`, `structuredClone`. A handler returning a
+  the timers, `TextEncoder`, `crypto`, `URLPattern`, `structuredClone`. A handler returning a
   `Response` with a `ReadableStream` body is drained through the stream's
   default reader inside the run body (buffered delivery); `delay()` inside a
   `pull` still works because it runs on the VM loop. ferrimock's own classes are

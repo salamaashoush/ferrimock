@@ -157,6 +157,39 @@ pub fn is_script_path(path: &std::path::Path) -> bool {
         .is_some_and(|extension| matches!(extension, "js" | "mjs" | "ts" | "mts"))
 }
 
+/// Fail for a mock file that this build cannot read, or a directory with one.
+///
+/// Loading a directory passes over such files with a warning in the log, which
+/// is for a host that has another runtime for them. To anybody else the mocks in
+/// them are missing.
+///
+/// # Errors
+/// When there is a script and no `scripting`, or an API description and no `spec`.
+pub fn ensure_supported(path: &std::path::Path) -> crate::Result<()> {
+    let lacking = |file: &std::path::Path| {
+        if !cfg!(feature = "scripting") && is_script_path(file) {
+            Some("scripting")
+        } else if !cfg!(feature = "spec") && crate::engine::registry::is_api_document(file) {
+            Some("spec")
+        } else {
+            None
+        }
+    };
+    let files = match std::fs::read_dir(path) {
+        Ok(entries) => entries.filter_map(Result::ok).map(|e| e.path()).collect(),
+        Err(_) => vec![path.to_path_buf()],
+    };
+    for file in files {
+        if let Some(feature) = lacking(&file) {
+            return Err(crate::mp_err!(
+                "{} is not supported by this build: it needs the `{feature}` feature",
+                file.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Return `true` when `path` names a HAR file or compressed HAR archive
 /// (`.har`, `.har.gz`, or `.har.zip`, matched ASCII case-insensitively).
 pub fn is_har_path(path: &std::path::Path) -> bool {

@@ -4,24 +4,24 @@
 
 `ferrimock` pairs a wait-free Rust matching engine (`27.6 ns` miss, `101.9 ns` Tier 1 hit) with a drop-in MSW API for Node, Bun and the browser (**4–6× faster than MSW 2** in Bun, 3–5× in Node, and about 20× faster than MSW 3 in Node), native `.har` / `.har.gz` / Playwright `.har.zip` replay, declarative consolidation profiles, a spec-driven relational Entity `World`, timed state machines, deterministic `SplitMix64` chaos injection, unified fake data/image/PDF generators, and **`ferrimock check`** — a 100% pure-Rust formal verification suite with zero C++/Z3 dependencies.
 
-- **Documentation:** **[https://salamaashoush.github.io/ferrimock/](https://salamaashoush.github.io/ferrimock/)**
-  - [Quick Start](https://salamaashoush.github.io/ferrimock/guide/quickstart) · [Writing Mocks](https://salamaashoush.github.io/ferrimock/guide/writing-mocks) · [The Mock File](https://salamaashoush.github.io/ferrimock/guide/yaml-grammar) · [Formal Verification](https://salamaashoush.github.io/ferrimock/verify/overview) · [Node/Bun SDK](https://salamaashoush.github.io/ferrimock/sdk/node) · [Playwright Adapter](https://salamaashoush.github.io/ferrimock/sdk/playwright) · [Rust SDK](https://salamaashoush.github.io/ferrimock/sdk/rust) · [CLI Reference](https://salamaashoush.github.io/ferrimock/cli/reference) · [Benchmarks](https://salamaashoush.github.io/ferrimock/comparison/benchmarks)
+- **Documentation:** **[https://ferri-land.github.io/ferrimock/](https://ferri-land.github.io/ferrimock/)**
+  - [Quick Start](https://ferri-land.github.io/ferrimock/guide/quickstart) · [Writing Mocks](https://ferri-land.github.io/ferrimock/guide/writing-mocks) · [The Mock File](https://ferri-land.github.io/ferrimock/guide/yaml-grammar) · [Formal Verification](https://ferri-land.github.io/ferrimock/verify/overview) · [Node/Bun SDK](https://ferri-land.github.io/ferrimock/sdk/node) · [Playwright Adapter](https://ferri-land.github.io/ferrimock/sdk/playwright) · [Rust SDK](https://ferri-land.github.io/ferrimock/sdk/rust) · [CLI Reference](https://ferri-land.github.io/ferrimock/cli/reference) · [Benchmarks](https://ferri-land.github.io/ferrimock/comparison/benchmarks)
 
 ---
 
 ## Highlights
 
 - **One format (`match`, `response`, `serve`) in YAML and JavaScript, across 4 protocols** — Mock HTTP/SSE/WebSockets, GraphQL (AST-parsed + GET/batching/APQ/subscriptions), first-class **MCP `2026-07-28` and earlier** (Streamable HTTP & `stdio`), and **AI/LLM streaming** (OpenAI Chat, OpenAI Responses, Anthropic Messages, Google Gemini).
-- **Learn an API from its traffic** — `ferrimock learn https://api.example.com -o mocks` writes the TypeScript that you would have written: records, routes and state machines that remember what a client creates, changes and deletes. Checked by replaying the recording, and a second run keeps your changes. [Guide](https://salamaashoush.github.io/ferrimock/concepts/learn).
+- **Learn an API from its traffic** — `ferrimock learn https://api.example.com -o mocks` writes the TypeScript that you would have written: records, routes and state machines that remember what a client creates, changes and deletes. Checked by replaying the recording, and a second run keeps your changes. [Guide](https://ferri-land.github.io/ferrimock/concepts/learn).
 - **HAR Archive Replay & Declarative Consolidation Profiles** — Load plain `.har`, gzipped `.har.gz`, and Playwright `.har.zip` archives directly into Rust, Node/Bun, or Playwright (`preserveLatency: false`, `urlMatching: "hostScoped"`). Consolidate large recordings in linear `O(N)` time using YAML/JSON declarative profiles (`literal_segments`, `placeholder_rules`, `field_type_overrides`, `redact_fields`).
 - **Spec-Driven Live `World`** — Point `world.schemas` at OpenAPI 3.0/3.1, GraphQL SDL, or MCP manifests and serve a shared, seeded relational backend (`serve: rest | graphql | mcp`) with optional `ETag` conditionals, soft delete (`410`), RFC 9457 Problem JSON, `Idempotency-Key`, replica lag, and strict OpenAPI contract validation.
-- **In the browser too** — `setupWorker` from `ferrimock/browser` runs the same engine as WebAssembly: handlers, YAML mocks, and whole OpenAPI or GraphQL backends inside the page, 2 to 3 times faster per request than MSW 2. [Guide](https://salamaashoush.github.io/ferrimock/guide/browser).
-- **Records in a few words** — `world.define({ types: { Order: { id: "integer", status: ["open", "paid"], customer: "Customer" } } })`, or with Zod, ArkType or Valibot, makes linked, repeatable, typed records. `serve(Order, { at: "/orders" })` gives them routes that look like those of your API. [Guide](https://salamaashoush.github.io/ferrimock/concepts/records).
-- **Uploads** — `serve: uploads` takes files as S3 (presigned URLs, multipart, forms), tus, the IETF draft and Google Cloud Storage do, and breaks them off on request. [Guide](https://salamaashoush.github.io/ferrimock/concepts/files#a-place-for-uploads).
+- **In the browser too** — `setupWorker` from `ferrimock/browser` runs the same engine as WebAssembly: handlers, YAML mocks, and whole OpenAPI or GraphQL backends inside the page, 2 to 3 times faster per request than MSW 2. [Guide](https://ferri-land.github.io/ferrimock/guide/browser).
+- **Records in a few words** — `world.define({ types: { Order: { id: "integer", status: ["open", "paid"], customer: "Customer" } } })`, or with Zod, ArkType or Valibot, makes linked, repeatable, typed records. `serve(Order, { at: "/orders" })` gives them routes that look like those of your API. [Guide](https://ferri-land.github.io/ferrimock/concepts/records).
+- **Uploads** — `serve: uploads` takes files as S3 (presigned URLs, multipart, forms), tus, the IETF draft and Google Cloud Storage do, and breaks them off on request. [Guide](https://ferri-land.github.io/ferrimock/concepts/files#a-place-for-uploads).
 - **Timed State Machines & Deterministic Chaos** — `machines` with guards, timers and answers by state, shared by mock files and `machine.*` in JavaScript; `times` for a number of answers; and seeded `SplitMix64` `chaos:` (`fixed`/`uniform`/`normal`/`log_normal` latency + 7 fault kinds).
-- **Fake data and files** — 150+ generators, 38 kinds of images, 31 kinds of PDF, and `ferrimock fake file invoice.docx` for 43 formats: Word, Excel, slides, e-books, e-mail, calendars, sound, film and archives. Made of your data if you give it some, and the same again with the same seed. [Guide](https://salamaashoush.github.io/ferrimock/concepts/files).
-- **Formal verification (`ferrimock check`)**: proves that every mock can be reached and that your workflows keep their rules, checks responses and spec changes against OpenAPI, GraphQL and MCP documents, and tests recordings and live servers. `check conform` runs a complete test suite against your real API, `check learn` works out its state machine. [What each part can and cannot show](https://salamaashoush.github.io/ferrimock/verify/overview).
-- **Lean & Embeddable** — `ferrimock` (`--no-default-features --features engine`) compiles about 100 crates; `ferrimock-verify` is 100% pure Rust with `unsafe_code = "deny"`. Powers `@ferrimock/playwright`, [`ferridriver`](https://salamaashoush.github.io/ferridriver/) (`MockRouter`, `CanaryOverlay`, `ferridriver-gate`), and [`ferricheck`](https://ferricheck.com/docs) (airgapped `EgressMockLayer`, mock-pack upload gate, native MCP/LLM verification).
+- **Fake data and files** — 150+ generators, 38 kinds of images, 31 kinds of PDF, and `ferrimock fake file invoice.docx` for 43 formats: Word, Excel, slides, e-books, e-mail, calendars, sound, film and archives. Made of your data if you give it some, and the same again with the same seed. [Guide](https://ferri-land.github.io/ferrimock/concepts/files).
+- **Formal verification (`ferrimock check`)**: proves that every mock can be reached and that your workflows keep their rules, checks responses and spec changes against OpenAPI, GraphQL and MCP documents, and tests recordings and live servers. `check conform` runs a complete test suite against your real API, `check learn` works out its state machine. [What each part can and cannot show](https://ferri-land.github.io/ferrimock/verify/overview).
+- **Lean & Embeddable** — `ferrimock` (`--no-default-features --features engine`) compiles about 100 crates; `ferrimock-verify` is 100% pure Rust with `unsafe_code = "deny"`. Powers `@ferrimock/playwright`, [`ferridriver`](https://ferri-land.github.io/ferridriver/) (`MockRouter`, `CanaryOverlay`, `ferridriver-gate`), and [`ferricheck`](https://ferricheck.com/docs) (airgapped `EgressMockLayer`, mock-pack upload gate, native MCP/LLM verification).
 
 ---
 
@@ -48,7 +48,7 @@
 | Handler with path parameters | **3.9 µs** | 17.0 µs | **4.4x faster** |
 | Handler with fake data | **4.0 µs** | 26.2 µs | **6.5x faster** |
 
-Apple M5 Max, December 2026. On Node the same runs are 3.3x to 4.9x faster, and about 20x faster than MSW 3, which goes through Node's own networking code ([details](https://salamaashoush.github.io/ferrimock/comparison/benchmarks)).
+Apple M5 Max, December 2026. On Node the same runs are 3.3x to 4.9x faster, and about 20x faster than MSW 3, which goes through Node's own networking code ([details](https://ferri-land.github.io/ferrimock/comparison/benchmarks)).
 
 ### Linear `O(N)` HAR Consolidator
 
@@ -243,15 +243,16 @@ ferrimock-verify = "0.15" # Pure Rust, unsafe_code = "deny", zero C++/Z3
 |---|---|
 | `crates/ferrimock` | Core wait-free mock engine, `.har`/`.har.gz`/`.har.zip` loader, declarative consolidation profiles, 3-tier templates, 150+ `fake` generators + images, PDFs and files, GraphQL, MCP `2026-07-28` and earlier, AI/LLM drivers, Entity `World`, `machines`, `chaos`, streaming proxy & VCR |
 | `crates/ferrimock-verify` | Pure-Rust formal verification: minterm SFA/DFA lattice proofs, Attouche schema witnesses, World algebra, timed EFSM model checker + Quint export, HAR trace RV, live differential + Segura metamorphic + WGL linearizability, MCP & AI SSE DFA oracles |
-| `crates/ferrimock-cli` | Standalone CLI (`ferrimock serve`, `check`, `mcp`, `proxy`, `world`, `diff`, `fake`) + clap-free `ops` library |
+| `crates/ferrimock-cli` | Standalone CLI (`ferrimock serve`, `check`, `mcp`, `proxy`, `world`, `diff`, `fake`) |
+| `crates/ferrimock-ops` | The operations of the CLI as a library for other command lines: results as data, no clap, features to switch off |
 | `crates/ferrimock-wasm` | The engine as WebAssembly, for `ferrimock/browser` |
 | `packages/core` (`ferrimock`) | MSW-compatible SDK for Node.js, Bun and browsers (`setupServer`, `setupWorker`, `http`, `graphql`, `mcp`, `ai`, `ws`, `sse`, `loadMocksDir`, `services.*`) |
 | `packages/playwright` (`@ferrimock/playwright`) | Playwright `routePage`, `routeContext`, `routeWebSocketPage`, `routeWebSocketContext`, `createFixtures` / `ferrimockFixtures` |
 
 ## Ecosystem
 
-- **[ferridriver](https://salamaashoush.github.io/ferridriver/)** ([GitHub](https://github.com/salamaashoush/ferridriver)) — Rust browser automation embedding `ferrimock` (`MockRouter`, `page.route_mock`, `CanaryOverlay`, `ferridriver-script`, `ferridriver-mcp`) and `ferrimock-verify` (`ferridriver-gate`).
-- **[ferricheck](https://ferricheck.com/docs)** ([Website](https://ferricheck.com) · [GitHub](https://github.com/salamaashoush/ferricheck)) — Sandboxed AI agent execution & evaluation embedding `ferrimock` (airgapped `EgressMockLayer`) and `ferrimock-verify` (mock-pack upload gate, native MCP/LLM protocol oracles).
+- **[ferridriver](https://ferri-land.github.io/ferridriver/)** ([GitHub](https://github.com/ferri-land/ferridriver)) — Rust browser automation embedding `ferrimock` (`MockRouter`, `page.route_mock`, `CanaryOverlay`, `ferridriver-script`, `ferridriver-mcp`) and `ferrimock-verify` (`ferridriver-gate`).
+- **[ferricheck](https://ferricheck.com/docs)** ([Website](https://ferricheck.com) · [GitHub](https://github.com/ferri-land/ferricheck)) — Sandboxed AI agent execution & evaluation embedding `ferrimock` (airgapped `EgressMockLayer`) and `ferrimock-verify` (mock-pack upload gate, native MCP/LLM protocol oracles).
 
 ## License
 

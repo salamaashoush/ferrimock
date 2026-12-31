@@ -1,65 +1,21 @@
 //! Show mock details
 
 use super::ui;
-use anyhow::Context;
-use ferrimock::engine::MockRegistry;
-use std::path::Path;
 
 pub async fn show_mock(mock_id: &str) -> anyhow::Result<()> {
     let path = crate::config::mocks_dir();
     show_mock_in(std::path::Path::new(&path), mock_id).await
 }
 
-/// The lines of a YAML file that declare a mock. Scripts, recordings and the
-/// operations of a `serve:` mount have none.
-fn as_written(file: &Path, mock_id: &str) -> Option<String> {
-    if !matches!(file.extension()?.to_str()?, "yaml" | "yml") {
-        return None;
-    }
-    let text = std::fs::read_to_string(file).ok()?;
-    let indent = |line: &str| line.len() - line.trim_start().len();
-    let lines: Vec<&str> = text.lines().collect();
-    let start = lines.iter().position(|line| {
-        line.trim_start()
-            .strip_prefix("- id:")
-            .is_some_and(|id| id.trim().trim_matches(['"', '\'']) == mock_id)
-    })?;
-    let depth = indent(lines.get(start)?);
-    let rest = lines.get(start + 1..)?;
-    let length = rest
-        .iter()
-        .position(|line| !line.trim().is_empty() && indent(line) <= depth)
-        .unwrap_or(rest.len());
-    let block = lines.get(start..=start + length)?;
-    let dedented: Vec<&str> = block
-        .iter()
-        .map(|line| line.get(depth..).unwrap_or_default())
-        .collect();
-    let mut out = dedented.join("\n");
-    out.truncate(out.trim_end().len());
-    out.push('\n');
-    Some(out)
-}
-
 /// Print one mock of a file or directory.
 pub async fn show_mock_in(path: &std::path::Path, mock_id: &str) -> anyhow::Result<()> {
     let spinner = ui::spinner("Loading mock definition...");
-    let registry = MockRegistry::new();
-    super::load_path(&registry, path)
-        .await
-        .context("Failed to load mocks")?;
-
-    let mocks = registry.get_all_mocks();
-    let mock_def = mocks
-        .iter()
-        .find(|m| m.id == mock_id)
-        .ok_or_else(|| anyhow::anyhow!("Mock '{mock_id}' not found"))?;
-
+    let shown = ferrimock_ops::show_mock(path, mock_id).await?;
     spinner.finish_and_clear();
 
-    if let Some(file) = &mock_def.source_file
-        && let Some(written) = as_written(Path::new(file), mock_id)
-    {
+    let mock_def = shown.definition;
+    if let Some(written) = shown.written {
+        let file = mock_def.source_file.as_deref().unwrap_or_default();
         crate::say!("{}", ui::dim(&format!("# {file}")));
         print!("{written}");
         return Ok(());
@@ -80,7 +36,7 @@ pub async fn show_mock_in(path: &std::path::Path, mock_id: &str) -> anyhow::Resu
             .request
             .methods
             .iter()
-            .map(|m: &axum::http::Method| m.to_string())
+            .map(ToString::to_string)
             .collect();
         crate::say!("{}", ui::kv("Methods", &methods.join(", ")));
     }

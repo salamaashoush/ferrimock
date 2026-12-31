@@ -366,6 +366,10 @@ jobs:
       - uses: taiki-e/install-action@cargo-hack
       - name: Check each feature independently
         run: cargo hack check -p ferrimock --each-feature --no-dev-deps
+      - name: Check what a host can switch off
+        run: cargo hack check -p ferrimock-ops -p ferrimock-cli --each-feature --no-dev-deps
+      - name: Test the operations without scripting and verification
+        run: cargo test -p ferrimock-ops --no-default-features --features server
       - name: Check feature powerset (depth 2)
         if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         run: cargo hack check -p ferrimock --feature-powerset --depth 2 --no-dev-deps
@@ -408,7 +412,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      # ferrimock-cli cannot dry-run here: its verify build resolves the
+      # ferrimock-ops and ferrimock-cli cannot dry-run here: their verify build resolves the
       # ferrimock dep from crates.io, which lags the workspace version.
       - run: cargo publish --dry-run -p ferrimock
       - uses: oven-sh/setup-bun@v2

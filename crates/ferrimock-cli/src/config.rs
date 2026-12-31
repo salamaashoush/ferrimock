@@ -45,15 +45,12 @@ pub fn is_quiet() -> bool {
 /// then `collections_dir`, then `mocks/collections` if there is one, then
 /// `mocks`.
 pub fn mocks_dir() -> String {
-    std::env::var("MOCKS_DIR")
-        .ok()
-        .filter(|dir| !dir.trim().is_empty())
-        .or_else(|| get().collections_dir.clone())
-        .unwrap_or_else(|| {
-            let nested = "mocks/collections";
-            let found = Path::new(nested).is_dir();
-            (if found { nested } else { "mocks" }).to_string()
-        })
+    let is_named = std::env::var("MOCKS_DIR").is_ok_and(|dir| !dir.trim().is_empty());
+    get()
+        .collections_dir
+        .clone()
+        .filter(|_| !is_named)
+        .unwrap_or_else(ferrimock_ops::mocks_dir)
 }
 
 /// Configured default server port, if any.

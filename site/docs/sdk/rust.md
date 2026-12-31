@@ -352,10 +352,37 @@ fn describe_context<'js>(
 
 A guard set with `context.machine.guard(...)` is for the machines of that context only. `world.define` needs the `spec` feature beside `scripting`.
 
-## Clap-Free CLI Embedding (`ferrimock_cli::ops`)
+## Embedding the Commands (`ferrimock-ops`)
 
-Tools that define their own CLI argument parser can embed `ferrimock_cli` and call the clap-free `ferrimock_cli::ops` layer directly using plain data structs:
+A tool with a command line of its own calls the operations behind `ferrimock` as functions. They take plain structs and return their results. Nothing prints or exits, and `clap` is not a dependency.
 
-- **`ops::check`**: `run_check(&CheckOptions)`, `run_check_mcp(&CheckMcpOptions)`, `run_check_ai(&CheckAiOptions)`, `export_quint(Option<&Path>)`, `render_report`, `write_report_and_repro`, `SharedCheckOptions`.
-- **`ops` (mock operations)**: `consolidate_mocks(ConsolidateArgs)` (with `profile: Option<DeclarativeProfile>`), `convert_har`, `validate_mocks`, `format_mocks`, `serve_mock_server`, `create_mock`, `test_mock_match`, `list_mocks`, `show_mock`, `export_to_har`.
-- **`ops::fake`**: `generate_data(&fake::Data)`, `list_generators(category, search)`, `generate_images(&fake::Image)`, `generate_pdf(&fake::Pdf)`, `generate_pdfs(&fake::Pdf)`, `preview_template(&fake::Preview)`, `serve(fake::Server)`.
+```toml
+[dependencies]
+# Without scripts in JavaScript and TypeScript, and without `check`
+ferrimock-ops = { version = "0.15", default-features = false, features = ["server", "spec", "graphql", "fake-media"] }
+```
+
+```rust
+for mock in ferrimock_ops::list_mocks(Path::new("mocks"), None).await? {
+    println!("{} {:?} {}", mock.id, mock.url_patterns, mock.status);
+}
+```
+
+- **Mocks**: `list_mocks`, `show_mock`, `create_mock`, `format_mocks`, `validate`, `probe` (which mock answers a request), `MockServer::bind` and `run`.
+- **Recordings**: `import_har`, `export_har`, `consolidate`, `list_recordings`.
+- **`check`**: `run_check(&CheckOptions)`, `run_check_mcp`, `run_check_ai`, `run_check_conformance`, `export_quint`, `render_report`.
+- **`fake`**: `generate_values`, `list_generators`, `generate_images`, `generate_pdfs`, `generate_file`, `render`.
+
+| Feature | Without it |
+|---|---|
+| `scripting` | No mocks in `.js` and `.ts` files, and no JavaScript runtime or bundler in the binary |
+| `server` | No `MockServer` and no `fake::router` |
+| `spec` | No `serve:` mocks and no world from schemas |
+| `graphql` | No reading of GraphQL schemas |
+| `fake-media` | No images, PDFs and other files |
+| `uploads` | No `serve: uploads` |
+| `verify` | No `check` |
+
+All are on by default. A file that needs a feature which is off is an error that names both. Cargo adds up the features of a crate over the whole build, so leave a feature out wherever you depend on `ferrimock` too.
+
+`ferrimock-cli` has the features `scripting`, `proxy`, `spec`, `graphql`, `fake-media` and `verify`. The functions in `ferrimock_cli::ops` do the same as these and print the result as the command does.

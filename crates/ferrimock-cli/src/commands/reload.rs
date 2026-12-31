@@ -18,10 +18,8 @@ pub async fn reload_mocks(dir: Option<String>) -> anyhow::Result<()> {
 
     let spinner = ui::spinner("Reloading mocks...");
     let registry = MockRegistry::new();
-    let count = registry
-        .load_from_directory(&collections_dir)
+    let count = ferrimock_ops::load_path(&registry, std::path::Path::new(&collections_dir))
         .await
-        .map_err(|e| anyhow::anyhow!(e))
         .context("Failed to reload mocks")?;
     spinner.finish_and_clear();
 

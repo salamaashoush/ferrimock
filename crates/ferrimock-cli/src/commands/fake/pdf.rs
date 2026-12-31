@@ -5,7 +5,6 @@
 use super::file::numbered;
 use crate::commands::ui;
 use crate::ops::fake::{self, Pdf};
-use ferrimock::fake_data::document::PdfSpec;
 use ferrimock::services::fake_pdf::FakePdfRequest;
 
 /// Convert CLI/ops [`Pdf`] options into a [`FakePdfRequest`].
@@ -42,12 +41,6 @@ pub fn to_service_request(opts: &Pdf) -> FakePdfRequest {
         password: opts.password.clone(),
         count: opts.count.max(1),
     }
-}
-
-/// Validate and build a [`PdfSpec`] from [`Pdf`] options.
-pub fn build_spec(opts: &Pdf) -> anyhow::Result<PdfSpec> {
-    let request = to_service_request(opts);
-    ferrimock::services::fake_pdf::build_spec(&request).map_err(anyhow::Error::from)
 }
 
 pub fn generate_fake_pdf(opts: &Pdf) -> anyhow::Result<()> {
@@ -128,7 +121,7 @@ pub fn generate_fake_pdf(opts: &Pdf) -> anyhow::Result<()> {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
-    use ferrimock::services::fake_pdf::{parse_chart, parse_pair};
+    use ferrimock::services::fake_pdf::{build_spec, parse_chart, parse_pair};
 
     #[test]
     fn pairs_parse_both_separators() {
@@ -169,7 +162,11 @@ mod tests {
                 preset: preset.name().to_string(),
                 ..Pdf::default()
             };
-            assert!(build_spec(&opts).is_ok(), "{}", preset.name());
+            assert!(
+                build_spec(&to_service_request(&opts)).is_ok(),
+                "{}",
+                preset.name()
+            );
         }
     }
 
@@ -194,7 +191,7 @@ mod tests {
             },
         ];
         for opts in cases {
-            assert!(build_spec(&opts).is_err());
+            assert!(build_spec(&to_service_request(&opts)).is_err());
         }
     }
 }

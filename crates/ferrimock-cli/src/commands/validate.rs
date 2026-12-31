@@ -3,7 +3,6 @@
 use super::ui;
 use ferrimock::engine::{CodeSnippet, ValidationError, ValidationResult, ValidationWarning};
 use lean_string::LeanString;
-use std::path::PathBuf;
 
 /// Flat diagnostic for JSON output (merges CodeSnippet into top-level fields)
 #[derive(serde::Serialize)]
@@ -93,20 +92,11 @@ pub async fn validate_mocks(
 
     let input_path = path.unwrap_or_else(crate::config::mocks_dir);
 
-    let path = PathBuf::from(&input_path);
-    if !path.exists() {
-        anyhow::bail!("Path does not exist: {input_path}");
-    }
-
-    let validator = ferrimock::engine::MockValidator::new();
-
-    let results = if path.is_file() {
-        vec![validator.validate_file(&path).await]
-    } else if path.is_dir() {
-        validator.validate_directory(&path).await
-    } else {
-        anyhow::bail!("Path is neither a file nor a directory: {input_path}");
-    };
+    let checked = ferrimock_ops::validate(ferrimock_ops::ValidateInput {
+        path: input_path.clone(),
+    })
+    .await?;
+    let results = checked.results;
 
     if format == "json" {
         return output_json(&results);
@@ -127,9 +117,12 @@ async fn validate_stdin(output_format: &str, file_format: Option<&str>) -> anyho
     let mut content = String::new();
     std::io::stdin().read_to_string(&mut content)?;
 
-    let validator = ferrimock::engine::MockValidator::new();
-    let result = validator.validate_content(&content, extension).await;
-    let results = vec![result];
+    let checked = ferrimock_ops::validate_content(ferrimock_ops::ValidateContentInput {
+        content,
+        file_format: extension.to_string(),
+    })
+    .await?;
+    let results = checked.results;
 
     if output_format == "json" {
         return output_json(&results);

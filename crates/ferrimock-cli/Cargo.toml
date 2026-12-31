@@ -22,9 +22,30 @@ doc = false
 name = "ferrimock_cli"
 path = "src/lib.rs"
 
+[features]
+default = ["scripting", "proxy", "spec", "graphql", "fake-media", "verify"]
+
+# Mocks in .js and .ts files, with the JavaScript runtime and the bundler
+scripting = ["ferrimock/scripting", "ferrimock-ops/scripting"]
+
+# `ferrimock proxy`
+proxy = ["ferrimock/proxy"]
+
+# `serve:` mocks and the world behind them, `ferrimock world` and `learn`
+spec = ["ferrimock/spec", "ferrimock-ops/spec"]
+
+graphql = ["ferrimock/graphql", "ferrimock-ops/graphql"]
+
+# `ferrimock fake image`, `pdf` and `file`
+fake-media = ["ferrimock/fake-media", "ferrimock-ops/fake-media"]
+
+# `ferrimock check`
+verify = ["spec", "graphql", "dep:ferrimock-verify", "ferrimock-ops/verify"]
+
 [dependencies]
-ferrimock = { version = "0.15.1", path = "../ferrimock", default-features = false, features = ["consolidator", "fake-media", "graphql", "schema", "spec", "server", "scripting", "proxy", "uploads"] }
-ferrimock-verify = { version = "0.15.1", path = "../ferrimock-verify" }
+ferrimock = { version = "0.15.1", path = "../ferrimock", default-features = false, features = ["consolidator", "schema", "server", "uploads"] }
+ferrimock-ops = { version = "0.15.1", path = "../ferrimock-ops", default-features = false, features = ["server", "uploads"] }
+ferrimock-verify = { version = "0.15.1", path = "../ferrimock-verify", optional = true }
 
 # CLI utilities
 anyhow = { workspace = true }
@@ -51,14 +72,31 @@ toml = "1.2"
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 
-# Server dependencies (used by serve command)
-axum = { workspace = true }
-tower-http = { workspace = true }
-
 [dev-dependencies]
+axum = { workspace = true }
 flate2 = { workspace = true }
 regex = { workspace = true }
 tempfile = { workspace = true }
+
+# The tests run the commands and samples of the documentation, which need everything.
+[[test]]
+name = "check_cli"
+required-features = ["verify"]
+
+[[test]]
+name = "command_line"
+required-features = ["scripting", "proxy", "fake-media", "verify"]
+
+[[test]]
+name = "consolidate_cli"
+
+[[test]]
+name = "docs"
+required-features = ["scripting", "proxy", "fake-media", "verify"]
+
+[[test]]
+name = "learn_cli"
+required-features = ["scripting", "proxy", "spec"]
 
 [lints]
 workspace = true
