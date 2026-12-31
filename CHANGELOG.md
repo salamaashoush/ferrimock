@@ -2,6 +2,26 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.16.0] - 2026-12-31
+
+### Build
+
+- Ferrijs 0.16, and the latest crates ([ddad425](https://github.com/ferri-land/ferrimock/commit/ddad425a2bd9a946548bd5cf5376d8382a847da6))
+
+### Features
+
+- A host embeds what the commands do, without the CLI ([111912c](https://github.com/ferri-land/ferrimock/commit/111912c9193a7247ca03583100e3cc5727abe356))
+
+### Miscellaneous
+
+- The repository is ferri-land/ferrimock ([2788b74](https://github.com/ferri-land/ferrimock/commit/2788b74e4e875feecec27271a3bb5e42ca1ddc89))
+
+### Performance
+
+- *(fake)* A picture is not encoded to be decoded again ([2838aa8](https://github.com/ferri-land/ferrimock/commit/2838aa8072a862f44bce7cc42dacc95f786d915e))
+- *(fake)* The font has one weight ([600f46d](https://github.com/ferri-land/ferrimock/commit/600f46d99ae106158b4c75addac33e32b35335ec))
+- *(config)* Mock files are read by one reader ([48888ff](https://github.com/ferri-land/ferrimock/commit/48888ffa7e3fe2fda8849ad08a99a63b360eba9f))
+
 ## [0.15.1] - 2026-12-28
 
 ### Bug Fixes
