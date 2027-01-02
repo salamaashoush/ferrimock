@@ -1,6 +1,6 @@
 {
   "name": "ferrimock",
-  "version": "0.16.1",
+  "version": "0.16.2",
   "description": "Fast wait-free declarative mocking & pure-Rust formal verification for HTTP, OpenAPI, GraphQL, MCP, and AI/LLM streams \u2014 drop-in MSW API for Node.js & Bun",
   "type": "module",
   "main": "./dist/index.mjs",
@@ -122,7 +122,7 @@
     "bench:msw": "node bench/vs-msw.mjs"
   },
   "dependencies": {
-    "@ferrimock/node": "0.16.1",
+    "@ferrimock/node": "0.16.2",
     "@mswjs/interceptors": "^0.44.0",
     "jiti": "^2.6.1"
   },

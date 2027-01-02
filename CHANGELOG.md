@@ -2,6 +2,16 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.16.2] - 2027-01-02
+
+### Bug Fixes
+
+- *(world)* A new year makes no clock stale ([a8d2a72](https://github.com/ferri-land/ferrimock/commit/a8d2a720c568a822558a48773475efb495bae3e8))
+
+### Build
+
+- Move to ferrijs 0.17 ([f966c28](https://github.com/ferri-land/ferrimock/commit/f966c2806ac3ae949f15f0016cba7169aaf2caed))
+
 ## [0.16.1] - 2026-12-31
 
 ### Bug Fixes
