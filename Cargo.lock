@@ -3585,9 +3585,9 @@ dependencies = [
 
 [[package]]
 name = "ferrijs"
-version = "0.16.0"
+version = "0.17.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "db084e622259d99c114565108170996f959360a8937a398d94f1c4792e92c24d"
+checksum = "df70a7752c6d3da1aac4f405c4d1a28504fe699f3c865f9a76654419c4bfb335"
 dependencies = [
  "bytes",
  "dunce",
@@ -3610,9 +3610,9 @@ dependencies = [
 
 [[package]]
 name = "ferrijs-bundle"
-version = "0.16.0"
+version = "0.17.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2ca11311810225e0fc640cc5bd894f841d91b0d7e59d7ee934de2a2c6c1824b4"
+checksum = "9756ebdb4e219f25802f55070c55f9a39ffcf6b309e35d09382f58cad9342aba"
 dependencies = [
  "dunce",
  "ferrijs",
@@ -3630,9 +3630,9 @@ dependencies = [
 
 [[package]]
 name = "ferrijs-engine"
-version = "0.16.0"
+version = "0.17.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3a92840fb2049208fa5903ce7b3094b74648f4f29c35519d2dcb7ad836905b6e"
+checksum = "8c9b058c7610edfad6947db66a144529544fc826317d0340607c951361d28f41"
 dependencies = [
  "either",
  "ferrijs-engine-core",
@@ -3641,9 +3641,9 @@ dependencies = [
 
 [[package]]
 name = "ferrijs-engine-core"
-version = "0.16.0"
+version = "0.17.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6f5c1615677a35139bd1b292e72d95af3a55ed12ec9fdf2f9d6a1f2e676ed38b"
+checksum = "e0ace4b87f2271dd8daad293dab8b17f53d7bdcfde9a9eb03e24d31f11f79a0b"
 dependencies = [
  "async-lock",
  "bytes",
@@ -3656,9 +3656,9 @@ dependencies = [
 
 [[package]]
 name = "ferrijs-engine-macro"
-version = "0.16.0"
+version = "0.17.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bb56d19de8a5d8dbe4b3e671385dbfd22bc6d321b9ddd73b965d1ab05f747ff3"
+checksum = "52e2d2764997b0ddf94a5d4f0afc3fee4dc0d30b34a65bef36432382ba437444"
 dependencies = [
  "convert_case 0.12.0",
  "ferrijs-engine-core",
@@ -3671,18 +3671,18 @@ dependencies = [
 
 [[package]]
 name = "ferrijs-engine-sys"
-version = "0.16.0"
+version = "0.17.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f73e4b36b708757837ec0c372ec348923b9833486307439f50b38eab0eebf0f9"
+checksum = "e83324852b2d11a1a1483457276d2b6020edf8c5b7e97582fc09046274292b13"
 dependencies = [
  "cc",
 ]
 
 [[package]]
 name = "ferrijs-fetch"
-version = "0.16.0"
+version = "0.17.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cb1f192c10a7a9bf8f1eb9e053b6932da23a4f8353a95738d523c522f60d13ec"
+checksum = "264b9622781da0fef2edafea7ae1730460b4bb0a95bc96ea9e41df7ae3d3505c"
 dependencies = [
  "rustc-hash 2.1.5",
  "serde_json",
@@ -3690,9 +3690,9 @@ dependencies = [
 
 [[package]]
 name = "ferrijs-macros"
-version = "0.16.0"
+version = "0.17.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "550d66ca481d616d80ceb30b5c64624340b9aec7177bbd2f5bb7abbf68821faf"
+checksum = "5671cba8559fe026f89fe8da949d49b8f19fb13df11c23eff9c380c9cd534833"
 dependencies = [
  "convert_case 0.12.0",
  "proc-macro2",
@@ -3702,15 +3702,15 @@ dependencies = [
 
 [[package]]
 name = "ferrijs-permissions"
-version = "0.16.0"
+version = "0.17.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "badbec327b53b6bbf00492ddee04b45866616da39ff05467020432fa775406d8"
+checksum = "1c3b2a64a3e718a3cdd264bdb3f054b5ca0d35f1344dde83d2d5261e2636ff02"
 
 [[package]]
 name = "ferrijs-serde"
-version = "0.16.0"
+version = "0.17.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b3c206a4e723424968dd2aacf3a9fb20ad5bc6d020a7c4111a750b90a1ba9847"
+checksum = "cde55a6d9bb57a3f639b860b950c4b851bd2b6a26b838cc3c38bc5f88c86f935"
 dependencies = [
  "ferrijs-engine",
  "serde",
@@ -3718,9 +3718,9 @@ dependencies = [
 
 [[package]]
 name = "ferrijs-std"
-version = "0.16.0"
+version = "0.17.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a57a254799f52e3fa9150607dd177eb56823f1cd4c75a636e2d3f0ee507f2288"
+checksum = "1f600a52c469648c470686d861f42c299214aeb68b93a39044ee27dd21e5214b"
 dependencies = [
  "aws-lc-rs",
  "base64-simd",

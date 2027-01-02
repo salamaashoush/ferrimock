@@ -250,9 +250,9 @@ tera = "2.4"
 # script sends anything, and without `node` there are no Node modules. `crypto` and
 # `urlpattern` are the globals of those names, which a handler that also runs in Node
 # expects.
-ferrijs = { version = "0.16.0", default-features = false, features = ["crypto", "fetch-classes", "urlpattern"] }
-ferrijs-bundle = "0.16.0"
-ferrijs-serde = "0.16.0"
+ferrijs = { version = "0.17.0", default-features = false, features = ["crypto", "fetch-classes", "urlpattern"] }
+ferrijs-bundle = "0.17.0"
+ferrijs-serde = "0.17.0"
 # canonicalize without Windows \\?\ verbatim prefixes (module resolvers can
 # fail to normalize them as entry paths)
 dunce = "1"

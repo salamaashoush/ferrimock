@@ -4,6 +4,10 @@ Behaviour that changed between releases, and what to do about it. The
 [CHANGELOG](CHANGELOG.md) lists every commit; this lists only the ones that can
 break a working setup.
 
+## 0.16.1 to 0.16.2
+
+- **For Rust: `scripting` is built on ferrijs 0.17.** A host that shares its realms with the scripts of mocks needs the same version. What changed there is in its [UPGRADING](https://github.com/ferri-land/ferrijs/blob/main/docs/UPGRADING.md).
+
 ## 0.16.0 to 0.16.1
 
 - **A query parameter without a value is there**, as `debug` in `?debug`. `debug: "?"` matches it now, and `debug: "!"` does not any more. In templates `query.debug` is empty text.
