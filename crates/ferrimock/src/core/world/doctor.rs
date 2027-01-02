@@ -171,7 +171,7 @@ impl Check {
             Self::FairCoin => "a boolean is an even split",
             Self::UniformEnum => "an enum is indistinguishable from uniform",
             Self::MembershipDegree => "a many-to-many has only two degrees",
-            Self::StaleClock => "the newest timestamp is older than today",
+            Self::StaleClock => "the newest timestamp is more than a year old",
             Self::IdTimeOrder => "sorting by id does not order by time",
             Self::UnreachableState => "a state nothing can move into",
             Self::ShapeDisagreement => "a value is not the shape the spec declared",
@@ -797,7 +797,8 @@ fn check_numbers(
 fn check_text(field: &FieldDef, stats: &FieldStats, subject: &str, report: &mut Report) {
     check_day_of_month(stats, subject, report);
     check_crowded_day(stats, subject, report);
-    check_clock(stats, subject, report);
+    let today = Offset::UTC.to_datetime(jiff::Timestamp::now()).date();
+    check_clock(stats, subject, today, report);
     // A declared enum is a closed set by definition and a written date is a
     // calendar rather than a vocabulary; both are already measured above.
     if reads_as_prose(field) && !reads_as_dates(stats) {
@@ -1058,21 +1059,32 @@ fn check_crowded_day(stats: &FieldStats, subject: &str, report: &mut Report) {
     }
 }
 
-fn check_clock(stats: &FieldStats, subject: &str, report: &mut Report) {
-    let mut years: Vec<i32> = stats.strings.iter().filter_map(|s| year_of(s)).collect();
-    years.extend(stats.numbers.iter().filter_map(|n| epoch_year(*n)));
-    if years.is_empty() {
+/// Whether a field's newest date is one a collection still in use could have.
+///
+/// Judged by age rather than by the number of the year, which turns on the
+/// first of January with everything of the day before still fresh.
+fn check_clock(stats: &FieldStats, subject: &str, today: Date, report: &mut Report) {
+    /// How old the newest of a collection still in use can be.
+    const OLDEST_DAYS: i64 = 365;
+
+    let mut dates: Vec<Date> = stats
+        .strings
+        .iter()
+        .filter_map(|text| calendar_of(text))
+        .filter_map(|(year, month, day)| date_of(year, month, day))
+        .collect();
+    dates.extend(stats.numbers.iter().filter_map(|n| epoch_date(*n)));
+    let Some(newest) = dates.iter().copied().max() else {
         return;
-    }
-    let newest = years.iter().copied().max().unwrap_or(0);
-    let today = i32::from(Offset::UTC.to_datetime(jiff::Timestamp::now()).year());
-    if newest < today {
+    };
+    let age = days_between(newest, today);
+    if age > OLDEST_DAYS {
         report.fail(
             Check::StaleClock,
             subject.to_string(),
             format!(
-                "newest of {} value(s) is {newest}; the year is {today}",
-                years.len()
+                "newest of {} value(s) is {newest}, {age} days before today",
+                dates.len()
             ),
         );
     }
@@ -1770,12 +1782,12 @@ fn year_of(text: &str) -> Option<i32> {
     calendar_of(text).map(|(year, _, _)| year)
 }
 
-/// The year a number names, when the number is plausibly epoch seconds.
+/// The day a number names, when the number is plausibly epoch seconds.
 #[allow(
     clippy::cast_possible_truncation,
     reason = "the range test above keeps the value inside i64"
 )]
-fn epoch_year(value: f64) -> Option<i32> {
+fn epoch_date(value: f64) -> Option<Date> {
     // 1971 through 2100, which is where a value being a date stops being a
     // coincidence.
     if !(31_536_000.0..=4_102_444_800.0).contains(&value) {
@@ -1783,7 +1795,7 @@ fn epoch_year(value: f64) -> Option<i32> {
     }
     jiff::Timestamp::from_second(value as i64)
         .ok()
-        .map(|moment| i32::from(Offset::UTC.to_datetime(moment).year()))
+        .map(|moment| Offset::UTC.to_datetime(moment).date())
 }
 
 /// The words of one value, lowercased, with punctuation dropped.

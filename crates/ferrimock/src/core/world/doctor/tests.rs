@@ -277,6 +277,33 @@ fn the_calendar_no_longer_gives_the_world_away() {
     }
 }
 
+/// A new year makes nothing of the old one stale, and a year gone by does.
+#[test]
+fn a_clock_is_stale_by_its_age_and_not_by_the_number_of_the_year() {
+    let stale = |stats: &FieldStats, today: Date| {
+        let mut report = Report::default();
+        check_clock(stats, "Doc.at", today, &mut report);
+        !failed(&report, Check::StaleClock).is_empty()
+    };
+    let written = FieldStats {
+        strings: vec![
+            "2019-03-17T05:00:00Z".to_string(),
+            "2026-12-31T23:00:00Z".to_string(),
+        ],
+        ..FieldStats::default()
+    };
+    let counted = FieldStats {
+        numbers: vec![1_798_758_000.0],
+        ..FieldStats::default()
+    };
+
+    for stats in [&written, &counted] {
+        assert!(!stale(stats, Date::constant(2027, 1, 1)));
+        assert!(!stale(stats, Date::constant(2027, 12, 31)));
+        assert!(stale(stats, Date::constant(2028, 1, 1)));
+    }
+}
+
 /// A check with nothing to measure is its own outcome. Reporting it as a pass
 /// would say the opposite of what is true, and it is the number a bigger world
 /// has to move before any distribution work can be tested at all.
@@ -849,7 +876,7 @@ fn every_check_has_been_seen_to_fail() {
                     strings: vec!["2019-03-17T05:00:00Z".to_string()],
                     ..FieldStats::default()
                 };
-                check_clock(&stats, "Doc.at", &mut report);
+                check_clock(&stats, "Doc.at", Date::constant(2026, 7, 1), &mut report);
                 fired(&report)
             }
             Check::FairCoin => {
